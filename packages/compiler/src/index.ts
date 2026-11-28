@@ -1,4 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { createHash } from "node:crypto";
+import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
 import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
@@ -258,6 +260,60 @@ function clearCompileSessionCaches(): void {
 
 /** This compile's intrinsics manifest outcome (planSubstitutions), for the WasmGC artifact. */
 let substitutionReport: { applied: AppliedSubstitution[]; warnings: string[] } | null = null;
+/** The cache identity of an executable's worker pieces: each piece's name and its object's digest. */
+async function workerPiecesIdentity(pieces: readonly { name: string; object: string }[]): Promise<string> {
+  const parts: string[] = [];
+  for (const piece of pieces) {
+    const digest = createHash("sha256").update(await readFile(piece.object)).digest("hex");
+    parts.push(`${piece.name}=${digest}`);
+  }
+  return parts.join(",");
+}
+
+/** A native page program's executable with page-style workers (frontend/page-worker-pieces.ts): each worker module
+ * compiles as a worker piece (a thread-instanced object whose only global symbol is its entry,
+ * worker_<stem>_main, returning after the module's top-level code), and the program itself compiles thread-instanced
+ * with the pieces linked beside it and registered with the host before main (scr_host_register_worker). The host's
+ * workers.rs starts a piece on a thread of its own, in a runtime instance of its own, for `new Worker(url)` and a
+ * `?worker` import's constructor. Null when the build is not one (another output, no browser, no worker modules, or
+ * `workerPieces` given). */
+async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult | null> {
+  const kind = (opts as { outputKind?: string }).outputKind;
+  if (kind !== undefined && kind !== "exe") return null;
+  if ((opts as { browser?: boolean }).browser !== true) return null;
+  if ((opts as { backend?: string }).backend !== undefined && (opts as { backend?: string }).backend !== "llvm") return null;
+  if (opts.workerPieces !== undefined || opts.nativeEntry !== undefined || opts.threadInstances === true) return null;
+  let found: ReturnType<typeof pageWorkerPieces>;
+  try {
+    found = pageWorkerPieces(entryPath);
+  } catch (err) {
+    return {
+      ok: false,
+      diagnostics: [nativeCodegenDiag("SC3002", err instanceof Error ? err.message : String(err), entryPath)],
+      sourceTexts: new Map(),
+    };
+  }
+  if (found.length === 0) return null;
+  const dir = join(opts.outDir, ".scriptc-worker-pieces");
+  await mkdir(dir, { recursive: true });
+  const pieces: { name: string; entry: string; object: string }[] = [];
+  for (const piece of found) {
+    const object = join(dir, `${piece.name}.o`);
+    const r = await compile(piece.source, {
+      ...(opts as CompileBaseOptions),
+      outputKind: "obj",
+      outDir: dir,
+      outPath: object,
+      nativeEntry: { symbol: piece.entry, runsLoop: false },
+      threadInstances: true,
+      workerPieces: [],
+    } as CompileRequestOptions);
+    if (!r.ok) return r;
+    pieces.push({ name: piece.name, entry: piece.entry, object });
+  }
+  return compile(entryPath, { ...opts, threadInstances: true, workerPieces: pieces });
+}
+
 export function compile(
   entryPath: string,
   opts: CompileSourceOptions,
@@ -268,6 +324,10 @@ export function compile(
 ): Promise<CompileExecutableResult>;
 export function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult>;
 export async function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
+  {
+    const pieced = await buildWorkerPieces(entryPath, opts);
+    if (pieced !== null) return pieced;
+  }
   clearCompileSessionCaches();
   // Browser target: DOM through the page's engine as the island (implies dynamic).
   const browser = Boolean((opts as { browser?: boolean }).browser);
@@ -696,6 +756,8 @@ async function prepareExecutableInput(
         unwindAbi: buildPlatform === "linux" && outputKind !== "obj",
         runtimeAbiMarker: outputKind === "obj",
         ...(opts.nativeEntry !== undefined ? { nativeEntry: opts.nativeEntry } : {}),
+        ...(opts.threadInstances === true ? { threadInstances: true } : {}),
+        ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0 ? { workerPieces: opts.workerPieces.map(({ name, entry }) => ({ name, entry })) } : {}),
         ...(opts.nativeExports !== undefined ? { nativeExports: opts.nativeExports } : {}),
       });
     } catch (err) {
@@ -714,6 +776,11 @@ async function prepareExecutableInput(
           sourcePath: entryPath,
           optimization: opts.optimization === "dev" ? "0" : "2",
           ...(opts.sanitize === undefined ? {} : { sanitize: opts.sanitize }),
+          // A worker piece (a thread-instanced object with an entry) links beside other programs: only its entry
+          // stays global.
+          ...(outputKind === "obj" && opts.threadInstances === true && opts.nativeEntry !== undefined
+            ? { preserveSymbols: [opts.nativeEntry.symbol] }
+            : {}),
         });
       } catch (err) {
         if (!(err instanceof NativeCodegenError)) throw err;
@@ -770,6 +837,8 @@ async function prepareExecutableInput(
         : {}),
       unwindAbi: buildPlatform === "linux",
       ...(opts.nativeEntry !== undefined ? { nativeEntry: opts.nativeEntry } : {}),
+        ...(opts.threadInstances === true ? { threadInstances: true } : {}),
+        ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0 ? { workerPieces: opts.workerPieces.map(({ name, entry }) => ({ name, entry })) } : {}),
       ...(opts.nativeExports !== undefined ? { nativeExports: opts.nativeExports } : {}),
     });
   } catch (err) {
@@ -785,13 +854,17 @@ async function prepareExecutableInput(
     await writeFile(irPath, serializeModule(mod, true));
   }
 
-  const nativeFeatures = executableNativeFeatures(
-    mod,
-    backend,
-    opts.dynamic ?? false,
-    opts.optimization ?? "release",
-    linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
-  );
+  const nativeFeatures = {
+    ...executableNativeFeatures(
+      mod,
+      backend,
+      opts.dynamic ?? false,
+      opts.optimization ?? "release",
+      linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
+    ),
+    // A thread-instanced executable links the pack's thread-* runtime objects (SCR_THREAD_INSTANCES).
+    ...(opts.threadInstances === true ? { threadInstances: true } : {}),
+  };
   timing("link-features");
   const programSplit =
     !useRuntimePack && backend === "llvm" && (opts.optimization ?? "release") === "dev" &&
@@ -1004,6 +1077,9 @@ async function compileTracked(
       ...(hostCacheIdentity(hostLinkOptions(opts)) === undefined
         ? {}
         : { host: hostCacheIdentity(hostLinkOptions(opts))! }),
+      ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0
+        ? { workerPieces: await workerPiecesIdentity(opts.workerPieces) }
+        : opts.threadInstances === true ? { workerPieces: "thread-instances" } : {}),
       npmStatic: opts.npmStatic ?? null,
       ffiProfile:
         opts.ffiProfilePath === undefined || ffiProfileBytes === null
@@ -1100,7 +1176,7 @@ async function compileTracked(
             frontend: earlyHit.frontend,
           });
         },
-        nativeProgramObject?.partitionPaths,
+        [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
         hostLinkOptions(opts),
         opts.nativeOutput === "android-main",
       );
@@ -1194,7 +1270,7 @@ async function compileTracked(
         });
         publishedExecutable = true;
       },
-      nativeProgramObject?.partitionPaths,
+      [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
       hostLinkOptions(opts),
       opts.nativeOutput === "android-main",
     );

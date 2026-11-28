@@ -541,6 +541,8 @@ function slotForgetLines(
  * undefined-armed union start as JS's `undefined`, never NULL), and the
  * interned NUL-terminated constants (emitter subclass display names). */
 export interface ClassHost extends ShapeHost {
+  /** Module state is thread-local in a thread-instanced build (CompileBaseOptions.threadInstances). */
+  readonly threadLocalState?: boolean;
   readonly unionsById: Map<string, IrUnionDef>;
   unitInstanceRef(unionId: string, tag: number): string;
   cstr(text: string): string;

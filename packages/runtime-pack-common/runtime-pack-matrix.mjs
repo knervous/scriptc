@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { withWorkerRuntimeVariants } from "./worker-matrix.mjs";
+import { withThreadInstanceFlavors, withWorkerInstanceFlavors, withWorkerRuntimeVariants } from "./worker-matrix.mjs";
 import { withLibraryRuntimeFlavors } from "./library-matrix.mjs";
 
 /**
@@ -929,7 +929,7 @@ export function createRuntimePackMatrix({
     { id: "mlkem", predicate: "mlkem" },
     { id: "sqlite", predicate: "sqlite" },
   ];
-  const matrix = withLibraryRuntimeFlavors(
+  const matrix = withWorkerInstanceFlavors(withThreadInstanceFlavors(withLibraryRuntimeFlavors(
     withWorkerRuntimeVariants({
       schema: "scriptc.runtime-pack-matrix.v1",
       target,
@@ -954,7 +954,7 @@ export function createRuntimePackMatrix({
       archives: vendorArchives.filter(({ id }) => !omitArchives.includes(id)),
       system_libraries: systemLibraries,
     }),
-  );
+  )));
   if (libraryOnly) {
     matrix.flavors = Object.fromEntries(
       Object.entries(matrix.flavors).filter(([name]) => name.startsWith("library-")),

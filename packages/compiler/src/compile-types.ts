@@ -357,6 +357,16 @@ export interface CompileBaseOptions {
    * caller's memory in place) -- and `returns` void, f64 or bool. A throw escaping the function is reported as
    * uncaught. The functions must be synchronous. */
   nativeExports?: readonly { name: string; symbol: string; params: readonly string[]; returns: string }[];
+  /** LLVM lane: the program links a thread-instanced runtime (the pack's thread-* flavor, SCR_THREAD_INSTANCES) and
+   * keeps its module state thread-local, so each thread runs a runtime instance of its own. A page program's
+   * executable sets it itself when it has worker pieces (`workerPieces`); a worker piece is compiled with it and a
+   * `nativeEntry`. */
+  threadInstances?: boolean;
+  /** LLVM lane, a page program's executable (`browser`): its page-style worker pieces, as `compile()` builds them
+   * (frontend/page-worker-pieces.ts): each a privatized program object with its entry, registered with the host before
+   * main and linked beside the program. Absent: `compile()` finds the program's worker modules and builds them; an
+   * empty list builds none. */
+  workerPieces?: readonly { name: string; entry: string; object: string }[];
 }
 
 /** Executable compile options. This remains the compatibility type for the

@@ -71,6 +71,9 @@ export interface EarlyExecutableCacheOptions {
    * Omitted for the default posture, so every other build keeps its key. The
    * host archive's content is a native dependency of the link itself. */
   host?: string;
+  /** A thread-instanced executable with page-style worker pieces (index.ts buildWorkerPieces): each piece's name and
+   * its privatized object's digest. Omitted for every other build, which keeps its key. */
+  workerPieces?: string;
   npmStatic: readonly string[] | "auto" | null;
   /** Raw manifest identity: path and bytes. Native archives remain under the
    * stricter native cache's independent dependency validation. */
@@ -182,6 +185,7 @@ function cacheKey(options: EarlyExecutableCacheOptions): string {
     ...(options.strip ? ["strip"] : []),
     ...(options.windowsSubsystem === "gui" ? ["windows-subsystem-gui"] : []),
     ...(options.host === undefined ? [] : [`host:${options.host}`]),
+    ...(options.workerPieces === undefined ? [] : [`worker-pieces:${options.workerPieces}`]),
     options.npmStatic === null
       ? "<npm-static-off>"
       : options.npmStatic === "auto"
@@ -212,6 +216,7 @@ function routeKey(options: Omit<EarlyExecutableRouteOptions, "nativeEnvironment"
   if (options.strip) hash.update("strip\0");
   if (options.windowsSubsystem === "gui") hash.update("windows-subsystem-gui\0");
   if (options.host !== undefined) hash.update(`host:${options.host}\0`);
+  if (options.workerPieces !== undefined) hash.update(`worker-pieces:${options.workerPieces}\0`);
   hash
     .update(options.npmStatic === null
       ? "<npm-static-off>"

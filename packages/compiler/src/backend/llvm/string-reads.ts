@@ -150,7 +150,7 @@ function loadLength(sz: string): string[] {
 export function stringScanInline(host: LlvmEmitterContext): boolean {
   return (
     host.executableTls ||
-    (host.mod.workers !== true && host.mod.lib?.threadInstances !== true && host.nativeEntry === null)
+    (host.mod.workers !== true && host.mod.lib?.threadInstances !== true && !host.threadInstanced)
   );
 }
 

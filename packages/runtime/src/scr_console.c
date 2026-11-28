@@ -178,7 +178,18 @@ static void scr_instance_exit_list_run(void) {
   }
 }
 
+#ifdef SCR_WORKER_INSTANCES
+/* The combined mode: a worker thread's context cleanup runs its instance list (scr_context.c), and an instance
+ * thread's leave runs its context's exit stack and loop shutdown after the list (scr_worker_events.c registers its
+ * cleanup there on the main context of each piece). */
+void scr_instance_exits_run(void) { scr_instance_exit_list_run(); }
+void scr_thread_leave(void) {
+  scr_instance_exit_list_run();
+  scr_context_cleanup();
+}
+#else
 void scr_thread_leave(void) { scr_instance_exit_list_run(); }
+#endif
 #endif
 
 #ifdef _WIN32

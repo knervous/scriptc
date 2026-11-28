@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3774 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3789 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -134,8 +134,10 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/compiler/src/backend/llvm/expr-primitives.ts`
 - `packages/compiler/src/backend/llvm/expr-records.ts`
 - `packages/compiler/src/backend/llvm/expr-stream-bridges.ts`
+- `packages/compiler/src/backend/llvm/integer-clones.test.ts`
 - `packages/compiler/src/backend/llvm/js-groups.ts`
 - `packages/compiler/src/backend/llvm/js-ic.ts`
+- `packages/compiler/src/backend/llvm/layouts.ts`
 - `packages/compiler/src/backend/llvm/lib-dispatch.ts`
 - `packages/compiler/src/backend/llvm/lib-filesystem.ts`
 - `packages/compiler/src/backend/llvm/lib-network.ts`
@@ -630,6 +632,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/runtime/src/scr_bytes_io.c`
 - `packages/runtime/src/scr_console.c`
 - `packages/runtime/src/scr_context.c`
+- `packages/runtime/src/scr_context.test.ts`
 - `packages/runtime/src/scr_core.h`
 - `packages/runtime/src/scr_dc.c`
 - `packages/runtime/src/scr_dyn.h`
@@ -668,6 +671,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/runtime/src/scr_url.c`
 - `packages/runtime/src/scr_util.c`
 - `packages/runtime/src/scr_util_compare.c`
+- `packages/runtime/src/scr_worker_events.c`
 - `packages/runtime/src/scr_zlib.c`
 - `packages/runtime/src/scr_zlib.h`
 - `packages/runtime/test/error-seed-atexit.test.ts`
@@ -2568,6 +2572,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/compiler/src/frontend/comptime-node.ts`
 - `packages/compiler/src/frontend/intrinsic-substitutions.test.ts`
 - `packages/compiler/src/frontend/intrinsic-substitutions.ts`
+- `packages/compiler/src/frontend/lowering/builtins/page-workers.ts`
 - `packages/compiler/src/frontend/lowering/checked-arm-extraction.ts`
 - `packages/compiler/src/frontend/lowering/construction-exposure.ts`
 - `packages/compiler/src/frontend/lowering/containers/bytes-is-view.test.ts`
@@ -2598,6 +2603,8 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/compiler/src/frontend/npm-static-decorated-classes.ts`
 - `packages/compiler/src/frontend/npm-static-defined-branches.ts`
 - `packages/compiler/src/frontend/npm-static-forwarding-imports.ts`
+- `packages/compiler/src/frontend/page-worker-pieces.test.ts`
+- `packages/compiler/src/frontend/page-worker-pieces.ts`
 - `packages/compiler/src/ir/builtin-signatures/host.ts`
 - `packages/compiler/src/ir/builtin-signatures/island.ts`
 - `packages/compiler/src/ir/capture-values-wasmgc.ts`
@@ -2656,6 +2663,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/compiler/test/fixtures/wasmgc-plain/js-function-this-unbound.ts`
 - `packages/compiler/test/fixtures/wasmgc-plain/typed-values-into-any.ts`
 - `packages/compiler/test/native-entry-thread-locals.test.ts`
+- `packages/compiler/test/native-entry-workers.test.ts`
 - `packages/compiler/test/npm-fetch-analysis.test.ts`
 - `packages/compiler/test/npm-fetch-cases.ts`
 - `packages/compiler/test/npm-static-defined-branches.test.ts`
@@ -2947,8 +2955,11 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/react-ts/tools/react-ts/toplevel.cjs`
 - `packages/react-ts/tools/react-ts/ts-postpass.py`
 - `packages/react-ts/tsconfig.json`
+- `packages/runtime-pack-common/test/thread-flavors.test.ts`
 - `packages/runtime-pack-common/test/unit-references.test.ts`
 - `packages/runtime/scripts/host-abi-table.mjs`
+- `packages/runtime/src/scr_alloc_threads.test.c`
+- `packages/runtime/src/scr_alloc_threads.test.ts`
 - `packages/runtime/src/scr_atomics_private.h`
 - `packages/runtime/src/scr_atomics_wait.c`
 - `packages/runtime/src/scr_coff_unlinked.c`
@@ -3301,6 +3312,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/harness/island-surface.test.ts`
 - `tests/harness/island.test.ts`
 - `tests/harness/npm-typescript.test.ts`
+- `tests/harness/page-workers.test.ts`
 - `tests/harness/prettier-e2e.test.ts`
 - `tests/harness/self-hosting-llvm-embedding.test.ts`
 - `tests/harness/self-hosting-llvm-embedding.ts`
@@ -3309,6 +3321,13 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/library-mode/thread-views/lib.ts`
 - `tests/library-mode/thread-views/probe.c`
 - `tests/library-mode/thread-views/profile_t.json`
+- `tests/page-workers/counter/counter.worker.ts`
+- `tests/page-workers/counter/main.ts`
+- `tests/page-workers/counter/worker-imports.d.ts`
+- `tests/page-workers/node-page-worker-bootstrap.mjs`
+- `tests/page-workers/node-page-worker-shim.mjs`
+- `tests/page-workers/square/main.ts`
+- `tests/page-workers/square/square-worker.ts`
 - `tests/provenance.mjs`
 - `tests/test262/compile-worker.mts`
 - `tests/wasmgc-browser/.gitignore`

@@ -8,9 +8,10 @@ import { EXECUTABLE_RUNTIME_SOURCES } from "../../compiler/src/backend/native-to
 
 const exec = promisify(execFile);
 
-test.skipIf(process.platform === "win32")(
-  "concurrent runtime contexts deliver native work and drain cleanup on their owner",
-  async () => {
+// Worker executables, and the combined mode (thread instances that also run workers).
+test.skipIf(process.platform === "win32").each([[[]], [["-DSCR_THREAD_INSTANCES", "-DSCR_WORKER_INSTANCES"]]])(
+  "concurrent runtime contexts deliver native work and drain cleanup on their owner (%j)",
+  async (combined: string[]) => {
     const dir = await mkdtemp(join(tmpdir(), "scriptc-context-"));
     try {
       const bin = join(dir, "contexts");
@@ -22,6 +23,7 @@ test.skipIf(process.platform === "win32")(
         "-Wno-deprecated-declarations",
         "-pthread",
         "-DSCR_WORKERS",
+        ...combined,
         "-DSCR_RC_AUDIT",
         "-fsanitize=address,undefined",
         ...(process.platform === "linux" ? ["-D_GNU_SOURCE"] : []),

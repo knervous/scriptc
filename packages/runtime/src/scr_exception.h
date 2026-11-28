@@ -249,6 +249,7 @@ void scr_exc_print_uncaught(void);
 /* Optional native process exception registry. Hook returns 1 when handled,
  * 0 when unhandled, and -1 when a handler itself threw (Node exit 7). */
 extern SCR_TL int (*scr_uncaught_exception_hook)(bool from_promise);
+void scr_host_install_uncaught_hook(int (*hook)(bool from_promise));
 bool scr_exc_handle_uncaught(bool from_promise);
 void scr_process_on_uncaught_exception(ScrDyn *fn, bool once, bool monitor);
 void scr_process_prepend_uncaught_exception(ScrDyn *fn, bool monitor);

@@ -6,11 +6,6 @@
  *   host before it, so the host cannot take "the first thread in" for main. The android-main link of a host-island
  *   program passes -Wl,--wrap=main, so the glue's call to `main` reaches __wrap_main here, which records the thread
  *   and runs the program's own main (__real_main).
- * - scr_host_install_uncaught_hook: installs the host's report of an uncaught throw or unhandled rejection into the
- *   runtime's hook (scr_exception.c), unless one is installed already. The hook is thread-local in a threaded
- *   runtime, and an ELF link refuses a plain extern of a TLS symbol from the host's archive, so the host sets it
- *   through this function.
- *
  * - scr_host_android_before_main: a hook __wrap_main calls first, before the program's main and before the thread is
  *   recorded, for an embedder to prepare the process (its environment, read by C code at the top of main). The
  *   runtime's own does nothing.
@@ -31,7 +26,6 @@ static bool scr_android_main_known;
 int __real_main(int argc, char **argv);
 int __wrap_main(int argc, char **argv);
 bool scr_host_android_is_main(void);
-void scr_host_install_uncaught_hook(int (*hook)(bool from_promise));
 void scr_host_android_before_main(void);
 
 __attribute__((weak)) void scr_host_android_before_main(void) {}
@@ -48,9 +42,6 @@ __attribute__((weak)) bool scr_host_android_is_main(void) {
          pthread_equal(pthread_self(), scr_android_main_thread);
 }
 
-__attribute__((weak)) void scr_host_install_uncaught_hook(int (*hook)(bool from_promise)) {
-  if (scr_uncaught_exception_hook == NULL) scr_uncaught_exception_hook = hook;
-}
 #else
 /* ISO C requires a translation unit to declare something. */
 typedef int scr_host_android_unused;

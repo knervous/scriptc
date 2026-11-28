@@ -1,9 +1,9 @@
 //! Dedicated workers (`new Worker(...)`, and a Vite `?worker` import's constructor), as the page runs them: each on a
 //! thread of its own, in a runtime instance of its own, its global scope a worker's (`self`, `postMessage`,
 //! `onmessage`; no window, no document). The worker's code is a piece of the executable compiled from the module
-//! (windows-native-build.mjs: worker_<file stem>, entry worker_<stem>_main), registered here before main by the
-//! build's generated table ([`scr_host_register_worker`]); a build without workers registers none, and a `?worker`
-//! import then answers undefined, as before.
+//! (the compiler's executable builder, buildWorkerPieces: worker_<file stem>, entry worker_<stem>_main), registered
+//! here before main by the build's generated table ([`scr_host_register_worker`]); a build without workers registers
+//! none, and a `?worker` import then answers undefined, as before.
 //!
 //! - A page import (the runtime's `scriptc:page-import` host module) of a `?worker` specifier answers that worker's
 //!   constructor, by the specifier's file stem; `new Worker(url)` finds one the same way, by the URL's file name.
@@ -101,6 +101,9 @@ struct Shared {
     terminated: AtomicBool,
     /// The worker's loop hold was given back (once).
     released: AtomicBool,
+    /// The owner's loop hold was given back (once): a live worker keeps its owner's loop running, as a page's and a
+    /// Node process's do, until terminate() or the worker's own end.
+    owner_released: AtomicBool,
 }
 
 /// A Worker object's side, on its owner's thread: messages and errors.
@@ -157,6 +160,7 @@ pub fn construct(name: Option<&str>, args: &[Value]) -> Result<Value, String> {
         to_owner: Mutex::new(VecDeque::new()),
         terminated: AtomicBool::new(false),
         released: AtomicBool::new(false),
+        owner_released: AtomicBool::new(false),
     });
     let theirs = shared.clone();
     std::thread::Builder::new()
@@ -164,6 +168,8 @@ pub fn construct(name: Option<&str>, args: &[Value]) -> Result<Value, String> {
         .stack_size(8 << 20)
         .spawn(move || run(theirs, entry, leave))
         .map_err(|e| format!("Failed to construct 'Worker': {e}"))?;
+    // SAFETY: on the owner's thread, its own instance.
+    unsafe { scr_remote_hold(1) };
     OWNERS.with(|o| o.borrow_mut().insert(id, Owner { shared, message: Receiver::default(), error: Receiver::default() }));
     Ok(objects::new_worker(id))
 }
@@ -196,6 +202,9 @@ fn run(shared: Arc<Shared>, entry: Entry, leave: Leave) {
             scope.message.close();
         }
     });
+    // The owner's hold goes with the worker (a worker that ended on its own: its scope's close()).
+    // SAFETY: the owner's inbox; the task owns the Arc.
+    unsafe { scr_remote_post(shared.owner_inbox as *mut c_void, release_owner_task, Arc::into_raw(shared.clone()) as *mut c_void) };
     // SAFETY: this thread entered the instance and leaves it once, before it ends.
     unsafe { leave() };
     if crate::relay::trace() {
@@ -209,6 +218,23 @@ fn release(shared: &Shared) {
         // SAFETY: on the worker's own thread (callers run there).
         unsafe { scr_remote_hold(-1) };
     }
+}
+
+/// The owner's loop hold given back (once), on the owner's thread.
+fn release_owner(shared: &Shared) {
+    if !shared.owner_released.swap(true, Ordering::AcqRel) {
+        // SAFETY: on the owner's thread (callers run there).
+        unsafe { scr_remote_hold(-1) };
+    }
+}
+
+unsafe extern "C" fn release_owner_task(arg: *mut c_void) {
+    // SAFETY: the Arc a post handed over.
+    let shared = unsafe { Arc::from_raw(arg as *const Shared) };
+    // What the worker posted before it ended is delivered first.
+    // SAFETY: the same Arc's count, handed on.
+    unsafe { deliver_to_owner(Arc::into_raw(shared.clone()) as *mut c_void) };
+    release_owner(&shared);
 }
 
 fn post_to_owner(shared: &Arc<Shared>, what: ToOwner) {
@@ -387,10 +413,12 @@ pub fn worker_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String>
     Ok(Value::Undefined)
 }
 
+/// On the owner's thread (the Worker object's terminate(), or the object freed).
 fn terminate(shared: &Arc<Shared>) {
     if shared.terminated.swap(true, Ordering::AcqRel) {
         return;
     }
+    release_owner(shared);
     if let Some(inbox) = *shared.worker_inbox.lock().unwrap_or_else(|e| e.into_inner()) {
         // SAFETY: the worker's inbox; the task owns the Arc.
         unsafe { scr_remote_post(inbox as *mut c_void, terminate_task, Arc::into_raw(shared.clone()) as *mut c_void) };

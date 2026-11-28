@@ -1704,7 +1704,7 @@ static void scr_sa_drain_remote(void) {
   }
 }
 
-#ifndef SCR_WORKERS
+#if !defined(SCR_WORKERS) || defined(SCR_WORKER_INSTANCES)
 /* Thread-instanced executables start and end their threads themselves
  * (a threaded program's main thread, its workers), so the allocator parks
  * a thread's arena when the thread exits, through a thread-specific key's
@@ -1732,6 +1732,20 @@ static void scr_sa_park_at_exit(void) {
 }
 #endif
 
+#ifdef SCR_WORKER_INSTANCES
+/* The combined mode runs host threads (instances) and worker threads over the one window: SCR_SA_ARENAS script
+ * threads hold an arena at once. A thread past that allocates from the system allocator, which serves every block
+ * but one a 32-bit reference must name: a program that needs those (scr_sa_require_window) ends here, naming the
+ * limit, instead of with the heap-limit message. */
+static inline bool scr_sa_window_required(void);
+static _Noreturn void scr_sa_thread_limit(void) {
+  static const char message[] =
+      "FATAL ERROR: more than 32 threads allocate at once (thread instances and workers together); "
+      "this program stores references in 32-bit fields and needs an arena on every thread\n";
+  scr_trap(message);
+}
+#endif
+
 /* Claims an arena for the calling thread: a parked one continues with its
  * free lists and bump pointers, a fresh one starts empty. */
 static bool scr_sa_reserve(void) {
@@ -1750,6 +1764,9 @@ static bool scr_sa_reserve(void) {
         claimed = atomic_load_explicit(&scr_sa_claimed, memory_order_relaxed);
         continue;
       }
+#endif
+#ifdef SCR_WORKER_INSTANCES
+      if (scr_sa_window_required()) scr_sa_thread_limit();
 #endif
       scr_sa_refused = true;
       return false;
@@ -1770,7 +1787,7 @@ static bool scr_sa_reserve(void) {
       scr_sa_claim_carved[i] = scr_sa_carved();
       if (scr_sa_worker) scr_sa_keep_begin(i);
 #endif
-#ifndef SCR_WORKERS
+#if !defined(SCR_WORKERS) || defined(SCR_WORKER_INSTANCES)
       scr_sa_park_at_exit();
 #endif
       return true;

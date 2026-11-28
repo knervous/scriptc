@@ -354,7 +354,9 @@ void scr_cyc_free(void *obj); /* frees the block, header included */
  * a value one instance hands another (the client's seam) can be freed on
  * either thread. Elsewhere they keep the system allocator: there the
  * program-lifetime region (SCR_COMPACT_REFS) and the Linux page policies
- * of scr_alloc.c assume one script thread or worker threads.
+ * of scr_alloc.c assume one script thread or worker threads. The combined
+ * mode (SCR_WORKER_INSTANCES: instances that run workers too) takes the
+ * workers' arenas on every platform, instance threads included.
  *
  * Worker executables (SCR_WORKERS) give every script thread its own
  * allocator: `scr_sa` is thread-local and describes the thread's ARENA, one
@@ -374,7 +376,7 @@ void scr_cyc_free(void *obj); /* frees the block, header included */
 #include <stdlib.h>
 #if defined(SCR_RC_AUDIT) || defined(__SANITIZE_ADDRESS__) || defined(__wasi__) ||          \
     defined(__wasm__) || defined(SCR_NO_SMALL_ALLOC) || UINTPTR_MAX != UINT64_MAX ||           \
-    (defined(SCR_THREAD_INSTANCES) && (defined(SCR_LIB) || !defined(_WIN32)))
+    (defined(SCR_THREAD_INSTANCES) && !defined(SCR_WORKER_INSTANCES) && (defined(SCR_LIB) || !defined(_WIN32)))
 #define SCR_SMALL_ALLOC 0
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)

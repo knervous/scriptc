@@ -433,7 +433,13 @@ bool scr_lib_should_collapse_reexec_arg(ScrStr *cmd, ScrArr *args) {
  * the archive's objects free of any atexit reference — the K8 ambient
  * audit's bar). */
 void scr_lib_init(int argc, char **argv) {
-#ifdef SCR_WORKERS
+#if defined(SCR_WORKER_INSTANCES)
+  /* Process-wide: reading the mask sets it, so every instance thread's main context reading it at once would race. */
+  {
+    static atomic_flag read_once = ATOMIC_FLAG_INIT;
+    if (scr_context_is_main() && !atomic_flag_test_and_set(&read_once)) scr_process_mask_init();
+  }
+#elif defined(SCR_WORKERS)
   if (scr_context_is_main()) scr_process_mask_init();
 #endif
   scr_lib_argc = argc;

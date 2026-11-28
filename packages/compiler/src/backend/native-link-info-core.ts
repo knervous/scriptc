@@ -17,6 +17,9 @@ import type { NativeTargetSpec } from "./targets.js";
 
 export interface NativeLinkFeatures {
   workers?: boolean;
+  /** A thread-instanced executable (the pack's thread-* flavor, SCR_THREAD_INSTANCES): every thread runs a runtime
+   * instance of its own, for page-style worker pieces. Absent when off. */
+  threadInstances?: boolean;
   dynamic: boolean;
   /** The host island (scr_host_island.h) answers the program's page
    * operations and typed host modules in place of the engine island: its

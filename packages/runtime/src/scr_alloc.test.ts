@@ -40,6 +40,9 @@ test.each([
     ["-DSCR_THREAD_INSTANCES", "-pthread"],
     {},
   ],
+  // The combined mode (thread instances that also run workers): the workers' per-thread arenas on every platform.
+  ["size-class workers", ["-fsanitize=undefined", "-DSCR_WORKERS", "-DSCR_THREAD_INSTANCES", "-DSCR_WORKER_INSTANCES", "-pthread"], {}],
+  ["size-class workers", ["-fsanitize=thread", "-DSCR_WORKERS", "-DSCR_THREAD_INSTANCES", "-DSCR_WORKER_INSTANCES", "-pthread"], {}],
   // The way back to the system allocator.
   ["system", ["-DSCR_NO_SMALL_ALLOC"], {}],
 ])("small-object allocator contracts hold (%s, %j, %j)", async (mode, sanitize, extraEnv) => {

@@ -9,6 +9,8 @@
 #include "runtime-import.h"
 #include "target.h"
 
+#include "llvm/Transforms/IPO/Internalize.h"
+#include <set>
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
@@ -129,6 +131,8 @@ std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv) {
       Options.RecordProfileBlocks = Value.str();
     else if (Arg == "--split" && Value == "codegen")
       Options.SplitCodegen = true;
+    else if (Arg == "--preserve-symbol")
+      Options.PreserveSymbols.push_back(Value.str());
     else
       return std::nullopt;
   }
@@ -1959,6 +1963,11 @@ int emit(const EmitOptions &Options) {
                        "several outputs require object emission at opt-level "
                        "0, 1, 2, or 3",
                        Options.DiagnosticFormat);
+  if (!Options.PreserveSymbols.empty() && Options.Outputs.size() > 1)
+    return reportError("invalid_partitions",
+                       "--preserve-symbol takes one output: a piece's module "
+                       "is internalized whole",
+                       Options.DiagnosticFormat);
   if (!Options.CacheDirectory.empty() && Options.Outputs.size() == 1)
     return reportError("invalid_cache_directory",
                        "a cache directory requires several outputs",
@@ -2023,6 +2032,14 @@ int emit(const EmitOptions &Options) {
     return reportError("verification_failed", VerificationStream.str(),
                        Options.DiagnosticFormat);
 
+  // A piece of a multi-program executable keeps only its entry global; LLVM's
+  // internalization handles comdats and aliases, and leaves declarations alone.
+  if (!Options.PreserveSymbols.empty()) {
+    std::set<std::string> Keep(Options.PreserveSymbols.begin(), Options.PreserveSymbols.end());
+    internalizeModule(*Mod, [&](const GlobalValue &GV) {
+      return Keep.count(GV.getName().str()) != 0 || GV.getName().starts_with("llvm.");
+    });
+  }
   // Runtime bitcode import is the `speed` posture's opt-in; without it the
   // module reaches the pipeline exactly as emitted.
   if (!Options.ImportBitcode.empty()) {

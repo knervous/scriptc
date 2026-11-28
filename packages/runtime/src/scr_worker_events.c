@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 #include "scr_worker.h"
 
 #ifdef SCR_WORKERS
@@ -10,7 +11,17 @@
 #include <unistd.h>
 #endif
 
+#ifdef SCR_WORKER_INSTANCES
+/* The combined mode (thread instances that run workers): each piece is a program of its own, so a worker enters the
+ * piece that constructed it. A thread runs one piece's code, whose entry records the piece's worker entry here first
+ * (scr_worker_piece_enter); no program-wide sc_worker_entry exists. */
+static SCR_TL int (*scr_worker_piece_entry)(uint32_t root);
+void scr_worker_piece_enter(int (*entry)(uint32_t root)) { scr_worker_piece_entry = entry; }
+#define SCR_WORKER_ENTRY scr_worker_piece_entry
+#else
 extern int sc_worker_entry(uint32_t root);
+#define SCR_WORKER_ENTRY sc_worker_entry
+#endif
 
 /* One terminate() call's promise, answered when the worker exits. */
 typedef struct ScrTermWait {
@@ -2298,7 +2309,7 @@ static ScrDyn *scr_worker_new_options(double root, ScrStr *filename, ScrDyn *opt
   }
   /* The thread record owns the environment; a shared one is the retained
    * reference to the creating thread's environment. */
-  ScrWorkerThread *thread = scr_worker_thread_start(sc_worker_entry, (uint32_t)root, wire, environment_data,
+  ScrWorkerThread *thread = scr_worker_thread_start(SCR_WORKER_ENTRY, (uint32_t)root, wire, environment_data,
                                                     scr_worker_events, arguments, stack_size, limits_out,
                                                     thread_name, capture, environment, share_environment);
   scr_str_release(thread_name);
@@ -2320,6 +2331,13 @@ static ScrDyn *scr_worker_new_options(double root, ScrStr *filename, ScrDyn *opt
 }
 
 ScrDyn *scr_worker_new(double root, ScrStr *filename, ScrDyn *options) {
+#ifdef SCR_WORKER_INSTANCES
+  if (scr_worker_piece_entry == NULL) {
+    static const char message[] = "a Worker of a thread-instanced program is constructed from a piece that recorded no worker entry";
+    scr_throw_error_msg(SCR_ERR_ERROR, message, sizeof message - 1);
+    return NULL;
+  }
+#endif
   ScrDyn *view = options->kind == SCR_DYN_TYPED_REF ? scr_dyn_typed_ref_materialize(options) : NULL;
   ScrDyn *result = scr_exc_pending() ? NULL : scr_worker_new_options(root, filename, view ? view : options);
   scr_dyn_release(view);

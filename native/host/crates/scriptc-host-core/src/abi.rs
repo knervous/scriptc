@@ -179,15 +179,8 @@ pub extern "C" fn scr_host_ops() -> *const HostOps {
     #[cfg(not(target_os = "android"))]
     crash_traces();
     // A throw no callback caught, or a rejection nothing handled, is reported as a browser reports it and the page
-    // goes on, where the runtime's own policy is Node's: print and exit.
-    #[cfg(not(target_os = "android"))]
-    unsafe {
-        let hook = &raw mut scr_uncaught_exception_hook;
-        if (*hook).is_none() {
-            *hook = Some(report_uncaught);
-        }
-    }
-    #[cfg(target_os = "android")]
+    // goes on, where the runtime's own policy is Node's: print and exit. Installed on each thread that enters the
+    // runtime: the hook is a runtime instance's own in a threaded runtime (a worker's thread included).
     unsafe {
         scr_host_install_uncaught_hook(report_uncaught);
     }
@@ -433,12 +426,8 @@ unsafe extern "C" {
     fn scr_host_take_exception(out: *mut HostVal) -> i32;
     fn scr_host_object_disposed(obj: u64);
     fn scr_on_fiber() -> bool;
-    /// The runtime's uncaught handler (scr_exception.c): > 0 handled, 0 not, < 0 the handler failed.
-    #[cfg(not(target_os = "android"))]
-    static mut scr_uncaught_exception_hook: Option<unsafe extern "C" fn(from_promise: bool) -> i32>;
-    /// Android: the same hook set through the Android uncaught-hook glue, which reaches the thread-local variable a
-    /// threaded runtime has (the link refuses a plain extern of a TLS symbol on ELF).
-    #[cfg(target_os = "android")]
+    /// Installs the runtime's uncaught handler (scr_exception.c; > 0 handled, 0 not, < 0 the handler failed) unless
+    /// one is installed: the hook is a thread-local variable in a threaded runtime, which a plain extern cannot reach.
     fn scr_host_install_uncaught_hook(hook: unsafe extern "C" fn(from_promise: bool) -> i32);
 }
 

@@ -935,6 +935,14 @@ void scr_exit_code_note(int code) { scr_exit_code_hint = code; }
 int scr_exit_code_hint_get(void) { return scr_exit_code_hint; }
 
 SCR_TL int (*scr_uncaught_exception_hook)(bool from_promise) = NULL;
+
+/* The host's report of an uncaught throw or unhandled rejection, installed into the hook unless one is installed
+ * already. The hook is thread-local in a threaded runtime (one per runtime instance), which a host's archive cannot
+ * reach as a plain extern, so a host sets it through this function, on every thread it enters the runtime from. Weak:
+ * an embedder's own copy takes its place. */
+__attribute__((weak)) void scr_host_install_uncaught_hook(int (*hook)(bool from_promise)) {
+  if (scr_uncaught_exception_hook == NULL) scr_uncaught_exception_hook = hook;
+}
 static SCR_TL bool scr_uncaught_handler_failed = false;
 
 bool scr_exc_handle_uncaught(bool from_promise) {

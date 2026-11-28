@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { BROWSER_IMPORT_META, browserTarget } from "../browser-target.js";
+import { BROWSER_IMPORT_META, browserTarget, llvmLaneTarget } from "../browser-target.js";
 import { JSVAL, UNDEFINED_T, type SrcLoc } from "../../ir/ir.js";
 import { dirname } from "node:path";
 import * as posix from "node:path/posix";
@@ -30,6 +30,11 @@ export function importMetaField(lowerer: Lowerer, node: ts.Node, name: string): 
     if (name === "hot") {
       const declared = lowerer.mapTypeOf(lowerer.typeOf(node as ts.Expression));
       if (declared) return lowerer.coerceInto(node, { kind: "unitLit", unit: "undefined", type: UNDEFINED_T, loc }, declared);
+    }
+    // A native page program has no page origin: its module's URL is the module's file, as a native program's is.
+    // The host finds a worker module from it (`new Worker(new URL("./w.ts", import.meta.url))`, by its file name).
+    if (name === "url" && llvmLaneTarget()) {
+      return { kind: "strLit", value: pathToFileURL(fileName, { windows: lowerer.targetPlatform === "win32" }).href, type: STRING, loc };
     }
     return { kind: "jsOp", op: "getProp", name, args: [browserImportMeta(loc)], type: JSVAL, loc };
   }

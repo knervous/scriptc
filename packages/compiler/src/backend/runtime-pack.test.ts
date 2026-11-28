@@ -1022,6 +1022,29 @@ test("library runtime selection requires dedicated packs and never substitutes e
   await expect(loadRuntimePack(options)).rejects.toThrow("no release flavor");
 });
 
+test("a thread-instanced executable (page worker pieces) links the pack's thread flavor, and never node:worker_threads too", async () => {
+  const f = await fixture();
+  const options = {
+    target: MACOS_ARM64_TARGET,
+    features: { ...BASE, threadInstances: true },
+    optimization: "release" as const,
+    resolver: () => f.packagePath,
+  };
+  await expect(loadRuntimePack(options)).rejects.toThrow("no thread-release flavor");
+  const unit = f.manifest.flavors.release!.runtime_units[0]!;
+  const variant = unit.variants[0]!;
+  f.manifest.flavors["thread-release"] = {
+    optimization: "-O2",
+    runtime_units: [{ ...unit, variants: [{ ...variant, defines: ["SCR_THREAD_INSTANCES"] }] }],
+  };
+  await writeFile(join(f.root, "runtime-pack.json"), JSON.stringify(f.manifest));
+  const threaded = await loadRuntimePack(options);
+  expect(threaded.runtimeObjects.map((path) => basename(path))).toEqual(["base.o"]);
+  await expect(loadRuntimePack({ ...options, features: { ...BASE, threadInstances: true, workers: true } })).rejects.toThrow(
+    "separate native thread models",
+  );
+});
+
 test("a speed build of a pack without a speed flavor says so, once per pack", async () => {
   const f = await fixture();
   const options = {

@@ -693,7 +693,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
       emitter.mod.workers !== true &&
       // A piece of this fork's threaded layout (nativeEntry) links a thread-instanced runtime, whose active cell
       // pointer is thread-local, not the plain global read below.
-      emitter.nativeEntry === null &&
+      !emitter.threadInstanced &&
       emitter.sizeType === "i64" &&
       // Unoptimized code would keep the inline push's values in stack
       // slots of their own; the calls add the frame's 40 bytes and no more.

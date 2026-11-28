@@ -9228,6 +9228,84 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/5794-worker-message-port-close-order.ts": {
+   "order": [
+    "<repo>/tests/corpus/5794-worker-message-port-close-order.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5795-worker-message-port-batches.ts": {
+   "order": [
+    "<repo>/tests/corpus/5795-worker-message-port-batches.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5796-worker-message-channel.cjs": {
+   "order": [
+    "<repo>/tests/corpus/5796-worker-message-channel.cjs"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5797-worker-message-port-transfer.ts": {
+   "order": [
+    "<repo>/tests/corpus/5797-worker-message-port-transfer.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5803-worker-environment-data.ts": {
+   "order": [
+    "<repo>/tests/corpus/5803-worker-environment-data.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5805-worker-receive-message-parent-port.ts": {
+   "order": [
+    "<repo>/tests/corpus/5805-worker-receive-message-parent-port.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5806-worker-resource-limits.ts": {
+   "order": [
+    "<repo>/tests/corpus/5806-worker-resource-limits.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5808-worker-unhandled-rejections.ts": {
+   "order": [
+    "<repo>/tests/corpus/5808-worker-unhandled-rejections.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5874-worker-stdio-streams.ts": {
+   "order": [
+    "<repo>/tests/corpus/5874-worker-stdio-streams.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5992-worker-thread-name-lifetime.mjs": {
+   "order": [
+    "<repo>/tests/corpus/5992-worker-thread-name-lifetime.mjs"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5801-broadcast-channel.cjs": {
+   "order": [
+    "<repo>/tests/corpus/5801-broadcast-channel.cjs"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5804-worker-environment-data.cjs": {
+   "order": [
+    "<repo>/tests/corpus/5804-worker-environment-data.cjs"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/5875-worker-stdout-pipe.cjs": {
+   "order": [
+    "<repo>/tests/corpus/5875-worker-stdout-pipe.cjs"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/600-closures-basic.ts": {
    "order": [
     "<repo>/tests/corpus/600-closures-basic.ts"
@@ -9261,6 +9339,24 @@
   "<repo>/tests/corpus/605-closures-forward-capture-tdz.ts": {
    "order": [
     "<repo>/tests/corpus/605-closures-forward-capture-tdz.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/6211-worker-message-batches.ts": {
+   "order": [
+    "<repo>/tests/corpus/6211-worker-message-batches.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/6212-worker-message-batch-ports.ts": {
+   "order": [
+    "<repo>/tests/corpus/6212-worker-message-batch-ports.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/6995-worker-typed-array-loop-versions.ts": {
+   "order": [
+    "<repo>/tests/corpus/6995-worker-typed-array-loop-versions.ts"
    ],
    "diags": []
   },
@@ -9333,6 +9429,12 @@
   "<repo>/tests/corpus/723-accessors-rc-stress.ts": {
    "order": [
     "<repo>/tests/corpus/723-accessors-rc-stress.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/7360-worker-typed-records.ts": {
+   "order": [
+    "<repo>/tests/corpus/7360-worker-typed-records.ts"
    ],
    "diags": []
   },
@@ -9483,6 +9585,18 @@
   "<repo>/tests/corpus/830-let-uninitialized.ts": {
    "order": [
     "<repo>/tests/corpus/830-let-uninitialized.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/8332-worker-shared-counted-loops.ts": {
+   "order": [
+    "<repo>/tests/corpus/8332-worker-shared-counted-loops.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/8350-worker-shared-loop-bounds.ts": {
+   "order": [
+    "<repo>/tests/corpus/8350-worker-shared-loop-bounds.ts"
    ],
    "diags": []
   },
@@ -12607,28 +12721,7 @@
    "order": [
     "<repo>/tests/corpus/native-worker-publish-refusals.ts"
    ],
-   "diags": [
-    {
-     "code": "SC0001",
-     "message": "Cannot find module '@scriptc/threads' or its corresponding type declarations.",
-     "loc": {
-      "file": "<repo>/tests/corpus/native-worker-publish-refusals.ts",
-      "start": 24,
-      "end": 42
-     }
-    },
-    {
-     "code": "SC1010",
-     "message": "the '@scriptc/threads' package (nothing installed resolves it) is not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/native-worker-publish-refusals.ts",
-      "start": 0,
-      "end": 43
-     },
-     "milestone": "M4",
-     "hint": "relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, module, and console modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/native-worker-published-graphs.ts": {
    "order": [
@@ -14043,6 +14136,12 @@
   "<repo>/tests/corpus/typed-array-numeric-import.ts": {
    "order": [
     "<repo>/tests/corpus/typed-array-numeric-import.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/typed-array-out-of-bounds-reads.ts": {
+   "order": [
+    "<repo>/tests/corpus/typed-array-out-of-bounds-reads.ts"
    ],
    "diags": []
   },

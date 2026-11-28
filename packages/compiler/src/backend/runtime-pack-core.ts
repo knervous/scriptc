@@ -44,6 +44,10 @@ export type RuntimePackFlavor =
   | "release"
   | "dev"
   | "speed"
+  | "thread-release"
+  | "thread-dev"
+  | "worker-instances-release"
+  | "worker-instances-dev"
   | "library-release"
   | "library-dev"
   | "library-thread-release"
@@ -327,6 +331,10 @@ export function parseRuntimePackManifest(value: unknown): RuntimePackManifest {
           "library-dev",
           "library-thread-release",
           "library-thread-dev",
+          "thread-release",
+          "thread-dev",
+          "worker-instances-release",
+          "worker-instances-dev",
         ].includes(name),
     ) ||
     ((flavors.release !== undefined || flavors.dev !== undefined) &&
@@ -613,6 +621,13 @@ export function runtimePackFlavorKey(
   return optimized;
 }
 
+/** The executable flavor of a thread-instanced program (NativeLinkFeatures.threadInstances: an executable whose
+ * page-style worker pieces run in runtime instances of their own, one per thread): the pack's thread-* objects, built
+ * with SCR_THREAD_INSTANCES. */
+function threadFlavorKey(optimization: NativeOptimization): RuntimePackFlavor {
+  return optimizationClass(optimization) === "release" ? "thread-release" : "thread-dev";
+}
+
 /** The warning for a build that asks for the speed posture from a pack that
  * ships no `speed` flavor: it links the release runtime objects instead
  * (runtimePackFlavorKey), which costs run time. Null when the pack has the
@@ -676,7 +691,15 @@ export function selectRuntimePackArtifacts(
     (mode !== "executable" || features.dynamic || manifest.target.object_format === "wasm")
   )
     throw new RuntimePackError("worker threads require a native static executable", "unsupported");
-  const key = runtimePackFlavorKey(manifest, flavor, mode);
+  if (features.workers && requested.threadInstances === true)
+    throw new RuntimePackError(
+      "node:worker_threads and page-style worker pieces are separate native thread models; a program uses one",
+      "unsupported",
+    );
+  const key =
+    mode === "executable" && requested.threadInstances === true
+      ? threadFlavorKey(flavor)
+      : runtimePackFlavorKey(manifest, flavor, mode);
   const selectedFlavor = manifest.flavors[key];
   if (selectedFlavor === undefined)
     throw new RuntimePackError(

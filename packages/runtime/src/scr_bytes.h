@@ -192,6 +192,11 @@ void scr_worker_stdio_install(const struct ScrChildStreamOps *ops, ScrDyn *(*rea
                               ScrDyn *(*writable_box)(void *));
 void scr_worker_stdio_default(const struct ScrChildStreamOps *ops, ScrDyn *(*view)(void *));
 ScrDyn *scr_worker_new(double root, ScrStr *filename, ScrDyn *options);
+#ifdef SCR_WORKER_INSTANCES
+/* The combined mode: records the calling thread's piece's worker entry, which its Workers enter
+ * (scr_worker_events.c); a piece's entry and its worker entry call it first. */
+void scr_worker_piece_enter(int (*entry)(uint32_t root));
+#endif
 bool scr_shared_array_buffer_is(const ScrDyn *);
 bool scr_buffer_storage_is(const ScrDyn *);
 ScrBytes *scr_bytes_from_external(void *data, size_t length);

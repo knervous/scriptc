@@ -370,6 +370,10 @@ void scr_context_cleanup(void) {
     fn();
   }
   scr_exc_clear();
+#ifdef SCR_WORKER_INSTANCES
+  /* The combined mode's scr_atexit list (scr_core.h): this thread's own, run as its context ends. */
+  scr_instance_exits_run();
+#endif
   if (scr_exit_frees()) scr_cyc_context_cleanup();
 }
 #else
@@ -399,9 +403,13 @@ ScrDyn *scr_worker_thread_name_current(void) {
 #elif defined(__APPLE__) && !defined(SCR_LIB)
 #include <pthread.h>
 #endif
-#if defined(__linux__) && (defined(SCR_WORKERS) || defined(__ANDROID__)) && !defined(SCR_LIB)
+#if defined(__linux__) && (defined(SCR_WORKERS) || defined(SCR_THREAD_INSTANCES) || defined(__ANDROID__)) && !defined(SCR_LIB)
 #include <pthread.h>
 #include "scr_stack_thread.h"
+#endif
+#if defined(__linux__) && defined(SCR_THREAD_INSTANCES) && !defined(SCR_LIB)
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #ifdef SCR_STACK_GUARD_TSD
@@ -467,6 +475,15 @@ void scr_stack_guard_init(void) {
 #ifdef SCR_WORKERS
   if (!scr_context_is_main()) {
     /* Worker threads: the thread library knows the exact extent. */
+    uintptr_t guard = scr_stack_guard_of_thread();
+    if (guard) scr_stack_guard = guard;
+    return;
+  }
+#endif
+#ifdef SCR_THREAD_INSTANCES
+  /* A thread-instanced runtime's instances run on the threads a host starts (its workers), whose extent the thread
+   * library knows; only the process's main thread has the main stack measured below. */
+  if (getpid() != (pid_t)syscall(SYS_gettid)) {
     uintptr_t guard = scr_stack_guard_of_thread();
     if (guard) scr_stack_guard = guard;
     return;

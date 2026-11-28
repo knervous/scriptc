@@ -915,6 +915,16 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   const topRejectReleases = asyncEntry ? exitReleaseLines("gt") : [];
   const topPendingReleases = asyncEntry ? exitReleaseLines("gp") : [];
   const loopReportedReleases = runsLoop ? exitReleaseLines("gq") : [];
+  // A piece of a thread-instanced program that runs node:worker_threads workers (the combined mode: the runtime pack's
+  // worker-instances flavors). Its workers enter the piece's own worker entry, which runs the piece's code (the
+  // worker.root() dispatch picks the worker's root), the thread's loop, and the module's releases.
+  const pieceWorkers = emitter.mod.workers === true && emitter.nativeEntry !== null;
+  const pieceWorkerEntry = pieceWorkers ? `${emitter.nativeEntry!.symbol}_worker_entry` : "";
+  const pieceWorkerReleases = pieceWorkers ? exitReleaseLines("gw") : [];
+  if (pieceWorkers) {
+    emitter.declare(`declare void @scr_worker_piece_enter(ptr)`);
+    emitter.declare(`declare i32 @scr_thread_run_loop()`);
+  }
   // main's epilogues read the flag / the loop entry points — declared
   // HERE, before the extern block flushes. They run once, so they keep
   // the out-of-line scr_exc_pending call; per-call checks inline the
@@ -1232,7 +1242,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   // data (string literals, unit arms, template arrays, vtables) stays
   // shared.
   const tl =
-    emitter.mod.workers === true || emitter.mod.lib?.threadInstances === true
+    emitter.mod.workers === true || emitter.mod.lib?.threadInstances === true || emitter.threadLocalState
       ? "thread_local "
       : "";
   out.push(
@@ -1269,7 +1279,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   const flushedDecls = new Set(emitter.decls);
   {
     const tl =
-      emitter.mod.workers === true || emitter.mod.lib?.threadInstances === true
+      emitter.mod.workers === true || emitter.mod.lib?.threadInstances === true || emitter.threadLocalState
         ? "thread_local "
         : "";
     out.push(...threadSlotsBlockDefinitions(emitter.threadSlotsBlocks, tl !== ""));
@@ -1697,6 +1707,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     ...(emitter.cpuDispatch && !emitter.mod.workers ? [CPU_LEVEL_INIT_CALL] : []),
     ...(lanePlansEnabled(emitter) ? [LANE_INIT_CALL] : []),
     ...(emitter.mod.workers ? [`  call void @scr_runtime_workers_v8()`] : []),
+    ...(pieceWorkers ? [`  call void @scr_worker_piece_enter(ptr @${pieceWorkerEntry})`] : []),
     `  call void @scr_init()`,
     ...(emitter.abortFrames ? [ABORT_FRAMES_INSTALL] : []),
     // Compressed fields hold addresses in the program-lifetime region, which
@@ -1894,7 +1905,26 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   // marked sanitize_address (the runtime TUs get theirs from clang).
   for (const line of functionAttributes(emitter, hasNoInlineRecordClone)) out.push(line);
   out.push(``);
-  if (emitter.mod.workers) {
+  if (pieceWorkers) {
+    out.push(
+      `declare i32 @scr_worker_argc()`,
+      `declare ptr @scr_worker_argv()`,
+      `define internal i32 @${pieceWorkerEntry}(i32 %root) ${FN_ATTRS} {`,
+      `entry:`,
+      `  %argc = call i32 @scr_worker_argc()`,
+      `  %argv = call ptr @scr_worker_argv()`,
+      `  %top = call i32 @${emitter.nativeEntry!.symbol}(i32 %argc, ptr %argv)`,
+      `  %failed = icmp ne i32 %top, 0`,
+      `  br i1 %failed, label %done, label %loop`,
+      `loop:`,
+      `  %code = call i32 @scr_thread_run_loop()`,
+      ...pieceWorkerReleases,
+      `  ret i32 %code`,
+      `done:`,
+      `  ret i32 %top`,
+      `}`,
+    );
+  } else if (emitter.mod.workers) {
     out.push(
       `declare void @scr_context_cleanup()`,
       `declare i32 @scr_worker_argc()`,
@@ -1914,6 +1944,28 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
       `  call void @scr_context_cleanup()`,
       `  ret i32 %result`,
       `}`,
+    );
+  }
+  if (emitter.workerPieces.length > 0) {
+    // Page-style worker pieces linked beside this program (index.ts buildWorkerPieces): a constructor registers each
+    // with the host before main (scr_host_register_worker: its name, its entry, the runtime's thread exit), so
+    // `new Worker(url)` and a `?worker` import find it.
+    out.push(`declare void @scr_host_register_worker(ptr, ptr, ptr)`, `declare void @scr_thread_leave()`);
+    emitter.workerPieces.forEach((piece, i) => {
+      const bytes = Buffer.byteLength(piece.name, "utf8") + 1;
+      out.push(
+        `@sc_worker_piece_name_${i} = private unnamed_addr constant [${bytes} x i8] c"${piece.name}\\00"`,
+        `declare i32 @${piece.entry}(i32, ptr)`,
+      );
+    });
+    out.push(`define internal void @sc_register_worker_pieces() ${FN_ATTRS} {`, `entry:`);
+    emitter.workerPieces.forEach((piece, i) => {
+      out.push(`  call void @scr_host_register_worker(ptr @sc_worker_piece_name_${i}, ptr @${piece.entry}, ptr @scr_thread_leave)`);
+    });
+    out.push(
+      `  ret void`,
+      `}`,
+      `@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @sc_register_worker_pieces, ptr null }]`,
     );
   }
   for (const line of emitter.fieldAliasMetadata()) out.push(line);

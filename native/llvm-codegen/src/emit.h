@@ -51,6 +51,9 @@ struct EmitOptions {
   // With several outputs: optimize the module whole and divide only its code
   // generation among the outputs.
   bool SplitCodegen = false;
+  // A piece of a multi-program executable (the compiler's worker pieces): every symbol the module defines becomes
+  // internal except these (its entry), so several pieces link into one executable. Empty: none is internalized.
+  std::vector<std::string> PreserveSymbols;
 };
 
 std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv);

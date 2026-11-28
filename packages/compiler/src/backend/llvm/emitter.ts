@@ -708,6 +708,12 @@ export interface LlvmTargetOptions {
   /** One program among several in one process (CompileBaseOptions.nativeEntry): the entry's symbol, and whether it
    * runs the event loop. Absent: `main`, running the loop. */
   nativeEntry?: { symbol: string; runsLoop: boolean };
+  /** The program links a thread-instanced runtime (SCR_THREAD_INSTANCES) and keeps its module state thread-local, so
+   * one piece can run on several threads at once (CompileBaseOptions.threadInstances: an executable with page-style
+   * worker pieces, and those pieces). */
+  threadInstances?: boolean;
+  /** Worker pieces this executable registers with the host before main (CompileBaseOptions.workerPieces). */
+  workerPieces?: readonly { name: string; entry: string }[];
   /** Emit live-object audit notes in emitted new/free helpers. Only the
    * sanitized lane's SCR_RC_AUDIT runtime counts them; production plain
    * builds pass false so release/dev objects carry no empty calls.
@@ -1767,6 +1773,11 @@ export class LlEmitter {
   readonly emitLibraryIdentity: boolean;
   readonly runtimeAbiMarker: boolean;
   readonly nativeEntry: { symbol: string; runsLoop: boolean } | null;
+  /** Links a thread-instanced runtime: a nativeEntry piece, or an explicit threadInstances build. */
+  readonly threadInstanced: boolean;
+  /** An explicit threadInstances build: module state is thread-local. */
+  readonly threadLocalState: boolean;
+  readonly workerPieces: readonly { name: string; entry: string }[];
   readonly nativeExports: readonly { name: string; symbol: string; params: readonly string[]; returns: string }[];
   readonly detachedExit: boolean;
   readonly stdoutBuffering: boolean;
@@ -2717,6 +2728,9 @@ export class LlEmitter {
     this.emitLibraryIdentity = options.emitLibraryIdentity !== false;
     this.runtimeAbiMarker = options.runtimeAbiMarker === true;
     this.nativeEntry = options.nativeEntry ?? null;
+    this.threadLocalState = options.threadInstances === true;
+    this.threadInstanced = this.nativeEntry !== null || this.threadLocalState;
+    this.workerPieces = options.workerPieces ?? [];
     this.nativeExports = options.nativeExports ?? [];
     this.detachedExit = options.detachedExit === true;
     this.stdoutBuffering = options.stdoutBuffering === true;
@@ -3045,7 +3059,7 @@ export class LlEmitter {
         targetTriple: options.targetTriple,
         // This fork's pieces of a multi-program process (nativeEntry: the threaded native layout, built with
         // SCR_THREAD_INSTANCES) are thread-instanced.
-        threadInstances: mod.lib?.threadInstances === true || options.nativeEntry !== undefined,
+        threadInstances: mod.lib?.threadInstances === true || options.nativeEntry !== undefined || options.threadInstances === true,
       }),
       // Worker programs keep one allocator per script thread: the inline
       // paths address its thread-local state.
@@ -3131,7 +3145,7 @@ export class LlEmitter {
       pendingTestLines: (dest) => this.pendingTestLines(dest),
       closureNames: () => this.closureNames(),
       closureSources: () => this.closureSources(),
-      threadLocalState: mod.workers === true || mod.lib?.threadInstances === true,
+      threadLocalState: mod.workers === true || mod.lib?.threadInstances === true || options.threadInstances === true,
       pendingBailReleaseLines: (type, value) => this.pendingBailReleaseLines(type, value),
       virtualEntry: (implFn) => this.virtualEntry(implFn),
       programLifetime: this.programLifetime,
@@ -3817,7 +3831,7 @@ export class LlEmitter {
         ret === "void" ? `  ${call}` : `  %r = ${call}`,
         ret === "void" ? `  ret void` : `  ret ${ret} %r`,
         `}`,
-        `@${mangleFnClosure(name)} = internal ${this.mod.workers === true || this.mod.lib?.threadInstances === true ? "thread_local " : ""}global %ScrClosure { ${this.sizeType} -1, ptr @${mangleWrapper(name)}, ${this.sizeType} 0, ptr null, i32 ${this.closureFunctionKind(fn)}, i32 0, ptr null, ptr ${lending ? `@${mangleBorrowingWrapper(name)}` : "null"} }`,
+        `@${mangleFnClosure(name)} = internal ${this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState ? "thread_local " : ""}global %ScrClosure { ${this.sizeType} -1, ptr @${mangleWrapper(name)}, ${this.sizeType} 0, ptr null, i32 ${this.closureFunctionKind(fn)}, i32 0, ptr null, ptr ${lending ? `@${mangleBorrowingWrapper(name)}` : "null"} }`,
         ``,
       );
       if (lending)
@@ -5431,7 +5445,7 @@ export class LlEmitter {
   pendingTestLines(dest: string): string[] {
     // This fork's pieces of a multi-program process (nativeEntry) link a thread-instanced runtime, whose active
     // cell is thread-local and NULL until the thread's scr_init: they keep the runtime call too.
-    if (this.mod.lib !== undefined || this.mod.workers === true || this.nativeEntry !== null) {
+    if (this.mod.lib !== undefined || this.mod.workers === true || this.threadInstanced) {
       this.declare(`declare zeroext i1 @scr_exc_pending()`);
       return [`  ${dest} = call zeroext i1 @scr_exc_pending()`];
     }
@@ -5523,7 +5537,7 @@ export class LlEmitter {
     // This fork's pieces of a multi-program process (nativeEntry) link a thread-instanced runtime: their active
     // cell is thread-local (a TLS lookup per test, and NULL until the thread's scr_init), so they test the
     // process-wide alert word as worker programs do, and answer for the thread out of line when it is set.
-    const alerted = this.mod.workers === true || this.nativeEntry !== null;
+    const alerted = this.mod.workers === true || this.threadInstanced;
     const exact = !alerted || this.executableTls;
     if (this.executableTls) {
       // Termination stays observable where the polls were dropped for it:
@@ -5733,7 +5747,8 @@ export class LlEmitter {
       B.line(`${fallback} = inttoptr i64 ${raw} to ptr`);
       test(fallback);
     } else {
-      const tl = this.mod.workers === true ? "thread_local " : "";
+      // Thread-local wherever the runtime defines it so (SCR_TL): worker threads and thread-instanced builds.
+      const tl = this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState ? "thread_local " : "";
       this.declare(`@scr_stack_guard = external ${tl}global ptr`);
       const guard = B.tmp();
       B.line(`${guard} = load ptr, ptr @scr_stack_guard`);

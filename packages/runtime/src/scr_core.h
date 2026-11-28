@@ -47,8 +47,13 @@ void arc4random_buf(void *buf, size_t n);
  * isolation for their collectors, caches and scheduler state; the two are
  * separate build modes and never combine. Expands to nothing for ordinary
  * executables and classic libraries. Immutable tables stay shared. */
-#if defined(SCR_THREAD_INSTANCES) && defined(SCR_WORKERS) && !defined(SCR_LIB)
+#if defined(SCR_THREAD_INSTANCES) && defined(SCR_WORKERS) && !defined(SCR_LIB) && !defined(SCR_WORKER_INSTANCES)
 #error "SCR_THREAD_INSTANCES and SCR_WORKERS are separate executable modes"
+#endif
+/* The combined mode (the runtime pack's worker-instances flavors): thread instances that can also run
+ * node:worker_threads workers. Opt-in, and only with both defines (DESIGN: one native thread model). */
+#if defined(SCR_WORKER_INSTANCES) && !(defined(SCR_THREAD_INSTANCES) && defined(SCR_WORKERS) && !defined(SCR_LIB))
+#error "SCR_WORKER_INSTANCES is SCR_THREAD_INSTANCES with SCR_WORKERS in an executable"
 #endif
 #if defined(SCR_THREAD_INSTANCES) || defined(SCR_WORKERS)
 #define SCR_TL _Thread_local
@@ -320,7 +325,7 @@ const char *scr_library_cstr_arg(const ScrStr *s);
  * itself never fails there, and callers that test the result compare it
  * with 0. */
 #define scr_atexit(fn) ((void)scr_library_register_reset(fn), 0)
-#elif defined(SCR_THREAD_INSTANCES)
+#elif defined(SCR_THREAD_INSTANCES) && !defined(SCR_WORKER_INSTANCES)
 /* Thread-instanced executables (scr_console.c): each instance keeps its own
  * exit list. The process's exit runs the exiting thread's list; any other
  * thread runs its own in scr_thread_leave. Registration is idempotent per
@@ -395,7 +400,17 @@ const char *scr_context_getenv(const char *name);
 void scr_context_env_process_lock(void);
 void scr_context_env_process_unlock(void);
 struct ScrArr *scr_context_env_pairs(void);
+#ifdef SCR_WORKER_INSTANCES
+/* The combined mode: every thread keeps the instances' exit list (scr_console.c), an instance thread's run by
+ * scr_thread_leave or the process's exit as in a thread-instanced executable, a worker thread's by its context's
+ * cleanup (scr_context.c). The context exit stack stays the worker contexts' own. */
+void scr_instance_atexit(void (*fn)(void));
+void scr_instance_exits_run(void);
+void scr_thread_leave(void);
+#define scr_atexit(fn) (scr_instance_atexit(fn), 0)
+#else
 #define scr_atexit(fn) scr_context_atexit(fn)
+#endif
 #else
 #define scr_atexit(fn) atexit(fn)
 #endif /* SCR_LIB */

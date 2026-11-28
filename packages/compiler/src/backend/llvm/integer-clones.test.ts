@@ -502,3 +502,11 @@ test("record clones read fields in place; worker executables poll and use the th
     }
   }
 });
+
+test("a thread-instanced executable's stack checks read the thread's guard", () => {
+  const mod = treeModule(false);
+  for (const threadInstances of [false, true]) {
+    const llvm = emitLlvmModule(mod, { targetTriple: "x86_64-unknown-linux-gnu", threadInstances });
+    expect(llvm).toMatch(threadInstances ? /@scr_stack_guard = external thread_local global/ : /@scr_stack_guard = external global/);
+  }
+});

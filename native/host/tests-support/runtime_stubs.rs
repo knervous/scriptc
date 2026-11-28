@@ -24,7 +24,7 @@ pub extern "C" fn scr_on_fiber() -> bool {
     false
 }
 #[unsafe(no_mangle)]
-pub static mut scr_uncaught_exception_hook: Option<unsafe extern "C" fn(bool) -> i32> = None;
+pub extern "C" fn scr_host_install_uncaught_hook(_hook: unsafe extern "C" fn(bool) -> i32) {}
 #[unsafe(no_mangle)]
 pub extern "C" fn scr_host_bytes_release(_owner: *mut std::ffi::c_void) {}
 #[unsafe(no_mangle)]

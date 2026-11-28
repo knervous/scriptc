@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { lowerPageWorkerNew } from "./builtins/page-workers.js";
 import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
 import { isWorkerHandleType } from "../type-mapper.js";
 import { constructedFromValue, constructedValue, refuseSuperIntoResultSlot } from "./constructor-returns.js";
@@ -6562,8 +6563,8 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
     if (intl && intl !== "Segmenter") lowerer.noLowering(`new Intl.${intl}`, expr, undefined, lowerer.checker.getSymbolAtLocation(expr.expression));
     // `new Function("return this")`: the global-object probe (lower-global-value.ts).
     { const probe = lowerFunctionReturnThis(lowerer, expr); if (probe) return probe; }
-    // node:worker_threads' Worker and its channel classes (workers.ts).
-    { const worker = lowerWorkerNew(lowerer, expr) ?? lowerWorkerChannelNew(lowerer, expr); if (worker) return worker; }
+    // node:worker_threads' Worker and its channel classes (workers.ts); a native page program's Worker (page-workers.ts).
+    { const worker = lowerWorkerNew(lowerer, expr) ?? lowerWorkerChannelNew(lowerer, expr) ?? lowerPageWorkerNew(lowerer, expr); if (worker) return worker; }
     const instanceConstructor = lowerInstanceConstructorNew(lowerer, expr);
     if (instanceConstructor) return instanceConstructor;
     const objectFactory = lowerObjectFactoryNew(lowerer, expr);

@@ -110,6 +110,8 @@ Each worker has its own module state, event loop and environment snapshot. Messa
 
 The threads share one heap, so `resourceLimits` heap fields (`maxOldGenerationSizeMb`, `maxYoungGenerationSizeMb`, `codeRangeSizeMb`) are refused; `stackSizeMb` is supported. Workers are unsupported in WASI, library-mode and `--dynamic` builds, and with foreign-thread FFI callbacks. In a browser (WasmGC) program, `new Worker` is the page's own Worker, and `node:worker_threads` is refused.
 
+A native page program (`--browser --target native`) runs its dedicated workers on native threads too. A worker module named by `new Worker(new URL("./worker.ts", import.meta.url))` or by a `?worker` import is compiled into the executable beside the page, and runs with a worker's global scope: `self`, `postMessage` and `onmessage`. Each worker has its own module state, runtime instance and event loop, and messages are structured clones. The host finds a worker by its file name, so two worker modules with the same file name in one program are refused at build time. A worker module that the page names through any other expression is not compiled, and constructing it throws `NotSupportedError`.
+
 ### Untyped values
 
 Most uses of `any` require `--dynamic`; otherwise they produce `SC2011`. Use `unknown` with a checked cast for native storage. Native Map and Set type arguments may use `any`, with the same checked storage as `unknown`, without an engine.

@@ -34,7 +34,10 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     // A typed record behind an untyped value: WasmGC keeps the record itself ($typedrec). LLVM copies a record into
     // an ordinary dyn object when it crosses (sc_td_* for a record shape), so no dyn value is a typed record; the
     // class property dispatch's fallback reads that copy exactly as the record access would.
-    case "dyn.isTypedRecord":
+    case "dyn.isTypedRecord": {
+      host.emitExpr(e.args[0]!);
+      return { name: "false", type: e.type };
+    }
     // A number slot holding JS's undefined: the reserved undefined NaN an out-of-range typed-array read answers
     // (expr-bytes.ts UNDEF_NAN, WasmGC's UNDEF_NAN_BITS).
     case "num.isUndefined": {

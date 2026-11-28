@@ -135,6 +135,9 @@ export interface NativeCodegenOptions {
   partitions?: number;
   /** Profile-guided optimization: instrumentation or an indexed profile. */
   profile?: NativeProfileOptions;
+  /** A piece of a multi-program executable: every symbol the module defines becomes internal except these (the
+   * helper's --preserve-symbol), so pieces link side by side. Requires one output. */
+  preserveSymbols?: readonly string[];
 }
 
 /** Writes LLVM text in large batches; see `writeTextParts`. */
@@ -378,6 +381,7 @@ function cacheKey(
       .update(basename(options.sourcePath))
       .update((options.partitions ?? 1) > 1 ? `\0partitions:${options.partitions}` : "")
       .update(options.profile === undefined ? "" : `\0${nativeProfileKey(options.profile)}`)
+      .update(options.preserveSymbols === undefined ? "" : `\0preserve:${JSON.stringify(options.preserveSymbols)}`)
       .digest("hex")
   );
 }
@@ -562,6 +566,7 @@ export async function emitNativeArtifact(
           ]),
       ...(partitionCache === null ? [] : ["--cache-dir", partitionCache]),
       ...nativeProfileHelperArgs(options.profile),
+      ...(options.preserveSymbols ?? []).flatMap((symbol) => ["--preserve-symbol", symbol]),
     ]);
     for (const stage of stages) {
       const emitted = await stat(stage).catch(() => null);
