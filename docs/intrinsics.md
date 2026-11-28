@@ -10,6 +10,7 @@ The intrinsic layer gives TypeScript programs language-level features that hold 
 | f16 | `scriptw/f16` | `packages/intrinsics/f16.ts` | bit-level conversion in wasm at load and store | the runtime's binary16 conversion | the engine's conversion where it has one, else software |
 | atomics | `scriptw/atomics` | `packages/intrinsics/atomics.ts` | atomic instructions | the runtime's atomics | `Atomics` |
 | simd | `scriptw/simd` | `packages/simd/simd.intrinsics.ts` | SIMD128 instructions | the module's bodies | the module's scalar JavaScript |
+| math3d | `scriptw/math3d` | `packages/intrinsics/math3d.ts` | the typed products as straight-line f64x2 code, the rest from the module's bodies | the module's bodies (scalar paths) | the module's scalar JavaScript |
 
 Results are identical across the three columns. The differential corpus programs `tests/corpus/4729` to `4732` check this on every lane: each runs under Node, as a WasmGC module and as a native binary, and must print the same bytes.
 
@@ -156,6 +157,36 @@ Every operation is the matching `Atomics` call. WasmGC compiles them to the thre
 `Atomics.wait` is refused on the browser target, because a page's thread must not block. A page waits from JavaScript with `Atomics.waitAsync`.
 
 Adding this library exposed a native link failure: any program that reached `Atomics.notify` or `Atomics.wait` failed to link on ELF, because `scr_remote_post` was undefined. The wait unit now pulls in the remote queue, as the host island already did (`native-link-info-core.ts`).
+
+## simd: SIMD128
+
+- **`v128`:** the 128-bit value, with loads and stores over typed arrays (`load`/`store` four f32, `loadI32`/`storeI32`, `loadU8`/`storeU8` sixteen bytes, `loadF64`/`storeF64` two f64, `loadF32x2`/`storeF32x2` two f32 in the low lanes) and the bitwise operations.
+- **`f32x4`, `i32x4`:** the four-lane operations, with AssemblyScript's names.
+- **`f64x2`:** two f64 lanes: arithmetic, `min`/`max` (`Math.min`/`Math.max` per lane), `pmin`/`pmax`, rounding, comparisons, `promote_low_f32x4` and the integer conversions; `f32x4.demote_f64x2_zero` rounds two lanes back to f32. Each lane is the IEEE double operation, so a kernel that keeps a scalar computation's order (no fusion, no reassociation) computes its exact bits. From `Float32Array` storage, promote, compute and demote once at the store, as the scalar JavaScript does.
+- **`v128.available()`:** true when the WasmGC backend lowers the program, false where the bodies run (Node, the uncompiled program, and native code, which compiles the bodies). A kernel can keep a scalar path for the false case, where the lane-by-lane bodies would be slow.
+
+WasmGC lowers each member to its instruction. Native code compiles the module's bodies: the LLVM backend has no `v128` value type yet. A vector access is in bounds or traps when compiled, so a kernel checks its bounds before a vector path (`tests/wasmgc-browser/fixtures/simd-f64x2.ts` covers the f64x2 lanes against Node).
+
+## math3d: exact matrix kernels
+
+`mat4MulInto(dst, d, a, i, b, j)` multiplies 4×4 column-major matrices in `Float32Array` or `Float64Array` storage at element offsets. It reads all of `a` first, and each column of `b` just before writing that column of `dst`, so `dst` may be `a` or `b` at any offsets, as in the scalar code it replaces. `mat4MulElements(te, ae, be)` is the plain-array form that reads every input before the first write.
+
+The library is TypeScript over the simd library. Where `v128.available()` holds (WasmGC) and all three arguments are f32, or all f64, with integer offsets in bounds, the product runs in f64x2 lanes: f32 elements are promoted exactly, each column is summed in the scalar order, and the store rounds once to f32. The WasmGC backend lowers those two typed products (`mulF32`, `mulF64`) to straight-line code with one bounds check per operand and loads and stores at constant offsets (`backend/wasmgc/math3d.ts`), in the bodies' order. Their bodies, which check each vector access, compute the same bits. Every other case runs the scalar body, which is the scalar computation itself: Node, native code, mixed storage, and offsets a vector access would not reach exactly.
+
+Measured on a bone-chain update (each matrix after its parent's, in place, f32 storage; `benchmarks/3d/kernels`), per product under Node 24 on a 2.30 GHz Xeon: the kernel compiled 16.8 ns; the scalar product compiled 39.4 ns, and under Node's JIT 32 ns. The bodies without the backend lowering took 80 ns (a bounds check and an f64 index conversion per vector access).
+
+## Substitutions
+
+An intrinsics manifest (`--intrinsics <file>`, or the `intrinsics` compile option) replaces functions of packages compiled into the module (`--compile-packages`) by kernels, without editing the packages (`packages/compiler/src/frontend/intrinsic-substitutions.ts`). The compiler carries only the mechanism. Which functions are replaced, and by what, is the project's choice, or a recipe's (`benchmarks/3d/recipes`).
+
+- **Resolution.** The package is found from the entry, and its installed version must satisfy the entry's range. The module file must define the function: a top-level function the module exports, or `Class.prototype.method` / `Class.method` of a top-level class. Parameters must be plain names, and the function may not read `arguments`, be a generator or be async.
+- **The rewrite.** One more step of the npm-static source rewrites: the function's body becomes `{ return <replacement>(this?, ...params); }`, padded to the old body's length with its line breaks kept, so offsets and lines stay. The replacement's import is appended to the module. The function keeps its identity, so imports, re-exports, method dispatch and dynamic calls reach the replacement. The replacement module is held to the package's `sideEffects` promise, so the package's barrels still prune as they do without the manifest: it is a function, and its module must evaluate nothing observable.
+- **The body hash.** sha256 over the original function's tokens without trivia. A different hash, or a version outside the range, disables the entry with a warning. A missing hash disables it and prints the value.
+- **The equivalence check.** The build imports the package module and the replacement under Node (a TypeScript replacement inside `node_modules` through its `.mjs` sibling) and runs both on generated inputs. Each case's shapes are drawn 64 times (`rounds`) with edge rates of 0, 0.1, 0.3 and 1: NaN, ±0, ±Infinity, subnormals of both widths, 2^±100, the f32 extremes, 0.1 and 1/3, among random values. A case can alias arguments (`=0`, `=this`). The result, each argument's final contents and any exception (constructor and message) must match, with identity preserved: a method that returns `this` must return the receiver. A replacement that uses the simd library runs every case twice, the second time with `v128.available()` true, so the vector algorithm is checked in the fallback's lane-exact arithmetic. A difference refuses the build (SC3010) and names the case, round, argument and element.
+- **Precision.** `exact` compares with `Object.is`. `relaxed-f32` accepts `ulps` f32 ulps of the larger magnitude and is refused under `math=strict`.
+- **Receipts.** The capability record (`<out>.capabilities.json` and the module's section) lists each applied substitution with the package version, the body hash and the rounds checked, and `--explain-capabilities` prints them.
+
+The check covers the shapes the manifest names. A call outside them (a string offset, a plain array where the entry checked typed arrays) gets the replacement's parameter conversions, so a manifest names every storage kind its callers use.
 
 ## Later items
 

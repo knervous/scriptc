@@ -78,6 +78,12 @@ export function simdLowering(lib: SimdModule, ctx: SimdContext) {
       case "v128.loadU8": return m.v128.load(0, 1, ctx.vectorAddress(args[0]!, args[1]!, 16));
       case "v128.store": case "v128.storeI32": { const at = ctx.vectorAddress(args[0]!, args[1]!, 4); return m.v128.store(0, 4, at, c()); }
       case "v128.storeU8": { const at = ctx.vectorAddress(args[0]!, args[1]!, 16); return m.v128.store(0, 1, at, c()); }
+      case "v128.loadF64": return m.v128.load(0, 8, ctx.vectorAddress(args[0]!, args[1]!, 2));
+      case "v128.storeF64": { const at = ctx.vectorAddress(args[0]!, args[1]!, 2); return m.v128.store(0, 8, at, c()); }
+      case "v128.loadF32x2": return m.v128.load64_zero(0, 4, ctx.vectorAddress(args[0]!, args[1]!, 2));
+      case "v128.storeF32x2": { const at = ctx.vectorAddress(args[0]!, args[1]!, 2); return m.v128.store64_lane(0, 4, 0, at, c()); }
+      // The bodies are the fallback (false); compiled, the instructions exist.
+      case "v128.available": return m.i32.const(1);
       case "v128.and": return m.v128.and(a(), b());
       case "v128.or": return m.v128.or(a(), b());
       case "v128.xor": return m.v128.xor(a(), b());
@@ -117,6 +123,37 @@ export function simdLowering(lib: SimdModule, ctx: SimdContext) {
       case "f32x4.ge": return m.f32x4.ge(a(), b());
       case "f32x4.convert_i32x4_s": return m.f32x4.convert_i32x4_s(a());
       case "f32x4.convert_i32x4_u": return m.f32x4.convert_i32x4_u(a());
+      case "f32x4.demote_f64x2_zero": return m.f32x4.demote_f64x2_zero(a());
+
+      /* f64x2: each lane is the scalar f64 operation, so these compute what the fallback computes. */
+      case "f64x2.of": return m.f64x2.replace_lane(m.f64x2.splat(ctx.expr(args[0]!)), 1, ctx.expr(args[1]!));
+      case "f64x2.splat": return m.f64x2.splat(ctx.expr(args[0]!));
+      case "f64x2.extract_lane": return m.f64x2.extract_lane(a(), lane(args[1], 2, loc));
+      case "f64x2.replace_lane": return m.f64x2.replace_lane(a(), lane(args[1], 2, loc), ctx.expr(args[2]!));
+      case "f64x2.add": return m.f64x2.add(a(), b());
+      case "f64x2.sub": return m.f64x2.sub(a(), b());
+      case "f64x2.mul": return m.f64x2.mul(a(), b());
+      case "f64x2.div": return m.f64x2.div(a(), b());
+      case "f64x2.min": return m.f64x2.min(a(), b());
+      case "f64x2.max": return m.f64x2.max(a(), b());
+      case "f64x2.pmin": return m.f64x2.pmin(a(), b());
+      case "f64x2.pmax": return m.f64x2.pmax(a(), b());
+      case "f64x2.abs": return m.f64x2.abs(a());
+      case "f64x2.neg": return m.f64x2.neg(a());
+      case "f64x2.sqrt": return m.f64x2.sqrt(a());
+      case "f64x2.ceil": return m.f64x2.ceil(a());
+      case "f64x2.floor": return m.f64x2.floor(a());
+      case "f64x2.trunc": return m.f64x2.trunc(a());
+      case "f64x2.nearest": return m.f64x2.nearest(a());
+      case "f64x2.eq": return m.f64x2.eq(a(), b());
+      case "f64x2.ne": return m.f64x2.ne(a(), b());
+      case "f64x2.lt": return m.f64x2.lt(a(), b());
+      case "f64x2.le": return m.f64x2.le(a(), b());
+      case "f64x2.gt": return m.f64x2.gt(a(), b());
+      case "f64x2.ge": return m.f64x2.ge(a(), b());
+      case "f64x2.promote_low_f32x4": return m.f64x2.promote_low_f32x4(a());
+      case "f64x2.convert_low_i32x4_s": return m.f64x2.convert_low_i32x4_s(a());
+      case "f64x2.convert_low_i32x4_u": return m.f64x2.convert_low_i32x4_u(a());
 
       /* i32x4 */
       case "i32x4.of": return [1, 2, 3].reduce((acc, i) => m.i32x4.replace_lane(acc, i, int(args[i]!)), m.i32x4.splat(int(args[0]!)));

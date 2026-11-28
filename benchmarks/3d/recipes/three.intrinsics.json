@@ -1,0 +1,21 @@
+{
+  "substitutions": [
+    {
+      "package": "three",
+      "version": "~0.187.0",
+      "module": "src/math/Matrix4.js",
+      "member": "Matrix4.prototype.multiplyMatrices",
+      "with": "./three-math.ts#multiplyMatrices",
+      "precision": "exact",
+      "body": "sha256:bcc2bc7a00d2cfaf712ac1b739a54a6e7885dde4c38830ba48f89a3d41482774",
+      "check": {
+        "cases": [
+          { "this": { "elements": "arr[16]" }, "args": [{ "elements": "arr[16]" }, { "elements": "arr[16]" }] },
+          { "this": { "elements": "arr[16]" }, "args": ["=this", { "elements": "arr[16]" }] },
+          { "this": { "elements": "arr[16]" }, "args": [{ "elements": "arr[16]" }, "=this"] },
+          { "this": { "elements": "arr[16]" }, "args": ["=this", "=this"] }
+        ]
+      }
+    }
+  ]
+}

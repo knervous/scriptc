@@ -410,7 +410,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.lt": (a: any, b: any) => (a < b ? 1 : 0), "js.le": (a: any, b: any) => (a <= b ? 1 : 0), "js.gt": (a: any, b: any) => (a > b ? 1 : 0),
     "js.ge": (a: any, b: any) => (a >= b ? 1 : 0), "js.eq": (a: any, b: any) => (a === b ? 1 : 0), "js.neq": (a: any, b: any) => (a !== b ? 1 : 0),
     "js.instanceOf": (a: any, b: any) => (a instanceof b ? 1 : 0),
-    "js.truthy": (a: any) => (a ? 1 : 0), "js.isNullish": (a: unknown) => (a == null ? 1 : 0), "js.undefined": () => undefined, "js.not": (a: any) => (a ? 0 : 1), "js.typeof": (a: any) => typeof a, "js.typeof.member": (o: any, k: string) => typeof o[k], "js.toStr": strict("string"),
+    "js.truthy": (a: any) => (a ? 1 : 0), "js.isNullish": (a: unknown) => (a == null ? 1 : 0), "js.undefined": () => undefined, "js.not": (a: any) => (a ? 0 : 1), "js.typeof": (a: any) => typeof a,
+    // typeof of a page global's value for js.typeofGlobal.<name>: "" when the value is a facade of a compiled value, which
+    // the module answers itself.
+    "js.typeofGlobalValue": (a: any) => (a !== null && typeof a === "object" && isFacade(a) ? "" : typeof a), "js.typeof.member": (o: any, k: string) => typeof o[k], "js.toStr": strict("string"),
     "js.global": (name: string) => (globalThis as any)[name],
     "js.get": (o: any, k: any) => pageGet(o, k), "js.set": (o: any, k: any, v: any) => { o[K(k)] = v; },
     "js.symbolKey": (s: symbol) => symbolKey(s), "js.symbolOf": (k: string) => K(k),
@@ -2173,6 +2176,9 @@ const mapHas = Map.prototype.has, setHas = Set.prototype.has, mapKeys = Map.prot
  * ordinary objects only, so no page getter or Proxy trap runs. Identification
  * at instantiation calls the candidates only once each is shown to be a
  * native function of the right name, so that no page code runs either. */
+/** Window's [LegacyUnforgeable] attributes (HTML): non-configurable accessors whose getters always answer an object. */
+const UNFORGEABLE_GLOBALS: ReadonlySet<string> = new Set(["window", "document", "location", "top"]);
+
 function pristineArrayIteration(): { pristine: () => boolean; at: (v: object, n: number) => object } | null {
   const gopd = Object.getOwnPropertyDescriptor, protoOf = Object.getPrototypeOf, hasOwn = Object.prototype.hasOwnProperty;
   const fnText = Function.prototype.toString, iter = Symbol.iterator;
@@ -2633,8 +2639,21 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     // `js.typeofGlobal.<name>`: typeof of one page global, answered without reading its value across (an absent global is "undefined").
     const typeofGlobal = /^js\.typeofGlobal\.(.+)$/.exec(name);
     if (typeofGlobal) {
-      const key = typeofGlobal[1]!;
-      host[name] = () => typeof (globalThis as Record<string, unknown>)[key];
+      const key = typeofGlobal[1]!, of = host["js.typeofGlobalValue"] as (v: unknown) => string;
+      host[name] = () => of((globalThis as Record<string, unknown>)[key]);
+      continue;
+    }
+    // `js.globalStable.<name>`: whether a page global's binding can never change, so its typeof can be kept: an own
+    // property of the global object that is non-configurable and either a non-writable data property or one of Window's
+    // [LegacyUnforgeable] attributes (whose getters answer the same object). Asked once per name; an absent or
+    // configurable global (an interface object, `performance`, a script's var) is asked about at every typeof.
+    const globalStable = /^js\.globalStable\.(.+)$/.exec(name);
+    if (globalStable) {
+      const key = globalStable[1]!;
+      host[name] = () => {
+        const d = Object.getOwnPropertyDescriptor(globalThis, key);
+        return d !== undefined && !d.configurable && ("value" in d ? !d.writable : UNFORGEABLE_GLOBALS.has(key)) ? 1 : 0;
+      };
       continue;
     }
     const globalRead = pageGlobalRead(name);

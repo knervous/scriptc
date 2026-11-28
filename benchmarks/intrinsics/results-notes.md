@@ -1,5 +1,6 @@
 ## Reading the results
 
+- **The library-performance changes leave these modules as they were.** The f64x2 lanes in the simd library, intrinsic substitutions (`--intrinsics`), `scriptw/math3d`, and the web host's `typeof` and WeakMap changes build every app's `main.ts` and `baseline.ts` to byte-identical modules (compared before and after on one machine), so the table stands. The f64x2 lanes and the matrix kernels have their own measurements in `benchmarks/3d/RESULTS.md`.
 - **Correctness held everywhere.** Each app's six lanes, plus the extra ones, printed the same checksums, sizes and hashes: physics' state hashes, the codecs' round trips and the blur's image on every thread lane (JavaScript, WasmGC under Node and in Chromium, native) and through the task ring.
 - **int (hash, bitset, lz4, qoi).**
   - On WasmGC the library pays off where the baseline's JavaScript idiom compiles badly (per-kernel tables):

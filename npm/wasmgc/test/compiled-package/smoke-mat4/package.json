@@ -1,0 +1,10 @@
+{
+  "name": "smoke-mat4",
+  "version": "1.0.0",
+  "description": "A column-major 4x4 matrix product into buffers at offsets, for the package smoke test",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "sideEffects": false,
+  "license": "Apache-2.0"
+}

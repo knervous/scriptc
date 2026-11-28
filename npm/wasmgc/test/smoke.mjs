@@ -11,6 +11,9 @@
 // - compiled-package/uses-cjs.ts builds with `--browser --compile-packages smoke-cjs` (a CommonJS package installed
 //   from its tarball) into a module with no npm JavaScript, which prints what Node prints, and again with
 //   --no-native-any;
+// - compiled-package/uses-mat4.ts builds with `--compile-packages smoke-mat4 --intrinsics mat4.intrinsics.json`: the
+//   package's product is replaced by scriptw/math3d's kernel after the build-time check, the module prints what Node
+//   prints and records the substitution, and a manifest naming another body hash leaves the function with a warning;
 // - `import("scriptw")` compiles through the programmatic API, and `scriptw --version` names the versions and commit.
 //
 //   node npm/wasmgc/test/smoke.mjs <package.tgz> [--keep]
@@ -109,6 +112,29 @@ try {
   const pageAny = pageAnyBuild.status === 0 ? sh(process.execPath, ["run.mjs", "uses-cjs-page-any.wasm"]) : pageAnyBuild;
   check(pageAny.status === 0 && pageAny.stdout === `${cjsOracle.stdout}compiled in\n` && pageAny.stderr === "",
     `--compile-packages smoke-cjs --no-native-any: build ${pageAnyBuild.ms} ms`, { stdout: pageAny.stdout, stderr: pageAny.stderr, status: pageAny.status, node: cjsOracle.stdout });
+
+  // --intrinsics: smoke-mat4's product replaced by scriptw/math3d's exact kernel, checked at build time.
+  const matPacked = npm(["pack", "--silent", "--pack-destination", dir, path.join(here, "compiled-package", "smoke-mat4")]);
+  const matInstall = matPacked.status === 0 ? npm(["install", "--no-audit", "--no-fund", "--no-save", cjsTarball, path.join(dir, "smoke-mat4-1.0.0.tgz")]) : matPacked;
+  const matBuild = matInstall.status === 0 ? scriptw(["build", "uses-mat4.ts", "--browser", "--compile-packages", "smoke-mat4", "--intrinsics", "mat4.intrinsics.json", "-o", "uses-mat4.wasm"]) : matInstall;
+  // Typed arrays view module memory through a resizable buffer, which Node 24 and 25 have behind a flag.
+  const rab = ["24", "25"].includes(process.versions.node.split(".")[0]) ? ["--experimental-wasm-rab-integration"] : [];
+  const mat = matBuild.status === 0 ? sh(process.execPath, [...rab, "run.mjs", "uses-mat4.wasm"]) : matBuild;
+  const matOracle = sh(process.execPath, ["uses-mat4.ts"]);
+  let matCaps = null;
+  try { matCaps = JSON.parse(fs.readFileSync(path.join(dir, "uses-mat4.wasm.capabilities.json"), "utf8")); } catch { /* reported below */ }
+  const applied = matCaps?.substitutions?.[0];
+  check(mat.status === 0 && mat.stdout === `${matOracle.stdout}compiled in\n` && mat.stderr === "" && !/warning/.test(matBuild.stderr)
+    && applied?.target === "mulInto" && applied.with === "scriptw/math3d#mat4MulInto" && applied.checked > 0 && matCaps.intrinsics?.includes("math3d"),
+    `--intrinsics (smoke-mat4 to scriptw/math3d): build ${matBuild.ms} ms`, { stdout: mat.stdout, stderr: mat.stderr + matBuild.stderr, status: mat.status, node: matOracle.stdout, capabilities: matCaps });
+  // A manifest checked against another body: the function compiles as written, and the build says why.
+  const stale = JSON.parse(fs.readFileSync(path.join(dir, "mat4.intrinsics.json"), "utf8"));
+  stale.substitutions[0].body = `sha256:${"0".repeat(64)}`;
+  fs.writeFileSync(path.join(dir, "stale.intrinsics.json"), JSON.stringify(stale));
+  const staleBuild = matInstall.status === 0 ? scriptw(["build", "uses-mat4.ts", "--browser", "--compile-packages", "smoke-mat4", "--intrinsics", "stale.intrinsics.json", "-o", "uses-mat4-stale.wasm"]) : matInstall;
+  const staleRun = staleBuild.status === 0 ? sh(process.execPath, [...rab, "run.mjs", "uses-mat4-stale.wasm"]) : staleBuild;
+  check(staleBuild.status === 0 && /warning: intrinsics substitutions\[0\].*changed the function/.test(staleBuild.stderr) && staleRun.stdout === `${matOracle.stdout}compiled in\n`,
+    "--intrinsics with a stale body hash warns and compiles the library's function", { stderr: staleBuild.stderr, stdout: staleRun.stdout });
 
   // The programmatic API, and a refusal's diagnostic.
   fs.writeFileSync(path.join(dir, "bad.ts"), "const n: number = 1;\nconst s: string = n;\nconsole.log(s);\n");

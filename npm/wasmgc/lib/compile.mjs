@@ -38,6 +38,8 @@ export async function compile(entry, options = {}) {
       ? { experimentalTsNativeAny: true } : {}),
     // The package builds auto capabilities against the default (or given) targets: a compat variant only when a target
     // needs one and the program uses the feature that differs.
+    // An intrinsics manifest (a path, or the object): substitutions in the compiled-in packages, checked at build time.
+    ...(options.intrinsics === undefined ? {} : { intrinsics: typeof options.intrinsics === "string" ? path.resolve(options.intrinsics) : options.intrinsics }),
     capabilities: options.capabilities ?? "auto",
     ...(options.targets === undefined ? {} : { targets: options.targets }),
   });
@@ -67,6 +69,8 @@ export async function compile(entry, options = {}) {
     variants: (a.variants ?? []).map((v) => ({ wasmPath: v.path, key: v.key, requires: v.requires })),
     ...(a.variants?.length > 1 ? { variantsPath: `${outPath}.variants.json` } : {}),
     explainCapabilities: a.explainCapabilities ?? [],
+    substitutions: a.substitutions?.applied ?? [],
+    substitutionWarnings: a.substitutions?.warnings ?? [],
   };
 }
 

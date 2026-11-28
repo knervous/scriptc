@@ -53,6 +53,22 @@ export interface CapabilityUses {
   sharedMemory: boolean;
   /** The intrinsic libraries the module imports (int, math, layout, f16, atomics, simd), sorted. */
   intrinsics?: string[];
+  /** The intrinsics manifest's substitutions the module carries. */
+  substitutions?: AppliedSubstitution[];
+}
+
+/** A function of a compiled-in package the build replaced (an intrinsics manifest entry): what, by what, checked
+ * against which body. */
+export interface AppliedSubstitution {
+  package: string;
+  version: string;
+  module: string;
+  target: string;
+  with: string;
+  precision: "exact" | "relaxed-f32";
+  body: string;
+  /** Rounds the build-time equivalence check ran. */
+  checked: number;
 }
 
 /** The record the `<out>.capabilities.json` sidecar carries. The `scriptc.capabilities` section carries the same
@@ -66,6 +82,8 @@ export interface ResolvedCapabilities {
   requires: Requirement[];
   /** The intrinsic libraries the module imports, when it imports any. */
   intrinsics?: string[];
+  /** The intrinsics manifest's substitutions, when the build applied any. */
+  substitutions?: AppliedSubstitution[];
 }
 
 export const BASELINE_MODE: CapabilityMode = Object.freeze({ eh: "exnref", views: "resizable", relaxedSimd: false, threads: "off" });
@@ -262,7 +280,8 @@ export function planVariants(request: CapabilityRequest, preferred: CapabilityMo
 export function resolvedRecord(mode: CapabilityMode, uses: CapabilityUses, variant: "preferred" | "compat"): ResolvedCapabilities {
   const resolved = effectiveMode(mode, uses);
   return { schema: CAPABILITY_SCHEMA, key: capabilityKey(resolved), mode: resolved, variant, requires: requirementsOf(resolved, uses),
-    ...(uses.intrinsics?.length ? { intrinsics: [...uses.intrinsics] } : {}) };
+    ...(uses.intrinsics?.length ? { intrinsics: [...uses.intrinsics] } : {}),
+    ...(uses.substitutions?.length ? { substitutions: uses.substitutions.map(s => ({ ...s })) } : {}) };
 }
 
 /** The mode a module is built under: a program importing the strict-math library is math=strict whatever was asked,
@@ -281,12 +300,15 @@ export const INTRINSIC_EXPLAIN: Readonly<Record<string, string>> = {
   f16: "f16: binary16 storage converted to f64 at load and store in wasm (no f16 arithmetic); fallback: Float16Array/DataView.getFloat16 when the engine has them, else the module's software conversion",
   atomics: "atomics: wasm atomic instructions on module memory; wait/notify need threads=shared; fallback: the single-threaded task ring (threads=off), same results",
   simd: "simd: wasm SIMD128 instructions; fallback: the module's lane-exact scalar JavaScript",
+  math3d: "math3d: exact 4x4 matrix kernels; the typed products as straight-line f64x2 code (one bounds check per operand), the rest from the module's bodies; fallback: the kernels' scalar JavaScript",
 };
 export function intrinsicsExplain(mode: CapabilityMode, uses: CapabilityUses): string[] {
   const out: string[] = [];
   const math = effectiveMode(mode, uses).math ?? "fast";
   out.push(`math: ${math}${math === "strict" ? (uses.intrinsics?.includes("math") ? " (the program imports the strict-math library)" : " (requested)") + "; relaxed SIMD off; NaNs stored to memory canonical" : " (the default)"}`);
   for (const lib of uses.intrinsics ?? []) out.push(`intrinsics: ${INTRINSIC_EXPLAIN[lib] ?? `${lib}: compiled from the module's own bodies (this compiler has no lowering for it)`}`);
+  for (const s of uses.substitutions ?? [])
+    out.push(`substitution: ${s.package}@${s.version} ${s.module} ${s.target} -> ${s.with} (${s.precision}, ${s.body.slice(0, 19)}…, ${s.checked} checked rounds)`);
   return out;
 }
 
@@ -299,7 +321,8 @@ export interface VariantSet {
 /* ── the custom section ────────────────────────────────────────────────── */
 
 export function encodeCapabilitySection(record: ResolvedCapabilities): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ key: record.key, variant: record.variant, requires: record.requires, ...(record.intrinsics ? { intrinsics: record.intrinsics } : {}) }));
+  return new TextEncoder().encode(JSON.stringify({ key: record.key, variant: record.variant, requires: record.requires, ...(record.intrinsics ? { intrinsics: record.intrinsics } : {}),
+    ...(record.substitutions ? { substitutions: record.substitutions } : {}) }));
 }
 
 /** The mode a canonical key spells, or null for a key of another schema. */
@@ -315,10 +338,11 @@ export function modeOfKey(key: string): CapabilityMode | null {
 
 export function decodeCapabilitySection(payload: ArrayBuffer | Uint8Array): ResolvedCapabilities | null {
   try {
-    const r = JSON.parse(new TextDecoder().decode(payload)) as { key: string; variant?: "preferred" | "compat"; requires: Requirement[]; intrinsics?: string[] };
+    const r = JSON.parse(new TextDecoder().decode(payload)) as { key: string; variant?: "preferred" | "compat"; requires: Requirement[]; intrinsics?: string[]; substitutions?: AppliedSubstitution[] };
     const mode = r && typeof r.key === "string" ? modeOfKey(r.key) : null;
     return mode && Array.isArray(r.requires) ? { schema: CAPABILITY_SCHEMA, key: r.key, mode, variant: r.variant ?? "preferred", requires: r.requires,
-      ...(Array.isArray(r.intrinsics) ? { intrinsics: r.intrinsics } : {}) } : null;
+      ...(Array.isArray(r.intrinsics) ? { intrinsics: r.intrinsics } : {}),
+      ...(Array.isArray(r.substitutions) ? { substitutions: r.substitutions } : {}) } : null;
   } catch { return null; }
 }
 

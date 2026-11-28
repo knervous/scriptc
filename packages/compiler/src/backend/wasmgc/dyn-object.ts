@@ -1230,6 +1230,8 @@ export function dynObjects(ctx: DynObjectContext) {
     integrity: (o: number, level: number) => m.call(integrity(), [o, level], N),
     /** 1 when the native object is not extensible (0) / sealed (1) / frozen (2). */
     testIntegrity: (o: number, level: number) => m.call(testIntegrity(), [o, level], I),
+    /** 1 when the object is a constructor struct's (a new key would convert it to an ordinary object). */
+    isStructObject: (o: number) => (structOn ? isStruct(shapeOf(o)) : c(0)),
     /** 1 when the native object accepts new keys. */
     extensible: (o: number) => m.i32.eqz(m.i32.and(shapeGet(SHAPE_DICT, shapeOf(o), I), c(SHAPE_NOEXT))),
     /** Attribute bits of own property `a`, or -1 when absent. */

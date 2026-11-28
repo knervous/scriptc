@@ -23,9 +23,52 @@ export interface CompileOptions {
    * `true`), as the compiled-in packages' values are, or page values (`false`, the representation without
    * `compilePackages`). */
   nativeAny?: boolean;
+  /** An intrinsics manifest, as a path to its JSON or the object: functions of `compilePackages` packages replaced by
+   * intrinsic kernels, each checked against the original at build time (README, "Intrinsic substitutions"). */
+  intrinsics?: string | IntrinsicsManifest;
   /** With `browser`: how dynamic values are represented. `native` (the default) compiles them as WasmGC values, which
    * UI libraries and frameworks need; `engine` keeps them as engine values behind host calls, for the smallest module. */
   dynModel?: "native" | "engine";
+}
+
+/** An argument shape for the equivalence check: `num`, `int:<n>,<n>…`, `<kinds>[<length>]` with kinds among `f32`,
+ * `f64` and `arr` joined by `|`, `=<k>` or `=this` (the same object as argument k or the receiver), or an object whose
+ * fields are shapes. */
+export type IntrinsicsArgShape = string | { [field: string]: IntrinsicsArgShape };
+
+export interface IntrinsicsSubstitution {
+  package: string;
+  /** A semver range the installed version must satisfy. */
+  version: string;
+  /** The module file, relative to the package root. */
+  module: string;
+  /** The exported function, or */
+  export?: string;
+  /** `Class.prototype.method` or `Class.method` (the replacement takes the receiver first). */
+  member?: string;
+  /** `<module>#<export>`: relative to the manifest, or a package specifier such as `scriptw/math3d`. */
+  with: string;
+  /** `exact` (the default): bit-identical results; `relaxed-f32`: within `ulps` f32 ulps, refused under math=strict. */
+  precision?: "exact" | "relaxed-f32";
+  ulps?: number;
+  /** `sha256:<hex>` of the original function's tokens; a build without it prints the value and leaves the function. */
+  body?: string;
+  check: { cases: { this?: IntrinsicsArgShape; args: IntrinsicsArgShape[] }[]; rounds?: number };
+}
+
+export interface IntrinsicsManifest { substitutions: IntrinsicsSubstitution[] }
+
+/** A substitution a build applied. */
+export interface AppliedSubstitution {
+  package: string;
+  version: string;
+  module: string;
+  target: string;
+  with: string;
+  precision: "exact" | "relaxed-f32";
+  body: string;
+  /** Rounds the equivalence check ran. */
+  checked: number;
 }
 
 export type Requirement =
@@ -40,6 +83,10 @@ export interface ResolvedCapabilities {
   mode: { eh: "exnref" | "legacy"; views: "resizable" | `fixed:${number}`; relaxedSimd: boolean; threads: "off" | "shared" | "auto" };
   variant: "preferred" | "compat";
   requires: Requirement[];
+  /** The intrinsic libraries the module imports. */
+  intrinsics?: string[];
+  /** The intrinsics manifest's substitutions the module carries. */
+  substitutions?: AppliedSubstitution[];
 }
 
 export interface Diagnostic {
@@ -67,6 +114,10 @@ export type CompileResult =
       variantsPath?: string;
       /** Why each capability was chosen. */
       explainCapabilities: string[];
+      /** The intrinsics manifest's substitutions this build applied. */
+      substitutions: AppliedSubstitution[];
+      /** Manifest entries left out (a changed function, a version outside the range, a package not compiled in). */
+      substitutionWarnings: string[];
     }
   | { ok: false; diagnostics: Diagnostic[] };
 

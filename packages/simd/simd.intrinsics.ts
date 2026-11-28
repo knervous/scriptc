@@ -17,6 +17,12 @@
  *   unless a build opts into Relaxed SIMD, so results match this fallback.
  * - NaN payloads/signs are not specified (the Wasm rule): observe NaN with
  *   `x !== x`, not by bit pattern.
+ * - f64x2 lanes are IEEE double operations, so a kernel that keeps a scalar
+ *   computation's order (no fusion, no reassociation) gives its exact bits;
+ *   from f32 storage, `promote_low_f32x4` then `demote_f64x2_zero` rounds once,
+ *   as `Float32Array` stores do.
+ * - Typed-array loads and stores are in bounds or trap (compiled) / read
+ *   undefined (here): check bounds before a vector path.
  */
 
 const F32_LANES = 4;
@@ -59,6 +65,31 @@ export class v128 {
   static storeU8(dst: Uint8Array, byteOffset: number, value: v128): void {
     for (let i = 0; i < 16; i++) dst[byteOffset + i] = value.lanes[i];
   }
+  /** Two f64 elements starting at element `index`. */
+  static loadF64(src: Float64Array, index: number): v128 {
+    const out = new Uint8Array(16), view = new DataView(out.buffer);
+    for (let i = 0; i < 2; i++) view.setFloat64(i * 8, src[index + i], true);
+    return new v128(out);
+  }
+  static storeF64(dst: Float64Array, index: number, value: v128): void {
+    const view = new DataView(value.lanes.buffer);
+    for (let i = 0; i < 2; i++) dst[index + i] = view.getFloat64(i * 8, true);
+  }
+  /** Two f32 elements starting at element `index` into lanes 0 and 1 (`v128.load64_zero`); lanes 2 and 3 are zero. */
+  static loadF32x2(src: Float32Array, index: number): v128 {
+    const out = new Uint8Array(16), view = new DataView(out.buffer);
+    for (let i = 0; i < 2; i++) view.setFloat32(i * 4, src[index + i], true);
+    return new v128(out);
+  }
+  /** f32 lanes 0 and 1 to two elements starting at element `index` (`v128.store64_lane` 0). */
+  static storeF32x2(dst: Float32Array, index: number, value: v128): void {
+    const view = new DataView(value.lanes.buffer);
+    for (let i = 0; i < 2; i++) dst[index + i] = view.getFloat32(i * 4, true);
+  }
+  /** Whether this build lowers v128 to SIMD instructions: true when the WasmGC backend compiles the program, false
+   * where these bodies run (Node, the uncompiled program, a backend without a SIMD lowering). A kernel can keep a
+   * scalar path for the false case, where the lane-by-lane bodies would be slow. */
+  static available(): boolean { return false; }
 
   static and(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] & b.lanes[i]; return new v128(o); }
   static or(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] | b.lanes[i]; return new v128(o); }
@@ -88,6 +119,14 @@ function fromI32(a: number, b: number, c: number, d: number): v128 {
   view.setInt32(0, a, true); view.setInt32(4, b, true); view.setInt32(8, c, true); view.setInt32(12, d, true);
   return v128.fromBytes(out);
 }
+function f64(v: v128, lane: number): number { return new DataView(v.raw().buffer).getFloat64(lane * 8, true); }
+function fromF64(a: number, b: number): v128 {
+  const out = new Uint8Array(16), view = new DataView(out.buffer);
+  view.setFloat64(0, a, true); view.setFloat64(8, b, true);
+  return v128.fromBytes(out);
+}
+/** Two 64-bit lane masks (all ones for true). */
+function mask64(a: boolean, b: boolean): v128 { return fromI32(a ? MASK : 0, a ? MASK : 0, b ? MASK : 0, b ? MASK : 0); }
 const MASK = -1;
 /** IEEE roundTiesToEven on a float (f32x4.nearest). */
 function nearest(x: number): number {
@@ -135,6 +174,45 @@ export class f32x4 {
   static ge(a: v128, b: v128): v128 { return fromI32(f32(a, 0) >= f32(b, 0) ? MASK : 0, f32(a, 1) >= f32(b, 1) ? MASK : 0, f32(a, 2) >= f32(b, 2) ? MASK : 0, f32(a, 3) >= f32(b, 3) ? MASK : 0); }
   static convert_i32x4_s(a: v128): v128 { return fromF32(i32(a, 0), i32(a, 1), i32(a, 2), i32(a, 3)); }
   static convert_i32x4_u(a: v128): v128 { return fromF32(u32(a, 0), u32(a, 1), u32(a, 2), u32(a, 3)); }
+  /** The two f64 lanes of `a`, each rounded to f32 (round to nearest, ties to even), in lanes 0 and 1; lanes 2 and 3 are zero. */
+  static demote_f64x2_zero(a: v128): v128 { return fromF32(f64(a, 0), f64(a, 1), 0, 0); }
+}
+
+/* Two f64 lanes. Each operation is the IEEE double operation per lane, so a kernel written in the order of a scalar
+ * JavaScript computation gives the same bits as that computation (no fusion, no reassociation). */
+export class f64x2 {
+  static of(a: number, b: number): v128 { return fromF64(a, b); }
+  static splat(x: number): v128 { return fromF64(x, x); }
+  static extract_lane(v: v128, lane: number): number { return f64(v, lane); }
+  static replace_lane(v: v128, lane: number, x: number): v128 { return fromF64(lane === 0 ? x : f64(v, 0), lane === 1 ? x : f64(v, 1)); }
+  static add(a: v128, b: v128): v128 { return fromF64(f64(a, 0) + f64(b, 0), f64(a, 1) + f64(b, 1)); }
+  static sub(a: v128, b: v128): v128 { return fromF64(f64(a, 0) - f64(b, 0), f64(a, 1) - f64(b, 1)); }
+  static mul(a: v128, b: v128): v128 { return fromF64(f64(a, 0) * f64(b, 0), f64(a, 1) * f64(b, 1)); }
+  static div(a: v128, b: v128): v128 { return fromF64(f64(a, 0) / f64(b, 0), f64(a, 1) / f64(b, 1)); }
+  /** Math.min per lane: NaN when either lane is NaN, and -0 below +0. */
+  static min(a: v128, b: v128): v128 { return fromF64(Math.min(f64(a, 0), f64(b, 0)), Math.min(f64(a, 1), f64(b, 1))); }
+  static max(a: v128, b: v128): v128 { return fromF64(Math.max(f64(a, 0), f64(b, 0)), Math.max(f64(a, 1), f64(b, 1))); }
+  /** `b < a ? b : a` per lane. */
+  static pmin(a: v128, b: v128): v128 { return fromF64(f64(b, 0) < f64(a, 0) ? f64(b, 0) : f64(a, 0), f64(b, 1) < f64(a, 1) ? f64(b, 1) : f64(a, 1)); }
+  /** `a < b ? b : a` per lane. */
+  static pmax(a: v128, b: v128): v128 { return fromF64(f64(a, 0) < f64(b, 0) ? f64(b, 0) : f64(a, 0), f64(a, 1) < f64(b, 1) ? f64(b, 1) : f64(a, 1)); }
+  static abs(a: v128): v128 { return fromF64(Math.abs(f64(a, 0)), Math.abs(f64(a, 1))); }
+  static neg(a: v128): v128 { return fromF64(-f64(a, 0), -f64(a, 1)); }
+  static sqrt(a: v128): v128 { return fromF64(Math.sqrt(f64(a, 0)), Math.sqrt(f64(a, 1))); }
+  static ceil(a: v128): v128 { return fromF64(Math.ceil(f64(a, 0)), Math.ceil(f64(a, 1))); }
+  static floor(a: v128): v128 { return fromF64(Math.floor(f64(a, 0)), Math.floor(f64(a, 1))); }
+  static trunc(a: v128): v128 { return fromF64(Math.trunc(f64(a, 0)), Math.trunc(f64(a, 1))); }
+  static nearest(a: v128): v128 { return fromF64(nearest(f64(a, 0)), nearest(f64(a, 1))); }
+  static eq(a: v128, b: v128): v128 { return mask64(f64(a, 0) === f64(b, 0), f64(a, 1) === f64(b, 1)); }
+  static ne(a: v128, b: v128): v128 { return mask64(f64(a, 0) !== f64(b, 0), f64(a, 1) !== f64(b, 1)); }
+  static lt(a: v128, b: v128): v128 { return mask64(f64(a, 0) < f64(b, 0), f64(a, 1) < f64(b, 1)); }
+  static le(a: v128, b: v128): v128 { return mask64(f64(a, 0) <= f64(b, 0), f64(a, 1) <= f64(b, 1)); }
+  static gt(a: v128, b: v128): v128 { return mask64(f64(a, 0) > f64(b, 0), f64(a, 1) > f64(b, 1)); }
+  static ge(a: v128, b: v128): v128 { return mask64(f64(a, 0) >= f64(b, 0), f64(a, 1) >= f64(b, 1)); }
+  /** f32 lanes 0 and 1 of `a`, exactly, as two f64 lanes. */
+  static promote_low_f32x4(a: v128): v128 { return fromF64(f32(a, 0), f32(a, 1)); }
+  static convert_low_i32x4_s(a: v128): v128 { return fromF64(i32(a, 0), i32(a, 1)); }
+  static convert_low_i32x4_u(a: v128): v128 { return fromF64(u32(a, 0), u32(a, 1)); }
 }
 
 export class i32x4 {

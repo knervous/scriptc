@@ -1,0 +1,21 @@
+{
+  "substitutions": [
+    {
+      "package": "smoke-mat4",
+      "version": "^1.0.0",
+      "module": "index.js",
+      "export": "mulInto",
+      "with": "scriptw/math3d#mat4MulInto",
+      "precision": "exact",
+      "body": "sha256:35e5209510c45067054de8a8f9f4a3d88566aa2f30d69d0d9d33c714903bda7e",
+      "check": {
+        "cases": [
+          { "args": ["f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32"] },
+          { "args": ["f32|f64[48]", "int:0,16,32", "=0", "int:0,16,32", "f32|f64[48]", "int:0,16,32"] },
+          { "args": ["f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32", "=0", "int:0,4,16,20"] },
+          { "args": ["f32[24]", "int:0,3,8", "f32[24]", "int:0,5", "f32[24]", "int:0,1"] }
+        ]
+      }
+    }
+  ]
+}

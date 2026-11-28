@@ -62,6 +62,12 @@ Object.assign(globalThis, {
   auditSymbol: () => Symbol.for("audit"),
   auditBigInt: () => 1n,
   auditFn: () => function () {},
+  // typeof-page-globals: a non-configurable getter answering a number and a string in turn, and a fixed global.
+  auditDefineGlobals: () => {
+    let flip = false;
+    Object.defineProperty(globalThis, "PG_FLIP", { get: () => ((flip = !flip) ? 1 : "a"), configurable: false });
+    Object.defineProperty(globalThis, "PG_FIXED", { value: 5, writable: false, configurable: false });
+  },
   auditInspect: (v) => console.log(v.n, Array.isArray(v.a), v.a?.length),
   auditView: () => new Uint8Array([1, 2]),
   // N4 page-facade probe: everything a page does with a plain object/array.

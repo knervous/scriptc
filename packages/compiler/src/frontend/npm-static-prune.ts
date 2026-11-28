@@ -15,6 +15,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { nearestPackageType, nearestPkgJsonPath, resolveBareModule } from "./resolve.js";
 import { npmStaticPackageOfPath } from "./npm-static.js";
 import { trackedReadFileOnce } from "./input-tracker.js";
+import { isSubstitutionReplacement } from "./intrinsic-substitutions.js";
 import { npmPackageNameOf } from "./workspace-registry.js";
 
 export function isPrunedNpmReexport(program: ts.Program, stmt: ts.ExportDeclaration): boolean {
@@ -199,6 +200,9 @@ export function planNpmStaticReexports(
     const visited = new Set<ts.SourceFile>();
     const visit = (sf: ts.SourceFile): boolean => {
       if (visited.has(sf)) return true;
+      // A substitution's replacement (intrinsic-substitutions.ts) stands in for code of a side-effect-free package and
+      // is held to the same promise: it is a function, and its module evaluates nothing the program can observe.
+      if (isSubstitutionReplacement(sf.fileName)) return true;
       if (pureMemo.get(sf) === false || !filePure(sf)) return false;
       visited.add(sf);
       const edges: { spec: string; kind?: "import" | "require" }[] = [];

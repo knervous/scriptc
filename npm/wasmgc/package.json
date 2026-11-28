@@ -54,6 +54,11 @@
       "types": "./intrinsics/simd.d.ts",
       "default": "./intrinsics/simd.mjs"
     },
+    "./math3d": {
+      "wasmgc": "./intrinsics/math3d.ts",
+      "types": "./intrinsics/math3d.d.ts",
+      "default": "./intrinsics/math3d.mjs"
+    },
     "./package.json": "./package.json"
   },
   "bin": {

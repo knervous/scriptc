@@ -19,8 +19,8 @@ import { unsupportedRuntimeMessage } from "../lib/runtime-check.mjs";
 
 const USAGE = `usage:
   scriptw build <entry.ts> [-o <out>] [--target wasmgc | native | native:<platform>] [--release]
-                [--browser] [--conditions <list>] [--compile-packages <list> [--no-native-any]] [--capabilities <list>]
-                [--targets <list>]
+                [--browser] [--conditions <list>] [--compile-packages <list> [--no-native-any]] [--intrinsics <file>]
+                [--capabilities <list>] [--targets <list>]
                 [--explain-capabilities]
                 [--host auto|<set>|quickjs] [--host-features <list>] [--explain-host] [--host-lib <archive>]
   scriptw run <entry.ts | module.wasm> [--target wasmgc | native] [--release] [--browser] ...
@@ -32,6 +32,11 @@ const USAGE = `usage:
   is compiled with the program rather than loaded as npm JavaScript. A package the compiler cannot take this way
   either stays npm JavaScript (the build says so) or stops the build with its diagnostics. With --browser, the
   program's \`any\` values are then compiled values, as the packages' are; --no-native-any keeps them page values.
+--intrinsics <file> (wasmgc): an intrinsics manifest (JSON) whose substitutions replace functions of compiled-in
+  packages with intrinsic kernels. Each entry names the package, a version range, the module, the export or
+  Class.prototype.method, the replacement (<module>#<export>), the original's body hash, and the inputs a
+  build-time equivalence check runs both on under Node; a mismatch stops the build, and a changed library or a
+  version outside the range leaves its function as it is, with a warning.
 --capabilities <list> (wasmgc): auto (the default), baseline or compat, and/or eh=exnref|legacy,
   views=resizable|fixed[:<MiB>], [-]relaxed-simd, threads=off|shared|auto, [-]jspi. auto builds one compat
   variant (<out>.compat.wasm, listed in <out.wasm>.variants.json) only when a target needs it.
@@ -80,7 +85,7 @@ if (unsupported !== null) {
 }
 
 let entry, out, release = false, browser = false, host, hostLib, hostFeatures, explainHost = false;
-let capabilities, targets, conditions, compilePackages, nativeAny, explainCapabilities = false;
+let capabilities, targets, conditions, compilePackages, nativeAny, intrinsics, explainCapabilities = false;
 let target = "wasmgc";
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -116,6 +121,11 @@ for (let i = 0; i < argv.length; i++) {
     if (list === undefined || !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+(,(@[a-z0-9._-]+\/)?[a-z0-9._-]+)*$/.test(list)) { console.error("scriptw: --compile-packages takes a comma-separated list of npm package names"); process.exit(2); }
     compilePackages = list.split(",");
   } else if (a === "--no-native-any") nativeAny = false;
+  else if (a === "--intrinsics") {
+    const file = argv[++i];
+    if (file === undefined || file.startsWith("--")) { console.error("scriptw: --intrinsics takes a manifest file"); process.exit(2); }
+    intrinsics = path.resolve(file);
+  }
   else if (a === "--capabilities" || a === "--targets") {
     const list = argv[++i];
     if (list === undefined || list.startsWith("--")) { console.error(`scriptw: ${a} takes a comma-separated list`); process.exit(2); }
@@ -133,11 +143,12 @@ if (!fs.existsSync(entry)) { console.error(`scriptw: ${entry} does not exist`); 
 const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
 
 async function build(source, outPath) {
-  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
+  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
   if (!r.ok) {
     for (const d of r.diagnostics) console.error(formatDiagnostic(d));
     process.exit(1);
   }
+  for (const w of r.substitutionWarnings ?? []) console.error(`scriptw: warning: ${w}`);
   if (explainCapabilities) for (const line of r.explainCapabilities) console.error(`scriptw: capabilities: ${line}`);
   return r;
 }

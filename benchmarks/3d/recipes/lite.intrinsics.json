@@ -1,0 +1,22 @@
+{
+  "substitutions": [
+    {
+      "package": "@babylonjs/lite",
+      "version": "~1.42.0",
+      "module": "lib/math/multiply-mat4-into-buffer.js",
+      "export": "multiplyMat4IntoBuffer",
+      "with": "scriptw/math3d#mat4MulInto",
+      "precision": "exact",
+      "body": "sha256:7acce270a725f59f86219ffad6557e529f9bad628a53e775cf92fb2c7f80203d",
+      "check": {
+        "cases": [
+          { "args": ["f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32"] },
+          { "args": ["f32|f64[64]", "int:0,16,32,48", "=0", "int:0,16,32,48", "f32|f64[64]", "int:0,16,32,48"] },
+          { "args": ["f32|f64[64]", "int:0,16,32,48", "f32|f64[64]", "int:0,16,32,48", "=0", "int:0,4,16,20,48"] },
+          { "args": ["f32|f64[16]", "int:0", "=0", "int:0", "=0", "int:0"] },
+          { "args": ["f32|f64[20]", "int:0,3,8", "f32|f64[20]", "int:0,5", "f32|f64[20]", "int:0,1"] }
+        ]
+      }
+    }
+  ]
+}

@@ -133,3 +133,59 @@ Compiled in is far slower than leaving three.js on the page, and host calls are 
 </table>
 
 three.js is untyped JavaScript, so nearly every member read in it (`object.visible`, `geometry.attributes`, `material.version`) is a dynamic read. Each property name has one dispatcher that tests the receiver against every class declaring that name, one class after another: the hottest (`type`, `morphAttributes`, `attributes`, `drawRange`, `index`, `boundingSphere`, `version`, `scale`, `visible`, `layers`, `renderOrder`) hold 110 to 620 class tests each, because three.js has hundreds of classes. The work three.js does itself is small beside it: `Object3D.updateMatrixWorld` 1.8%, `Matrix4.multiplyMatrices` 1.1%, `Matrix4.compose` 0.8% and `Object3D.updateMatrix` 0.7% at 10,000 meshes, and `setProgram`, `setMaterial` and `renderObject` about 1% between them at 1,000. Dispatching those reads by the receiver's class, as the property-bag lookup now does (that change took the frame at 1,000 meshes from 468 ms to 228 ms), and typing three.js's hot internal receivers would remove most of the gap.
+
+## Library performance without changing the libraries
+
+Four changes aimed at unmodified libraries, measured here. They are intrinsic substitutions (`--intrinsics`, with recipes in `recipes/`), exact matrix kernels (`scriptw/math3d`, on `f64x2` lanes from `scriptw/simd`), `typeof <page global>` as one host call, and WeakMap entries of compiled keys kept on the key. Figures are from `receipts/library-perf-*.json`, on a different machine from the tables above (4 × Xeon @ 2.10 GHz, headless Chromium 158.0.8127.36), so compare them with each other, not with the earlier tables. "Before" is the parent commit 623a5543, built on the same machine.
+
+```console
+$ node benchmarks/3d/build-wasm.mjs lite-tree benchmarks/3d/out/lite-tree-in.wasm --compile-packages @babylonjs/lite
+$ node benchmarks/3d/build-wasm.mjs lite-tree benchmarks/3d/out/lite-tree-sub.wasm --compile-packages @babylonjs/lite --intrinsics benchmarks/3d/recipes/lite.intrinsics.json
+$ node benchmarks/3d/kernels/run.mjs
+```
+
+The substituted build prints `substituted @babylonjs/lite@1.42.0 lib/math/multiply-mat4-into-buffer.js multiplyMat4IntoBuffer -> scriptw/math3d#mat4MulInto (640 checked rounds)`, and its capability record lists the substitution.
+
+**The page-JS lanes are unchanged:** three.js, Babylon Lite and Babylon.js left as the page's npm JavaScript build to byte-identical modules before and after (`three.wasm`, `lite.wasm`, `core.wasm`), with the same host calls (11,009, 11,003 and 11,006 per frame at 1,000 meshes).
+
+### The matrix kernels in isolation
+
+`kernels/mat4.ts`: a bone-chain update in one buffer (each matrix after its parent's, in place, as the skeleton updater of Babylon Lite calls `multiplyMat4IntoBuffer`), 4,096 products, best of 100 rounds, ns per product. "scalar" is the same column-major product written as plain TypeScript in that file; "kernel" is `mat4MulInto` (and `mat4MulElements` for the plain-array form a three.js `Matrix4` has). Under Node the kernel runs its scalar body; compiled, its all-f32 and all-f64 cases run the straight-line f64x2 code. Both lanes print the same checksum, and the chain results are identical bit for bit.
+
+<table>
+<thead><tr><th>Product</th><th>js: scalar</th><th>js: kernel</th><th>WasmGC: scalar</th><th>WasmGC: kernel</th></tr></thead>
+<tbody>
+<tr><td>f32 storage, bone chain</td><td>34.6 ns</td><td>26.4 ns</td><td>60.8 ns</td><td>40.2 ns (0.66×)</td></tr>
+<tr><td>f64 storage, bone chain</td><td>18.4 ns</td><td>55.8 ns</td><td>66.6 ns</td><td>38.0 ns (0.57×)</td></tr>
+<tr><td>16-element arrays</td><td>24.7 ns</td><td>24.7 ns</td><td>57.0 ns</td><td>58.7 ns</td></tr>
+</tbody>
+</table>
+
+The machine is noisy: an earlier run measured 45.8 against 31.0 ns (f32) and 52.7 against 26.8 ns (f64) compiled, the same ratios. Called directly in a loop with one storage kind, the f32 kernel took 16.8 ns compiled, the compiled scalar 39.4 ns. Under Node the kernel is its scalar body, which takes both storage kinds through one function, and V8 compiles that polymorphically (the f64 row). This does not matter in practice: under Node a substituted library runs its own code. Before the backend lowered the typed products, the kernel's bodies over the simd library took 80 ns compiled: a bounds check and an index conversion per vector access, and a call per helper. The plain-array form gains nothing: a GC array has no vector loads, and the scalar code is the same.
+
+### A scene whose world matrices multiply
+
+`lite-tree/` is the Babylon Lite scene with its boxes in chains of 8, each parented to the one before, so 7 of every 8 world matrices are a parent's times a local matrix. With the product substituted, the checksum (a world-matrix element of the last mesh) matches JavaScript's, and the frame time does not move:
+
+<table>
+<thead><tr><th>Scene</th><th>Meshes</th><th>js</th><th>compiled in, before</th><th>compiled in, after</th><th>after, product substituted</th></tr></thead>
+<tbody>
+<tr><td>boxes</td><td>1,000</td><td>0.880 ms</td><td>2.47</td><td>1.94</td><td></td></tr>
+<tr><td>boxes</td><td>10,000</td><td>7.37 ms</td><td>2.88</td><td>3.73</td><td></td></tr>
+<tr><td>boxes, repeated twice per build</td><td>10,000</td><td>5.54 ms</td><td>3.57, 3.90</td><td>3.76, 3.83</td><td></td></tr>
+<tr><td>chains of 8</td><td>1,000</td><td>0.905 ms</td><td>3.49</td><td>3.88</td><td>2.86</td></tr>
+<tr><td>chains of 8</td><td>10,000</td><td>10.3 ms</td><td>3.28</td><td>3.31</td><td>3.04</td></tr>
+</tbody>
+</table>
+
+Ratios to the JavaScript lane, 3 pages per lane (5 for the repeated row), 30 untimed and 60 timed frames each, from `receipts/library-perf-compiled-in.json` and `receipts/library-perf-lite-10k.json`. Every lane's checksum matched JavaScript's. On this machine the same build moves by up to 9% between two lanes of one run at 10,000 meshes, and lanes moved by 20–30% between runs at 1,000. The before and after builds also make the same host calls per frame (3,076 at 1,000 boxes; 10,992 at 1,000 chained boxes). So none of these differences is a change. The compiled-in frame is unchanged, and the substitution does not show at this scale.
+
+The product is not where the frame goes. In a CPU profile of the compiled-in hierarchy at 10,000 meshes (`run.mjs --profile`, named release builds), world-matrix work (`getWorldMatrix`, the product and the TRS compose) is about 0.1% of the samples. The rest is what the earlier section describes: `js.arrayIterPristine` about 17%, the world-matrix `invalidate` cascade through the children about 9%, generic property stores and reads (`$obj.setAt`, `$obj.getAt`) about 12%, dictionary-shape lookups about 4.5%, and the `rotation` setters about 10%. The substitution saves 686 host calls per frame at 1,000 meshes (10,992 to 10,305). The compiled product of Babylon Lite read some matrices element by element through the page (`js.get`, `js.classify`, `js.toNum`), and the kernel's typed parameters take those matrices whole (`bytes.unwrap`, 21 per frame). But `js.arrayIterPristine` alone is 10,010 of the calls, ten per mesh.
+
+### What the other two changes do here
+
+Neither moves these scenes, because neither is on their frame path. No compiled-in lane makes a `typeof` or `WeakMap` host call per frame: Babylon Lite reads its `globalThis.GPU*Usage` constants once at module start, and the `typeof ImageBitmap !== "undefined"` probes in three.js run per texture upload. Their own tests count the calls: `typeof` of a page global is one call instead of two, and none once the binding is fixed (`packages/compiler/test/typeof-page-globals.test.ts`); 200 WeakMap and WeakSet operations on compiled keys make no host call, where they made 201 `js.weakMapSet` calls and their receiver checks before (`packages/compiler/test/weakmap-compiled-keys.test.ts`).
+
+### three.js
+
+`recipes/three.intrinsics.json` maps `Matrix4.prototype.multiplyMatrices` (0.187.0) through `recipes/three-math.ts` onto `mat4MulElements`. Its equivalence check passes against the method in three.js itself (512 rounds, with `this` as either or both operands). three.js now compiles into the module (the section above); this recipe was checked against the method under Node but has not been measured compiled in, where untyped member reads dominate the frame. `Matrix4.elements` is a plain array, which compiles to a GC array that has no vector loads, so this recipe gives a scalar kernel with typed element access, not SIMD.

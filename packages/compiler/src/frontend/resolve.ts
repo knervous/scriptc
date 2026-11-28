@@ -16,6 +16,7 @@
  * implementations and requires identical answers. Change 5.9.3's options
  * and these tables are wrong — that is what the suite is for. */
 
+import { isSubstitutionReplacement } from "./intrinsic-substitutions.js";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isNpmStaticPackage, npmStaticPackageOfPath, npmStaticTransformPkgJson } from "./npm-static.js";
 import { provenanceEntryFor } from "./provenance-registry.js";
@@ -343,6 +344,9 @@ export function resolveRelativeModule(fromFile: string, specifier: string): stri
   // claim, the JS is the code that compiles (npm-static.ts — the tsgo
   // host hides the same files, so both worlds answer the JS).
   if (npmStaticPackageOfPath(resolve(fromFile)) !== null) {
+    // The one TypeScript edge a package file has: the import an intrinsics manifest's substitution adds, naming its
+    // replacement module exactly (intrinsic-substitutions.ts).
+    if (isSubstitutionReplacement(base)) return normalizeResolvedPath(base);
     return normalizeResolvedAnswer(loadAsJsFile(base) ?? loadAsJsDirectory(base));
   }
   const answer = loadAsFile(base) ?? loadAsDirectory(base);

@@ -177,6 +177,10 @@ export interface CompileBaseOptions {
    * requires Relaxed SIMD: Chrome 114+, Firefox 145+, Node 21+; Safari
    * rejects it (JavaScriptCore keeps relaxed SIMD behind a flag). */
   experimentalRelaxedSimd?: boolean;
+  /** An intrinsics manifest (docs/intrinsics.md, "Substitutions"): a path to its JSON, or the object. Each entry
+   * replaces a function of a package compiled into the module (npmStatic) by a replacement, after its body hash and
+   * a build-time equivalence check against the original under Node. */
+  intrinsics?: string | import("./frontend/intrinsic-substitutions.js").IntrinsicsManifest;
   /** WasmGC capability modes (docs/capabilities.md §4): a preset (`auto`, the default; `baseline`; `compat`) and/or a
    * list such as `eh=legacy,views=fixed:128,relaxed-simd,threads=auto,-jspi`, or the parsed request. */
   capabilities?: string | CapabilityRequest;
@@ -400,6 +404,8 @@ export type CompileArtifact =
       variants?: { path: string; key: string; requires: Requirement[] }[];
       /** Why each capability value was chosen (--explain-capabilities). */
       explainCapabilities?: string[];
+      /** The intrinsics manifest's outcome: what was substituted, and the entries left out with why. */
+      substitutions?: { applied: import("./backend/wasmgc/capabilities.js").AppliedSubstitution[]; warnings: string[] };
     }
   | { kind: "llvm"; path: string }
   | { kind: "asm"; path: string }

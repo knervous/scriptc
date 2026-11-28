@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1137 files are modified from that upstream commit and 3558 files are new; 23266 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1137 files are modified from that upstream commit and 3589 files are new; 23266 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1158,6 +1158,11 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `benchmarks/3d/core/app.ts`
 - `benchmarks/3d/core/entry.ts`
 - `benchmarks/3d/core/modules.ts`
+- `benchmarks/3d/kernels/mat4.ts`
+- `benchmarks/3d/kernels/run.mjs`
+- `benchmarks/3d/lite-tree/app.ts`
+- `benchmarks/3d/lite-tree/entry.ts`
+- `benchmarks/3d/lite-tree/modules.ts`
 - `benchmarks/3d/lite/app.ts`
 - `benchmarks/3d/lite/entry.ts`
 - `benchmarks/3d/lite/modules.ts`
@@ -1165,12 +1170,20 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `benchmarks/3d/package.json`
 - `benchmarks/3d/page/bench.js`
 - `benchmarks/3d/page/index.html`
+- `benchmarks/3d/receipts/library-perf-compiled-in.json`
+- `benchmarks/3d/receipts/library-perf-counts.json`
+- `benchmarks/3d/receipts/library-perf-lite-10k.json`
+- `benchmarks/3d/receipts/library-perf-scenes.json`
 - `benchmarks/3d/receipts/lite-compiled-counts.json`
 - `benchmarks/3d/receipts/lite-compiled.json`
+- `benchmarks/3d/receipts/lite-tree.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
 - `benchmarks/3d/receipts/three-compiled-counts.json`
 - `benchmarks/3d/receipts/three-compiled.json`
+- `benchmarks/3d/recipes/lite.intrinsics.json`
+- `benchmarks/3d/recipes/three-math.ts`
+- `benchmarks/3d/recipes/three.intrinsics.json`
 - `benchmarks/3d/run.mjs`
 - `benchmarks/3d/three/app.ts`
 - `benchmarks/3d/three/entry.ts`
@@ -2444,11 +2457,16 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `npm/wasmgc/package.json`
 - `npm/wasmgc/scripts/assemble.mjs`
 - `npm/wasmgc/test/browser.mjs`
+- `npm/wasmgc/test/compiled-package/mat4.intrinsics.json`
 - `npm/wasmgc/test/compiled-package/run.mjs`
 - `npm/wasmgc/test/compiled-package/smoke-cjs/index.d.ts`
 - `npm/wasmgc/test/compiled-package/smoke-cjs/index.js`
 - `npm/wasmgc/test/compiled-package/smoke-cjs/package.json`
+- `npm/wasmgc/test/compiled-package/smoke-mat4/index.d.ts`
+- `npm/wasmgc/test/compiled-package/smoke-mat4/index.js`
+- `npm/wasmgc/test/compiled-package/smoke-mat4/package.json`
 - `npm/wasmgc/test/compiled-package/uses-cjs.ts`
+- `npm/wasmgc/test/compiled-package/uses-mat4.ts`
 - `npm/wasmgc/test/hosted/host-math.d.ts`
 - `npm/wasmgc/test/hosted/run.mjs`
 - `npm/wasmgc/test/hosted/scaled.ts`
@@ -2518,6 +2536,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/src/backend/wasmgc/json-number.test.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.ts`
 - `packages/compiler/src/backend/wasmgc/map-fusion.ts`
+- `packages/compiler/src/backend/wasmgc/math3d.ts`
 - `packages/compiler/src/backend/wasmgc/optional-number.ts`
 - `packages/compiler/src/backend/wasmgc/scope-env.ts`
 - `packages/compiler/src/backend/wasmgc/simd.ts`
@@ -2532,6 +2551,8 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/src/frontend/browser-target.ts`
 - `packages/compiler/src/frontend/comptime-node.test.ts`
 - `packages/compiler/src/frontend/comptime-node.ts`
+- `packages/compiler/src/frontend/intrinsic-substitutions.test.ts`
+- `packages/compiler/src/frontend/intrinsic-substitutions.ts`
 - `packages/compiler/src/frontend/lowering/checked-arm-extraction.ts`
 - `packages/compiler/src/frontend/lowering/construction-exposure.ts`
 - `packages/compiler/src/frontend/lowering/containers/bytes-is-view.test.ts`
@@ -2626,11 +2647,13 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/test/strict-nan.test.ts`
 - `packages/compiler/test/task-ring.test.ts`
 - `packages/compiler/test/ts7/baselines/order-parity.json`
+- `packages/compiler/test/typeof-page-globals.test.ts`
 - `packages/compiler/test/union-element-dyn-identity.test.ts`
 - `packages/compiler/test/wasm-transforms.test.ts`
 - `packages/compiler/test/wasmgc-capabilities.test.ts`
 - `packages/compiler/test/wasmgc-native-any.test.ts`
 - `packages/compiler/test/wasmgc-plain-lane.test.ts`
+- `packages/compiler/test/weakmap-compiled-keys.test.ts`
 - `packages/compiler/test/width-dyn-field-identity.test.ts`
 - `packages/dom-stream/README.md`
 - `packages/dom-stream/dom.schema.json`
@@ -2654,6 +2677,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/intrinsics/int.ts`
 - `packages/intrinsics/layout.ts`
 - `packages/intrinsics/math.ts`
+- `packages/intrinsics/math3d.ts`
 - `packages/intrinsics/package.json`
 - `packages/intrinsics/test/fallbacks.test.ts`
 - `packages/lui/.gitignore`
@@ -4039,6 +4063,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/wasmgc-browser/fixtures/map-typed-array-values.ts`
 - `tests/wasmgc-browser/fixtures/map-union-keys.ts`
 - `tests/wasmgc-browser/fixtures/math-in-module.ts`
+- `tests/wasmgc-browser/fixtures/math3d-kernels.ts`
 - `tests/wasmgc-browser/fixtures/messagechannel.ts`
 - `tests/wasmgc-browser/fixtures/method-value-identity.ts`
 - `tests/wasmgc-browser/fixtures/microtask-checkpoint-handles.ts`
@@ -4430,6 +4455,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/wasmgc-browser/fixtures/silent-error-subclass-keys.ts`
 - `tests/wasmgc-browser/fixtures/silent-plain-holes-proto.ts`
 - `tests/wasmgc-browser/fixtures/silent-primitive-constructor.ts`
+- `tests/wasmgc-browser/fixtures/simd-f64x2.ts`
 - `tests/wasmgc-browser/fixtures/simd-relaxed-madd.ts`
 - `tests/wasmgc-browser/fixtures/spread-array-callback-element.ts`
 - `tests/wasmgc-browser/fixtures/spread-before-args.ts`
@@ -4550,6 +4576,8 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/wasmgc-browser/fixtures/typed-array-from-any.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-from-tuple.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-from-untyped.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-into-js-helper.js`
+- `tests/wasmgc-browser/fixtures/typed-array-into-js.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped-helper.js`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-set-runtime-optional.ts`
@@ -4569,6 +4597,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/wasmgc-browser/fixtures/typedarray-undefined-observed.ts`
 - `tests/wasmgc-browser/fixtures/typeof-ambient-global-absent.ts`
 - `tests/wasmgc-browser/fixtures/typeof-number-slot-compare.ts`
+- `tests/wasmgc-browser/fixtures/typeof-page-globals.ts`
 - `tests/wasmgc-browser/fixtures/ui-dyn-boundary-helper.js`
 - `tests/wasmgc-browser/fixtures/ui-dyn-boundary.ts`
 - `tests/wasmgc-browser/fixtures/ui-typed-collections-dyn-helper.js`
@@ -4650,6 +4679,8 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/wasmgc-browser/fixtures/w9-union-tuple-index.ts`
 - `tests/wasmgc-browser/fixtures/weak-collections-web-helper.js`
 - `tests/wasmgc-browser/fixtures/weak-collections-web.ts`
+- `tests/wasmgc-browser/fixtures/weakmap-compiled-keys-helper.js`
+- `tests/wasmgc-browser/fixtures/weakmap-compiled-keys.ts`
 - `tests/wasmgc-browser/fixtures/web-builtins-sweep.ts`
 - `tests/wasmgc-browser/fixtures/wildcard-module-imports-env.d.ts`
 - `tests/wasmgc-browser/fixtures/wildcard-module-imports.ts`

@@ -43,9 +43,10 @@ import { hoistAwaits } from "./async-hoist.js";
 import { ATTR_FIXED, ATTR_HIDDEN, ATTR_INTERNAL, ATTR_READONLY, CTOR_FIELD0, KEY_MARK, OBJ_INLINE0, ctorFieldLayout, dynObjects } from "./dyn-object.js";
 import { DATE_HOST_MEMBERS, DATE_LOCALE_METHODS } from "../../ir/date-host.js";
 import { serializeModule } from "../../ir/serialize.js";
-import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, DYN_CLASS_PROPERTIES, accessorSlotProp, shapeHasAccessorSlots, canDynCheckTo, RUNTIME_ERROR_CLASSES, isUnitType, typeEquals, typeKey as irTypeKey, type IrExpr, type IrFunction, type IrModule, type IrRecordField, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, DYN_CLASS_PROPERTIES, accessorSlotProp, shapeHasAccessorSlots, canDynCheckTo, RUNTIME_ERROR_CLASSES, isUnitType, typeEquals, typeKey as irTypeKey, type IrBytesElem, type IrExpr, type IrFunction, type IrModule, type IrRecordField, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { bytesRuntime } from "./bytes.js";
 import { findSimdModule, simdLowering } from "./simd.js";
+import { math3dLowering } from "./math3d.js";
 import { INT_LOWERED, f16Lowering, intLowering, mathLowering } from "./intrinsics.js";
 import { intrinsicModule, loweredIntrinsicCall } from "../../ir/intrinsic-libraries.js";
 import { BASELINE_MODE, CAPABILITY_SECTION, encodeCapabilitySection, fixedMiB, resolvedRecord, type CapabilityMode, type CapabilityUses, type ResolvedCapabilities } from "./capabilities.js";
@@ -104,6 +105,8 @@ export interface WasmGcEmitOptions {
   inModuleMath?: boolean;
   /** Lower the SIMD library's `relaxed_*` operations to Relaxed SIMD (see compile-types.ts). */
   experimentalRelaxedSimd?: boolean;
+  /** The intrinsics manifest's substitutions, for the capability record. */
+  substitutions?: import("./capabilities.js").AppliedSubstitution[];
   /** Browser native dyn: objects of recognized JS constructors are structs (ctor-structs.ts). */
   experimentalJsConstructorStructs?: boolean;
   /** With constructor structs and a site profile: profiled object-literal layouts are structs too (ctor-structs.ts). */
@@ -528,9 +531,6 @@ const NUM_STRING_CACHE = 1024;
 const TYPED_NUM_MISS = 0x7ff4000000000002n;
 const REF_KEY_KINDS = new Set(["object", "record", "array", "func", "map", "set", "bytes", "promise"]);
 
-/** Page globals whose `typeof` is one typed host import on the web host (js.typeofGlobal.<name>): well-known host objects no compiled
- * value is ever stored on. */
-const TYPED_TYPEOF_GLOBALS = new Set(["performance"]);
 
 /* Math functions that are exact single instructions in Wasm. */
 const NATIVE_UNARY: Record<string, (m: binaryen.Module, x: number) => number> = {
@@ -859,6 +859,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     [intLib, mathLib, f16Lib].some(lib => loweredIntrinsicCall(lib, callee, args) !== null);
   const mathLib = intrinsicModule(mod, "math");
   const f16Lib = intrinsicModule(mod, "f16");
+  const math3dLib = intrinsicModule(mod, "math3d");
   if (simdLib) types.simdV128 = simdLib.v128Class;
   // Fixed-width integer fields (contracts/check.ts): every class of the family stores the field as i32 (packed for
   // 8- and 16-bit types). Int32 fields come from int32Fields, the narrower and unsigned ones from narrowFields.
@@ -5720,7 +5721,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // A compiled WeakMap / WeakSet is a dyn object holding its storage in an internal slot.
       ...(name === "WeakMap" || name === "WeakSet" ? [m.return(m.if(isA(v(), "dyn:obj"),
         browser && !opts.hostHandles
-          ? m.if(isPageValue(() => dobj.get(asA(v(), "dyn:obj"), m.i32.const(dobj.atom(WEAK_STATE_KEY)))), hostCall("js.instanceOf", [pageExt(dobj.get(asA(v(), "dyn:obj"), m.i32.const(dobj.atom(WEAK_STATE_KEY)))), hostCall(`js.global.${name}`, [], [], binaryen.externref)], [binaryen.externref, binaryen.externref], i32), m.i32.const(0))
+          // Web: the collection's own internal slot (weakSlotKey), which only its constructor installs.
+          ? m.i32.ge_s(dobj.flags(asA(v(), "dyn:obj"), m.i32.const(dobj.atom(name === "WeakMap" ? "\uDFFE%weakmap" : "\uDFFE%weakset"))), m.i32.const(0))
           : m.ref.test(dobj.get(asA(v(), "dyn:obj"), m.i32.const(dobj.atom(WEAK_STATE_KEY))), nonNull(types.dynCollectionOf(name === "WeakMap" ? "map" : "set").ref)), m.i32.const(0)))] : []),
       m.if(isA(v(), "dyn:obj"), m.block(null, [
         m.local.set(1, m.struct.get(OBJ_PROTO_FIELD, asA(v(), "dyn:obj"), A, false)),
@@ -7181,8 +7183,28 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * arrays, strings, class instances and page values, so it is far past the
    * size the engine inlines into a loop: without this arm every array read
    * in a loop was a call. */
+  /** The compiled typed array a dyn index site's receiver converts (`dynFrom` of a numeric `bytes` value), or null.
+   * Read or written there, it would cross to the page as a view (bytes.toJs) for every element: a compiled typed array a
+   * program hands to a compiled-in package's untyped code. */
+  const typedReceiver = (recv: IrExpr): IrExpr | null => {
+    if (recv.kind !== "dynFrom") return null;
+    const v = (recv as IrExpr & { value: IrExpr }).value;
+    if (v.type.kind !== "bytes") return null;
+    const elem = (v.type as { elem: IrBytesElem }).elem;
+    return elem === "f16" ? null : v;
+  };
+  /** `v[n]` with `v` a compiled typed array converted to dyn: its element, in place. For a typed array every number key
+   * is an integer index in range (-0 is 0) or none, which answers undefined with no prototype lookup, so this is exact. */
+  const typedIndexGet = (b0: IrExpr, key: IrExpr): number => {
+    const elem = (b0.type as { elem: IrBytesElem }).elem, Bt = bytes.B(), b = temp(Bt), k = temp(f64), i = temp(i32);
+    const Bv = () => m.local.get(b, Bt), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32);
+    return m.block(null, [m.local.set(b, expr(b0)), m.local.set(k, expr(key)), m.local.set(i, m.i32.trunc_s_sat.f64(K())),
+      m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, m.ref.as_non_null(Bv()), i32, false))),
+        boxDyn("dyn:num", bytes.loadNumber(elem, m.ref.as_non_null(Bv()), I())), m.ref.null(A))], A);
+  };
   const indexGetAtSite = (e: IrExpr & { kind: "call" }): number | null => {
     if (!types.nativeDyn || (e.callee !== "%dyn.class.index.get" && e.callee !== "%dyn.class.index.getOptional") || e.args.length !== 2 || e.args[1]!.type.kind !== "f64") return null;
+    { const typed = typedReceiver(e.args[0]!); if (typed) return typedIndexGet(typed, e.args[1]!); }
     // Per-iteration code, and the computed-key dispatchers (one per key
     // kind, shared by every \`x[k]\` with a dyn k): their number arm.
     if (!inLoopBody() && !fn.ir.name.startsWith("%dyn.class.computed.")) return null;
@@ -7207,6 +7229,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * (React's `concurrentQueues[i++] = fiber`). */
   const indexSetAtSite = (e: IrExpr & { kind: "call" }): number | null => {
     if (!types.nativeDyn || e.callee !== "%dyn.class.index.set" || e.args.length !== 3 || e.args[1]!.type.kind !== "f64") return null;
+    {
+      // A compiled typed array converted to dyn (typedReceiver): a number value goes to the element in place (a key that is
+      // no index in range is ignored, as for any typed array); any other value takes the dispatcher, whose ToNumber may run
+      // user code.
+      const typed = typedReceiver(e.args[0]!);
+      if (typed) {
+        const elem = (typed.type as { elem: IrBytesElem }).elem, Bt = bytes.B(), b = temp(Bt), k = temp(f64), i = temp(i32), x = temp(A), done = `tidxw${labelSeq++}`;
+        const Bv = () => m.ref.as_non_null(m.local.get(b, Bt)), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A);
+        return m.block(done, [m.local.set(b, expr(typed)), m.local.set(k, expr(e.args[1]!)), m.local.set(x, expr(e.args[2]!)),
+          m.if(isA(X(), "dyn:num"), m.block(null, [
+            m.local.set(i, m.i32.trunc_s_sat.f64(K())),
+            m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, Bv(), i32, false))),
+              bytes.storeNumber(elem, Bv(), I(), () => numOf(X()))),
+            m.br(done)])),
+          m.call(symbol(e.callee), [fromJsC([bytes.toJs(m.local.get(b, Bt), elem)], A), K(), X()], binaryen.none)]);
+      }
+    }
     arrMarks();
     const v = temp(A), k = temp(f64), i = temp(i32), x = temp(A), done = `idxw${labelSeq++}`;
     const V = () => m.local.get(v, A), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32), arr = () => asA(V(), "dyn:arr");
@@ -8633,10 +8672,26 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // typeof o[k] (js.typeof.member, HOST_IMPORT_ABI §7) instead of reading the
         // member as a value first (a function-valued handle the host need not have).
         const inner = e.args[0];
-        // Web host: `typeof <page global>` of a well-known host global is one typed import (the global's typeof string), not a
-        // global read and a typeof. (A page never stores a compiled value on these.)
-        if (!opts.hostHandles && inner?.kind === "jsOp" && inner.op === "globalGet" && inner.name !== undefined && TYPED_TYPEOF_GLOBALS.has(inner.name))
-          return hostCall(`js.typeofGlobal.${inner.name}`, [], [], E);
+        // Web host: `typeof <page global>` is one typed import answering the global's typeof (js.typeofGlobal.<name>), not a
+        // read of its value across and a typeof; a global holding a compiled value's facade answers "", and the module
+        // types the value itself. The answer is kept in a module global once the host says the binding can never change
+        // (js.globalStable.<name>, asked once): a non-configurable, non-writable property, or one of Window's unforgeable
+        // attributes. Any other global (absent, an interface object, a replaceable attribute such as `performance`) can
+        // appear, change or vanish between two evaluations, so each typeof asks again.
+        if (!opts.hostHandles && inner?.kind === "jsOp" && inner.op === "globalGet" && inner.name !== undefined) {
+          const name = inner.name, g = `$typeof.${name}`, stable = `$typeof.${name}.stable`;
+          defineHelper(g, () => { m.addGlobal(g, E, true, m.ref.null(E)); m.addGlobal(stable, i32, true, m.i32.const(0)); });
+          const s = temp(E), answer = () => m.local.get(s, E);
+          return m.if(m.i32.eq(m.global.get(stable, i32), m.i32.const(1)), m.global.get(g, E), m.block(null, [
+            m.local.set(s, hostCall(`js.typeofGlobal.${name}`, [], [], E)),
+            m.if(m.i32.eqz(strLen(m, answer())),
+              withArgs(get => m.if(isOurs(get(0)), m.call(dynTypeof(), [fromJs(get(0))], E), hostCall("js.typeof", [get(0)], [E], E)), E),
+              m.block(null, [
+                m.if(m.i32.eqz(m.global.get(stable, i32)), m.block(null, [
+                  m.global.set(stable, m.if(hostCall(`js.globalStable.${name}`, [], [], i32), m.i32.const(1), m.i32.const(2))),
+                  m.global.set(g, answer())])),
+                answer()], E))], E));
+        }
         if (opts.hostHandles && inner?.kind === "jsOp" && inner.op === "getProp" && inner.name !== undefined && inner.args.length === 1) {
           const o = temp(E), obj = () => m.local.get(o, E);
           return m.block(null, [m.local.set(o, expr(inner.args[0]!)),
@@ -13031,6 +13086,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (intOps?.lowers(e.callee, e.args)) return intOps.call(e.callee, e.args, e.loc);
         if (mathOps?.lowers(e.callee, e.args)) return mathOps.call(e.callee, e.args);
         if (f16Ops?.lowers(e.callee, e.args)) return f16Ops.call(e.callee, e.args);
+        if (math3dOps?.lowers(e.callee, e.args)) return math3dOps.call(e.callee, e.args);
         // `a.localeCompare(b)` asks the host, as the dyn path does: the page's ICU collation (the JS build's order), the
         // native host's root-collation approximation. The frontend's helper compares code units, so "a" sorted after "B".
         if (e.callee === "%str.localeCompare" && e.args.length === 2 && e.args.every((a) => a.type.kind === "string"))
@@ -16482,6 +16538,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     routine: (name: string) => fdlibmFor({ m, defineHelper, program: (fdlibmProgram ??= parseFdlibm(FDLIBM_SOURCE)) }).routine(name) }) : null;
   const f16Ops = f16Lib ? f16Lowering(f16Lib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported }) : null;
   const intOps = intLib ? intLowering(intLib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported }) : null;
+  const math3dOps = math3dLib && simdLib ? math3dLowering(math3dLib, { m, temp: (t: number) => temp(t), vectorAddress: bytes.vectorAddress }) : null;
   const simd = simdLib ? simdLowering(simdLib, { m, expr: (e: IrExpr) => expr(e), toInt32, f32: (e: IrExpr) => isExactF32(e) ? f32Value(e) : m.f32.demote(expr(e)), vectorAddress: bytes.vectorAddress, unsupported, relaxed: opts.experimentalRelaxedSimd === true && (opts.capabilityMode ?? BASELINE_MODE).math !== "strict" && intrinsicModule(mod, "math") === null }) : null;
   const js = jsBridge({
     m, expr: (e: IrExpr) => expr(e), host, stringConst: (v: string) => stringConst(m, v),
@@ -18369,21 +18426,82 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         stringConcat(m, stringConst(m, `Method ${what} called on incompatible receiver `), m.if(isA(self(), "dyn:obj"), stringConst(m, "#<Object>"), m.call(dynToString(), [self()], ST))), m.i32.const(1), stringConst(m, ""))])),
       m.ref.cast(slot(), nonNull(info.ref))], info.ref);
   };
-  /** Web host: a compiled WeakMap / WeakSet holds a real page WeakMap / WeakSet (an externref in the internal slot), so its keys are truly weak.
+  /** Web host: a compiled WeakMap / WeakSet keeps each entry where its key lets it be weak without the page.
+   * - An ordinary compiled object (a dyn object, an array through its property bag, a function through its
+   *   property bag) carries the entries itself: a hidden internal table on the key (`\uDFFC%eph`), from the weak
+   *   collection to the value. A value is then reachable only through its key, so it lives exactly as long as the
+   *   key does (the key side of an ephemeron), with no host call. The table holds the collection strongly: a dead
+   *   WeakMap's entries, and the WeakMap object itself, stay on a live key until the key dies. Neither is observable
+   *   (a WeakMap cannot be enumerated, and the program holds no other reference to it).
+   * - Any other key (a page value, a constructor-struct object, a class instance, a typed record, a typed array, a
+   *   collection, a key that accepts no new property) goes to a real page WeakMap / WeakSet, made on the first such
+   *   key and kept in the collection's internal slot: weak on the page's own collector.
+   * A key that ever had a table keeps it (an object only becomes non-extensible, and a struct only converts to an
+   *   ordinary object), so each key's entries are in one place; a key without a table is looked up on the page.
    * Native host (hostHandles): the strong compiled table. */
   const weakOnPage = browser && !opts.hostHandles;
-  const pageWeak = (self: () => number, kind: "map" | "set", what: string): number => {
-    const slot = () => dobj.get(asA(self(), "dyn:obj"), m.i32.const(dobj.atom(WEAK_STATE_KEY)));
-    const ctor = hostCall(kind === "map" ? "js.global.WeakMap" : "js.global.WeakSet", [], [], binaryen.externref);
-    return m.block(null, [
-      m.if(m.i32.or(m.i32.eqz(isA(self(), "dyn:obj")), m.i32.eqz(m.if(isPageValue(slot), hostCall("js.instanceOf", [pageExt(slot()), ctor], [binaryen.externref, binaryen.externref], i32), m.i32.const(0)))), m.throw("$exn", [newError("%TypeError",
-        stringConcat(m, stringConst(m, `Method ${what} called on incompatible receiver `), m.if(isA(self(), "dyn:obj"), stringConst(m, "#<Object>"), m.call(dynToString(), [self()], ST))), m.i32.const(1), stringConst(m, ""))])),
-      pageExt(slot())], binaryen.externref);
+  /** The web collection's internal slot, one atom per kind (so `instanceof` and the receiver check need no host). */
+  const weakSlotKey = (kind: "map" | "set") => m.i32.const(dobj.atom(kind === "map" ? "\uDFFE%weakmap" : "\uDFFE%weakset"));
+  const EPH_KEY = () => m.i32.const(dobj.atom("\uDFFC%eph"));
+  /** `self` as a web weak collection of `kind`, or a TypeError. */
+  const weakReceiver = (self: () => number, kind: "map" | "set", what: string): number =>
+    m.if(m.i32.or(m.i32.eqz(isA(self(), "dyn:obj")), m.i32.lt_s(dobj.flags(asA(self(), "dyn:obj"), weakSlotKey(kind)), m.i32.const(0))), m.throw("$exn", [newError("%TypeError",
+      stringConcat(m, stringConst(m, `Method ${what} called on incompatible receiver `), m.if(isA(self(), "dyn:obj"), stringConst(m, "#<Object>"), m.call(dynToString(), [self()], ST))), m.i32.const(1), stringConst(m, ""))]));
+  /** The property bag a compiled key's entries live in (create: an array's bag is made when it has none), or null. */
+  const weakHolder = (): string => defineHelper("$weak.holder", () => {
+    const k = () => m.local.get(0, A), create = () => m.local.get(1, i32), N = dynObj().ref;
+    m.addFunction("$weak.holder", binaryen.createType([A, i32]), N, [], m.block(null, [
+      m.if(m.ref.is_null(k()), m.return(m.ref.null(N))),
+      m.if(isA(k(), "dyn:obj"), m.return(m.if(dobj.isStructObject(asA(k(), "dyn:obj")), m.ref.null(N), asA(k(), "dyn:obj")))),
+      m.if(isA(k(), "dyn:arr"), m.block(null, [
+        m.if(m.i32.and(create(), m.ref.is_null(m.struct.get(DYN_ARR_PROPS, asA(k(), "dyn:arr"), N, false))), m.struct.set(DYN_ARR_PROPS, asA(k(), "dyn:arr"), dobj.create())),
+        m.return(m.struct.get(DYN_ARR_PROPS, asA(k(), "dyn:arr"), N, false))])),
+      ...(types.fnBase() ? [m.if(fnTest(k()), m.return(m.call(dynFnProps(), [k()], N)))] : []),
+      m.ref.null(N)], N));
+  });
+  /** The entry table a holder carries, or null. */
+  const weakTable = (): string => defineHelper("$weak.table", () => {
+    const info = types.dynCollectionOf("map"), h = () => m.local.get(0, dynObj().ref), v = () => m.local.get(1, A);
+    m.addFunction("$weak.table", dynObj().ref, info.ref, [A], m.block(null, [
+      m.if(m.ref.is_null(h()), m.return(m.ref.null(info.ref))),
+      m.if(m.i32.lt_s(dobj.flags(m.ref.as_non_null(h()), EPH_KEY()), m.i32.const(0)), m.return(m.ref.null(info.ref))),
+      m.local.set(1, dobj.get(m.ref.as_non_null(h()), EPH_KEY())),
+      m.if(m.ref.test(v(), nonNull(info.ref)), m.ref.cast(v(), nonNull(info.ref)), m.ref.null(info.ref))], info.ref));
+  });
+  /** The collection's page WeakMap / WeakSet: made when it has none and `create` names an externref local for it;
+   * null otherwise. */
+  const weakPageStore = (self: () => number, kind: "map" | "set", create: number | null): number => {
+    const slot = () => dobj.get(asA(self(), "dyn:obj"), weakSlotKey(kind)), E = binaryen.externref;
+    const make = (pg: number) => {
+      return m.block(null, [
+        m.local.set(pg, hostCall("js.construct.0", [hostCall(kind === "map" ? "js.global.WeakMap" : "js.global.WeakSet", [], [], E)], [E], E)),
+        dobj.set(asA(self(), "dyn:obj"), weakSlotKey(kind), fromJsC([m.local.get(pg, E)], A)),
+        m.local.get(pg, E)], E);
+    };
+    return m.if(isPageValue(slot), pageExt(slot()), create !== null ? make(create) : m.ref.null(E));
   };
+  /** Adds `k` (checked) with `v` to the web weak collection `self` of `kind`. */
+  const weakPut = (kind: "map" | "set"): string => defineHelper(`$weak.put.${kind}`, () => {
+    const info = types.dynCollectionOf("map"), rt = collRt("map"), E = binaryen.externref;
+    const self = () => m.local.get(0, A), k = () => m.local.get(1, A), v = () => m.local.get(2, A);
+    const h = () => m.local.get(3, dynObj().ref), t = () => m.local.get(4, info.ref);
+    m.addFunction(`$weak.put.${kind}`, binaryen.createType([A, A, A]), binaryen.none, [dynObj().ref, info.ref, E], m.block(null, [
+      m.local.set(3, m.call(weakHolder(), [k(), m.i32.const(1)], dynObj().ref)),
+      m.local.set(4, m.call(weakTable(), [h()], info.ref)),
+      // A first entry on an extensible key: its table. (A key that accepts no new property stays on the page.)
+      m.if(m.i32.and(m.ref.is_null(t()), m.if(m.ref.is_null(h()), m.i32.const(0), dobj.extensible(m.ref.as_non_null(h())))), m.block(null, [
+        m.local.set(4, m.call(rt.create, [], rt.M)),
+        dobj.set(m.ref.as_non_null(h()), EPH_KEY(), t()),
+        dobj.setFlags(m.ref.as_non_null(h()), EPH_KEY(), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))])),
+      m.if(m.i32.eqz(m.ref.is_null(t())), m.block(null, [m.call(rt.insert, [m.ref.as_non_null(t()), self(), v()], binaryen.none), m.return()])),
+      kind === "map"
+        ? hostCall("js.weakMapSet", [weakPageStore(self, kind, 5), m.call(dynToJs(), [k()], E), m.call(dynToJs(), [v()], E)], [E, E, E], binaryen.none)
+        : hostCall("js.weakSetAdd", [weakPageStore(self, kind, 5), m.call(dynToJs(), [k()], E)], [E, E], binaryen.none)]));
+  });
   /** Installs the storage on `o` (a fresh dyn object): from the iterable `src` (undefined/null: empty), every key checked. */
   const weakInit = (): string => defineOwn("$weak.init", [dynObj().ref, i32, A], dynObj().ref, () => {
     const o = () => m.local.get(0, dynObj().ref), isMap = () => m.local.get(1, i32), src = () => m.local.get(2, A);
-    const c = temp(A), i = temp(i32), key = temp(A), pg = temp(binaryen.externref);
+    const c = temp(A), i = temp(i32), key = temp(A);
     const done = `wi${labelSeq++}`, next = `win${labelSeq++}`;
     const fill = (kind: "map" | "set") => {
       const info = types.dynCollectionOf(kind), rt = collRt(kind), cc = () => m.ref.cast(m.local.get(c, A), nonNull(info.ref));
@@ -18394,18 +18512,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.if(m.array.get(m.struct.get(MAP_LIVE, cc(), info.i8s, false), m.local.get(i, i32), i32, false), m.block(null, [
             m.local.set(key, m.array.get(m.struct.get(MAP_KEYS, cc(), info.keys, false), m.local.get(i, i32), A, false)),
             m.if(m.i32.eqz(weakKeyOk(() => m.local.get(key, A))), throwError("%TypeError", kind === "map" ? "Invalid value used as weak map key" : "Invalid value used in weak set")),
-            ...(weakOnPage ? [kind === "map"
-              ? hostCall("js.weakMapSet", [m.local.get(pg, binaryen.externref), m.call(dynToJs(), [m.local.get(key, A)], binaryen.externref),
-                m.call(dynToJs(), [m.array.get(m.struct.get(MAP_VALS, cc(), info.vals, false), m.local.get(i, i32), A, false)], binaryen.externref)], [binaryen.externref, binaryen.externref, binaryen.externref], binaryen.none)
-              : hostCall("js.weakSetAdd", [m.local.get(pg, binaryen.externref), m.call(dynToJs(), [m.local.get(key, A)], binaryen.externref)], [binaryen.externref, binaryen.externref], binaryen.none)] : [])])),
+            ...(weakOnPage ? [m.call(weakPut(kind), [o(), m.local.get(key, A),
+              kind === "map" ? m.array.get(m.struct.get(MAP_VALS, cc(), info.vals, false), m.local.get(i, i32), A, false) : boxDyn("dyn:bool", m.i32.const(1))], binaryen.none)] : [])])),
           m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next + kind)]))]),
       ]);
     };
-    return m.block(null, [
-      ...(weakOnPage ? [m.local.set(pg, m.if(isMap(), hostCall("js.construct.0", [hostCall("js.global.WeakMap", [], [], binaryen.externref)], [binaryen.externref], binaryen.externref),
-        hostCall("js.construct.0", [hostCall("js.global.WeakSet", [], [], binaryen.externref)], [binaryen.externref], binaryen.externref)))] : []),
+    // Web: the slot (no page store yet) goes on first, so the entries filled in can reach it.
+    const slot = (kind: "map" | "set") => [dobj.set(o(), weakSlotKey(kind), m.ref.null(A)), dobj.setFlags(o(), weakSlotKey(kind), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))];
+    return m.block(null, weakOnPage ? [
+      m.if(isMap(), m.block(null, [...slot("map"), fill("map")]), m.block(null, [...slot("set"), fill("set")])),
+      o()] : [
       m.if(isMap(), fill("map"), fill("set")),
-      dobj.set(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), weakOnPage ? fromJsC([m.local.get(pg, binaryen.externref)], A) : m.local.get(c, A)),
+      dobj.set(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), m.local.get(c, A)),
       dobj.setFlags(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
       o()], dynObj().ref);
   });
@@ -18421,17 +18539,31 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(8, weakStorage(self, kind, `${tag}.prototype.${name}`)), body()], A))];
       const bad = () => throwError("%TypeError", isMap ? "Invalid value used as weak map key" : "Invalid value used in weak set");
       const E = binaryen.externref, key = () => m.call(dynToJs(), [k()], E);
-      const pmethod = (name: string, length: number, body: () => number): [string, number] => [name, iterBuiltin(`$weak.${tag}.${name}`, length, name, [E], () => m.block(null, [
-        m.local.set(8, pageWeak(self, kind, `${tag}.prototype.${name}`)), body()], A))];
+      // Web: entries on the key when it carries a table, else on the page store (see weakOnPage). Locals: 8 the table,
+      // 9 an index, 10 the page store.
+      const mapInfo = types.dynCollectionOf("map"), mrt = collRt("map"), T = () => m.local.get(8, mapInfo.ref), pg = () => m.local.get(10, E);
+      const wmethod = (name: string, length: number, body: () => number): [string, number] => [name, iterBuiltin(`$weak.${tag}.${name}`, length, name, [mapInfo.ref, i32, E], () => m.block(null, [
+        weakReceiver(self, kind, `${tag}.prototype.${name}`), body()], A))];
+      const lookup = () => m.local.set(8, m.call(weakTable(), [m.call(weakHolder(), [k(), m.i32.const(0)], dynObj().ref)], mapInfo.ref));
+      const found = () => m.call(mrt.find, [m.ref.as_non_null(T()), self(), m.call(mrt.hashFn, [self()], i32)], i32);
+      /** On the key's table (`onTable`, the table in local 8), or else on the page store (local 10; absent: `absent`). */
+      const either = (onTable: () => number, onPage: () => number, absent: () => number, type: number) => m.block(null, [lookup(),
+        m.if(m.i32.eqz(m.ref.is_null(T())), onTable(), m.block(null, [m.local.set(10, weakPageStore(self, kind, null)), m.if(m.ref.is_null(pg()), absent(), onPage())], type))], type);
       const pageMethods: [string, number][] = weakOnPage ? [
         ...(isMap ? [
-          pmethod("get", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), m.ref.null(A), fromJsC([hostCall("js.weakMapGet", [m.local.get(8, E), key()], [E, E], E)], A))),
-          pmethod("set", 2, () => m.block(null, [m.if(m.i32.eqz(weakKeyOk(k)), bad()), hostCall("js.weakMapSet", [m.local.get(8, E), key(), m.call(dynToJs(), [v()], E)], [E, E, E], binaryen.none), self()], A)),
+          wmethod("get", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), m.ref.null(A), either(
+            () => m.block(null, [m.local.set(9, found()), m.if(m.i32.lt_s(idx(), m.i32.const(0)), m.ref.null(A), m.array.get(m.struct.get(MAP_VALS, m.ref.as_non_null(T()), mapInfo.vals, false), idx(), A, false))], A),
+            () => fromJsC([hostCall("js.weakMapGet", [pg(), key()], [E, E], E)], A), () => m.ref.null(A), A))),
+          wmethod("set", 2, () => m.block(null, [m.if(m.i32.eqz(weakKeyOk(k)), bad()), m.call(weakPut("map"), [self(), k(), v()], binaryen.none), self()], A)),
         ] : [
-          pmethod("add", 1, () => m.block(null, [m.if(m.i32.eqz(weakKeyOk(k)), bad()), hostCall("js.weakSetAdd", [m.local.get(8, E), key()], [E, E], binaryen.none), self()], A)),
+          wmethod("add", 1, () => m.block(null, [m.if(m.i32.eqz(weakKeyOk(k)), bad()), m.call(weakPut("set"), [self(), k(), boxDyn("dyn:bool", m.i32.const(1))], binaryen.none), self()], A)),
         ]),
-        pmethod("has", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), boxDyn("dyn:bool", m.i32.const(0)), boxDyn("dyn:bool", hostCall(isMap ? "js.weakMapHas" : "js.weakSetHas", [m.local.get(8, E), key()], [E, E], i32)))),
-        pmethod("delete", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), boxDyn("dyn:bool", m.i32.const(0)), boxDyn("dyn:bool", hostCall(isMap ? "js.weakMapDelete" : "js.weakSetDelete", [m.local.get(8, E), key()], [E, E], i32)))),
+        wmethod("has", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), boxDyn("dyn:bool", m.i32.const(0)), boxDyn("dyn:bool", either(
+          () => m.i32.ge_s(found(), m.i32.const(0)),
+          () => hostCall(isMap ? "js.weakMapHas" : "js.weakSetHas", [pg(), key()], [E, E], i32), () => m.i32.const(0), i32)))),
+        wmethod("delete", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), boxDyn("dyn:bool", m.i32.const(0)), boxDyn("dyn:bool", either(
+          () => m.call(mrt.remove, [m.ref.as_non_null(T()), self()], i32),
+          () => hostCall(isMap ? "js.weakMapDelete" : "js.weakSetDelete", [pg(), key()], [E, E], i32), () => m.i32.const(0), i32)))),
       ] : [];
       const methods: [string, number][] = weakOnPage ? pageMethods : isMap ? [
         method("get", 1, () => m.if(m.i32.eqz(weakKeyOk(k)), m.ref.null(A), m.block(null, [m.local.set(9, find()),
@@ -23646,6 +23778,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     relaxedSimd: opts.experimentalRelaxedSimd === true && capabilityMode.math !== "strict" && !mathLib && simdLib !== null && simdLib !== undefined,
     simd: usesMemory || (simdLib !== null && simdLib !== undefined), sharedMemory: opts.link?.memory?.shared === true,
     ...(mod.intrinsics?.length ? { intrinsics: [...new Set(mod.intrinsics.map(l => l.library))].sort() } : {}),
+    ...(opts.substitutions?.length ? { substitutions: opts.substitutions } : {}),
   };
   const capabilities = resolvedRecord(capabilityMode, capabilityUses, opts.capabilityVariant ?? "preferred");
   m.addCustomSection(CAPABILITY_SECTION, encodeCapabilitySection(capabilities));

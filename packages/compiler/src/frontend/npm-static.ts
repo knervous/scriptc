@@ -66,6 +66,7 @@ import type { FrontendServices } from "./services.js";
 import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties } from "./npm-static-declaration-syntax.js";
 import { npmPackageNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./workspace-registry.js";
 import { trackedExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
+import { substituteSource } from "./intrinsic-substitutions.js";
 import { defines } from "./browser-target.js";
 
 let activePackages: ReadonlySet<string> = new Set();
@@ -393,7 +394,9 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
         if (hit !== undefined) return hit ?? undefined;
         let rewritten: string | null = null;
         try {
-          const read = trackedReadFile(path);
+          const disk = trackedReadFile(path);
+          // An intrinsics manifest's substitutions replace the bodies of the functions it names (intrinsic-substitutions.ts).
+          const read = disk === null ? null : substituteSource(path, disk);
           // A load-time build switch the `define` table decides (`if (process.env.NODE_ENV === 'production')`) keeps
           // only its live arm, as a bundler's fold does (npm-static-defined-branches.ts).
           const folded = read === null ? null : services.definedBranches(path, read, defines());
@@ -427,7 +430,7 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
             if (answer !== null && typeof answer === "object") {
               reportNpmStaticOffender(target.pkg, answer.degrade);
             } else {
-              rewritten = answer ?? latest ?? namepaths ?? forwarded ?? folded;
+              rewritten = answer ?? latest ?? namepaths ?? forwarded ?? folded ?? (read !== disk ? read : null);
             }
           }
         } catch {

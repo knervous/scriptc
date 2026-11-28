@@ -105,6 +105,12 @@ export function nativeCodegenDiag(
   };
 }
 
+/** SC3010 — an intrinsics manifest entry is refused: malformed, unresolvable, a shape that cannot be substituted, or a
+ * replacement the build-time equivalence check found different from the original. */
+export function intrinsicsDiag(message: string, file: string, hint?: string): ScrDiagnostic {
+  return { code: "SC3010", message, loc: { file, start: 0, end: 0 }, ...(hint !== undefined ? { hint } : {}) };
+}
+
 /* ── SC5xxx: native FFI ───────────────────────────────────────────────── */
 
 /** SC5001 — the outbound native-FFI manifest is malformed or unreadable. */

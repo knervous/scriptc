@@ -4,7 +4,11 @@
 //
 //   node benchmarks/3d/run.mjs --js three=benchmarks/3d/out/three.js --wasm three.wasm=benchmarks/3d/out/three.wasm
 //     [--modules three.wasm=benchmarks/3d/out/three-modules.js] [--counts 1000,10000] [--pages 2] [--warmup 30]
-//     [--frames 60] [--count] [--receipt <name>]
+//     [--frames 60] [--count] [--profile [--profile-match <regex>]] [--receipt <name>]
+//
+// --profile records a CPU profile of each lane's timed frames (one page) and prints the functions with the most self
+// time, and the share of those whose name matches --profile-match. Build the WasmGC lanes with SCRIPTC_WASMGC_NAMED=1 so
+// a release module keeps its function names.
 //
 // A lane is `<lib>` (its JavaScript build) or `<lib>.<variant>` (a WasmGC build); --count loads each WasmGC lane once
 // with its host imports counted and prints the calls per frame.
@@ -24,6 +28,8 @@ const named = (spec) => { const i = spec.indexOf("="); return { name: spec.slice
 const meshCounts = opt("counts", "1000,10000").split(",").map(Number);
 const pages = Number(opt("pages", 2)), warmup = Number(opt("warmup", 30)), frames = Number(opt("frames", 60));
 const counting = args.includes("--count");
+const profiling = args.includes("--profile");
+const profileMatch = new RegExp(opt("profile-match", "^$"));
 const host = "packages/compiler/dist/backend/wasmgc/host.js";
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
@@ -72,9 +78,19 @@ for (const n of meshCounts) {
   for (const lane of lanes) {
     const times = [];
     let checksum = null, calls = null;
-    for (let p = 0; p < (counting ? 1 : pages); p++) {
+    for (let p = 0; p < (counting || profiling ? 1 : pages); p++) {
       const page = await open(lane, n);
-      const r = await page.evaluate(([w, f]) => window.bench.run(w, f), [counting ? 5 : warmup, counting ? 10 : frames]);
+      const cdp = profiling ? await page.context().newCDPSession(page) : null;
+      if (cdp) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 100 }); await page.evaluate((w) => window.bench.run(w, 0), warmup); await cdp.send("Profiler.start"); }
+      const r = await page.evaluate(([w, f]) => window.bench.run(w, f), [counting ? 5 : profiling ? 0 : warmup, counting ? 10 : frames]);
+      if (cdp) {
+        const { profile } = await cdp.send("Profiler.stop");
+        const self = new Map(), byId = new Map(profile.nodes.map((x) => [x.id, x]));
+        profile.samples.forEach((id, i) => { const f = byId.get(id).callFrame; const k = f.functionName || `(${f.url.split("/").pop() || "program"})`; self.set(k, (self.get(k) ?? 0) + (profile.timeDeltas[i] ?? 0)); });
+        const total = [...self.values()].reduce((a, b) => a + b, 0), top = [...self].sort((a, b) => b[1] - a[1]);
+        const matched = top.filter(([k]) => profileMatch.test(k)).reduce((a, [, v]) => a + v, 0);
+        console.log(`profile ${lane.name} @${n}: ${(100 * matched / total).toFixed(1)}% in /${profileMatch.source}/; top: ${top.slice(0, 12).map(([k, v]) => `${k} ${(100 * v / total).toFixed(1)}%`).join(", ")}`);
+      }
       times.push(...r.times);
       checksum = r.checksum;
       calls = r.calls;

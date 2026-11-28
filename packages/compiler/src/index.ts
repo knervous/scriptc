@@ -45,7 +45,7 @@ import {
 } from "./backend/linker.js";
 import { splitLlvmLibraryProgram, splitLlvmProgram } from "./backend/llvm/split.js";
 import { emitLibraryIdentityLines, replaceLibraryIdentity, stripLibraryIdentity } from "./backend/library-identity-markers.js";
-import { ffiNativeBuildDiag, iceDiag, nativeCodegenDiag, type ScrDiagnostic } from "./diagnostics/diagnostic.js";
+import { ffiNativeBuildDiag, iceDiag, intrinsicsDiag, nativeCodegenDiag, type ScrDiagnostic } from "./diagnostics/diagnostic.js";
 import { loadLibraryProfile, type LibraryProfile } from "./library/library-profile.js";
 import { clearFenceEvalCaches, decorateLibraryRefusals } from "./library/fence-eval.js";
 import {
@@ -60,7 +60,8 @@ import { moduleFetchesNatively, moduleRuntimeFeatures } from "./ir/runtime-featu
 import { hostReach } from "./backend/host-features.js";
 import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
-import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
+import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
+import { planSubstitutions, setIntrinsicSubstitutions } from "./frontend/intrinsic-substitutions.js";
 import { emitWasmGcModule, WASMGC_HOST_ABI, WasmGcUnsupportedError, type WasmGcEmitResult, type WasmGcLink } from "./backend/wasmgc/emitter.js";
 import { serializeModule } from "./ir/serialize.js";
 import { validateModule } from "./ir/validate.js";
@@ -255,6 +256,8 @@ function clearCompileSessionCaches(): void {
   clearFenceEvalCaches();
 }
 
+/** This compile's intrinsics manifest outcome (planSubstitutions), for the WasmGC artifact. */
+let substitutionReport: { applied: AppliedSubstitution[]; warnings: string[] } | null = null;
 export function compile(
   entryPath: string,
   opts: CompileSourceOptions,
@@ -328,6 +331,23 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalJsConstructorStructs requires browser native WasmGC", entryPath)], sourceTexts: new Map() };
   if (opts.experimentalRelaxedSimd && opts.outputKind !== "wasmgc")
     return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalRelaxedSimd requires WasmGC output", entryPath)], sourceTexts: new Map() };
+  // An intrinsics manifest: each entry resolved, its body hash compared and its equivalence checked under Node before
+  // anything compiles (frontend/intrinsic-substitutions.ts); the npm-static rewrites then apply the active ones.
+  setIntrinsicSubstitutions([]);
+  substitutionReport = null;
+  if (opts.intrinsics !== undefined) {
+    const caps = opts.capabilities;
+    const strictMath = typeof caps === "string" ? /(^|,)math=strict(,|$)/.test(caps) : caps?.math === "strict";
+    const compiled = opts.npmStatic === "auto" ? [] : [...opts.npmStatic ?? []];
+    const plan = await planSubstitutions(opts.intrinsics, entryPath, compiled, { strictMath });
+    if (plan.errors.length)
+      return { ok: false, diagnostics: plan.errors.map((e) => intrinsicsDiag(e.message, typeof opts.intrinsics === "string" ? opts.intrinsics : entryPath, e.hint)), sourceTexts: new Map() };
+    setIntrinsicSubstitutions(plan.active);
+    substitutionReport = {
+      applied: plan.active.map(({ package: pkg, version, module, target, with: by, precision, body, checked }) => ({ package: pkg, version, module, target, with: by, precision, body, checked })),
+      warnings: plan.warnings,
+    };
+  }
   setBatchRoots(process.env.SCRIPTC_SHARE_TS7_HOST === "1" ? (opts as { batchRoots?: readonly string[] }).batchRoots ?? null : null);
   if (browser) opts = { ...opts, dynamic: true };
   const frontendInputs = new FrontendInputTracker();
@@ -1735,7 +1755,7 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     const set: VariantSet = { schema: VARIANTS_SCHEMA, variants: variants.map(v => ({ file: basename(v.path), key: v.key, requires: v.requires })) };
     await writeFile(variantsPath, JSON.stringify(set, null, 2) + "\n");
   } else await rm(variantsPath, { force: true });
-  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: plan.explain } };
+  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: plan.explain, ...(substitutionReport ? { substitutions: substitutionReport } : {}) } };
 }
 
 /** The fences of a module (the release gate's list). */
@@ -1764,7 +1784,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };

@@ -204,14 +204,15 @@ ring.reap((id, status, result) => console.log(ring.threads, id, status, result))
 
 ## Intrinsic libraries
 
-Six subpath exports carry language-level features that compile to instructions on WasmGC and natively, and run as exact plain JavaScript otherwise. An import such as `import { popcnt } from "scriptw/int"` runs the library's JavaScript under Node or in an uncompiled page. `scriptw build` compiles the library's TypeScript source, which it reads through the package's `wasmgc` export condition, and lowers each call. The results are the same either way.
+Seven subpath exports carry language-level features that compile to instructions on WasmGC and natively, and run as exact plain JavaScript otherwise. An import such as `import { popcnt } from "scriptw/int"` runs the library's JavaScript under Node or in an uncompiled page. `scriptw build` compiles the library's TypeScript source, which it reads through the package's `wasmgc` export condition, and lowers each call. The results are the same either way.
 
 - `scriptw/int`: `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `bswap`, `mulhi`, wrapping and saturating `add`/`sub`/`mul`, and narrowing (`toInt8`, `toUint16`, ...). Each has a 32-bit form over numbers and a 64-bit form over bigints (`popcnt64`, `mulWrap64`, ...). It also declares the contract types `Int32`, `Uint32`, `Int8`, `Uint8`, `Int16`, `Uint16`, `Int64` and `Uint64`. The compiler proves every value written to a slot of one of these types, or refuses the build with SC7002 (SC7003 when the contract cannot be checked). As class fields, the 8- and 16-bit types are stored packed.
 - `scriptw/math`: `sin`, `cos`, `exp`, `log`, `pow` and the rest of the transcendental functions, as one port computes them. The doubles are the same under Node, WasmGC and native code. A program that imports it is built with `math=strict`, which also turns relaxed SIMD off.
 - `scriptw/layout`: fixed-layout records over a byte view, read and written in place. `layout()` computes offsets, `RecordView` reads and writes them, and `layoutSource()` generates a view class with one accessor per field. `cStruct()` and `wgslStruct()` print the same layout for C and WGSL.
 - `scriptw/f16`: binary16 storage, with `toF16Bits`, `fromF16Bits`, `f16round`, `getFloat16`/`setFloat16`, `packF16` and `unpackF16`. The JavaScript entry uses the engine's conversion where it has one (`F16_PATH` says which), and an exact software conversion elsewhere.
 - `scriptw/atomics`: the `AtomicInt32` and `AtomicUint32` cells, `WorkCounter` and `SpinLock`, over `Atomics`.
-- `scriptw/simd`: Wasm SIMD128 (`v128`, `f32x4`, `i32x4`) over a lane-exact scalar fallback.
+- `scriptw/simd`: Wasm SIMD128 (`v128`, `f32x4`, `i32x4`, `f64x2`) over a lane-exact scalar fallback. `f64x2` lanes are IEEE double operations, so a kernel written in a scalar computation's order gives its exact bits; `v128.available()` tells a kernel whether its vector path is compiled.
+- `scriptw/math3d`: exact 4×4 matrix kernels: `mat4MulInto(dst, d, a, i, b, j)` over `Float32Array` or `Float64Array` storage at offsets, and `mat4MulElements(te, ae, be)` over plain arrays. Each computes the scalar product's bits, including the f32 rounding of a store and any overlap of the destination with an input. Compiled to WasmGC, all-f32 and all-f64 storage takes an f64x2 path; everything else runs the scalar body.
 
 ```ts
 import { popcnt, rotl } from "scriptw/int";
@@ -223,6 +224,35 @@ console.log(h);
 ```
 
 `--explain-capabilities` lists each library a module imports and how it is provided. The module's capability record lists them as well (`intrinsics`). [docs/intrinsics.md]({{repository}}/blob/main/docs/intrinsics.md) has the details and the fallbacks.
+
+### Intrinsic substitutions
+
+A compiled-in package's own functions can be replaced by intrinsic kernels without changing the package: `--intrinsics <file>` (`intrinsics` in `compile()`) names a manifest your project owns. Each entry maps a function of a `--compile-packages` package to a replacement:
+
+```json
+{
+  "substitutions": [
+    {
+      "package": "@babylonjs/lite", "version": "~1.42.0",
+      "module": "lib/math/multiply-mat4-into-buffer.js", "export": "multiplyMat4IntoBuffer",
+      "with": "scriptw/math3d#mat4MulInto", "precision": "exact",
+      "body": "sha256:…",
+      "check": { "cases": [
+        { "args": ["f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32", "f32|f64[48]", "int:0,16,32"] },
+        { "args": ["f32|f64[48]", "int:0,16,32", "=0", "int:0,16,32", "f32|f64[48]", "int:0,16,32"] }
+      ] }
+    }
+  ]
+}
+```
+
+- **What changes.** The function keeps its identity, so every caller reaches the replacement: imports, re-exports, method dispatch and calls through `any`. Its body becomes a call of the replacement with the same arguments. A method (`"member": "Matrix4.prototype.multiplyMatrices"`) passes its receiver first. `with` is `<module>#<export>`, relative to the manifest or a package specifier. Node, bundlers and the uncompiled page keep running the package's own code.
+- **The body hash.** `body` is a sha256 of the original function's tokens, so whitespace and comments do not count. A version outside `version`, or a changed function, leaves the package's function as it is and prints a warning. An entry without `body` prints the value to pin once you have checked it.
+- **The equivalence check.** Before compiling, the build runs the original and the replacement under Node on generated inputs: edge values (NaN, ±0, ±Infinity, subnormals, 2^±100), each storage kind the shape names, and the aliasing the shape names (`=0`: the same object as argument 0; `=this`: the receiver). It compares the result, every argument's final contents and any exception. A replacement with a SIMD path is checked again with the SIMD library's fallback taking that path. A difference stops the build (SC3010) with the first case that differs.
+- **Precision.** `exact` (the default) compares numbers with `Object.is`: the results are bit-identical, except NaN payloads, which JavaScript does not expose. `relaxed-f32` accepts differences within `ulps` f32 ulps, for kernels that compute in f32 lanes. It is refused under `math=strict`.
+- **Shapes** for `check.cases[].args` and `this`: `num`, `int:0,16,32`, `f32[16]`, `f64[16]`, `arr[16]` (a plain array), alternatives such as `f32|f64[48]`, `=<k>`, `=this`, and objects whose fields are shapes (`{ "elements": "arr[16]" }`).
+
+The capability record lists each substitution (`substitutions`: package, version, module, function, replacement, body hash and the rounds checked), and `--explain-capabilities` prints them. Recipes for Babylon Lite 1.42 and three.js 0.187 are in the repository's `benchmarks/3d/recipes`.
 
 ## Choosing a UI framework
 
