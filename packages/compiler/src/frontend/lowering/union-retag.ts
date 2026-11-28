@@ -225,6 +225,7 @@ export function buildUnionRetag(
   loc: SrcLoc,
   applyLift: (lift: WidthLift, value: IrExpr, dst: IrType) => IrExpr,
   formatType: (type: IrType) => string,
+  identity = false,
 ): IrFunction {
   if (plan.length !== from.arms.length) throw new InternalCompilerError("lowerer bug: incomplete union retag plan");
   const fromType: IrType = { kind: "union", unionId: from.id };
@@ -234,6 +235,25 @@ export function buildUnionRetag(
     name, params: [{ localId: "u.0", name: "u", type: fromType }], returnType: toType,
     locals: [{ id: "u.0", name: "u", type: fromType, mutable: false }], body: [], loc,
   };
+  // An identity retag (`identity`, the LLVM lane): every arm the value can hold is copied unchanged into an equal arm
+  // at the same index of the target, so the value is already the target union (unionRetype: the same box). The arms
+  // it cannot hold still throw first.
+  const kept = plan.flatMap((arm, tag) => arm.kind === "trap" ? [] : [tag]);
+  if (identity && kept.length > 0 && kept.every((tag) => {
+    const arm = plan[tag]!;
+    return arm.kind === "direct" && arm.route.tag === tag && arm.route.lift.how === "copy" && to.arms[tag] !== undefined && typeEquals(from.arms[tag]!, to.arms[tag]!);
+  })) {
+    plan.forEach((arm, tag) => {
+      if (arm.kind !== "trap") return;
+      const what = isUnitType(from.arms[tag]!) ? (from.arms[tag]!.kind === "undefinedT" ? "undefined" : "null") : `a '${formatType(from.arms[tag]!)}' value`;
+      fn.body.push({
+        kind: "if", cond: { kind: "unionIsTag", unionId: from.id, tag, negated: false, value: input, type: BOOL, loc },
+        then: [typeError(`${what} is not representable in the target union (a value narrowed or asserted past it still held it)`, loc)], else_: null, loc,
+      });
+    });
+    fn.body.push({ kind: "return", value: { kind: "unionRetype", fromId: from.id, unionId: to.id, tags: kept, value: input, type: toType, loc }, loc });
+    return fn;
+  }
   for (let tag = 0; tag < from.arms.length; tag++) {
     const arm = from.arms[tag]!;
     const armPlan = plan[tag]!;

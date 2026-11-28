@@ -557,6 +557,9 @@ function lowerBytesUnionMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     if (!helper) return null;
     held = { kind: "call", callee: helper, args: [held], type: receiverT, loc };
   }
+  // A JavaScript binding the checker types as the union can hold the value checked-dynamic: check it into the union.
+  if (held.type.kind === "dyn") held = lowerer.coerceToExpected(held, receiverT);
+  if (held.type.kind !== "union" || held.type.unionId !== unionId) return null;
   const receiver = hold(held, "%bytesUnionReceiver");
   const args = call.arguments.map((arg) => [arg, hold(lowerer.lowerExpr(arg), "%bytesUnionArg")] as const);
   let result: IrExpr | null = null;

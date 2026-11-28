@@ -10985,6 +10985,14 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         if (!key) return null;
         return { kind: "libCall", fn: "dyn.hasOwn", args: [receiver, key], type: BOOL, loc };
       }
+      // An array with a number key: its own index properties are exactly the present slots, as `k in arr` tests
+      // them (no array index is inherited).
+      if (probed?.type.kind === "array") {
+        if (lowerer.mapTypeOf(lowerer.typeOf(keyNode))?.kind === "f64") {
+          const arr = lowerer.lowerExpr(recvNode);
+          return { kind: "arrayHas", arr, index: lowerer.lowerExprExpecting(keyNode, F64), type: BOOL, loc: locOf(call) };
+        }
+      }
       if (probed?.type.kind !== "record") return null;
       const shape = lowerer.shapes.get(probed.type.shapeId);
       if (!shape || shape.tuple || shapeHasAccessorSlots(shape)) return null;

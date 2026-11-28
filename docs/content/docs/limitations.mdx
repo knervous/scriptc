@@ -167,7 +167,7 @@ Callback values use checked storage. Typed records and arrays retain identity an
 
 ### Strings and sorting
 
-Strings are stored as UTF-8. Length and string methods use UTF-16 semantics, but relational comparisons such as `<` and `>` use code-point order. Operations that split a surrogate pair produce U+FFFD. `localeCompare` compares code units without ICU collation.
+Strings are stored as UTF-8. Length and string methods use UTF-16 semantics, but relational comparisons such as `<` and `>` use code-point order. Operations that split a surrogate pair produce U+FFFD. `localeCompare` with one argument uses the root-locale collation, Node's default when no locales are given; its `locales` and `options` arguments are not supported.
 
 `sort` and `toSorted` use stable bottom-up merge sort, while V8 uses TimSort. Consistent comparators produce the same sorted results, but comparator call order and count can differ. Ordered inputs use a linear number of comparator calls; merge-buffer movement remains O(n log n).
 

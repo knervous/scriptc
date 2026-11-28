@@ -96,7 +96,7 @@ export function lowerArrayFill(
   }
   const valueArg: IrExpr = discardValue
     ? value === null || value.kind === "unitLit" ? numLit(0, loc)
-      : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: lowerer.coerceToExpected(value, DYN), loc }], result: numLit(0, loc), type: F64, loc }
+      : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: value.type.kind === "void" ? value : lowerer.coerceToExpected(value, DYN), loc }], result: numLit(0, loc), type: F64, loc }
     : value ?? numLit(0, loc);
   return { kind: "call", callee: name, args: [receiver, valueArg, start, end], type: arrType, loc };
 }

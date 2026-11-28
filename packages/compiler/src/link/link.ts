@@ -4,10 +4,11 @@
  * checks the class-hierarchy assumptions each object's frontend made, and joins the objects into one IR program. The
  * backend then emits that program as one module: every GC type is defined once, in the rec groups a whole-program
  * build would give it, so no type crosses a module boundary at all. */
-import type { IrClassDef, IrFfiImport, IrFunction, IrGlobal, IrModule, IrObjectClassView, IrRecordShape, IrUnionDef } from "../ir/ir.js";
+import type { IrClassDef, IrFfiImport, IrFunction, IrGlobal, IrModule, IrObjectClassView, IrRecordShape, IrUnionDef, SrcLoc } from "../ir/ir.js";
 import { validateModule } from "../ir/validate.js";
 import { setBrowserTarget, setNativeAny, setNativeDyn } from "../frontend/browser-target.js";
-import { emitWasmGcModule, optimiseWasmGcBinary, WASMGC_HOST_ABI, type WasmGcEmitOptions } from "../backend/wasmgc/emitter.js";
+import { emitWasmGcModule, optimiseWasmGcBinary, WASMGC_HOST_ABI, WasmGcUnsupportedError, type WasmGcEmitOptions } from "../backend/wasmgc/emitter.js";
+import { collectFences, releaseFenceMessage } from "../release-fences.js";
 import { IR_VERSION } from "../ir/serialize.js";
 import { HEADER_PLACEHOLDER_CODE } from "./module-tag.js";
 import { classKey, enumeratesProgram, PROGRAM_DISPATCH_MODULE, frontendDigest, functionKey, globalKey, initializerTag, isComdatGlobal, WASMGC_OBJECT_SCHEMA, tagOfGlobal, tagOfSymbol, withoutLocs, type ObjectTarget, type WasmGcObject } from "./object.js";
@@ -387,10 +388,11 @@ export function linkObjects(input: readonly WasmGcObject[], opts: LinkOptions = 
 
 /** The backend options a whole-program compile() of the same target passes (index.ts), for a dev (0) or release (2)
  * level. */
-export function linkEmitOptions(target: ObjectTarget, optimizeLevel: 0 | 2): WasmGcEmitOptions {
+export function linkEmitOptions(target: ObjectTarget, optimizeLevel: 0 | 2, release = false): WasmGcEmitOptions {
   const native = target.browser && target.dynModel === "native";
   return {
-    jsFences: true,
+    // As compile() does: a release build has no fences, so what the backend cannot emit refuses instead.
+    jsFences: !release,
     experimentalTsNativeAny: target.experimentalTsNativeAny,
     // Constructor structs are on by default for browser native WasmGC (index.ts).
     experimentalJsConstructorStructs: native,
@@ -398,6 +400,13 @@ export function linkEmitOptions(target: ObjectTarget, optimizeLevel: 0 | 2): Was
     engineDyn: target.browser && !native,
     browser: target.browser,
   };
+}
+
+/** A release link of a program that has fences (LinkOptions release): the refusals, one per fence. */
+export class LinkReleaseRefusal extends Error {
+  constructor(readonly refusals: readonly { message: string; loc?: SrcLoc }[]) {
+    super(refusals.map((r) => r.message).join("\n"));
+  }
 }
 
 export interface LinkedWasmGc {
@@ -412,12 +421,24 @@ export interface LinkedWasmGc {
 
 /** Links objects into one runnable WasmGC module. Release (the default, level 2) generates release code and optimises
  * the linked module with optimiseWasmGcBinary at -O2; level 0 is a dev build, unoptimised with names. */
-export function linkWasmGc(objects: readonly WasmGcObject[], opts: LinkOptions & { optimizeLevel?: 0 | 2 } = {}): LinkedWasmGc {
+export function linkWasmGc(objects: readonly WasmGcObject[], opts: LinkOptions & { optimizeLevel?: 0 | 2; release?: boolean } = {}): LinkedWasmGc {
   const level = opts.optimizeLevel ?? 2;
   const t0 = performance.now();
   const module = linkObjects(objects, opts);
+  // A release link refuses what a release compile() refuses: every frontend fence, and (jsFences off) every construct
+  // the backend cannot emit, each with the same release-build diagnostic.
+  if (opts.release) {
+    const fences = collectFences(module);
+    if (fences.length > 0) throw new LinkReleaseRefusal(fences.map((f) => ({ message: releaseFenceMessage(f.code, f.message), loc: f.loc })));
+  }
   const t1 = performance.now();
-  const emitted = emitWasmGcModule(module, { ...linkEmitOptions(objects[0]!.target, level), ...(opts.emit ?? {}), ...(level ? { deferOptimisation: true } : {}) });
+  let emitted: ReturnType<typeof emitWasmGcModule>;
+  try {
+    emitted = emitWasmGcModule(module, { ...linkEmitOptions(objects[0]!.target, level, opts.release === true), ...(opts.emit ?? {}), ...(level ? { deferOptimisation: true } : {}) });
+  } catch (e) {
+    if (!opts.release || !(e instanceof WasmGcUnsupportedError)) throw e;
+    throw new LinkReleaseRefusal([{ message: releaseFenceMessage("SC3002", e.message), ...(e.loc ? { loc: e.loc } : {}) }]);
+  }
   const t2 = performance.now();
   const binary = level ? optimiseWasmGcBinary(emitted.binary, level) : emitted.binary;
   const t3 = performance.now();

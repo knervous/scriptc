@@ -40,3 +40,7 @@ export function collectFences(mod: IrModule): CompiledFence[] {
   for (const f of mod.functions) visit(f.body, f.loc ?? moduleLoc);
   return [...statements, ...expressions];
 }
+
+/** The release refusal's text for one fence, shared by every build path (index.ts, link/link.ts). */
+export const releaseFenceMessage = (code: string, message: string): string =>
+  `release build: this operation is not supported by the compiler yet and would fail at run time (${code}: ${message})`;

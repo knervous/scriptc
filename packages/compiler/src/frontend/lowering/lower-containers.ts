@@ -23,6 +23,7 @@ import { boolLit, countedFor, numLit, strLit, varRef } from "../../ir/build.js";
 import { defaultAfterUndefined, lowerPositionArgument, lowerStaticallyUndefinedArgument, positionNumber } from "./optional-arguments.js";
 import { lowerArrayCopyWithin, lowerArrayFill } from "./array-indexed-mutation.js";
 import { collectionInput, collectionDestinationMatches, ingestCollection, lowerCollectionInput } from "./collection-ingestion.js";
+import { lowerGeneratorDrain, type GenType } from "./lower-generators.js";
 
 /** Object() and new Object() preserve known object inputs. Primitive
  * boxing and unproven checked-dynamic values retain their refusal. */
@@ -139,6 +140,8 @@ function lowerArraySpreadItems(
       if (source.type.kind === "record" && lowerer.shapes.get(source.type.shapeId)?.tuple) {
         source = lowerer.widthCoerce(source, arrType) ?? source;
       }
+      // An array whose element lifts into the destination's (Child[] into Base[]).
+      if (source.type.kind === "array" && !typeEquals(source.type, arrType)) source = lowerer.widthCoerce(source, arrType) ?? source;
       if (!typeEquals(source.type, arrType)) {
         lowerer.noLowering(`Array insertion spread from '${lowerer.fmt(source.type)}'`, node);
       }
@@ -359,7 +362,8 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
         isRefCounted(elem) && elem.kind !== "string" && !typeEquals(value.type, elem)) {
         lowerer.noLowering(".fill of a checked-dynamic reference into a static array", call.arguments[0]!);
       }
-      const writeUndefined = value === null || value.type.kind === "undefinedT";
+      // A call of a function returning undefined lowers as a void call: it still writes undefined.
+      const writeUndefined = value === null || value.type.kind === "undefinedT" || value.type.kind === "void";
       return lowerArrayFill(
         lowerer,
         lowerer.lowerExpr(access.expression),
@@ -395,6 +399,24 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
         lowerer.noLowering(`.with index of '${lowerer.fmt(index.type)}' values`, call.arguments[0]!);
       }
       const value = lowerer.lowerExpr(call.arguments[1]!);
+      // A unit value has no local: undefined (a literal, or a call returning it) evaluates for its effects and the
+      // copy's slot is a present undefined; null converts straight into the element type.
+      if (isUnitType(value.type) || value.type.kind === "void") {
+        const receiverLocal = lowerer.declareHiddenLocal("%withRecv", receiverIr);
+        const indexLocal = lowerer.declareHiddenLocal("%withIndex", index.type);
+        const receiverRef = varRef(receiverLocal.id, receiverIr, loc);
+        const numericIndex = positionNumber(lowerer, varRef(indexLocal.id, index.type, loc), numLit(0, loc), call.arguments[0]!, "array with index");
+        const stmts: IrStmt[] = [
+          { kind: "varDecl", localId: receiverLocal.id, init: receiver, loc },
+          { kind: "varDecl", localId: indexLocal.id, init: index, loc },
+        ];
+        if (value.type.kind === "nullT") {
+          const coerced = lowerer.coerceInto(call.arguments[1]!, value, elem);
+          return { kind: "seqExpr", stmts, result: { kind: "arrIntrinsic", method: "with", receiver: receiverRef, args: [numericIndex, coerced], type: receiverIr, loc }, type: receiverIr, loc };
+        }
+        if (value.kind !== "unitLit") stmts.push({ kind: "exprStmt", expr: value, loc });
+        return { kind: "seqExpr", stmts, result: { kind: "arrIntrinsic", method: "withUndefined", receiver: receiverRef, args: [numericIndex], type: receiverIr, loc }, type: receiverIr, loc };
+      }
       const receiverLocal = lowerer.declareHiddenLocal("%withRecv", receiverIr);
       const indexLocal = lowerer.declareHiddenLocal("%withIndex", index.type);
       const valueLocal = lowerer.declareHiddenLocal("%withValue", value.type);
@@ -542,9 +564,12 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
         src = pageIterableSpread(lowerer, src, spreadArg.expression, receiverIr) ?? src;
         // `a.push(...someSet)` / `a.unshift(...someSet)`: a same-element Set drains first
         // (setIntrinsic toArray — insertion order), then appends.
-        if (src.type.kind === "set" && typeEquals(src.type.elem, elem)) {
+        if (src.type.kind === "set" && (typeEquals(src.type.elem, elem) || lowerer.widthCoerce({ ...src, type: arrayOf(src.type.elem) }, receiverIr) !== null)) {
           src = { kind: "setIntrinsic", method: "toArray", receiver: src, args: [], type: arrayOf(src.type.elem), loc };
         }
+        // An array whose element lifts into the receiver's (Child[] onto Base[]): reshaped first, as an array
+        // literal's spread is.
+        if (src.type.kind === "array" && !typeEquals(src.type, receiverIr)) src = lowerer.widthCoerce(src, receiverIr) ?? src;
         if (!typeEquals(src.type, receiverIr)) {
           lowerer.unsupported(
             "SC1090",
@@ -3716,6 +3741,12 @@ export function lowerArrayFromValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
           // An element type with no mapping (a lib record such as Intl.SegmentData) stays a checked-dynamic array.
           return arrT?.kind === "array" ? lowerer.coerceToExpected(built, arrT) : built;
         }
+      }
+      // A synchronous generator without a mapper: its yields drained into the call's array type ([...gen]'s drain).
+      if (src.type.kind === "generator" && args.length === 1) {
+        const arrT = lowerer.mapTypeOf(lowerer.typeOf(call));
+        const drained = arrT?.kind === "array" ? lowerGeneratorDrain(lowerer, args[0]!, src as IrExpr & { type: GenType }, arrT.elem, loc) : null;
+        if (drained) return drained;
       }
       lowerer.noLowering(
         `Array.from with this argument shape (a '${lowerer.fmt(src.type)}' source, kind ${src.type.kind})`,

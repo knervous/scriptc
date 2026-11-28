@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
-import { collectFences } from "./release-fences.js";
+import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
 import { prepareExecutableModule } from "./executable/prepare.js";
 import { prepareLibrary, libraryLocalizeSymbols, libraryWasmExports, libraryWasmRefusal } from "./library/prepare.js";
@@ -1751,7 +1751,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
     if (opts.optimization === "dev") return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "a release build cannot use optimization \"dev\"", entryPath)], sourceTexts };
     if (fences.length > 0) {
       return { ok: false, sourceTexts, diagnostics: fences.map((f) => ({ ...nativeCodegenDiag("SC3002",
-        `release build: this operation is not supported by the compiler yet and would fail at run time (${f.code}: ${f.message})`, entryPath), loc: f.loc })) };
+        releaseFenceMessage(f.code, f.message), entryPath), loc: f.loc })) };
     }
   }
   {
@@ -1768,6 +1768,12 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
+    }
+    // A release build emits with jsFences off, so a construct the backend cannot emit refuses above instead of fencing.
+    // Should a backend fence reach a release module all the same, the release refuses it like a frontend fence.
+    if (opts.release && emitted.fences?.length) {
+      return { ok: false, sourceTexts, diagnostics: emitted.fences.map((f) => ({ ...nativeCodegenDiag("SC3002", releaseFenceMessage("SC3002", f.construct), entryPath),
+        ...(f.loc ? { loc: f.loc } : {}) })) };
     }
     if (opts.wasmTransforms?.length) emitted = await applyWasmTransforms(emitted, opts.wasmTransforms, { entryPath, outPath: opts.outPath, release: opts.release === true, ...(emitted.pendingFinish ? { pendingFinish: emitted.pendingFinish } : {}) });
     const writeStart = performance.now();

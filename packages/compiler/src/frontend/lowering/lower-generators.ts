@@ -753,3 +753,61 @@ function lowerYieldStar(lowerer: Lowerer, expr: ts.YieldExpression): IrExpr {
     lowerer.scopes.pop();
   }
 }
+
+/** `[...gen]` and `Array.from(gen)` over a synchronous generator: its yields drained into a fresh `elemT` array,
+ * each value coerced as a for-of binding of that type would be:
+ *
+ *   { const %gdrain = <gen>; const %gout = []; let %gres = %gdrain.next();
+ *     while (!%gres.done) { %gout.push(<%gres.value as elemT>); %gres = %gdrain.next(); }
+ *     %gout }
+ *
+ * Exhaustion is the only exit: a step that throws leaves the generator finished, as for-of's does. Null when the
+ * generator has no per-element extraction or expects `.next(value)`; the caller keeps its refusal. */
+export function lowerGeneratorDrain(
+  lowerer: Lowerer,
+  node: ts.Node,
+  gen: IrExpr & { type: GenType },
+  elemT: IrType,
+  loc: SrcLoc,
+): IrExpr | null {
+  const genT = gen.type;
+  if (genT.async || genT.yieldT.kind === "void") return null;
+  if (genT.nextT.kind !== "undefinedT" && genT.nextT.kind !== "dyn") return null;
+  const recT = resultRecordOf(lowerer, genT);
+  const valueT = lowerer.shapes.get(recT.shapeId)!.fields.find((f) => f.name === "value")!.type;
+  const arrT: IrType = { kind: "array", elem: elemT };
+  const g = lowerer.declareHiddenLocal("%gdrain", genT);
+  const out = lowerer.declareHiddenLocal("%gout", arrT);
+  const r = lowerer.declareHiddenLocal("%gres", recT);
+  r.mutable = true;
+  const rRef = (): IrExpr => ({ kind: "varRef", localId: r.id, type: recT, loc });
+  const valueRead: IrExpr = { kind: "recordGet", obj: rRef(), shapeId: recT.shapeId, field: "value", type: valueT, loc };
+  const extracted = extractIteratorValue(lowerer, genT.yieldT, valueT, valueRead, loc);
+  if (!extracted) return null;
+  const element = lowerer.coerceInto(node, extracted, elemT);
+  const outRef = (): IrExpr => ({ kind: "varRef", localId: out.id, type: arrT, loc });
+  const step = (): IrExpr => ({ kind: "genResume", mode: "next", gen: { kind: "varRef", localId: g.id, type: genT, loc }, arg: null, type: recT, loc });
+  return {
+    kind: "seqExpr",
+    stmts: [
+      { kind: "varDecl", localId: g.id, init: gen, loc },
+      { kind: "varDecl", localId: out.id, init: { kind: "arrayLit", elems: [], type: arrT, loc }, loc },
+      { kind: "varDecl", localId: r.id, init: step(), loc },
+      {
+        kind: "while",
+        cond: {
+          kind: "unary", op: "!", operand: { kind: "recordGet", obj: rRef(), shapeId: recT.shapeId, field: "done", type: BOOL, loc },
+          type: BOOL, loc,
+        },
+        body: [
+          { kind: "exprStmt", expr: { kind: "arrIntrinsic", method: "push", receiver: outRef(), args: [element], type: F64, loc }, loc },
+          { kind: "assign", localId: r.id, value: step(), loc },
+        ],
+        loc,
+      },
+    ],
+    result: outRef(),
+    type: arrT,
+    loc,
+  };
+}

@@ -1648,6 +1648,10 @@ bool scr_dyn_typed_ref_is(
     const ScrDyn *d, const char *type_key, size_t type_key_len);
 bool scr_dyn_typed_ref_is_key(const ScrDyn *d, const ScrStr *type_key);
 bool scr_dyn_typed_ref_brand_is_key(const ScrDyn *d, const ScrStr *type_key);
+/* A typed reference's compiled walk (a serializer reaching the same object through the same function again): enter
+ * answers false for a walk already in progress, so a cycle stops there; leave ends the innermost walk. */
+bool scr_dyn_typed_ref_enter(const ScrDyn *d, const void *fn);
+void scr_dyn_typed_ref_leave(void);
 bool scr_dyn_prototypes_replaced(void);
 bool scr_dyn_prototype_replaced(const ScrDyn *d);
 void *scr_dyn_typed_ref_unbox(const ScrDyn *d); /* +1 */

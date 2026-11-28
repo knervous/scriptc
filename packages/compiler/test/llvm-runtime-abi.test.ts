@@ -42,7 +42,7 @@ import { compile } from "../src/index.js";
 const execFileAsync = promisify(execFile);
 
 const repoRoot = join(import.meta.dirname, "../../..");
-const headerPath = join(repoRoot, "packages/runtime/src/scr_runtime.h");
+const runtimeHeaderDir = join(repoRoot, "packages/runtime/src");
 const llvmSrcDir = join(import.meta.dirname, "../src/backend/llvm");
 const corpusDir = join(repoRoot, "tests/corpus");
 
@@ -78,12 +78,15 @@ const LL_I32_TYPES = new Set(["int", "int32_t", "uint32_t", "unsigned", "unsigne
 interface HeaderTypes {
   enums: ReadonlySet<string>;
   ptrTypedefs: ReadonlySet<string>;
+  /** Struct types the header passes or returns by value. No backend declare
+   * can spell one, so any declare against such a prototype reports a mismatch. */
+  structs: ReadonlySet<string>;
 }
 
 /** C type → the LLVM type the emitter must use for it. Throws on anything
  * unrecognized so header growth can never slip past the guard unmapped. */
 function cTypeToLl(raw: string, types: HeaderTypes): string {
-  const t = raw.replace(/\b(const|struct|restrict|volatile|extern|_Noreturn)\b/g, " ").replace(/\s+/g, " ").trim();
+  const t = raw.replace(/\b(const|struct|restrict|volatile|extern|_Noreturn|SCR_COLD|SCR_TL)\b/g, " ").replace(/\s+/g, " ").trim();
   if (t.includes("*")) return "ptr";
   if (t === "void") return "void";
   if (t === "double") return "double";
@@ -95,6 +98,7 @@ function cTypeToLl(raw: string, types: HeaderTypes): string {
   if (LL_I32_TYPES.has(t)) return "i32";
   if (types.enums.has(t)) return "i32"; // C enums are int-sized on every supported target
   if (types.ptrTypedefs.has(t)) return "ptr"; // typedef'd function pointers (ScrTraceFn, ...)
+  if (types.structs.has(t)) return `struct ${t}`; // by value: matches no LLVM declare type
   throw new Error(`scr_runtime.h uses a C type this guard cannot map: "${raw}" — extend cTypeToLl`);
 }
 
@@ -132,17 +136,67 @@ function splitParams(argsText: string): string[] {
   return out;
 }
 
+const FORK_API_HEADERS = ["scr_js.h", "scr_dyn_native.h"];
+
+/** scr_runtime.h holds no declarations of its own: it includes the runtime's
+ * module headers in dependency order. The public API is the text of that
+ * include closure (each runtime header once, at its first include). */
+async function readHeaderClosure(): Promise<string> {
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  const visit = async (name: string): Promise<void> => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const text = await readFile(join(runtimeHeaderDir, name), "utf8");
+    parts.push(text);
+    for (const m of text.matchAll(/^[ \t]*#[ \t]*include[ \t]+"(scr_[A-Za-z0-9_]+\.h)"/gm)) await visit(m[1]!);
+  };
+  await visit("scr_runtime.h");
+  // The JS value and native dyn APIs, which the LLVM backend also calls, have module headers of their own outside
+  // scr_runtime.h (each includes it).
+  for (const name of FORK_API_HEADERS) await visit(name);
+  return parts.join("\n");
+}
+
+/** The module headers define static inline helpers; the calls in their
+ * bodies are not prototypes. Empty every function body: a brace block that
+ * opens right after a `)` and ends where its braces balance or at a `}` in
+ * column 0, whichever comes first (the runtime's style closes every
+ * multi-line body in column 0). Counting braces alone would not do: the
+ * preprocessor lines are already gone and both arms of an `#if` remain. Struct, union and enum
+ * bodies are kept. */
+function withoutFunctionBodies(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const open = src.indexOf("{", i);
+    if (open < 0) { out += src.slice(i); break; }
+    out += src.slice(i, open);
+    if (!/\)\s*$/.test(out.slice(-200))) { out += "{"; i = open + 1; continue; }
+    let depth = 0;
+    let j = open;
+    for (; j < src.length; j++) {
+      if (src[j] === "{") depth++;
+      else if (src[j] === "}" && (--depth === 0 || src[j - 1] === "\n")) break;
+    }
+    out += "{}";
+    i = j + 1;
+  }
+  return out;
+}
+
 /** Parse scr_runtime.h into name → prototype, plus the extern data
  * symbols (vtable globals and the like) the emitter references by name.
  * Only `;`-terminated prototypes count: a `static inline` definition has
  * no linkage symbol the emitter could declare, so a declare against one
  * must report as missing. */
 async function parseHeader(): Promise<{ protos: Map<string, CProto>; dataSyms: Set<string> }> {
-  const raw = await readFile(headerPath, "utf8");
-  const src = raw
+  const raw = await readHeaderClosure();
+  const text = raw
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/[^\n]*/g, " ")
-    .replace(/^[ \t]*#[^\n]*$/gm, " ");
+    .replace(/^[ \t]*#(?:[^\n]*\\\n)*[^\n]*$/gm, " ");
+  const src = withoutFunctionBodies(text);
   const enums = new Set<string>();
   for (const m of src.matchAll(/typedef\s+enum(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*\{[^}]*\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) {
     enums.add(m[1]!);
@@ -151,7 +205,16 @@ async function parseHeader(): Promise<{ protos: Map<string, CProto>; dataSyms: S
   for (const m of src.matchAll(/typedef\s+[^;{()]*\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\(/g)) {
     ptrTypedefs.add(m[1]!);
   }
-  const types: HeaderTypes = { enums, ptrTypedefs };
+  // Plain pointer typedefs (`typedef void *ScrJsVal;`).
+  for (const m of src.matchAll(/typedef\s+[A-Za-z_][A-Za-z0-9_ ]*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) {
+    ptrTypedefs.add(m[1]!);
+  }
+  const structs = new Set<string>();
+  for (const m of src.matchAll(/\bstruct(?:\s+([A-Za-z_][A-Za-z0-9_]*))?\s*\{[^{}]*\}\s*([A-Za-z_][A-Za-z0-9_]*)?\s*;/g)) {
+    if (m[1] !== undefined) structs.add(m[1]);
+    if (m[2] !== undefined) structs.add(m[2]);
+  }
+  const types: HeaderTypes = { enums, ptrTypedefs, structs };
   const protos = new Map<string, CProto>();
   for (const m of src.matchAll(/\b(scr_[a-z0-9_]+)\s*\(/g)) {
     const name = m[1]!;
@@ -184,6 +247,10 @@ async function parseHeader(): Promise<{ protos: Map<string, CProto>; dataSyms: S
   }
   const dataSyms = new Set<string>();
   for (const m of src.matchAll(/\bextern\s+[^;(){}]*?\b(scr_[a-z0-9_]+)\s*(?:\[[^\]]*\])?\s*;/g)) {
+    dataSyms.add(m[1]!);
+  }
+  // Function-pointer variables (`extern SCR_TL void (*scr_weak_dispose_hook)(void *);`) are data symbols too.
+  for (const m of src.matchAll(/\bextern\s+[^;(){}]*\(\s*\*\s*(scr_[a-z0-9_]+)\s*\)\s*\([^;]*\)\s*;/g)) {
     dataSyms.add(m[1]!);
   }
   return { protos, dataSyms };
@@ -253,11 +320,19 @@ describe("LLVM backend declares match scr_runtime.h prototypes", () => {
     const llvm = emitLlvmModule(mod, { runtimeAbiMarker: true });
     expect(llvm).toContain(`declare void @${RUNTIME_ABI_MARKER}()`);
     expect(llvm).toContain(`call void @${RUNTIME_ABI_MARKER}()`);
-    expect(await readFile(headerPath, "utf8")).toContain(`void ${RUNTIME_ABI_MARKER}(void);`);
+    expect(await readHeaderClosure()).toContain(`void ${RUNTIME_ABI_MARKER}(void);`);
     expect(await readFile(join(repoRoot, "packages/runtime/src/scr_console.c"), "utf8"))
       .toContain(`void ${RUNTIME_ABI_MARKER}(void) {}`);
   });
   test("ScrBytes structural type matches the C runtime layout", async () => {
+    const loc = { file: "/source/bytes-layout.ts", start: 0, end: 0 };
+    const llvm = emitLlvmModule({
+      irVersion: 1,
+      sourceFile: loc.file,
+      entry: "%main",
+      functions: [{ id: "%main", name: "main", params: [], locals: [], returnType: { kind: "void" }, body: [{ kind: "return", value: null, loc }], loc }],
+    });
+    expect(llvm).toContain("%ScrBytes = type { i64, i64, i32, ptr, ptr, i8, i8, i8, i8, ptr }");
     const outDir = await mkdtemp(join(tmpdir(), "scriptc-llvm-layout-"));
     const cPath = join(outDir, "scr-bytes-layout.c");
     const objectPath = join(outDir, "scr-bytes-layout.o");
@@ -267,19 +342,25 @@ describe("LLVM backend declares match scr_runtime.h prototypes", () => {
 #include <stdint.h>
 #include "scr_runtime.h"
 
-/* LLVM emits: %ScrBytes = type { i64, i64, i32, ptr, ptr, i8 }.
- * Keep every ABI fact used by its field-index GEPs explicit here. */
+/* LLVM emits: %ScrBytes = type { i64, i64, i32, ptr, ptr, i8, i8, i8, i8, ptr }.
+ * Keep every ABI fact used by its field-index GEPs explicit here. Compiled
+ * code never allocates or sizes a ScrBytes (the runtime does), so the C
+ * struct may extend past that prefix with runtime-only fields. */
 _Static_assert(sizeof(size_t) == 8, "LLVM ScrBytes expects 64-bit size_t");
 _Static_assert(sizeof(void *) == 8, "LLVM ScrBytes expects 64-bit pointers");
 _Static_assert(sizeof(ScrBytesElem) == 4, "LLVM ScrBytes elem field is i32");
 _Static_assert(_Alignof(ScrBytes) == 8, "LLVM ScrBytes alignment changed");
-_Static_assert(sizeof(ScrBytes) == 48, "LLVM ScrBytes size changed");
+_Static_assert(sizeof(ScrBytes) >= 56, "LLVM ScrBytes prefix no longer fits");
 _Static_assert(offsetof(ScrBytes, rc) == 0, "LLVM ScrBytes.rc offset changed");
 _Static_assert(offsetof(ScrBytes, len) == 8, "LLVM ScrBytes.len offset changed");
 _Static_assert(offsetof(ScrBytes, elem) == 16, "LLVM ScrBytes.elem offset changed");
 _Static_assert(offsetof(ScrBytes, data) == 24, "LLVM ScrBytes.data offset changed");
 _Static_assert(offsetof(ScrBytes, backing) == 32, "LLVM ScrBytes.backing offset changed");
 _Static_assert(offsetof(ScrBytes, is_buffer) == 40, "LLVM ScrBytes.is_buffer offset changed");
+_Static_assert(offsetof(ScrBytes, is_data_view) == 41, "LLVM ScrBytes.is_data_view offset changed");
+_Static_assert(offsetof(ScrBytes, external) == 42, "LLVM ScrBytes.external offset changed");
+_Static_assert(offsetof(ScrBytes, untransferable) == 43, "LLVM ScrBytes.untransferable offset changed");
+_Static_assert(offsetof(ScrBytes, shared) == 48, "LLVM ScrBytes.shared offset changed");
 `,
     );
     const driver = resolveCc();

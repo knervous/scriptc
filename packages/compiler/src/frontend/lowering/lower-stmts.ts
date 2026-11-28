@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { lowerConstructorReturn } from "./constructor-returns.js";
-import { browserTarget, nativeAnyEnabled, nativeDyn } from "../browser-target.js";
+import { browserTarget, nativeAnyEnabled, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { lowerDynObjectLiteral } from "./expressions/object-literals.js";
 import { importMetaBindingSource } from "./import-meta.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -7979,7 +7979,8 @@ export function isStrictDelete(node: ts.DeleteExpression): boolean {
       }
       const declaredElement = lowerer.mapTypeOf(lowerer.typeOf(decl.name));
       // `for (const v of values)` over a number[] with v typed number: an f64 local (holes read the undefined NaN).
-      const asNumber = !awaitArray && tupleSource === null && !resourceLoop && elementType.kind === "f64" && declaredElement?.kind === "f64" &&
+      // Only the WasmGC lane has that NaN: on LLVM an f64 cannot hold undefined, so the local keeps the union.
+      const asNumber = wasmGcLaneTarget() && !awaitArray && tupleSource === null && !resourceLoop && elementType.kind === "f64" && declaredElement?.kind === "f64" &&
         elemValueT.kind === "union" && lowerer.armTag(elemValueT.unionId, F64) >= 0 && lowerer.armTag(elemValueT.unionId, UNDEFINED_T) >= 0;
       const local = lowerer.declareLocal(decl.name, decl.name.text, asNumber ? F64 : elemValueT, isLet);
       if (!asNumber && (!typeEquals(elemValueT, elementType) ||

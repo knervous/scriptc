@@ -172,6 +172,7 @@ import { numLit, varRef } from "../../ir/build.js";
 import { isSafeToRepeat } from "./expressions/evaluation-safety.js";
 import { splitNumericWebs } from "../../ir/numeric-webs.js";
 import { lowerTernaryFenced } from "./lower-exprs.js";
+import { entryIsCommonJs } from "./entry-format.js";
 
 /** Entry function name. '%' cannot appear in a TS identifier, so a user
  * function can never collide with it (mangling is injective per prefix). */
@@ -5132,6 +5133,8 @@ export class Lowerer {
         ? null
         : {
             irVersion: 17, ...(browserTarget() ? { browser: true as const } : {}),
+            // Node runs a CommonJS main synchronously: its first checkpoint drains nextTick callbacks before promise jobs.
+            ...(!wasmGcLaneTarget() && entryIsCommonJs(this.entry) ? { commonJsEntry: true } : {}),
             ...(this.sloppyFiles.length > 0 ? { sloppyFiles: this.sloppyFiles } : {}),
             sourceFile: this.entry.fileName,
             functions,
@@ -9516,7 +9519,7 @@ export class Lowerer {
     if (!existing) {
       this.retagHelpers.set(key, name);
       this.liftedFns.push(buildUnionRetag(name, from, to, plan, loc,
-        (lift, value, dst) => this.applyWidthLift(lift, value, dst, loc), (type) => this.fmt(type)));
+        (lift, value, dst) => this.applyWidthLift(lift, value, dst, loc), (type) => this.fmt(type), !wasmGcLaneTarget()));
     }
     // Width routes still revalidate on every request. Only a complete plan
     // of exact payload copies and site-proven traps can bypass planning.

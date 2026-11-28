@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1136 files are modified from that upstream commit and 3499 files are new; 23267 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1136 files are modified from that upstream commit and 3514 files are new; 23267 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -2535,6 +2535,7 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `packages/compiler/src/frontend/lowering/deep-clone.ts`
 - `packages/compiler/src/frontend/lowering/dom-list-iteration.test.ts`
 - `packages/compiler/src/frontend/lowering/dyn-open.ts`
+- `packages/compiler/src/frontend/lowering/entry-format.ts`
 - `packages/compiler/src/frontend/lowering/expressions/union-field-write.ts`
 - `packages/compiler/src/frontend/lowering/interface-class-arms.ts`
 - `packages/compiler/src/frontend/lowering/lower-builtins.ts`
@@ -3016,10 +3017,15 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/corpus/763-any-flow.ts`
 - `tests/corpus/968-jsval-lift.ts`
 - `tests/corpus/array-default-sort-primitives.ts`
+- `tests/corpus/array-with-unit-values.ts`
+- `tests/corpus/class-array-spread-widening.ts`
 - `tests/corpus/error-subclass-assigned-fields-dyn.js`
 - `tests/corpus/error-subclass-message-accessor-keyed.js`
+- `tests/corpus/generator-array-drains.ts`
 - `tests/corpus/inc-dec-non-null-operand.ts`
 - `tests/corpus/map-long-string-keys.ts`
+- `tests/corpus/nullish-element-defaults-other-type.ts`
+- `tests/corpus/object-has-own-array-indices.ts`
 - `tests/corpus/object-is-union-operands.ts`
 - `tests/corpus/process-kill-untyped-signal.ts`
 - `tests/corpus/regex-stored-match-index.ts`
@@ -3277,15 +3283,20 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/array-buffer-view-into-buffer-source.ts`
 - `tests/wasmgc-browser/fixtures/array-callback-any-result-helper.js`
 - `tests/wasmgc-browser/fixtures/array-callback-any-result.ts`
+- `tests/wasmgc-browser/fixtures/array-flat-copy.ts`
 - `tests/wasmgc-browser/fixtures/array-flat-holes.ts`
 - `tests/wasmgc-browser/fixtures/array-from-iterators.ts`
 - `tests/wasmgc-browser/fixtures/array-frozen-write-fast-path.ts`
 - `tests/wasmgc-browser/fixtures/array-index-page-number.ts`
+- `tests/wasmgc-browser/fixtures/array-indexed-equality.ts`
 - `tests/wasmgc-browser/fixtures/array-iterator-values.ts`
 - `tests/wasmgc-browser/fixtures/array-pop-push-site.ts`
 - `tests/wasmgc-browser/fixtures/array-splice-typed.ts`
 - `tests/wasmgc-browser/fixtures/array-to-reversed.ts`
 - `tests/wasmgc-browser/fixtures/array-to-spliced.ts`
+- `tests/wasmgc-browser/fixtures/array-unshift-spread.ts`
+- `tests/wasmgc-browser/fixtures/array-with-copies.ts`
+- `tests/wasmgc-browser/fixtures/array-with-undefined.ts`
 - `tests/wasmgc-browser/fixtures/arraybuffer-in-dyn.ts`
 - `tests/wasmgc-browser/fixtures/async-finally-await-completions.ts`
 - `tests/wasmgc-browser/fixtures/async-frame-liveness.ts`
@@ -3902,6 +3913,7 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/json-reviver.ts`
 - `tests/wasmgc-browser/fixtures/json-stringify-class-arm.ts`
 - `tests/wasmgc-browser/fixtures/json-tuple.ts`
+- `tests/wasmgc-browser/fixtures/json-typed-dyn-values.ts`
 - `tests/wasmgc-browser/fixtures/json-typed-undeclared-keys.ts`
 - `tests/wasmgc-browser/fixtures/json-typed-undeclared-surfaces.ts`
 - `tests/wasmgc-browser/fixtures/keyed-read-generic-chain.ts`
@@ -4082,6 +4094,7 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/page-interface-method-receiver.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread-records.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread.ts`
+- `tests/wasmgc-browser/fixtures/page-literal-promise-args.ts`
 - `tests/wasmgc-browser/fixtures/page-member-increment.ts`
 - `tests/wasmgc-browser/fixtures/page-nested-member-helper.js`
 - `tests/wasmgc-browser/fixtures/page-nested-member.ts`
@@ -4278,6 +4291,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/regex-match-typed-nullable.ts`
 - `tests/wasmgc-browser/fixtures/regex-match-typed-props.ts`
 - `tests/wasmgc-browser/fixtures/regex-match-typed-write-refused.ts`
+- `tests/wasmgc-browser/fixtures/release-backend-fence-helper.js`
+- `tests/wasmgc-browser/fixtures/release-backend-fence.ts`
 - `tests/wasmgc-browser/fixtures/remainder-int-fast-path.ts`
 - `tests/wasmgc-browser/fixtures/rest-any-param.ts`
 - `tests/wasmgc-browser/fixtures/rest-fn-from-dyn.ts`

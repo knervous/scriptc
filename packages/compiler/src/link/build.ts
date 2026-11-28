@@ -37,6 +37,10 @@ export interface BuildObjectsResult {
   phases?: { readSeedMs: number; recompileMs: number; storeWriteMs: number; joinMs: number; emitMs: number; optimiseMs: number; emitPhases?: Record<string, number> };
 }
 
+/** A build whose objects were lowered with `release: true` links as a release: its fences refuse (linkWasmGc). */
+const releaseOf = (opts: { compileOptions?: Record<string, unknown> }): { release?: true } =>
+  opts.compileOptions?.["release"] === true ? { release: true } : {};
+
 export class ObjectBuildError extends Error {
   constructor(message: string, readonly problems: readonly string[]) { super(`${message}:\n  ${problems.join("\n  ")}`); }
 }
@@ -44,7 +48,7 @@ export class ObjectBuildError extends Error {
 export async function buildObjects(entry: string, opts: BuildObjectsOptions): Promise<BuildObjectsResult> {
   const root = resolve(opts.root);
   const link = (objects: readonly WasmGcObject[], revision: string | undefined) =>
-    linkWasmGc(objects, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(opts.link ?? {}), ...(revision !== undefined ? { revision } : {}) });
+    linkWasmGc(objects, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(opts.link ?? {}), ...(revision !== undefined ? { revision } : {}), ...releaseOf(opts) });
   const reseedAndLink = async (why: string[]): Promise<BuildObjectsResult> => {
     const { seed: _old, edited: _edited, link: _link, store: _store, ...programOptions } = opts;
     // In memory: a seed's objects are only ever written as the store's unique blobs (a whole client's object files
@@ -102,7 +106,7 @@ export async function buildObjects(entry: string, opts: BuildObjectsOptions): Pr
   // Every object here was validated against the current sources (its read set unchanged) or recompiled from them, so
   // a set of several revisions (this build's recompiles, or an earlier build's validated mix) links; every other
   // check still runs.
-  const linkMixed = (list: readonly WasmGcObject[]) => linkWasmGc(list, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(opts.link ?? {}), reuseValidated: true });
+  const linkMixed = (list: readonly WasmGcObject[]) => linkWasmGc(list, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(opts.link ?? {}), reuseValidated: true, ...releaseOf(opts) });
   const recompileMs = Math.round(performance.now() - t);
   t = performance.now();
   // The set is the next build's seed: its objects' read sets are what the next edit is checked against. It is stored
@@ -147,7 +151,7 @@ export async function linkProgram(entry: string, opts: Omit<CompileProgramObject
   t = performance.now();
   const root = resolve(opts.root);
   const revision = objects[0]?.stamp?.program;
-  const linked = linkWasmGc(objects, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(linkOptions ?? {}), ...(revision !== undefined ? { revision } : {}) });
+  const linked = linkWasmGc(objects, { entry: relative(root, resolve(entry)).split("\\").join("/"), ...(linkOptions ?? {}), ...(revision !== undefined ? { revision } : {}), ...releaseOf(opts) });
   const comdatReferences = objects.reduce((n, o) => n + o.comdat.length, 0);
   const uniqueComdats = new Set(objects.flatMap((o) => o.comdat)).size;
   return { binary: linked.binary, objects: objects.length, seedMs: Math.round(seedMs), linkMs: Math.round(performance.now() - t),

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 import { compile } from "../index.js";
 import { compileObject, compileProgramObjects, objectFilePath, PROGRAM_DISPATCH_FILE, PROGRAM_DISPATCH_MODULE, readObject, type WasmGcObject } from "./object.js";
-import { LinkError, linkObjects, linkWasmGc } from "./link.js";
+import { LinkError, LinkReleaseRefusal, linkObjects, linkWasmGc } from "./link.js";
 import { buildObjects, writeLinkedBuild } from "./build.js";
 import { pruneSeeds, readSeed, SeedStoreMiss, writeSeed } from "./store.js";
 
@@ -289,8 +289,12 @@ test("an edit that makes the dead code live reseeds once, and then refuses as th
   writeFileSync(main, 'import { unused } from "./lib";\nconsole.log("ok", unused().length);\n');
   const whole = await compile(main, { outDir: dir, outPath: join(dir, "whole.wasm"), outputKind: "wasmgc", browser: true, dynModel: "native", optimization: "dev" });
   expect(whole.ok).toBe(false);
+  // The reason is the whole program's own first diagnostic: remap's typed-array union method has no lowering for a
+  // receiver held as one of its arms.
+  const reason = whole.ok ? "" : whole.diagnostics[0]!.message;
+  expect(reason).toMatch(/\.slice' is part of the standard library types but has no scriptc lowering yet/);
   await expect(buildObjects(main, { root: dir, outDir: join(dir, "c"), seed: second.seed, edited: [main] }))
-    .rejects.toThrow(/element access on non-array values/);
+    .rejects.toThrow(reason);
 }, 240000);
 
 test("object file paths are injective, and no source module maps onto the program artifact", () => {
@@ -433,3 +437,21 @@ test("read sets: a constant edit recompiles its reader to the new value; a hiera
   expect(hierarchy.reseeded?.some((r) => /another version of class/.test(r))).toBe(true);
   expect(runBinary(hierarchy.binary, "c.wasm")).toBe("2 7\n");
 }, 480000);
+
+test("a release link refuses a fence the backend would emit, as a release compile does", async () => {
+  // An await in a while header: the backend cannot hoist it, so a dev build fences the function (a runtime error if
+  // it runs). The objects' path linked a release with that fence in it.
+  const dir = mkdtempSync(join(scratch, "release-fence-"));
+  const fixtures = join(checkout, "tests/wasmgc-browser/fixtures");
+  for (const f of ["release-backend-fence.ts", "release-backend-fence-helper.js"]) cpSync(join(fixtures, f), join(dir, f));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  const objects: WasmGcObject[] = [];
+  await compileProgramObjects(join(dir, "release-backend-fence.ts"), {
+    root: dir, outDir: dir, browser: true, dynModel: "native", onObject: (_file, object) => { objects.push(object); },
+  });
+  expect(() => linkWasmGc(objects, { entry: "release-backend-fence.ts", optimizeLevel: 0 })).not.toThrow();
+  let refused: unknown;
+  try { linkWasmGc(objects, { entry: "release-backend-fence.ts", release: true }); } catch (e) { refused = e; }
+  expect(refused).toBeInstanceOf(LinkReleaseRefusal);
+  expect((refused as LinkReleaseRefusal).message).toMatch(/^release build: this operation is not supported by the compiler yet and would fail at run time \(SC3002: wasmgc backend does not support await in a while header/);
+});

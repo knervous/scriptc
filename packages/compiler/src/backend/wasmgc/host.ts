@@ -1292,6 +1292,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     },
     "js.jsonStringifyAll": (v: any, replacer: any, space: any) => JSON.stringify(v, replacer, space),
     "js.jsonStringify": (v: any, replacer: any, indent: string) => JSON.stringify(v, replacer ?? undefined, indent === "" ? undefined : indent),
+    // A page value's JSON text inside typed JSON output: null (not undefined) for a value JSON omits, as the module's
+    // string slot expects.
+    "js.jsonTextOrNull": (v: any, indent: string) => JSON.stringify(v, undefined, indent === "" ? undefined : indent) ?? null,
     // One-call page-value classification for $dyn.fromJs (native dyn):
     // 0 undefined, 1 number, 2 false, 3 true, 4 one of our wrappers, 5 other.
     "js.classify": (v: any) => (v === undefined ? 0 : typeof v === "number" ? 1 : v === false ? 2 : v === true ? 3

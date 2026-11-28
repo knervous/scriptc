@@ -1110,7 +1110,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   // Page-visible classes (the class bridge): the page reaches every compiled
   // method and accessor through an instance's facade. Bodies only these
   // roots reach are speculative: one this backend cannot compile becomes a
-  // stub that throws a TypeError when the page calls it.
+  // stub that throws a TypeError when the page calls it. This is the one
+  // runtime stub a release build admits besides the proven-unreachable traps
+  // (release-fences.ts) and a never-constructed class's methods (rtaStubs):
+  // the program itself never calls it, only page code might, and refusing it
+  // would refuse every release whose classes carry one such method. Every
+  // other construct the backend cannot emit refuses a release (jsFences off;
+  // index.ts and link/link.ts refuse a backend fence that reaches one).
   const entryReached = new Set(reachable);
   for (const c of mod.classes ?? []) if (c.pageVisible) for (const method of c.methods ?? []) visit(`%${c.name}.${method}`);
   const speculativeFns = new Set([...reachable].filter(name => !entryReached.has(name)));
@@ -8489,7 +8495,17 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       }
       return new Set(keys).size !== keys.length || keys.length > 64 || keys.includes("__proto__") ? null : keys;
     };
+    // A compiled promise among a literal's values reaches a page callee unadopted when the literal is built on the page
+    // (`Promise.all([Promise.resolve(v), w])` awaited the promise itself): such a literal is built as one value, as it
+    // was before page literals, and its promises cross as the page's own.
+    const holdsPromise = (x: IrExpr): boolean => x.kind === "jsOp" && (x.op === "objLit" || x.op === "arrLit")
+      ? x.args.some(holdsPromise) : x.kind === "jsMarshal" && x.value.type.kind === "promise";
     const planLit = (x: IrExpr, sets: number[]): Lit => {
+      if (x.kind === "jsOp" && (x.op === "objLit" || x.op === "arrLit") && holdsPromise(x)) {
+        const t = temp(E);
+        sets.push(m.local.set(t, expr(x)));
+        return { kind: "leaf", t };
+      }
       if (x.kind === "jsOp" && x.op === "objLit") {
         const keys = litKeys(x);
         if (keys !== null) return { kind: "obj", keys, vals: keys.map((_, i) => planLit(x.args[2 * i + 1]!, sets)) };
@@ -12156,6 +12172,31 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next)]))]),
       stringConcat(m, m.local.get(out, S), strSlice(m, m.local.get(text, S), m.local.get(start, i32), strLen(m, m.local.get(text, S))))], S);
   });
+  /** A checked-dynamic value inside typed JSON output (a record field or element of type dyn): its text through the dyn
+   * serializer, re-indented to the caller's depth; null when JSON omits it (undefined, a function). */
+  const jsonDynAt = (): string => defineOwn("$json.dynAt", [valueType({ kind: "dyn" }), S, i32], S, () => {
+    const ind = () => m.local.get(1, S), d = () => m.local.get(2, i32);
+    const text = temp(S), out = temp(S), start = temp(i32), i = temp(i32), br = temp(S);
+    const done = `jd.done${labelSeq++}`, next = `jd.next${labelSeq++}`;
+    // Native dyn: the module's own serializer. Engine dyn: the value is the page's, so the page serializes it.
+    const raw = types.nativeDyn ? (() => {
+      const r = temp(A);
+      return m.block(null, [m.local.set(r, m.call(jsonEntry(), [m.local.get(0, A), m.ref.null(A), ind()], A)),
+        m.if(m.ref.is_null(m.local.get(r, A)), m.ref.null(S), m.struct.get(0, asA(m.local.get(r, A), "dyn:str"), S, false))], S);
+    })() : hostCall("js.jsonTextOrNull", [m.local.get(0, binaryen.externref), ind()], [binaryen.externref, binaryen.externref], S);
+    return m.block(null, [
+      m.local.set(text, raw),
+      m.if(m.ref.is_null(m.local.get(text, S)), m.return(m.ref.null(S))),
+      m.if(m.i32.or(m.i32.eqz(strLen(m, ind())), m.i32.eqz(d())), m.return(m.local.get(text, S))),
+      m.local.set(br, m.call(jsonBreak(), [ind(), d()], S)), m.local.set(out, stringConst(m, "")),
+      m.block(done, [m.loop(next, m.block(null, [
+        m.br(done, m.i32.ge_s(m.local.get(i, i32), strLen(m, m.local.get(text, S)))),
+        m.if(m.i32.eq(strCode(m, m.local.get(text, S), m.local.get(i, i32)), m.i32.const(10)), m.block(null, [
+          m.local.set(out, stringConcat(m, stringConcat(m, m.local.get(out, S), strSlice(m, m.local.get(text, S), m.local.get(start, i32), m.local.get(i, i32))), m.local.get(br, S))),
+          m.local.set(start, m.i32.add(m.local.get(i, i32), m.i32.const(1)))])),
+        m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next)]))]),
+      stringConcat(m, m.local.get(out, S), strSlice(m, m.local.get(text, S), m.local.get(start, i32), strLen(m, m.local.get(text, S))))], S);
+  });
   /** (value, indent, depth) -> JSON text; null for a value JSON omits (undefined). */
   const jsonSerializer = (t: IrType): string => unregisterOnFailure(`$json.${symbol(GcTypes.typeKey(t))}`, () => jsonSerializerBuild(t));
   const jsonSerializerBuild = (t: IrType): string => {
@@ -12277,6 +12318,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         body = own.body;
         break;
       }
+      case "dyn": if (browser && (types.nativeDyn || types.engineDyn)) { body = m.call(jsonDynAt(), [v(), ind(), d()], S); break; } return unsupported(`JSON.stringify of ${t.kind}`);
       default: return unsupported(`JSON.stringify of ${t.kind}`);
     }
     m.addFunction(name, binaryen.createType([vt, S, i32]), S, locals, body);
@@ -20866,6 +20908,22 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(outerNext)]))]),
           m.local.get(out, irt.arr)], irt.arr);
       }
+      // `.flat(depth)` over elements that cannot nest: a copy into the fresh accumulator (args[0]) without the holes;
+      // a present undefined stays.
+      case "flatCopy": {
+        const out = temp(rt.arr), n = temp(i32), i = temp(i32), st = temp(i32), done = `fcp${labelSeq++}`, next = `fcpnext${labelSeq++}`;
+        const o = () => m.local.get(out, rt.arr);
+        return withArr([
+          m.local.set(out, expr(e.args[0]!)), m.local.set(n, rt.len(arr())), m.local.set(i, m.i32.const(0)),
+          m.block(done, [m.loop(next, m.block(null, [
+            m.br(done, m.i32.ge_s(m.local.get(i, i32), m.local.get(n, i32))),
+            m.local.set(st, m.if(m.ref.is_null(rt.st(arr())), m.i32.const(SLOT_VALUE), m.call(rt.state, [arr(), m.local.get(i, i32)], i32))),
+            m.if(m.i32.eq(m.local.get(st, i32), m.i32.const(SLOT_VALUE)),
+              m.call(rt.set, [o(), rt.len(o()), m.array.get(rt.buf(arr()), m.local.get(i, i32), rt.el, false)], binaryen.none),
+              m.if(m.i32.eq(m.local.get(st, i32), m.i32.const(SLOT_UNDEFINED)), m.call(rt.setUndefined, [o(), rt.len(o())], binaryen.none))),
+            m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next)]))]),
+          o()], rt.arr);
+      }
       case "pushSpread": case "concatSpread": {
         // Append every slot of the source (its length snapshotted first). Holes
         // copy as their default value (the hole bitmap is not carried yet).
@@ -20914,6 +20972,40 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "unshift": {
         const values = e.args.map(v => { const t = temp(rt.el); return { set: m.local.set(t, expr(v)), get: () => m.local.get(t, rt.el) }; });
         return withArr([...values.map(v => v.set), ...[...values].reverse().map(v => m.call(rt.insertFirst, [arr(), v.get()], binaryen.none)), lenF()], f64);
+      }
+      // `a[i] === b[j]` over two primitive arrays of one element type (indexed-comparison.ts): a read with no element
+      // there (not an integer index in range, a hole, a present undefined) is undefined, two of those are equal, a
+      // missing and a present one are not, and two present values compare with ===. Receiver, index, receiver, index
+      // evaluate in that order.
+      case "indexEq": {
+        const i = temp(f64), b = temp(rt.arr), j = temp(f64), pa = temp(i32), pb = temp(i32);
+        const present = (x: () => number, k: () => number): number => m.if(
+          m.i32.and(m.i32.and(m.f64.eq(m.f64.trunc(k()), k()), m.f64.ge(k(), m.f64.const(0))), m.f64.lt(k(), m.f64.convert_s.i32(rt.len(x())))),
+          m.if(m.ref.is_null(rt.st(x())), m.i32.const(1),
+            m.i32.eq(m.call(rt.state, [x(), m.i32.trunc_s_sat.f64(k())], i32), m.i32.const(SLOT_VALUE))),
+          m.i32.const(0));
+        const read = (x: () => number, k: () => number) => m.array.get(rt.buf(x()), m.i32.trunc_s_sat.f64(k()), rt.el, false);
+        const ka = () => m.local.get(i, f64), kb = () => m.local.get(j, f64), bb = () => m.local.get(b, rt.arr);
+        return withArr([
+          m.local.set(i, expr(e.args[0]!)), m.local.set(b, expr(e.args[1]!)), m.local.set(j, expr(e.args[2]!)),
+          m.local.set(pa, present(arr, ka)), m.local.set(pb, present(bb, kb)),
+          m.if(m.i32.and(m.local.get(pa, i32), m.local.get(pb, i32)), elemEq(read(arr, ka), read(bb, kb), false),
+            m.i32.eq(m.local.get(pa, i32), m.local.get(pb, i32)))], i32);
+      }
+      case "unshiftSpread": {
+        // `a.unshift(...src)`: the source's slots snapshotted first (so `a.unshift(...a)` doubles like JS), then inserted
+        // at the front last to first. Holes copy as their default value, as pushSpread's do.
+        const src = temp(rt.arr), i = temp(i32), done = `unsh${labelSeq++}`, next = `unshnext${labelSeq++}`;
+        return withArr([
+          m.local.set(src, expr(e.args[0]!)),
+          m.local.set(src, m.call(rt.slice, [m.local.get(src, rt.arr), m.i32.const(0), rt.len(m.local.get(src, rt.arr))], rt.arr)),
+          m.local.set(i, rt.len(m.local.get(src, rt.arr))),
+          m.block(done, [m.loop(next, m.block(null, [
+            m.br(done, m.i32.le_s(m.local.get(i, i32), m.i32.const(0))),
+            m.local.set(i, m.i32.sub(m.local.get(i, i32), m.i32.const(1))),
+            m.call(rt.insertFirst, [arr(), m.array.get(rt.buf(m.local.get(src, rt.arr)), m.local.get(i, i32), rt.el, false)], binaryen.none),
+            m.br(next)]))]),
+          lenF()], f64);
       }
       case "getNumber": {
         if (rt.el !== f64) return unsupported("getNumber on non-numeric array", e.loc);
@@ -20987,6 +21079,30 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
               m.call(rt.setUndefined, [m.local.get(c, rt.arr), m.local.get(i, i32)], binaryen.none)),
             m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next)]))])),
           m.call(rt.reverse, [m.local.get(c, rt.arr)], rt.arr)], rt.arr);
+      }
+      // `arr.with(i, v)`: both arguments evaluate, the relative index must land in [0, length) (else a RangeError, the
+      // checked-dynamic helper's message), and the copy reads holes as undefined, as toReversed's does.
+      // `withUndefined`: the same copy with the slot a present undefined (`arr.with(i, v)` where v is undefined).
+      case "with": case "withUndefined": {
+        const toUndefined = e.method === "withUndefined";
+        const k = temp(f64), v = temp(valueType(elemIr)), c = temp(rt.arr), i = temp(i32), done = `twith${labelSeq++}`, next = `twithn${labelSeq++}`;
+        const kk = () => m.local.get(k, f64);
+        return withArr([
+          m.local.set(k, expr(e.args[0]!)),
+          ...(toUndefined ? [] : [m.local.set(v, expr(e.args[1]!))]),
+          // ToIntegerOrInfinity: NaN is 0; truncation keeps the infinities.
+          m.local.set(k, m.if(m.f64.ne(kk(), kk()), m.f64.const(0), m.f64.trunc(kk()))),
+          m.if(m.f64.lt(kk(), m.f64.const(0)), m.local.set(k, m.f64.add(kk(), lenF()))),
+          m.if(m.i32.or(m.f64.lt(kk(), m.f64.const(0)), m.f64.ge(kk(), lenF())), throwError("%RangeError", "Invalid index")),
+          m.local.set(c, m.call(rt.slice, [arr(), m.i32.const(0), rt.len(arr())], rt.arr)),
+          m.if(m.i32.eqz(m.ref.is_null(rt.st(m.local.get(c, rt.arr)))), m.block(done, [m.local.set(i, m.i32.const(0)), m.loop(next, m.block(null, [
+            m.br(done, m.i32.ge_s(m.local.get(i, i32), rt.len(m.local.get(c, rt.arr)))),
+            m.if(m.i32.eq(m.call(rt.state, [m.local.get(c, rt.arr), m.local.get(i, i32)], i32), m.i32.const(SLOT_HOLE)),
+              m.call(rt.setUndefined, [m.local.get(c, rt.arr), m.local.get(i, i32)], binaryen.none)),
+            m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br(next)]))])),
+          toUndefined ? m.call(rt.setUndefined, [m.local.get(c, rt.arr), m.i32.trunc_s_sat.f64(kk())], binaryen.none)
+            : m.call(rt.set, [m.local.get(c, rt.arr), m.i32.trunc_s_sat.f64(kk()), m.local.get(v, valueType(elemIr))], binaryen.none),
+          m.local.get(c, rt.arr)], rt.arr);
       }
       default: return unsupported(`array method ${e.method}`, e.loc);
     }

@@ -1,7 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedHelperName } from "../stable-names.js";
 import * as ts from "../../ts7/adapter.js";
-import { browserTarget, nativeDyn } from "../../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn } from "../../browser-target.js";
 import { BOOL, DYN, F64, type IrExpr, type IrFunction, type IrStmt, type IrType, STRING, type SrcLoc, UNDEFINED_T, arrayOf, isUnitType, typeEquals, typeKey } from "../../../ir/ir.js";
 import { numLit, strLit, varRef } from "../../../ir/build.js";
 import { locOf } from "../../program.js";
@@ -738,6 +738,8 @@ function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
   const receiver = lowerMethodReceiver(lowerer, access.expression, STRING, access.name.text);
   const arg = lowerer.lowerExpr(call.arguments[0]!);
   if (arg.type.kind !== "string") lowerer.badType(call.arguments[0]!, lowerer.typeOf(call.arguments[0]!));
+  // The LLVM lane: the runtime's root-locale collation (scr_str_locale_compare), Node's default with no locales.
+  if (llvmLaneTarget()) return { kind: "libCall", fn: "str.localeCompare", args: [receiver, arg], type: F64, loc };
   const key = "localeCompare";
   let helper = lowerer.arrHofHelpers.get(key);
   if (!helper) {

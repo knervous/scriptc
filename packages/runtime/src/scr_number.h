@@ -344,6 +344,11 @@ enum {
  * island audit sees zero live allocations). NULL only if the engine
  * cannot mint a capability (exception bridged). */
 ScrJsval *scr_jsval_from_promise(ScrPromise *p, int payload);
+/* The host island (scr_host_island.c): a compiled promise whose fulfillment value `conv` converts to a jsval, the
+ * inspect text of a jsval, and a call of a typed host module's export. */
+ScrJsval *scr_jsval_from_promise_conv(ScrPromise *p, ScrJsval *(*conv)(void *payload));
+ScrStr *scr_jsval_inspect(ScrJsval *v);
+ScrJsval *scr_host_module_call(const ScrStr *module, const ScrStr *name, int argc, ScrJsval **argv);
 
 /* The REVERSE bridge: an ENGINE promise (a package call's jsval whose
  * declared type is Promise<T>) settles a fresh STATIC promise, so

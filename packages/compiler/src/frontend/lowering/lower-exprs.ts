@@ -2,7 +2,7 @@
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend } from "../browser-target.js";
+import { browserTarget, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget } from "../browser-target.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
 import { literalValues } from "../literal-values.js";
@@ -40,7 +40,7 @@ import { hasRuntimeStatics } from "./class-runtime-statics.js";
 import { bindingNeverReassigned, funcTypeFromParamShapes, implicitMonoFile, lowerTaggedTemplate, nullishGenericBindingUnitOf, objLitGenericFnInfoOf, objLitGenericFnNodeOf, requireObjLitGenericReceiver } from "./lower-calls.js";
 import { mixinFnOfCallee } from "./lower-mixins.js";
 import { isConstAssertionTypeNode, isGenericCallableMemberType, isParseArgsDynTypeName, underConstAssertion, unitOnlyUnion, withUnitArm } from "../type-mapper.js";
-import { lowerYield } from "./lower-generators.js";
+import { lowerGeneratorDrain, lowerYield, type GenType } from "./lower-generators.js";
 import { errorPropertyRead, errorPropertyWrite, errorToStringCall } from "./error-methods.js";
 import { lowerStreamProperty, lowerStreamStateProperty, streamSidesOf } from "./lower-stream.js";
 import { countedFor, numLit, strLit, varRef } from "../../ir/build.js";
@@ -4008,6 +4008,8 @@ function isNullishTestedOperand(expr: ts.Expression): boolean {
   return ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && parent.left === node;
 }
 
+const isPrimitiveArm = (t: IrType): boolean => t.kind === "f64" || t.kind === "string" || t.kind === "bool";
+
 function lowerNullishPair(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc, left: IrExpr): IrExpr {
     // Browser target: a number slot may hold JS's undefined (an undefined
     // typed-array read), which `??` replaces.
@@ -4083,6 +4085,21 @@ function lowerNullishPair(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcL
     if (type.kind === "dyn" && lowerer.dynConvertible(left.type)) {
       return { kind: "nullish", left: lowerer.coerceToExpected(left, DYN),
         right: lowerSkippableOperand(lowerer, expr.right, DYN, () => lowerer.lowerExprExpecting(expr.right, DYN)), type: DYN, loc };
+    }
+    // `nums[i] ?? "none"`: the checker types the read as present, so the whole expression as the element type, but a
+    // missing element takes a default of another primitive type. The result holds either side.
+    if (rest.length === 1 && typeEquals(type, rest[0]!) && isPrimitiveArm(type)) {
+      const rightT = lowerer.irTypeOf(expr.right);
+      if (isPrimitiveArm(rightT) && !typeEquals(rightT, type)) {
+        const joined: IrType = { kind: "union", unionId: lowerer.unions.intern(sortArms([type, rightT])) };
+        const right = lowerSkippableOperand(lowerer, expr.right, rightT, () => lowerer.lowerExprExpecting(expr.right, rightT));
+        const leftUnion = left.type;
+        if (typeEquals(right.type, rightT)) {
+          return nullishBranches(lowerer, left, leftUnion, def.arms, joined, loc,
+            () => lowerer.coerceToExpected(right, joined),
+            (stable) => lowerer.coerceToExpected({ kind: "unionNarrow", unionId: leftUnion.unionId, tag: lowerer.armTag(leftUnion.unionId, type), value: stable, type, loc }, joined));
+        }
+      }
     }
     if (typeEquals(type, left.type) || (rest.length === 1 && typeEquals(type, rest[0]!))) {
       const right = lowerSkippableOperand(lowerer, expr.right, type, () => lowerer.lowerExprExpecting(expr.right, type));
@@ -5307,6 +5324,8 @@ function lowerPromiseThenPresence(
         }
         // A class iterable of any declared shape spreads through the checked iterator protocol.
         if ((src.type.kind === "object" && lowerer.isIterableObject(src.type)) || (src.type.kind === "generator" && nativeDyn() && browserTarget())) src = lowerer.coerceInto(el.expression, src, DYN);
+        // `[...gen()]` over a synchronous generator: its yields drained into a fresh array of the literal's element type.
+        if (src.type.kind === "generator") src = lowerGeneratorDrain(lowerer, el.expression, src as IrExpr & { type: GenType }, type.elem, locOf(el)) ?? src;
         // `[...s]` on a STRING spreads its code-point characters (the
         // string iterator's walk — astral chars whole) through the same
         // interned helper as Array.from(s); the result rides the array
@@ -10968,10 +10987,12 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "SharedArray
     {
       let kNode = expr.left;
       while (ts.isParenthesizedExpression(kNode)) kNode = kNode.expression;
-      if (ts.isNumericLiteral(kNode) && lowerer.mapTypeOf(lowerer.typeOf(expr.right))?.kind === "array") {
+      // A negated literal (`-1 in arr`) is the same constant key.
+      const negated = ts.isPrefixUnaryExpression(kNode) && kNode.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(kNode.operand);
+      if ((ts.isNumericLiteral(kNode) || negated) && lowerer.mapTypeOf(lowerer.typeOf(expr.right))?.kind === "array") {
         const recvArr = lowerer.lowerExpr(expr.right);
         if (recvArr.type.kind === "array") {
-          const n = Number(kNode.text);
+          const n = negated ? -Number(((kNode as ts.PrefixUnaryExpression).operand as ts.NumericLiteral).text) : Number((kNode as ts.NumericLiteral).text);
           return {
             kind: "arrayHas",
             arr: recvArr,
@@ -10979,6 +11000,26 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "SharedArray
             type: BOOL,
             loc,
           };
+        }
+      }
+      // A RUNTIME number key over an array receiver: the same presence query, the key evaluated (once) before the
+      // receiver as JavaScript does, instead of boxing the whole array per probe. (The WasmGC lane keeps its own
+      // lowering, whose output is pinned.)
+      if (!wasmGcLaneTarget() && !ts.isNumericLiteral(kNode) && !negated && lowerer.mapTypeOf(lowerer.typeOf(expr.left))?.kind === "f64" &&
+          lowerer.mapTypeOf(lowerer.typeOf(expr.right))?.kind === "array") {
+        const keyValue = lowerer.lowerExprExpecting(expr.left, F64);
+        if (keyValue.type.kind === "f64") {
+          const held = lowerer.declareHiddenLocal("%inIndex", F64);
+          const recvArr = lowerer.lowerExpr(expr.right);
+          if (recvArr.type.kind === "array") {
+            return {
+              kind: "seqExpr",
+              stmts: [{ kind: "varDecl", localId: held.id, init: keyValue, loc }],
+              result: { kind: "arrayHas", arr: recvArr, index: varRef(held.id, F64, loc), type: BOOL, loc },
+              type: BOOL,
+              loc,
+            };
+          }
         }
       }
     }
