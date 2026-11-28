@@ -1230,7 +1230,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.delete5": (o: any, strict: number, a: any, b: any, c: any, d: any, e: any) => { pageDelete(o, a, strict); pageDelete(o, b, strict); pageDelete(o, c, strict); pageDelete(o, d, strict); pageDelete(o, e, strict); },
     "js.hasProp": (o: any, k: any) => (K(k) in o ? 1 : 0),
     "js.newSet": (v: any) => new Set(v),
-    "js.construct": (C: any, args: any) => Reflect.construct(C, Array.from(args)),
+    "js.construct": (C: any, args: any) => { const a = Array.from(args); return a.some(rv) ? viewConstruct(C, a) : Reflect.construct(C, a); },
     "js.keys": (o: any) => Object.keys(o),
     "js.forInKeys": (o: any) => { const keys: string[] = []; for (const k in o) keys.push(k); return keys; },
     "js.builtinMethod": (ctor: string, name: string) => G[ctor].prototype[K(name)],
@@ -1329,10 +1329,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.sinkMethod.2": (o: any, k: any, a: any, b: any) => callSink(o, k, [a, b]),
     "js.sinkMethod.3": (o: any, k: any, a: any, b: any, c: any) => callSink(o, k, [a, b, c]),
     "js.callMethod.0@d2": (o: any, k: any) => toDyn(o[k]()),
-    "js.callMethod.1@d3": (o: any, k: any, a: any) => toDyn(o[k](a)),
-    "js.callMethod.2@d4": (o: any, k: any, a: any, b: any) => toDyn(o[k](a, b)),
-    "js.callMethod.3@d5": (o: any, k: any, a: any, b: any, c: any) => toDyn(callMethodWith(o, k, [a, b, c])),
-    "js.callMethod.4@d6": (o: any, k: any, a: any, b: any, c: any, d: any) => toDyn(callMethodWith(o, k, [a, b, c, d])),
+    "js.callMethod.1@d3": (o: any, k: any, a: any) => toDyn(rv(a) ? viewCall(o[k], o, [a]) : o[k](a)),
+    "js.callMethod.2@d4": (o: any, k: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o[k], o, [a, b]) : o[k](a, b)),
+    "js.callMethod.3@d5": (o: any, k: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? viewCall(o[k], o, [a, b, c]) : o[k](a, b, c)),
+    "js.callMethod.4@d6": (o: any, k: any, a: any, b: any, c: any, d: any) => toDyn(rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(o[k], o, [a, b, c, d]) : o[k](a, b, c, d)),
     // Common DOM members by name (DOM_DIRECT): each its own function, so
     // the member is a named access with its own feedback (V8's named-load
     // IC per member) instead of the generic keyed `o[k]` of js.get /
@@ -1416,8 +1416,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.dom.set.dir": (o: any, v: any) => { o.dir = v; },
     "js.dom.set.lang": (o: any, v: any) => { o.lang = v; },
     "js.dcall.0@d2": (f: any, t: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(f.apply(t, [])); },
-    "js.dcall.1@d3": (f: any, t: any, a: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(f.apply(t, [a])); },
-    "js.dcall.2@d4": (f: any, t: any, a: any, b: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(f.apply(t, [a, b])); },
+    "js.dcall.1@d3": (f: any, t: any, a: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a])); },
+    "js.dcall.2@d4": (f: any, t: any, a: any, b: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b])); },
     // GetIterator / the step-result check, with V8's TypeError texts.
     "js.iterator": (v: any, msg: string) => {
       const f = v == null ? undefined : v[Symbol.iterator];
@@ -1558,7 +1558,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.traceError": (msg: string) => { console.error(`[wasmgc trace] ${msg}\n${new Error().stack}`); },
     "js.symFor": (s: string) => Symbol.for(s), "js.symWellKnown": (n: string) => (Symbol as any)[n],
     "js.push": (a: any[], v: any) => { a.push(v); }, "js.pushHole": (a: any[]) => { a.length += 1; }, "js.pushAll": (a: any[], v: any) => { a.push(...v); },
-    "js.apply": (f: any, t: any, a: any[]) => Reflect.apply(f, t, a),
+    "js.apply": (f: any, t: any, a: any[]) => (a.some(rv) ? viewCall(f, t, a) : Reflect.apply(f, t, a)),
     "js.arg": (args: any[], i: number) => args[i], "js.length": (a: any) => a.length >>> 0, "js.argsFrom": (args: any[], n: number) => Array.prototype.slice.call(args, n),
     "js.is.string": (v: any) => (typeof v === "string" ? 1 : 0), "js.is.number": (v: any) => (typeof v === "number" ? 1 : 0),
     "js.is.boolean": (v: any) => (typeof v === "boolean" ? 1 : 0), "js.is.undefined": (v: any) => (v === undefined ? 1 : 0),
@@ -1993,12 +1993,44 @@ const callSink = (o: any, k: string, args: unknown[]): unknown => {
     return o[k](toPlain(args[0]), ...args.slice(1).map(plainTransfer));
   }
 };
-/** Platform methods that read a byte view's bytes during the call and refuse a view over a resizable buffer (Web IDL
- * buffer sources without [AllowResizable]). Compiled storage crosses to the page as views over the module memory's
- * resizable buffer (memBuffer), and a memory has no fixed-length alias while that buffer lives, so these receive a copy
- * of the view's bytes instead: the method reads them before it returns and keeps no reference, so nothing tells the copy
- * apart except the refusal. Matched by function identity: only the platform's own methods, and only views over a
- * module memory (a page's own resizable buffer is refused as it would be). */
+/** A compiled typed array crosses to the page as a view over the module memory's resizable buffer (bytes.toJs), so it
+ * stays valid across memory.grow. Most platform (WebIDL) methods refuse views over resizable buffers (WebGL's
+ * bufferData, texImage2D, uniform*v), and the memory has no fixed-length buffer once it has a resizable one: such a
+ * method gets a fixed-length copy of the bytes for the call, and the copy's bytes go back afterwards (an out
+ * parameter such as readPixels' fills the compiled array). A native callee is learned by its first refusal (a
+ * TypeError before it ran, so nothing repeats) and takes copies from then on; page JavaScript is never retried and
+ * keeps the identity view, which it may retain. */
+const moduleBuffers = new WeakSet<ArrayBuffer>();
+const fixedViewCallees = new WeakSet<object>();
+const nativeFunctions = new WeakMap<object, boolean>();
+const fnSource = Function.prototype.toString;
+const isNativeFunction = (f: object): boolean => {
+  let known = nativeFunctions.get(f);
+  if (known === undefined) {
+    try { known = /\{\s*\[native code\]\s*\}\s*$/.test(fnSource.call(f)); } catch { known = false; }
+    nativeFunctions.set(f, known);
+  }
+  return known;
+};
+/** Whether `v` is a view over a module memory's resizable buffer. */
+const rv = (v: unknown): boolean => typeof v === "object" && v !== null && ArrayBuffer.isView(v) && moduleBuffers.has(v.buffer as ArrayBuffer);
+const viewBytes = (v: ArrayBufferView): Uint8Array => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+/** Runs `run` with fixed-length copies of the module-memory views among `args`, copying their bytes back after. */
+const withCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => {
+  const copies: [ArrayBufferView, ArrayBufferView][] = [];
+  const copied = args.map((v) => {
+    if (!rv(v)) return v;
+    const view = v as ArrayBufferView & { length?: number };
+    const buffer = viewBytes(view).slice().buffer;
+    const copy = view instanceof DataView ? new DataView(buffer)
+      : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
+    copies.push([view, copy]);
+    return copy;
+  });
+  try { return run(copied); } finally { for (const [view, copy] of copies) viewBytes(view).set(viewBytes(copy)); }
+};
+/** Platform methods known to read a byte view's bytes during the call and refuse a view over a resizable buffer (Web IDL
+ * buffer sources without [AllowResizable]), matched by function identity: they take copies from the first call. */
 let viewReaders: Set<unknown> | undefined;
 const readsViews = (f: unknown): boolean => {
   if (viewReaders === undefined) {
@@ -2011,18 +2043,30 @@ const readsViews = (f: unknown): boolean => {
   }
   return viewReaders.has(f);
 };
-/** The resizable buffers of module memories (memBuffer registers each). */
-const moduleBuffers = new WeakSet<ArrayBuffer>();
-const copiedViews = (args: unknown[]): unknown[] => args.map((v) => {
-  if (!ArrayBuffer.isView(v) || !moduleBuffers.has(v.buffer as ArrayBuffer)) return v;
-  if (v instanceof DataView) return new DataView((v.buffer as ArrayBuffer).slice(v.byteOffset, v.byteOffset + v.byteLength));
-  return (v as unknown as { slice(): ArrayBufferView }).slice();
-});
-/** `o[k](...args)`, a view-reading platform method's module views copied (readsViews). `o[k]` is read once. */
+const viewCall = (f: any, t: unknown, args: unknown[]): unknown => {
+  if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`);
+  if (fixedViewCallees.has(f) || readsViews(f)) return withCopies(args, (a) => Reflect.apply(f, t, a));
+  try { return Reflect.apply(f, t, args); } catch (e) {
+    if (!(e instanceof TypeError) || !isNativeFunction(f)) throw e;
+    const result = withCopies(args, (a) => Reflect.apply(f, t, a));
+    fixedViewCallees.add(f);
+    return result;
+  }
+};
+const viewConstruct = (C: any, args: unknown[]): unknown => {
+  if (fixedViewCallees.has(C)) return withCopies(args, (a) => Reflect.construct(C, a));
+  try { return Reflect.construct(C, args); } catch (e) {
+    if (!(e instanceof TypeError) || typeof C !== "function" || !isNativeFunction(C)) throw e;
+    const result = withCopies(args, (a) => Reflect.construct(C, a));
+    fixedViewCallees.add(C);
+    return result;
+  }
+};
+/** `o[k](...args)` with module views handled as viewCall does. `o[k]` is read once. */
 export function callMethodWith(o: any, k: any, args: unknown[]): unknown {
   const f = o[k];
   if (typeof f !== "function") return notMethod(o, k, f);
-  return Reflect.apply(f, o, readsViews(f) ? copiedViews(args) : args);
+  return args.some(rv) ? viewCall(f, o, args) : Reflect.apply(f, o, args);
 }
 /** The TypeError `o[k]()` throws for a non-callable member, without reading the member again. */
 function notMethod(_o: unknown, k: any, f: unknown): never {
@@ -2030,11 +2074,12 @@ function notMethod(_o: unknown, k: any, f: unknown): never {
   return o[k]!();
 }
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
-  callMethod: (o, k, ...a) => callMethodWith(o, k, a), callFn: (f, ...a) => f(...a), callFnThis: (f, t, ...a) => f.apply(t, a),
-  construct: (C, ...a) => new C(...a),
+  callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : o[k](...a)), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : f(...a)),
+  callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
+  construct: (C, ...a) => (a.some(rv) ? viewConstruct(C, a) : new C(...a)),
   objLit: (...kv) => { const o: Record<string, unknown> = {}; for (let i = 0; i < kv.length; i += 2) o[kv[i]] = kv[i + 1]; return o; },
   arrLit: (...a) => a,
-  dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return f.apply(t, a); },
+  dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return a.some(rv) ? viewCall(f, t, a) : f.apply(t, a); },
 };
 const notCallable = (f: unknown) => new TypeError(`${String(f)} is not a function`);
 /** The same operations at a fixed arity (index = argument count): an import's
@@ -2042,30 +2087,43 @@ const notCallable = (f: unknown) => new TypeError(`${String(f)} is not a functio
  * consults Array.prototype[Symbol.iterator]), and the engine's Wasm-to-JS
  * call sees a matching parameter count. Larger arities use ARITY_OPS. */
 const FIXED_ARITY_OPS: Record<string, ((...a: any[]) => unknown)[]> = {
+  // (each argument checked for a module-memory view: viewCall)
   callMethod: [
-    (o, k) => o[k](), (o, k, a) => o[k](a), (o, k, a, b) => o[k](a, b), (o, k, a, b, c) => callMethodWith(o, k, [a, b, c]),
-    (o, k, a, b, c, d) => callMethodWith(o, k, [a, b, c, d]), (o, k, a, b, c, d, e) => callMethodWith(o, k, [a, b, c, d, e]),
-    (o, k, a, b, c, d, e, g) => callMethodWith(o, k, [a, b, c, d, e, g]),
+    (o, k) => o[k](), (o, k, a) => (rv(a) ? viewCall(o[k], o, [a]) : o[k](a)),
+    (o, k, a, b) => (rv(a) || rv(b) ? viewCall(o[k], o, [a, b]) : o[k](a, b)),
+    (o, k, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewCall(o[k], o, [a, b, c]) : o[k](a, b, c)),
+    (o, k, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(o[k], o, [a, b, c, d]) : o[k](a, b, c, d)),
+    (o, k, a, b, c, d, e) => (rv(a) || rv(b) || rv(c) || rv(d) || rv(e) ? viewCall(o[k], o, [a, b, c, d, e]) : o[k](a, b, c, d, e)),
+    (o, k, a, b, c, d, e, g) => (rv(a) || rv(b) || rv(c) || rv(d) || rv(e) || rv(g) ? viewCall(o[k], o, [a, b, c, d, e, g]) : o[k](a, b, c, d, e, g)),
   ],
   callFn: [
-    (f) => f(), (f, a) => f(a), (f, a, b) => f(a, b), (f, a, b, c) => f(a, b, c),
-    (f, a, b, c, d) => f(a, b, c, d), (f, a, b, c, d, e) => f(a, b, c, d, e), (f, a, b, c, d, e, g) => f(a, b, c, d, e, g),
+    (f) => f(), (f, a) => (rv(a) ? viewCall(f, undefined, [a]) : f(a)),
+    (f, a, b) => (rv(a) || rv(b) ? viewCall(f, undefined, [a, b]) : f(a, b)),
+    (f, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewCall(f, undefined, [a, b, c]) : f(a, b, c)),
+    (f, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, undefined, [a, b, c, d]) : f(a, b, c, d)),
+    (f, a, b, c, d, e) => (rv(a) || rv(b) || rv(c) || rv(d) || rv(e) ? viewCall(f, undefined, [a, b, c, d, e]) : f(a, b, c, d, e)),
+    (f, a, b, c, d, e, g) => (rv(a) || rv(b) || rv(c) || rv(d) || rv(e) || rv(g) ? viewCall(f, undefined, [a, b, c, d, e, g]) : f(a, b, c, d, e, g)),
   ],
   callFnThis: [
-    (f, t) => f.apply(t, []), (f, t, a) => f.apply(t, [a]), (f, t, a, b) => f.apply(t, [a, b]), (f, t, a, b, c) => f.apply(t, [a, b, c]),
-    (f, t, a, b, c, d) => f.apply(t, [a, b, c, d]),
+    (f, t) => f.apply(t, []), (f, t, a) => (rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a])),
+    (f, t, a, b) => (rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b])),
+    (f, t, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : f.apply(t, [a, b, c])),
+    (f, t, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : f.apply(t, [a, b, c, d])),
   ],
   construct: [
-    (C) => new C(), (C, a) => new C(a), (C, a, b) => new C(a, b), (C, a, b, c) => new C(a, b, c), (C, a, b, c, d) => new C(a, b, c, d),
+    (C) => new C(), (C, a) => (rv(a) ? viewConstruct(C, [a]) : new C(a)),
+    (C, a, b) => (rv(a) || rv(b) ? viewConstruct(C, [a, b]) : new C(a, b)),
+    (C, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewConstruct(C, [a, b, c]) : new C(a, b, c)),
+    (C, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewConstruct(C, [a, b, c, d]) : new C(a, b, c, d)),
   ],
   dcall: [
     (f, t) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, []); },
-    (f, t, a) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a]); },
-    (f, t, a, b) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a, b]); },
-    (f, t, a, b, c) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a, b, c]); },
-    (f, t, a, b, c, d) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a, b, c, d]); },
-    (f, t, a, b, c, d, e) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a, b, c, d, e]); },
-    (f, t, a, b, c, d, e, g) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, [a, b, c, d, e, g]); },
+    (f, t, a) => { if (typeof f !== "function") throw notCallable(f); return rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a]); },
+    (f, t, a, b) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b]); },
+    (f, t, a, b, c) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : f.apply(t, [a, b, c]); },
+    (f, t, a, b, c, d) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : f.apply(t, [a, b, c, d]); },
+    (f, t, a, b, c, d, e) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e]; return x.some(rv) ? viewCall(f, t, x) : f.apply(t, x); },
+    (f, t, a, b, c, d, e, g) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e, g]; return x.some(rv) ? viewCall(f, t, x) : f.apply(t, x); },
   ],
 };
 

@@ -2242,6 +2242,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // Native WeakMap keeps reference identities in checked-dynamic storage.
   // The runtime rejects reference kinds without a weak lifetime contract.
   if (isStdlibInterface("WeakMap") || isStdlibInterface("WeakSet")) return ctx.dynamic && !browserTarget() ? JSVAL : DYN;
+  // Browser target: the page's own WeakRef and FinalizationRegistry (the `new` lowering), held dynamically.
+  if (browserTarget() && (isStdlibInterface("WeakRef") || isStdlibInterface("FinalizationRegistry"))) return DYN;
   // Set<T>: Map's sibling — same provenance rule and key domain.
   // Anything else stays unmapped;
   // the `new Set` lowering names the offending element type specifically.

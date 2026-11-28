@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1136 files are modified from that upstream commit and 3514 files are new; 23267 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1137 files are modified from that upstream commit and 3558 files are new; 23266 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -259,6 +259,7 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `packages/compiler/src/frontend/lowering/expressions/optional-chains.ts`
 - `packages/compiler/src/frontend/lowering/expressions/try-lower-expression.ts`
 - `packages/compiler/src/frontend/lowering/function-context.ts`
+- `packages/compiler/src/frontend/lowering/function-source-text.ts`
 - `packages/compiler/src/frontend/lowering/generator-delegation.ts`
 - `packages/compiler/src/frontend/lowering/generator-dynamic-dispatch.ts`
 - `packages/compiler/src/frontend/lowering/http2-constants.ts`
@@ -1168,6 +1169,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `benchmarks/3d/receipts/lite-compiled.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
+- `benchmarks/3d/receipts/three-compiled-counts.json`
+- `benchmarks/3d/receipts/three-compiled.json`
 - `benchmarks/3d/run.mjs`
 - `benchmarks/3d/three/app.ts`
 - `benchmarks/3d/three/entry.ts`
@@ -2507,6 +2510,7 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `packages/compiler/src/backend/wasmgc/host-bytes.test.ts`
 - `packages/compiler/src/backend/wasmgc/host-keys.test.ts`
 - `packages/compiler/src/backend/wasmgc/host-view-readers.test.ts`
+- `packages/compiler/src/backend/wasmgc/host-views.test.ts`
 - `packages/compiler/src/backend/wasmgc/host.ts`
 - `packages/compiler/src/backend/wasmgc/int-shadow.ts`
 - `packages/compiler/src/backend/wasmgc/intrinsics.ts`
@@ -3767,6 +3771,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-builtin-proto-additions.ts`
 - `tests/wasmgc-browser/fixtures/js-builtin-std-members-helper.js`
 - `tests/wasmgc-browser/fixtures/js-builtin-std-members.ts`
+- `tests/wasmgc-browser/fixtures/js-bytes-chained-index-helper.js`
+- `tests/wasmgc-browser/fixtures/js-bytes-chained-index.ts`
 - `tests/wasmgc-browser/fixtures/js-callback-noop-default-helper.js`
 - `tests/wasmgc-browser/fixtures/js-callback-noop-default.ts`
 - `tests/wasmgc-browser/fixtures/js-calls-typed-reducer-helper.js`
@@ -3789,6 +3795,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-condition-skippable-operand.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-cache-across-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-cache-across-call.ts`
+- `tests/wasmgc-browser/fixtures/js-ctor-return-documented-this-helper.js`
+- `tests/wasmgc-browser/fixtures/js-ctor-return-documented-this.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-structs-edges-helper.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-structs-edges.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-structs-helper.js`
@@ -3815,6 +3823,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-dyn-facade-target.ts`
 - `tests/wasmgc-browser/fixtures/js-dyn-tostring-helper.js`
 - `tests/wasmgc-browser/fixtures/js-dyn-tostring.ts`
+- `tests/wasmgc-browser/fixtures/js-export-generator-methods-helper.js`
+- `tests/wasmgc-browser/fixtures/js-export-generator-methods.ts`
 - `tests/wasmgc-browser/fixtures/js-fn-props-lazy-helper.js`
 - `tests/wasmgc-browser/fixtures/js-fn-props-lazy.ts`
 - `tests/wasmgc-browser/fixtures/js-for-in-inherited-helper.js`
@@ -3831,6 +3841,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-function-delete.ts`
 - `tests/wasmgc-browser/fixtures/js-function-own-props-helper.js`
 - `tests/wasmgc-browser/fixtures/js-function-own-props.ts`
+- `tests/wasmgc-browser/fixtures/js-function-source-text-helper.js`
+- `tests/wasmgc-browser/fixtures/js-function-source-text.ts`
 - `tests/wasmgc-browser/fixtures/js-generic-optional-unknown-param-helper.js`
 - `tests/wasmgc-browser/fixtures/js-generic-optional-unknown-param.ts`
 - `tests/wasmgc-browser/fixtures/js-generic-void-cast-helper.js`
@@ -3844,6 +3856,10 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-inline-slots-structs-mixed.ts`
 - `tests/wasmgc-browser/fixtures/js-inline-slots-structs.ts`
 - `tests/wasmgc-browser/fixtures/js-inline-slots.ts`
+- `tests/wasmgc-browser/fixtures/js-instance-function-fields-helper.js`
+- `tests/wasmgc-browser/fixtures/js-instance-function-fields.ts`
+- `tests/wasmgc-browser/fixtures/js-instanceof-float16-helper.js`
+- `tests/wasmgc-browser/fixtures/js-instanceof-float16.ts`
 - `tests/wasmgc-browser/fixtures/js-int-shadows-any.ts`
 - `tests/wasmgc-browser/fixtures/js-int-shadows-helper.js`
 - `tests/wasmgc-browser/fixtures/js-int-shadows-i31.ts`
@@ -3852,18 +3868,24 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-intrinsic-prototypes.ts`
 - `tests/wasmgc-browser/fixtures/js-keys-readonly-helper.js`
 - `tests/wasmgc-browser/fixtures/js-keys-readonly.ts`
+- `tests/wasmgc-browser/fixtures/js-late-untyped-fields-helper.js`
+- `tests/wasmgc-browser/fixtures/js-late-untyped-fields.ts`
 - `tests/wasmgc-browser/fixtures/js-let-linked-list-helper.js`
 - `tests/wasmgc-browser/fixtures/js-let-linked-list.ts`
 - `tests/wasmgc-browser/fixtures/js-literal-structs-helper.js`
 - `tests/wasmgc-browser/fixtures/js-literal-structs-static.ts`
 - `tests/wasmgc-browser/fixtures/js-literal-structs.profile.json`
 - `tests/wasmgc-browser/fixtures/js-literal-structs.ts`
+- `tests/wasmgc-browser/fixtures/js-local-object-factory-new-helper.js`
+- `tests/wasmgc-browser/fixtures/js-local-object-factory-new.ts`
 - `tests/wasmgc-browser/fixtures/js-member-keys-helper.js`
 - `tests/wasmgc-browser/fixtures/js-member-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-module-collection-var-helper.js`
 - `tests/wasmgc-browser/fixtures/js-module-collection-var.ts`
 - `tests/wasmgc-browser/fixtures/js-never-return-helper.js`
 - `tests/wasmgc-browser/fixtures/js-never-return.ts`
+- `tests/wasmgc-browser/fixtures/js-new-page-global-helper.js`
+- `tests/wasmgc-browser/fixtures/js-new-page-global.ts`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys-helper.js`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-page-delete-helper.js`
@@ -3882,6 +3904,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.profile.json`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.ts`
+- `tests/wasmgc-browser/fixtures/js-promise-void-executor-helper.js`
+- `tests/wasmgc-browser/fixtures/js-promise-void-executor.ts`
 - `tests/wasmgc-browser/fixtures/js-proto-literal-helper.js`
 - `tests/wasmgc-browser/fixtures/js-proto-literal.ts`
 - `tests/wasmgc-browser/fixtures/js-reassigned-var-helper.js`
@@ -3906,6 +3930,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/js-typed-function-slot.ts`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function-helper.js`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function.ts`
+- `tests/wasmgc-browser/fixtures/js-weak-ref-registry-helper.js`
+- `tests/wasmgc-browser/fixtures/js-weak-ref-registry.ts`
 - `tests/wasmgc-browser/fixtures/json-number-in-module.ts`
 - `tests/wasmgc-browser/fixtures/json-optional-scalars.ts`
 - `tests/wasmgc-browser/fixtures/json-reviver-helper.js`
@@ -4042,6 +4068,14 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/native-number-of-page-values.ts`
 - `tests/wasmgc-browser/fixtures/never-narrowed-assertion-box.ts`
 - `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/index.js`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/loader.js`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/local.js`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/other.js`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/package.json`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/spare.js`
+- `tests/wasmgc-browser/fixtures/npm-forwarding-barrel-lib/node_modules/fwdbarrel/used.js`
 - `tests/wasmgc-browser/fixtures/npm-forwarding-barrel.ts`
 - `tests/wasmgc-browser/fixtures/nullish-conditional-absent-key.ts`
 - `tests/wasmgc-browser/fixtures/nullish-element-read-chain.ts`
@@ -4114,6 +4148,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/page-ref-class-arm-write.ts`
 - `tests/wasmgc-browser/fixtures/page-ref-interface-write.ts`
 - `tests/wasmgc-browser/fixtures/page-sequence-iterable-host.ts`
+- `tests/wasmgc-browser/fixtures/page-string-match-keys-helper.js`
+- `tests/wasmgc-browser/fixtures/page-string-match-keys.ts`
 - `tests/wasmgc-browser/fixtures/page-union-func-arm-arg.ts`
 - `tests/wasmgc-browser/fixtures/page-unknown-literal-helper.js`
 - `tests/wasmgc-browser/fixtures/page-unknown-literal.ts`
@@ -4291,6 +4327,8 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/regex-match-typed-nullable.ts`
 - `tests/wasmgc-browser/fixtures/regex-match-typed-props.ts`
 - `tests/wasmgc-browser/fixtures/regex-match-typed-write-refused.ts`
+- `tests/wasmgc-browser/fixtures/regex-replace-recursive-helper.js`
+- `tests/wasmgc-browser/fixtures/regex-replace-recursive.ts`
 - `tests/wasmgc-browser/fixtures/release-backend-fence-helper.js`
 - `tests/wasmgc-browser/fixtures/release-backend-fence.ts`
 - `tests/wasmgc-browser/fixtures/remainder-int-fast-path.ts`
@@ -4405,6 +4443,9 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/spread-union-record-arms.ts`
 - `tests/wasmgc-browser/fixtures/spread-union-unknown-field.ts`
 - `tests/wasmgc-browser/fixtures/spread-unset-optional.ts`
+- `tests/wasmgc-browser/fixtures/static-block-prototype-data-helper.js`
+- `tests/wasmgc-browser/fixtures/static-block-prototype-data.ts`
+- `tests/wasmgc-browser/fixtures/static-block-this.ts`
 - `tests/wasmgc-browser/fixtures/static-short-circuit-assign.ts`
 - `tests/wasmgc-browser/fixtures/std-global-aliases.ts`
 - `tests/wasmgc-browser/fixtures/stdlib-bigint64array.ts`
@@ -4445,8 +4486,12 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 - `tests/wasmgc-browser/fixtures/symbol-value-web.ts`
 - `tests/wasmgc-browser/fixtures/symbol-value.ts`
 - `tests/wasmgc-browser/fixtures/tdz-class-early-read.ts`
+- `tests/wasmgc-browser/fixtures/tdz-class-static-member-write.ts`
 - `tests/wasmgc-browser/fixtures/tdz-global-function-element.ts`
+- `tests/wasmgc-browser/fixtures/tdz-later-statement-methods.ts`
 - `tests/wasmgc-browser/fixtures/tdz-lexical-early-read.ts`
+- `tests/wasmgc-browser/fixtures/tdz-uninitialized-let-capture-helper.js`
+- `tests/wasmgc-browser/fixtures/tdz-uninitialized-let-capture.ts`
 - `tests/wasmgc-browser/fixtures/text-codec-utf8.ts`
 - `tests/wasmgc-browser/fixtures/text-decoder-buffer-sources.ts`
 - `tests/wasmgc-browser/fixtures/then-namespace-destructure-helper.js`
@@ -4662,11 +4707,11 @@ As section 4(b) of the license requires, the files below carry changes. 1136 fil
 
 ## Removed files
 
-These 23267 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a35e` and not in this tree. Most were added upstream after the state this fork's frontend and tests follow; the rest were removed by the fork. By directory:
+These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a35e` and not in this tree. Most were added upstream after the state this fork's frontend and tests follow; the rest were removed by the fork. By directory:
 
 <table>
 <tr><th>Directory</th><th>Files</th></tr>
-<tr><td><code>packages/compiler/</code></td><td>9200</td></tr>
+<tr><td><code>packages/compiler/</code></td><td>9199</td></tr>
 <tr><td><code>tests/corpus/</code></td><td>8325</td></tr>
 <tr><td><code>tests/fixtures/</code></td><td>3320</td></tr>
 <tr><td><code>tests/harness/</code></td><td>656</td></tr>
@@ -4684,7 +4729,7 @@ These 23267 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 </table>
 
 <details>
-<summary>All 23267 removed paths</summary>
+<summary>All 23266 removed paths</summary>
 
 - `.agents/skills/scriptc-dev-loop/SKILL.md`
 - `.agents/skills/technical-writer/SKILL.md`
@@ -5879,7 +5924,6 @@ These 23267 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `packages/compiler/src/frontend/lowering/function-census.ts`
 - `packages/compiler/src/frontend/lowering/function-names.ts`
 - `packages/compiler/src/frontend/lowering/function-returns.ts`
-- `packages/compiler/src/frontend/lowering/function-source-text.ts`
 - `packages/compiler/src/frontend/lowering/function-views.ts`
 - `packages/compiler/src/frontend/lowering/general-streams.ts`
 - `packages/compiler/src/frontend/lowering/generator-arrays.ts`

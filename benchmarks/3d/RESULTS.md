@@ -48,11 +48,9 @@ About eleven per mesh, the same for all three, and all of them the app's own ani
 
 `build-wasm.mjs <lib> --compile-packages <package>` (the compiler's npm-static mode). The first blockers for each:
 
-- **three.js** (65 diagnostics). The root is SC1090 "uses of class X before its declaration runs" (11 classes: `Matrix4`, `Color`, `BufferAttribute`, `Box3`, `Sphere`, `Plane`, `Frustum`, ...). Every flagged use comes after the class's declaration in the file, inside a constructor or method body (a `Frustum`'s default parameters construct its `Plane`s, for example), but the compiler's module-order check is conservative: once top-level code names a class, all of its methods count as runnable from then on. A precise check would follow method calls (the constructor runs on `new`, a method when it is called). The refused classes then make 44 more diagnostics where they are extended or constructed. Six classes write their prototype in a static block (`static { this.prototype.isVector2 = true; }`), and three classes first assign a field outside the constructor's top level (`this.roughness`, `this.skeleton`, `this.resolvedProperty`).
+- **three.js** builds and runs (the section after the Babylon Lite one). Its 65 diagnostics had three roots, all fixed in the compiler: the module-order check counted every method of a class named at the top level as runnable from then on (it now follows only code that exists when a statement runs, and a static member access no longer constructs the class), a static block's `this` had no value (it is the class), and fields first assigned outside the constructor's top level from untyped values had no slot (they live in the instance's bag). The run then needed fourteen more fixes (a constructor's `return this.set(...)`, `new` on a local factory, `WeakRef` and `FinalizationRegistry`, WebGL refusing views over the module's resizable memory, function source text for `onBeforeCompile.toString()`, a recursive regular-expression replace, and others), each a compiler or host change with its own fixture; three.js itself is unmodified.
 - **Babylon Lite** builds and runs (the next section). It had 101 diagnostics, 99 of them in modules the app never asks for: its index imports every module and re-exports them from one `export { ... }`, which the side-effect-free pruning now treats as the re-exports it is, so 271 of its 1,317 files are compiled.
-- **Babylon.js** (154 diagnostics). 71 are fields first assigned outside a class constructor's top level (`this._scene`, `this._indexBuffer`, ...): the compiler lays out a JavaScript class from its constructor's unconditional assignments, and a field set first in a branch or a method has no slot. 78 more are the classes those refusals take with them, being extended. Two classes are used before their declaration runs, as in three.js.
-
-The class-layout gap (fields assigned outside the constructor's top level) and the conservative module-order check are the two that block both three.js and Babylon.js; neither is a small fix.
+- **Babylon.js** (36 diagnostics, from 154). The same fixes cleared the fields first assigned outside a constructor's top level and the early class uses. What is left has one root: Babylon.js 9 ships its serialized classes with down-levelled standard decorators, `let Node = (() => { …; return _a = class Node { … }, (() => { __esDecorate(…) })(), _a; })();` (237 of its modules). A class produced by an immediately invoked function is not a class declared in the program to the compiler, so the 33 classes that extend one (`Node`, `TransformNode`, `AbstractMesh`, `Mesh`, `Material`, `PushMaterial`, `Texture`, `BaseTexture`, ...) are refused, and with them most of the scene. Two smaller ones remain: a class whose constructor parameter defaults to a throwing static factory (`PhysicsEngine`, `_physicsPlugin = PhysicsEngine.DefaultPluginFactory()`) is not registered, and that default is typed `void`. Supporting the decorator form (the IIFE's bindings as module state, `__esDecorate` and `__runInitializers` at the class's definition and construction) is the next step, and not a small one.
 
 ## Babylon Lite compiled into the module
 
@@ -90,3 +88,48 @@ The library's own rendering is not where the time goes: in a CPU profile of the 
 - `Math.sin` and `Math.cos` run as compiled fdlibm rather than the engine's builtins, about 7%.
 
 With `--no-native-any` the app's loop also crosses the page for every write: the app types its meshes with the package's `Mesh`, which comes from the shipped declarations, while a compiled-in package is typed from its JavaScript, where that name is `any`; as a page value each `mesh.rotation.x = …` is a page write of a compiled object, reached through a facade (19 host calls per mesh).
+
+## three.js compiled into the module
+
+```console
+$ node benchmarks/3d/build-wasm.mjs three benchmarks/3d/out/three-in.wasm --compile-packages three
+$ node benchmarks/3d/run.mjs --js three=benchmarks/3d/out/three.js --wasm three.wasm=benchmarks/3d/out/three.wasm --modules three.wasm=benchmarks/3d/out/three-modules.js --wasm three.compiled=benchmarks/3d/out/three-in.wasm --counts 1000,10000 --pages 3 --warmup 30 --frames 60 --receipt three-compiled
+$ node benchmarks/3d/run.mjs --count --wasm three.wasm=benchmarks/3d/out/three.wasm --modules three.wasm=benchmarks/3d/out/three-modules.js --wasm three.compiled=benchmarks/3d/out/three-in.wasm --counts 1000,10000 --receipt three-compiled-counts
+```
+
+A release build (12.6 MB), with the package's options: `scriptw build app.ts --browser --release --compile-packages three`. Figures are from `receipts/three-compiled.json` and `receipts/three-compiled-counts.json`, measured the same way as the Babylon Lite lanes; every lane's checksum matched JavaScript's (982 at 1,000 meshes, 1,786 at 10,000).
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>page JS</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>1.50 ms</td><td>1.21</td><td>110.7</td></tr>
+<tr><td>10,000</td><td>8.17 ms</td><td>1.57</td><td>58.7</td></tr>
+</tbody>
+</table>
+
+Host calls per frame:
+
+<table>
+<thead><tr><th>Meshes</th><th>page JS</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>11,009</td><td>43,050</td></tr>
+<tr><td>10,000</td><td>109,973</td><td>72,742</td></tr>
+</tbody>
+</table>
+
+Compiled in is far slower than leaving three.js on the page, and host calls are not why. They are the render loop's crossings for the meshes in view (`js.eq`, `js.get`, `num.toString`, and a `WeakMap`, `instanceof` and class-facade triple per drawn object), not the app's writes, which compiled in stay in the module. A CPU profile of the compiled-in lane (a release build with function names, `SCRIPTC_WASMGC_NAMED=1`) splits the frame like this:
+
+<table>
+<thead><tr><th>Share of the frame</th><th>1,000 meshes</th><th>10,000 meshes</th></tr></thead>
+<tbody>
+<tr><td>Untyped member reads and writes (one dispatcher per property name)</td><td>43%</td><td>38%</td></tr>
+<tr><td>The instance's property-bag lookup those reads make</td><td>17%</td><td>22%</td></tr>
+<tr><td>Untyped method calls</td><td>7%</td><td>6%</td></tr>
+<tr><td>Checked casts to a class</td><td>5%</td><td>5%</td></tr>
+<tr><td>Other dynamic runtime (shapes, boxes, checks)</td><td>5%</td><td>6%</td></tr>
+<tr><td>three.js's own code</td><td>9%</td><td>10%</td></tr>
+<tr><td>The page (host functions, WebGL)</td><td>8%</td><td>5%</td></tr>
+</tbody>
+</table>
+
+three.js is untyped JavaScript, so nearly every member read in it (`object.visible`, `geometry.attributes`, `material.version`) is a dynamic read. Each property name has one dispatcher that tests the receiver against every class declaring that name, one class after another: the hottest (`type`, `morphAttributes`, `attributes`, `drawRange`, `index`, `boundingSphere`, `version`, `scale`, `visible`, `layers`, `renderOrder`) hold 110 to 620 class tests each, because three.js has hundreds of classes. The work three.js does itself is small beside it: `Object3D.updateMatrixWorld` 1.8%, `Matrix4.multiplyMatrices` 1.1%, `Matrix4.compose` 0.8% and `Object3D.updateMatrix` 0.7% at 10,000 meshes, and `setProgram`, `setMaterial` and `renderObject` about 1% between them at 1,000. Dispatching those reads by the receiver's class, as the property-bag lookup now does (that change took the frame at 1,000 meshes from 468 ms to 228 ms), and typing three.js's hot internal receivers would remove most of the gap.

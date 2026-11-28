@@ -50,6 +50,9 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     // Whether a dyn value is a compiled class instance at all: the class chains' early exit (`%dyn.class.properties`).
     // Every arm of those chains tests dyn.typedRefIs, which only a TYPED_REF capsule passes, so testing for a capsule
     // (generators included: they miss every arm and answer the value) keeps each chain's answer.
+    // Whether a dyn value is a class value: the guard of `%dyn.class.staticProperties`. Answering true keeps the chain,
+    // whose every arm tests the value's class itself.
+    case "dyn.isClassValue": return { name: "true", type: e.type };
     case "dyn.isClassInstance": {
       const B = host.B;
       const value = host.emitReadReceiver(e.args[0]!);

@@ -502,6 +502,7 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.typedArrayIndexGet": { argTypes: [DYN, F64], result: DYN },
 "dyn.typedArrayIndexSet": { argTypes: [DYN, F64, DYN], result: VOID },
 "dyn.isClassInstance": { argTypes: [DYN], result: BOOL },
+"dyn.isClassValue": { argTypes: [DYN], result: BOOL },
 "dyn.isTypedRecord": { argTypes: [DYN], result: BOOL },
 "dyn.needsOpen": { argTypes: [DYN], result: BOOL },
 "dyn.reflectValue": { argTypes: [DYN], result: DYN },

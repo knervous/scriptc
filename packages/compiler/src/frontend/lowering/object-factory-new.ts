@@ -3,12 +3,13 @@ import * as ts from "../ts7/adapter.js";
 import { DYN, type IrExpr, type IrType } from "../../ir/ir.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
-import { bindingNeverReassigned, implicitDefaultInstance, type FnSig } from "./lower-calls.js";
+import { bindingNeverReassigned, completeFuncValueArgs, implicitDefaultInstance, type FnSig } from "./lower-calls.js";
 
 /** An ordinary constructor's explicit object return replaces its receiver.
- * Without observing this or new.target, it can use the function's call ABI. */
-function isObjectFactoryNew(lowerer: Lowerer, expr: ts.NewExpression): boolean {
-  if (!ts.isIdentifier(expr.expression) || lowerer.peekLocal(expr.expression)) return false;
+ * Without observing this or new.target, it can use the function's call ABI:
+ * a module function's (`local` false) or a local function binding's. */
+function isObjectFactoryNew(lowerer: Lowerer, expr: ts.NewExpression, local = false): boolean {
+  if (!ts.isIdentifier(expr.expression) || !!lowerer.peekLocal(expr.expression) !== local) return false;
   // This probe also sees ordinary classes during global collection. Leave
   // their deferred diagnostics for the class declaration's lowering.
   const wasCollecting = lowerer.collecting;
@@ -62,6 +63,14 @@ export function objectFactorySignature(lowerer: Lowerer, expr: ts.NewExpression)
 }
 
 export function lowerObjectFactoryNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr | null {
+  // A factory declared inside a function (`function ColorBuffer() { return { ... }; }` in a closure) is a local
+  // binding: `new ColorBuffer()` calls the closure it holds.
+  if (ts.isIdentifier(expr.expression) && isObjectFactoryNew(lowerer, expr, true)) {
+    const callee = lowerer.lowerExpr(expr.expression);
+    if (callee.type.kind !== "func") return null;
+    const loc = locOf(expr);
+    return { kind: "callValue", callee, args: completeFuncValueArgs(lowerer, expr, callee.type, loc), type: callee.type.ret, loc };
+  }
   const signature = objectFactorySignature(lowerer, expr);
   if (!signature) return null;
   const loc = locOf(expr);

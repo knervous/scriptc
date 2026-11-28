@@ -566,8 +566,9 @@ export function provenanceElidedConstDecl(lowerer: Lowerer, decl: ts.VariableDec
   export function predeclareForwardCapture(lowerer: Lowerer, symbol: ts.Symbol): boolean {
     const decl = lowerer.checker.valueDeclarationOf(symbol);
     if (!decl || !ts.isVariableDeclaration(decl) || decl.name === undefined || !ts.isIdentifier(decl.name)) return false;
-    if (!decl.initializer) return false;
     const flags = ts.getCombinedNodeFlags(decl);
+    // `let x;` is `let x = undefined;`: its declaration leaves the temporal dead zone with undefined.
+    if (!decl.initializer && (flags & ts.NodeFlags.Let) === 0) return false;
     if ((flags & ts.NodeFlags.BlockScoped) === 0 || (flags & ts.NodeFlags.Using) !== 0) return false;
     // MODULE-scope bindings are pre-registered globals (collectGlobals):
     // references resolve through globalOf after the local search fails, so
@@ -590,11 +591,12 @@ export function provenanceElidedConstDecl(lowerer: Lowerer, decl: ts.VariableDec
       // TDZ read until the initializing assign completes — JS exactly.
       if (idx < entry.index || entry.ctx === lowerer.ctx || entry.ctx.tdzPredeclared.has(symbol)) return false;
       let type = lowerer.irTypeOf(decl.name);
-      if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) &&
+      if (decl.initializer !== undefined && isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) &&
           (ts.isObjectLiteralExpression(decl.initializer) ||
             (ts.isCallExpression(decl.initializer) && ts.isPropertyAccessExpression(decl.initializer.expression) &&
               decl.initializer.expression.name.text === "assign" && lowerer.isStdlibGlobal(decl.initializer.expression.expression, "Object"))) && lowerer.dynConvertible(type)) type = DYN;
       if (!TDZ_KINDS.has(type.kind) || isUnitType(type)) return false;
+      if (!decl.initializer && uninitializedValue(lowerer, type, locOf(decl)) === null) return false;
       const name = decl.name.text;
       const count = entry.ctx.localCounters.get(name) ?? 0;
       entry.ctx.localCounters.set(name, count + 1);
@@ -610,6 +612,12 @@ export function provenanceElidedConstDecl(lowerer: Lowerer, decl: ts.VariableDec
     }
     return false;
   }
+
+/** The undefined a TDZ box of `type` holds once `let x;` runs, or null when the type has no undefined. */
+function uninitializedValue(lowerer: Lowerer, type: IrType, loc: SrcLoc): IrExpr | null {
+  if (type.kind === "dyn") return dynUndefinedExpr(loc);
+  return lowerer.wrappedUndefined(type, loc) ?? null;
+}
 
 /** The FUNCTION-DECLARATION twin of predeclareForwardCapture: JS hoists a
    * nested `function f() {}` to scope entry — the binding is LIVE from the
@@ -4215,6 +4223,10 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
       lowerer.ctx.tdzPredeclared.delete(declSymbol!);
       const init = lowerer.lowerExprExpecting(decl.initializer, pre.type);
       return { kind: "assign", localId: pre.id, value: init, initializes: true, loc: locOf(decl) };
+    }
+    if (pre && !isVarDeclared(decl)) {
+      lowerer.ctx.tdzPredeclared.delete(declSymbol!);
+      return { kind: "assign", localId: pre.id, value: uninitializedValue(lowerer, pre.type, locOf(decl))!, initializes: true, loc: locOf(decl) };
     }
 
     // `var x = e` — an ASSIGNMENT into the function-scoped hoisted slot

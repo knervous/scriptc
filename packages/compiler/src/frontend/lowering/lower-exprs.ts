@@ -6026,6 +6026,11 @@ export function lowerOptionalNumber(
             }
           }
           const keyed = lowerUnionKeyedRead(lowerer, expr, value.type.unionId, value, key, lit);
+          // JavaScript: an element the checker types as present (a regular expression match's group, `string`) can
+          // still read undefined (a group that did not participate); the read keeps its undefined arm, never an
+          // unchecked narrowing to the present type.
+          if (keyed && isJsSourceFile(expr.getSourceFile()) && keyed.type.kind === "union" &&
+              lowerer.armTag(keyed.type.unionId, UNDEFINED_T) >= 0) return keyed;
           if (keyed) return lowerer.maybeNarrow(keyed, expr);
         }
       }
@@ -8489,7 +8494,10 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
           }
           if (recv?.type.kind === "array" || recv?.type.kind === "bytes") {
             const receiver = lowerer.declareHiddenLocal("%setArray", recv.type);
-            const index = lowerElementIndex(lowerer, expr.left.argumentExpression);
+            let index = lowerElementIndex(lowerer, expr.left.argumentExpression);
+            // A checked-dynamic key (`used[a] = used[b] = 1` with untyped a, b) exits as the number it is used as, as a
+            // compound assignment's does.
+            if (index.type.kind === "dyn") index = lowerer.coerceToExpected(index, F64);
             if (index.type.kind !== "f64") lowerer.unsupported("SC1090", expr.left.argumentExpression, "indexing with non-number keys");
             const key = lowerer.declareHiddenLocal("%setIndex", F64);
             const raw = lowerer.lowerExpr(expr.right);
@@ -10374,7 +10382,7 @@ function constructorNewTarget(lowerer: Lowerer, expr: ts.MetaProperty): IrExpr |
 const NATIVE_INSTANCEOF_GLOBALS = ["Object", "Array", "Function", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Date", "RegExp"];
 
 /** Built-in constructors no compiled value is an instance of: only a page-held object (a boxed primitive, a WeakRef, a 64-bit typed array) can be. */
-const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "SharedArrayBuffer", "WeakRef", "AggregateError", "Boolean", "Number", "String", "Symbol", "BigInt"];
+const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Array", "SharedArrayBuffer", "WeakRef", "AggregateError", "Boolean", "Number", "String", "Symbol", "BigInt"];
 
 /** `x instanceof C` for a program-declared class C. When x's static
    * class and C are both in extends-hierarchies the test is dynamic — the

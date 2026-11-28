@@ -1086,6 +1086,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         else if (value.kind === "newValue" && value.callee?.type?.kind === "classval") for (const cls of descendants(value.callee.type.className)) visitSoft(`%${cls}.constructor`);
         else if (value.kind === "virtualCall") for (const cls of descendants(value.className)) visit(`%${cls}.${value.method}`);
         else if (value.kind === "fieldIncDec" || value.kind === "fieldGet" || value.kind === "fieldSet") types.require({ kind: "object", className: value.className });
+        // An untyped executor's resolve and reject are one-argument closures boxed as dyn (promiseSettler).
+        else if (value.kind === "newPromise" && value.executor?.type?.kind === "func" && value.executor.type.params.some((p: IrType) => p.kind === "dyn")) {
+          types.require({ kind: "func", params: [{ kind: "dyn" }], ret: { kind: "void" } });
+        }
       }
   };
   /** Visits `tree` and every value below it in the order JSON.stringify would hand them to a replacer (the value, then each
@@ -15825,6 +15829,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return m.struct.get(FNMETA_NAME, m.struct.get(closureMeta(true), expr(args[0]!), types.fnMeta()!, false), externNN(), false); break;
       // Whether a dyn value is a compiled class instance at all (every class subtypes $classbase): the class
       // dispatch chains' early exit for everything else. A shared runtime keeps no common class root, so it answers 1.
+      // A class value (a $classval struct): the guard of a class-value dispatcher.
+      case "dyn.isClassValue": {
+        const value = expr(args[0]!);
+        if (!types.nativeDyn || !types.slotsHas("classval")) return m.block(null, [m.drop(value), m.i32.const(0)], i32);
+        return m.ref.test(value, nonNull(CV()));
+      }
       case "dyn.isClassInstance": {
         const value = types.engineDyn ? anyConvertExtern(m, expr(args[0]!)) : expr(args[0]!);
         if (!types.hasSlot("classbase")) return m.block(null, [m.drop(value), m.i32.const(types.sharedRuntime ? 1 : 0)], i32);
@@ -17460,6 +17470,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     return m.global.get(g, T);
   };
   const fnMetaKeys = new Map<string, string>();
+  /** The module's functions that keep their source text for Function.prototype.toString (function-source-text.ts). */
+  let sourced: IrFunction[] | undefined;
+  const sourcedFunctions = (): IrFunction[] => (sourced ??= [...functions.values()].filter((f) => f.sourceText !== undefined));
+  /** $fn.sourceText(meta): the source text of the function whose $fnmeta is `meta`, or null. */
+  const fnSourceText = (): string => defineHelper("$fn.sourceText", () => {
+    const MT = types.fnMeta()!, meta = () => m.local.get(0, MT);
+    let chain = m.ref.null(binaryen.externref);
+    for (const f of sourcedFunctions()) chain = m.if(m.ref.eq(meta(), fnMetaOf(f.name)), stringConst(m, f.sourceText!), chain);
+    m.addFunction("$fn.sourceText", MT, binaryen.externref, [], m.block(null, [m.if(m.ref.is_null(meta()), m.return(m.ref.null(binaryen.externref))), m.return(chain)]));
+  });
   /** The $fnmeta of IR function `fnName`: its source name ("" when anonymous), JS length, and whether it owns a prototype. */
   const fnMetaOf = (fnName: string): number => {
     const f = functions.get(fnName);
@@ -17471,6 +17491,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // A constructor struct's function has a $fnmeta of its own: `new` recognizes it by identity.
     const ctor = ctorByFn.get(fnName);
     if (ctor !== undefined) return fnMetaGlobal(`ctor.${ctorStructs[ctor]!.key}`, name, length, flags);
+    // A function that keeps its source text (IrFunction.sourceText) has a $fnmeta of its own: toString finds the text by it.
+    if (f?.sourceText !== undefined) return fnMetaGlobal(`src.${fnName}`, name, length, flags);
     let key = fnMetaKeys.get(`${flags}.${length}.${name}`);
     if (key === undefined) { key = String(fnMetaKeys.size); fnMetaKeys.set(`${flags}.${length}.${name}`, key); }
     return fnMetaGlobal(key, name, length, flags);
@@ -20067,21 +20089,39 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * the subject (evaluated more than once: a local), `reInit` the RegExp (stored once), `fn` a callable dyn (a local).
    * The page is never asked to call back into the module: the native host has no such path.
    */
+  /** `subject.replace(re, fn)` / replaceAll: every match first, then each replacement in order
+   * (RegExp.prototype[@@replace]), so a replacer that runs another replace through the same regular expression (a
+   * recursive include expansion, which resets its lastIndex) leaves this one's matches as they were. */
   const regexCallbackReplace = (sv: () => number, reInit: number, fn: () => number, all: boolean): number => {
     const re = temp(E), arr = temp(dynArr().ref), cur = temp(A), i = temp(i32), pos = temp(i32), out = temp(ST), idx = temp(f64), global = temp(i32);
+    const results = temp(dynArr().ref), j = temp(i32);
     const L = (k: number, ty: number) => m.local.get(k, ty);
-    const seq = labelSeq++, done = `rc.done${seq}`, next = `rc.next${seq}`, cd = `rc.cd${seq}`, cn = `rc.cn${seq}`;
+    const seq = labelSeq++, found = `rc.found${seq}`, find = `rc.find${seq}`, done = `rc.done${seq}`, next = `rc.next${seq}`, cd = `rc.cd${seq}`, cn = `rc.cn${seq}`;
     const flagsHas = (c: string) => m.i32.ge_s(m.call(strIndexOf(), [hostCall("re.flags", [L(re, E)], [E], S), stringConst(m, c), m.i32.const(0)], i32), m.i32.const(0));
     const curArr = () => m.ref.cast(L(cur, A), nonNull(dynArr().ref));
     const matched = () => fromJsToStr(readItem(m.array.get(arrItems(curArr()), m.i32.const(0), A, false)));
     const groups = () => dynGetComputed_(m.call(dynArrProps(), [curArr()], dynObj().ref), "groups");
+    // A replacement that is not callable at run time (an untyped number) is a template: its ToString, GetSubstitution's.
     return m.block(null, [
       m.local.set(re, reInit),
       m.if(m.i32.and(m.i32.const(all ? 1 : 0), m.i32.eqz(flagsHas("g"))), throwError("%TypeError", "replaceAll must be called with a global RegExp")),
+      m.if(isCallableDyn(fn()), m.block(null, [
       m.local.set(global, flagsHas("g")), m.local.set(out, stringConst(m, "")), m.local.set(pos, m.i32.const(0)),
       m.if(L(global, i32), hostCall("re.setLastIndex", [L(re, E), m.f64.const(0)], [E, f64], binaryen.none)),
+      m.local.set(results, newDynArr(m.i32.const(4))),
+      m.block(found, [m.loop(find, m.block(null, [
+        m.local.set(cur, m.call(reMatchArray(), [sv(), L(re, E), m.i32.const(1)], A)), m.br(found, isNullishDyn(L(cur, A))),
+        m.call(dynArrPush(), [L(results, dynArr().ref), L(cur, A)], binaryen.none),
+        m.br(found, m.i32.eqz(L(global, i32))),
+        // an empty match advances lastIndex by one (AdvanceStringIndex)
+        m.if(m.i32.eqz(strLen(m, matched())),
+          hostCall("re.setLastIndex", [L(re, E), m.f64.add(hostCall("re.lastIndex", [L(re, E)], [E], f64), m.f64.const(1))], [E, f64], binaryen.none)),
+        m.br(find)]))]),
+      m.local.set(j, m.i32.const(0)),
       m.block(done, [m.loop(next, m.block(null, [
-        m.local.set(cur, m.call(reMatchArray(), [sv(), L(re, E), m.i32.const(1)], A)), m.br(done, isNullishDyn(L(cur, A))),
+        m.br(done, m.i32.ge_s(L(j, i32), arrLen(L(results, dynArr().ref)))),
+        m.local.set(cur, m.array.get(arrItems(L(results, dynArr().ref)), L(j, i32), A, false)),
+        m.local.set(j, m.i32.add(L(j, i32), m.i32.const(1))),
         m.local.set(idx, m.call(dynToNumberHelper(NaN), [dynGetComputed_(m.call(dynArrProps(), [curArr()], dynObj().ref), "index")], f64)),
         // (match, ...captures, offset, string, [groups])
         m.local.set(arr, newDynArr(m.i32.const(6))),
@@ -20095,15 +20135,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(out, stringConcat(m, stringConcat(m, L(out, ST), strSlice(m, sv(), L(pos, i32), m.i32.trunc_s_sat.f64(L(idx, f64)))),
           m.call(dynToString(), [m.call(dynApplyArr(), [fn(), m.ref.null(A), L(arr, dynArr().ref)], A)], ST))),
         m.local.set(pos, m.i32.add(m.i32.trunc_s_sat.f64(L(idx, f64)), strLen(m, matched()))),
-        m.br(done, m.i32.eqz(L(global, i32))),
-        // an empty match advances lastIndex by one (AdvanceStringIndex)
-        m.if(m.i32.eqz(strLen(m, matched())),
-          hostCall("re.setLastIndex", [L(re, E), m.f64.add(hostCall("re.lastIndex", [L(re, E)], [E], f64), m.f64.const(1))], [E, f64], binaryen.none)),
         m.br(next)]))]),
-      stringConcat(m, L(out, ST), strSlice(m, sv(), L(pos, i32), strLen(m, sv())))], ST);
+      stringConcat(m, L(out, ST), strSlice(m, sv(), L(pos, i32), strLen(m, sv())))], ST),
+      hostCall(all ? "re.replaceAll" : "re.replace", [sv(), L(re, E), m.call(dynToString(), [fn()], ST)], [S, E, S], S))], ST);
   };
   const primRegexPattern = (method: string, arg: (i: number) => number, sv: () => number, n: number): number => {
-    const re = temp(E), t = temp(ST), arr = temp(dynArr().ref), cur = temp(A), i = temp(i32), pos = temp(i32), cnt = temp(i32), out = temp(ST), idx = temp(f64), global = temp(i32), lim = temp(f64);
+    const re = temp(E), t = temp(ST), arr = temp(dynArr().ref), cur = temp(A), i = temp(i32), cnt = temp(i32), lim = temp(f64);
     const isRe = () => m.call(dynIsRegexValue(), [arg(0)], i32);
     const L = (k: number, ty: number) => m.local.get(k, ty);
     const flagsHas = (c: string) => m.i32.ge_s(m.call(strIndexOf(), [hostCall("re.flags", [L(re, E)], [E], S), stringConst(m, c), m.i32.const(0)], i32), m.i32.const(0));
@@ -20136,35 +20173,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // replace / replaceAll: a string replacement is the host regex's (GetSubstitution included); a function replacement is called with (match, ...captures, offset, string, [groups]).
         const all = method === "replaceAll";
         const fn = () => arg(1);
-        const callbackArgs = m.block(null, [
-          m.local.set(arr, newDynArr(m.i32.const(6))),
-          m.local.set(i, m.i32.const(0)),
-          m.block("rr.cd", [m.loop("rr.cn", m.block(null, [m.br("rr.cd", m.i32.ge_s(L(i, i32), arrLen(m.ref.cast(L(cur, A), nonNull(dynArr().ref))))),
-            m.call(dynArrPush(), [L(arr, dynArr().ref), readItem(m.array.get(arrItems(m.ref.cast(L(cur, A), nonNull(dynArr().ref))), L(i, i32), A, false))], binaryen.none),
-            m.local.set(i, m.i32.add(L(i, i32), m.i32.const(1))), m.br("rr.cn")]))]),
-          m.call(dynArrPush(), [L(arr, dynArr().ref), boxDyn("dyn:num", L(idx, f64))], binaryen.none),
-          m.call(dynArrPush(), [L(arr, dynArr().ref), boxDyn("dyn:str", sv())], binaryen.none),
-          m.local.set(t, stringConst(m, "")),
-          m.if(m.i32.eqz(isNullishDyn(dynGetComputed_(m.call(dynArrProps(), [m.ref.cast(L(cur, A), nonNull(dynArr().ref))], dynObj().ref), "groups"))),
-            m.call(dynArrPush(), [L(arr, dynArr().ref), dynGetComputed_(m.call(dynArrProps(), [m.ref.cast(L(cur, A), nonNull(dynArr().ref))], dynObj().ref), "groups")], binaryen.none))], binaryen.none);
         return m.block(null, [
           m.local.set(re, pageExt(arg(0))),
           m.if(m.i32.and(m.i32.const(all ? 1 : 0), m.i32.eqz(flagsHas("g"))), throwError("%TypeError", "replaceAll must be called with a global RegExp")),
           m.if(m.i32.eqz(isCallableDyn(fn())), m.return(boxDyn("dyn:str", hostCall(all ? "re.replaceAll" : "re.replace", [sv(), L(re, E), m.call(dynToString(), [fn()], ST)], [S, E, S], S)))),
-          m.local.set(global, flagsHas("g")), m.local.set(out, stringConst(m, "")), m.local.set(pos, m.i32.const(0)),
-          m.if(L(global, i32), hostCall("re.setLastIndex", [L(re, E), m.f64.const(0)], [E, f64], binaryen.none)),
-          m.block("rr.done", [m.loop("rr.next", m.block(null, [
-            m.local.set(cur, matchArr(1)), m.br("rr.done", isNullishDyn(L(cur, A))),
-            m.local.set(idx, m.call(dynToNumberHelper(NaN), [dynGetComputed_(m.call(dynArrProps(), [m.ref.cast(L(cur, A), nonNull(dynArr().ref))], dynObj().ref), "index")], f64)),
-            callbackArgs,
-            m.local.set(out, stringConcat(m, stringConcat(m, L(out, ST), strSlice(m, sv(), L(pos, i32), m.i32.trunc_s_sat.f64(L(idx, f64)))),
-              m.call(dynToString(), [m.call(dynApplyArr(), [fn(), m.ref.null(A), L(arr, dynArr().ref)], A)], ST))),
-            m.local.set(pos, m.i32.add(m.i32.trunc_s_sat.f64(L(idx, f64)), strLen(m, fromJsToStr(readItem(m.array.get(arrItems(m.ref.cast(L(cur, A), nonNull(dynArr().ref))), m.i32.const(0), A, false)))))),
-            m.br("rr.done", m.i32.eqz(L(global, i32))),
-            m.if(m.i32.eqz(strLen(m, fromJsToStr(readItem(m.array.get(arrItems(m.ref.cast(L(cur, A), nonNull(dynArr().ref))), m.i32.const(0), A, false))))),
-              hostCall("re.setLastIndex", [L(re, E), m.f64.add(hostCall("re.lastIndex", [L(re, E)], [E], f64), m.f64.const(1))], [E, f64], binaryen.none)),
-            m.br("rr.next")]))]),
-          boxDyn("dyn:str", stringConcat(m, L(out, ST), strSlice(m, sv(), L(pos, i32), strLen(m, sv()))))], A);
+          boxDyn("dyn:str", regexCallbackReplace(sv, L(re, E), fn, all))], A);
       }
     }
   };
@@ -20348,6 +20361,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const fail = (msg: number) => m.block(null, [m.throw("$exn", [newError("%TypeError", msg, m.i32.const(1), stringConst(m, ""))]), m.unreachable()], A);
     const thisArg = () => argT.length ? m.local.get(argT[0]!, A) : m.ref.null(A);
     const onFn = !fb ? fail(stringConst(m, `Function.prototype.${method} is not supported yet`))
+      // The text a function keeps (fnSourceText); any other compiled function has none to show.
+      : method === "toString" && n === 0 && sourcedFunctions().length > 0 ? (() => {
+          const text = temp(binaryen.externref);
+          return m.block(null, [m.local.set(text, m.call(fnSourceText(), [m.struct.get(closureMeta(true), m.ref.cast(rv(), fb), types.fnMeta()!, false)], binaryen.externref)),
+            m.if(m.ref.is_null(m.local.get(text, binaryen.externref)), fail(stringConst(m, "Function.prototype.toString is not supported yet")),
+              boxDyn("dyn:str", m.ref.as_non_null(m.local.get(text, binaryen.externref))))], A);
+        })()
       : method === "call" ? dynCallValues(rv(), thisArg(), argT.slice(1).map(t => m.local.get(t, A)), name)
       : method === "apply" ? m.call(dynApplyList(), [rv(), thisArg(), argT.length > 1 ? m.local.get(argT[1]!, A) : m.ref.null(A)], A)
       : method === "bind" ? (() => {
@@ -21179,16 +21199,48 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const outer = armHolds(cond.cond, value, name);
       return outer === null ? null : outer && isOrExtends(name, cond.then.className);
     }
+    // A class and its descendants' receivers in one arm (`C || (D ? instanceof C : false)`), or a class without some of its
+    // subclasses (`C && !(instanceof D)`): decided as the chain evaluates them, the right side only where the left lets it run.
+    if (cond.kind === "logical") {
+      const left = armHolds(cond.left, value, name);
+      if (left === null) return null;
+      if (cond.op === "||" ? left : !left) return left;
+      return armHolds(cond.right, value, name);
+    }
+    if (cond.kind === "unary" && cond.op === "!") {
+      const inner = armHolds(cond.operand, value, name);
+      return inner === null ? null : !inner;
+    }
+    // `instanceof D` of the value checked to a class it is an instance of (a check that would fail is no decision).
+    if (cond.kind === "instanceOf" && cond.value.kind === "dynCheck" && cond.value.value.kind === "varRef" && cond.value.value.localId === value &&
+        cond.value.type.kind === "object") {
+      return isOrExtends(name, cond.value.type.className) ? isOrExtends(name, cond.className) : null;
+    }
     return null;
+  };
+  /** Whether armHolds can decide `cond` for some class: its shape, whatever the class. */
+  const armDecidable = (cond: IrExpr, value: string): boolean => {
+    if (cond.kind === "libCall" && cond.fn === "dyn.typedRefIs") {
+      const [v, key] = cond.args;
+      return v?.kind === "varRef" && v.localId === value && key?.kind === "strLit" && /^(object|cls):/.test(key.value);
+    }
+    if (cond.kind === "ternary") return cond.else_.kind === "boolLit" && cond.else_.value === false && cond.then.kind === "instanceOf" && armDecidable(cond.cond, value);
+    if (cond.kind === "logical") return armDecidable(cond.left, value) && armDecidable(cond.right, value);
+    if (cond.kind === "unary" && cond.op === "!") return armDecidable(cond.operand, value);
+    return cond.kind === "instanceOf" && cond.value.kind === "dynCheck" && cond.value.value.kind === "varRef" && cond.value.value.localId === value &&
+      cond.value.type.kind === "object";
   };
   const classArmRun = (list: IrStmt[], i: number): { length: number; code: number } | null => {
     if (!types.classesHaveCid) return null;
+    // An arm whose condition is no class test this run decides (armHolds answers null whatever the class) ends the run
+    // before it: the arms after it start a run of their own, and it stays a test of the chain.
+    const decided = (c: ClassArmCase): boolean => armDecidable(c.cond, c.value);
     const first = classArmCase(list[i]!);
-    if (!first) return null;
+    if (!first || !decided(first)) return null;
     const arms = [first];
     for (let j = i + 1; j < list.length; j++) {
       const c = classArmCase(list[j]!);
-      if (!c || c.value !== first.value || c.returns !== first.returns || !sameArgs(c.call, first.call)) break;
+      if (!c || c.value !== first.value || c.returns !== first.returns || !sameArgs(c.call, first.call) || !decided(c)) break;
       arms.push(c);
     }
     const value = first.call.args.find((a) => a.kind === "varRef" && a.localId === first.value);

@@ -762,14 +762,25 @@ export class ClassDynamicDispatch {
       const initializers = this.bagInitializers.get(className) ?? [];
       initializers.push(initialize);
       this.bagInitializers.set(className, initializers);
-      this.propertyBag.body.splice(firstArmIndex(this.propertyBag.body), 0, {
-        kind: "if", cond: condition,
-        then: [
+      // Each class's bag read is a helper of its own over the dispatcher's value, and its arm a class arm: a backend
+      // dispatches the run through a table indexed by the receiver's class instead of testing every class in turn
+      // (a program with hundreds of classes made every untyped member read walk them all).
+      const helperName = `%dyn.class.properties:${plan.key}`;
+      lowerer.shareHelper(helperName);
+      lowerer.liftedFns.push({
+        name: helperName, params: [{ localId: "p.0", name: "value", type: DYN }], returnType: DYN,
+        locals: [{ id: "p.0", name: "value", type: DYN, mutable: false }],
+        body: [
           { kind: "if", cond: { kind: "dynTest", test: "undefined", value: bag, type: BOOL, loc }, then: [
             initialize,
           ], else_: null, loc },
           { kind: "return", value: bag, loc },
-        ], else_: null, loc,
+        ], loc,
+      });
+      this.propertyBag.body.splice(firstArmIndex(this.propertyBag.body), 0, {
+        kind: "if", cond: condition,
+        then: [{ kind: "return", value: { kind: "call", callee: helperName, args: [varRef("p.0", DYN, loc)], type: DYN, loc }, loc }],
+        else_: null, loc, classArm: { className, value: "p.0" },
       });
       changed = true;
     }
@@ -787,13 +798,15 @@ export class ClassDynamicDispatch {
       byMethod.set(method, matching);
       return matching;
     };
-    // Classes holding a function in a FIELD of that name (`readonly send: (msg) => void`, assigned in the constructor): a
-    // call by name reads the field and calls it with the instance as `this`, as JS does.
+    // Classes holding a FIELD of that name (`readonly send: (msg) => void`, assigned in the constructor; a JS class's
+    // `this.setSize = function () {...}`, a dyn field): a call by name reads the field and calls it with the instance as
+    // `this`, as JS does. Under native dyn every field takes part: one holding no function is JS's "is not a function".
     const byField = new Map<string, PropertyReceiver[]>();
     const fieldCandidates = (method: string): PropertyReceiver[] => {
       const found = byField.get(method);
       if (found) return found;
-      const callable = (t: IrType | undefined): boolean => !!t && (t.kind === "func" || t.kind === "union" && (lowerer.unions.get(t.unionId)?.arms.some(callable) ?? false));
+      const callable = (t: IrType | undefined): boolean => !!t && (t.kind === "func" || nativeDyn() && lowerer.dynConvertible(t) ||
+        t.kind === "union" && (lowerer.unions.get(t.unionId)?.arms.some(callable) ?? false));
       const matching = this.propertyReceivers(lowerer, true).filter(({ info }) => !!info && callable(info.fields.get(method)));
       byField.set(method, matching);
       return matching;
@@ -1471,7 +1484,7 @@ export class ClassDynamicDispatch {
       if (!bag) continue;
       this.staticBagClasses.add(name);
       const value = varRef("value", DYN, loc);
-      this.staticPropertyBag.body.unshift({ kind: "if", cond: { kind: "libCall", fn: "dyn.classIs", args: [value,
+      this.staticPropertyBag.body.splice(firstArmIndex(this.staticPropertyBag.body), 0, { kind: "if", cond: { kind: "libCall", fn: "dyn.classIs", args: [value,
         { kind: "strLit", value: typeKey({ kind: "classval", className: name }), type: STRING, loc }], type: BOOL, loc }, then: [{ kind: "return", value: bag, loc }], else_: null, loc });
       changed = true;
     }
@@ -1664,9 +1677,19 @@ export class ClassDynamicDispatch {
 
   private constructorPropertyBag(lowerer: Lowerer, loc: SrcLoc): IrFunction {
     if (!this.staticPropertyBag) {
+      // Native dyn: `if (!isClassValue(value)) return value;` first, so a value that is no class (most untyped reads that
+      // reach this) skips the per-class tests.
+      const value = varRef("value", DYN, loc);
+      const guard: IrStmt[] = [];
+      if (nativeDyn()) {
+        const stmt: IrStmt = { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "libCall", fn: "dyn.isClassValue", args: [value], type: BOOL, loc }, type: BOOL, loc },
+          then: [{ kind: "return", value, loc }], else_: null, loc };
+        classChainGuards.add(stmt);
+        guard.push(stmt);
+      }
       this.staticPropertyBag = { name: "%dyn.class.staticProperties", params: [{ localId: "value", name: "value", type: DYN }], returnType: DYN,
         locals: [{ id: "value", name: "value", type: DYN, mutable: false }],
-        body: [{ kind: "return", value: varRef("value", DYN, loc), loc }], loc };
+        body: [...guard, { kind: "return", value, loc }], loc };
       lowerer.liftedFns.push(this.staticPropertyBag);
       this.generated.add(this.staticPropertyBag);
     }

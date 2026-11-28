@@ -9,6 +9,7 @@ import { classMemberNameOf, findGenericMethodOn, findMethodOn, genericOverrideBe
 import { canEraseGenericInstance, erasedGenericInstance, funcTypeFromParamShapes, implicitDefaultInstance, type GenericFnInfo, type ParamShape } from "./lower-calls.js";
 import { errorToStringMethod } from "./error-methods.js";
 import { classCallbackValue, isClassCallback } from "./class-callbacks.js";
+import { functionSourceText } from "./function-source-text.js";
 
 export interface ClassMethodValueSelection {
   expression: ts.PropertyAccessExpression;
@@ -168,6 +169,11 @@ export function classMethodValue(lowerer: Lowerer, blame: ts.Node, info: ClassIn
         ? [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }]
         : [{ kind: "return", value: call, loc }], loc,
     };
+    // The method's own text, when a `.toString` read can name it (function-source-text.ts).
+    const member = owner.decl?.members.find((m) => ts.isMethodDeclaration(m) && m.body !== undefined &&
+      (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text === method);
+    const sourceText = member ? functionSourceText(lowerer, member) : undefined;
+    if (sourceText !== undefined) fn.sourceText = sourceText;
     lowerer.liftedFns.push(fn);
     lowerer.classMethodValueHelpers.add(name);
   }

@@ -29,8 +29,12 @@ async function load() {
     };
   }
   const m = await instantiateWasmGc(bytes, { error: (...a) => console.error(...a), ...(modules ? { modules } : {}) });
-  await m.main();
-  return m.instance.exports;
+  const ex = m.instance.exports;
+  // A compiled exception reaches the page as a WebAssembly.Exception: rethrown as an Error with the module's text for it.
+  const readable = (e) => (e instanceof WebAssembly.Exception && ex.exn && e.is(ex.exn) ? new Error(String(ex.exnText(e.getArg(ex.exn, 0)))) : e);
+  const guarded = (f) => (...a) => { try { return f(...a); } catch (e) { throw readable(e); } };
+  try { await m.main(); } catch (e) { throw readable(e); }
+  return Object.fromEntries(["setup", "frame", "ready"].filter((k) => typeof ex[k] === "function").map((k) => [k, guarded(ex[k])]));
 }
 
 const app = await load();

@@ -17,7 +17,12 @@
  * statement fences. A JavaScript value that is an object only at run time
  * (`any`) is tested when it returns: a primitive answers the constructed
  * instance, an instance of the class takes the result slot, and any other
- * object refuses.
+ * object refuses. So is a JavaScript value the compiler holds dynamically
+ * even where the checker infers an object type (a JSDoc `@return {C}`).
+ *
+ * `return this.m(...)`, where the one `m` every instance runs answers
+ * `this` on every path (`return this.set(r, g, b)`), is a bare return: it
+ * keeps the ordinary lowering.
  *
  * `super()` from a subclass refuses: Node would rebind the subclass's
  * `this` to the returned instance. */
@@ -81,6 +86,44 @@ function ownValueReturns(ctor: ts.ConstructorDeclaration): ts.ReturnStatement[] 
 
 /** A return inside a `try` with a `finally` block: the finally block runs
  * after the result is stored and may throw past it. */
+/** The method named `name` that `this.name(...)` runs in a constructor of
+ * `info`, when that is the same declaration for every instance the
+ * constructor can build: found on the class or its bases, and overridden by
+ * no subclass in the program. */
+function soleMethodOf(info: ClassInfo, name: string): ts.MethodDeclaration | null {
+  const own = (c: ClassInfo): ts.MethodDeclaration | undefined => c.decl?.members.find((m): m is ts.MethodDeclaration =>
+    ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === name &&
+    !(ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ?? false));
+  const overrides = (c: ClassInfo): boolean => c.subclasses.some((sub) =>
+    sub.decl === null || (sub.decl.members.some((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === name)) || overrides(sub));
+  if (overrides(info)) return null;
+  for (let c: ClassInfo | null = info; c !== null; c = c.base) {
+    if (c.decl === null) return null;
+    if (c.decl.members.some((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === name)) return own(c) ?? null;
+  }
+  return null;
+}
+
+/** `this.m(...)` whose method answers `this` (or undefined) on every path: each own return is bare, `this`, or such a
+ * call in turn. A constructor returning it answers the constructed instance, exactly as a bare return would. */
+function answersThis(info: ClassInfo, value: ts.Expression, depth = 0): boolean {
+  if (value.kind === ts.SyntaxKind.ThisKeyword) return true;
+  if (depth > 4 || !ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression) ||
+      value.expression.questionDotToken !== undefined || value.expression.expression.kind !== ts.SyntaxKind.ThisKeyword ||
+      !ts.isIdentifier(value.expression.name)) return false;
+  const method = soleMethodOf(info, value.expression.name.text);
+  if (method === null || method.asteriskToken !== undefined ||
+      (ts.getModifiers(method)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false)) return false;
+  let ok = true;
+  const visit = (node: ts.Node): void => {
+    if (!ok || ts.isFunctionLike(node) || ts.isClassLikeDeclaration(node)) return;
+    if (ts.isReturnStatement(node) && node.expression !== undefined && !answersThis(info, unparenthesized(node.expression), depth + 1)) ok = false;
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(method.body!, visit);
+  return ok;
+}
+
 function insideFinallyTry(node: ts.Node, ctor: ts.ConstructorDeclaration): boolean {
   for (let p = node.parent; p !== undefined && p !== ctor; p = p.parent) {
     if (ts.isTryStatement(p) && p.finallyBlock !== undefined &&
@@ -113,6 +156,9 @@ export function constructorReturnPlan(lowerer: Lowerer, info: ClassInfo): Constr
     for (const stmt of ownValueReturns(ctor)) {
       const value = unparenthesized(stmt.expression!);
       if (value.kind === ts.SyntaxKind.ThisKeyword) continue;
+      // `return this.set(r, g, b)` where set answers `this`: the ordinary
+      // lowering (evaluate, drop, answer the instance) is exact.
+      if (answersThis(info, value)) continue;
       const type = lowerer.typeOf(value);
       const shape = objectness(type);
       if (shape === "never") continue;
@@ -121,7 +167,11 @@ export function constructorReturnPlan(lowerer: Lowerer, info: ClassInfo): Constr
       let mapped: IrType | null = null;
       try { mapped = lowerer.mapTypeOf(type); } catch { mapped = null; }
       const instance = info.localClass === undefined && !insideFinallyTry(stmt, ctor) && isInstanceOf(lowerer, info, mapped);
-      returns.set(stmt, instance ? "instance" : shape === "always" ? "object" : "mixed");
+      // A JavaScript value the compiler holds dynamically (a JSDoc-typed
+      // `@return {C}` method result) is tested when it returns, whatever
+      // the checker infers: it may be the instance itself.
+      const runtimeTyped = mapped?.kind === "dyn" && isJsSourceFile(ctor.getSourceFile());
+      returns.set(stmt, instance ? "instance" : shape === "always" && !runtimeTyped ? "object" : "mixed");
     }
     if (returns.size > 0) {
       let slot: IrGlobal | null = null;

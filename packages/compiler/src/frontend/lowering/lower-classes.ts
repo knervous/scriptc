@@ -1764,15 +1764,17 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           // A static block is declaration-time CODE — Node runs it when the
           // class statement evaluates, referenced or not — so it collects
           // for %init lowering (lowerStaticFieldInits) instead of fencing.
-          // `this` (and super) inside the block means the class constructor
-          // value, which has no value form here: fenced at the reference,
-          // with arrow functions transparent (they inherit the block's
-          // `this`) and this-binding function forms opaque (their `this` is
-          // their own).
+          // `this` inside the block is the class constructor value, which
+          // lowers as a static field initializer's does (a classval local
+          // the block reads); `super` has no value form here: fenced at the
+          // reference, with arrow functions transparent (they inherit the
+          // block's `super`) and this-binding function forms opaque.
           rejectStaticThis(
             lowerer,
             member.body,
-            () => "'this' in class static blocks (it names the class — reference the class by name instead)",
+            () => "'super' in class static blocks",
+            false,
+            true,
           );
           staticBlocks.push(member);
           continue;
@@ -3056,11 +3058,15 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           // (pre-write reads answer undefined, like Node) instead of
           // poisoning the class (commander's `this.required` switch
           // assignment, `this.runningCommand` method assignment).
-          // Unmappable inferences and arm-less kinds keep the fence.
-          // TypeScript classes keep the loud fence too: an annotated
-          // program can spell `T | undefined` itself.
+          // An inference no union can carry with undefined (an untyped
+          // `any`, held as a page value; a Map) lives in the instance bag
+          // instead under native dyn, like an implicit JS value: absent
+          // until assigned (engine dyn instances have no bag: fenced).
+          // TypeScript classes keep the loud fence: an annotated program
+          // can spell `T | undefined` itself.
           if (isJsSourceFile(decl.getSourceFile())) {
             const original = undefArmedFieldType(lowerer, p);
+            if (original === null && nativeDyn()) continue;
             const armed = original === null ? null : inheritedJsFieldType(lowerer, decl, p.name, original);
             if (armed !== null) {
               // Unknown JS properties use the instance bag: they do not
@@ -3545,7 +3551,19 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
       if (item.kind === "block") {
         // The block's body IS a Block statement: lowerStmts scopes its
         // let/const like any nested block and poisons per inner statement.
-        out.push(...lowerer.lowerStmts([item.b.body]));
+        // `this` is the class: the same classval receiver a static field
+        // initializer reads.
+        const previousThis = lowerer.ctx.thisLocal;
+        const receiver = hasStaticThis(item.b) ? lowerer.declareHiddenLocal("%staticThis", { kind: "classval", className: info.def.name }) : null;
+        if (receiver) {
+          lowerer.noteEdge(`%${info.def.name}.constructor`);
+          out.push({ kind: "varDecl", localId: receiver.id, init: { kind: "classRef", className: info.def.name,
+            type: receiver.type, loc: locOf(item.b) }, loc: locOf(item.b) });
+        }
+        try {
+          if (receiver) lowerer.ctx.thisLocal = receiver;
+          out.push(...lowerer.lowerStmts([item.b.body]));
+        } finally { lowerer.ctx.thisLocal = previousThis; }
         continue;
       }
       const f = item.f;
@@ -7194,7 +7212,8 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
         // settled value rides the dyn arm exactly like Promise<unknown>, and the promise flows on to its dyn slot by the ordinary conversion.
         if (type.kind === "dyn" && (nativeDyn() || !lowerer.dynamic)) {
           const targ = lowerer.checker.getTypeArguments(lowerer.typeOf(expr) as ts.TypeReference)[0];
-          if (targ !== undefined && (targ.flags & ts.TypeFlags.Any) !== 0) type = { kind: "promise", inner: DYN };
+          // A JSDoc `@return {Promise<void>}` (resolve() with no value) rides the same dyn arm: its value is undefined.
+          if (targ !== undefined && (targ.flags & (ts.TypeFlags.Any | ts.TypeFlags.Void)) !== 0) type = { kind: "promise", inner: DYN };
         }
         if (type.kind !== "promise") lowerer.badType(expr, lowerer.typeOf(expr));
         const args = expr.arguments ?? [];
@@ -7259,6 +7278,15 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
       // TextEncoder, ...) typechecks and reports SC2020 here. The named
       // families carry pointed hints: each states WHY no honest static
       // lowering exists (or what to use instead).
+      // Browser target: a WeakRef or FinalizationRegistry is the page's own, held as a dynamic value. A compiled object
+      // reaches the page as its one facade, which lives exactly as long as the object, so deref() answers it while it
+      // lives and a registered callback runs (on the page's schedule) once it is collected.
+      if (browserTarget() && symbol && (symbol.name === "WeakRef" || symbol.name === "FinalizationRegistry") && lowerer.isStdlibSymbol(symbol) &&
+          !(expr.arguments ?? []).some(ts.isSpreadElement)) {
+        const args = (expr.arguments ?? []).map((a) => lowerer.coerceToExpected(lowerer.lowerExpr(a), JSVAL));
+        const made: IrExpr = { kind: "jsOp", op: "construct", args: [{ kind: "jsOp", op: "globalGet", name: symbol.name, args: [], type: JSVAL, loc }, ...args], type: JSVAL, loc };
+        return lowerer.coerceToExpected(made, DYN);
+      }
       if (lowerer.isStdlibSymbol(symbol ?? undefined)) {
         // The deprecated `new Buffer(string, encoding?)` ctor's string arm
         // with a NON-STRING first argument and a string second: Node
@@ -7500,6 +7528,14 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
     const callee = tryLowerExpression(lowerer, expr.expression);
     if (callee && (callee.type.kind === "dyn" || (callee.type.kind === "func" || callee.type.kind === "classval") && lowerer.dynConvertible(callee.type))) {
       return lowerCheckedConstructor(lowerer, expr, lowerer.coerceToExpected(callee, DYN));
+    }
+    // A page value (a page class a package's declarations describe, `new XRWebGLBinding(session, gl)`): the page
+    // constructs it, as it would call it.
+    if (callee?.type.kind === "jsval" && !(expr.arguments ?? []).some(ts.isSpreadElement)) {
+      const args = (expr.arguments ?? []).map((a) => lowerer.jsvalIn(lowerer.lowerExpr(a), a));
+      const made: IrExpr = { kind: "jsOp", op: "construct", args: [callee, ...args], type: JSVAL, loc };
+      const mapped = lowerer.mapTypeOf(lowerer.typeOf(expr));
+      return mapped?.kind === "dyn" || isJsSourceFile(expr.getSourceFile()) && nativeDyn() ? lowerer.coerceToExpected(made, DYN) : made;
     }
     lowerer.unsupported("SC1090", expr, "constructing values other than classes declared in the program");
   }

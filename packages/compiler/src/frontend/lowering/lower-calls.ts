@@ -62,6 +62,7 @@ import { jsBindingHasOpenWrites } from "./lower-stmts.js";
 import { functionCanReturnUndefined } from "../function-completion.js";
 import { checkedIterableSpread } from "./checked-iterable-spread.js";
 import { lowerUrlFactory } from "./lower-url.js";
+import { functionSourceText } from "./function-source-text.js";
 
 export { bodyReadsArguments };
 
@@ -944,9 +945,9 @@ function defaultParameterShape(lowerer: Lowerer, param: ts.ParameterDeclaration,
  * Typed-rest values reinterpret their final array slot as a rest ParamShape
  * and reuse completeArgs, including fixed-tuple and same-element array
  * spreads with source-order/evaluate-once semantics. */
-function completeFuncValueArgs(
+export function completeFuncValueArgs(
   lowerer: Lowerer,
-  call: ts.CallExpression,
+  call: ts.CallExpression | ts.NewExpression,
   funcType: IrType & { kind: "func" },
   loc: SrcLoc,
 ): IrExpr[] {
@@ -960,9 +961,9 @@ function completeFuncValueArgs(
       mode: omittedArgFor(lowerer, type, loc) ? "omittable" : "required",
     }));
     shapes.push({ type: rest, mode: "rest" });
-    return completeArgs(lowerer, call.arguments, shapes, loc, call);
+    return completeArgs(lowerer, call.arguments ?? [], shapes, loc, call);
   }
-  const args = call.arguments.map((arg, index) =>
+  const args = (call.arguments ?? []).map((arg, index) =>
     lowerer.lowerExprExpecting(arg, funcType.params[index]));
   for (let i = args.length; i < funcType.params.length; i++) {
     const absent = omittedArgFor(lowerer, funcType.params[i]!, loc);
@@ -8623,6 +8624,8 @@ function loweredTemplateStrings(
       };
       if (isAsync) lifted.async = true;
       if (fnCtx.generator) lifted.generator = fnCtx.generator;
+      const sourceText = functionSourceText(lowerer, node);
+      if (sourceText !== undefined) lifted.sourceText = sourceText;
       lowerer.liftedFns.push(lifted);
       return { kind: "closure", fnName, captures: ctx.captureSources, type: funcType, loc };
     } catch (e) {

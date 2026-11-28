@@ -5764,7 +5764,9 @@ export class Lowerer {
     // turn queue more instances. Continue to the joint fixpoint; the initial
     // queue above is the only portion whose discovery order differed from
     // historical emit order.
-    const classDispatch = new ClassDynamicDispatch(extraRoots !== undefined);
+    // Extra roots make a library graph, which is async_free (no event loop links in), except on the browser target:
+    // a page module's exports run on the page's event loop, so its generators and async methods stay reachable.
+    const classDispatch = new ClassDynamicDispatch(extraRoots !== undefined && !browserTarget());
     this.objectDispatch = classDispatch;
     if (this.objectUnit?.seedBagClasses) classDispatch.adoptSeedLayouts(this, this.objectUnit.seedBagClasses);
     // Native dyn: a reused untyped local's number-only runs become f64

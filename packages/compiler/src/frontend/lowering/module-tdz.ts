@@ -2,7 +2,9 @@
  *
  * Reachability is syntactic. Walking the module's top-level statements in order, each statement runs its own code (the direct code of an
  * expression, initializers, static initializers, immediately-invoked and call-argument function expressions); a function, method or class
- * the executed code names becomes reached, and its whole body runs from then on (nested functions included: conservative). A reference
+ * the executed code names becomes reached, and its whole body runs from then on (nested functions included: conservative); a class
+ * named only as the object of a member access is not constructed. Code inside a
+ * later top-level statement other than a function declaration is not reached: it does not exist until that statement runs. A reference
  * from code that runs while a binding is still uninitialized marks the binding early:
  * - an early `let`/`const` gets an initialization flag: its reads and writes check the flag and throw Node's ReferenceError;
  * - an early class has no checked form (its uses lower through the class registry, not through a binding): it is refused loudly.
@@ -186,8 +188,26 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
   if (cluster === undefined) collectMethods(sf, methodsByName);
   const reached = new Set<ts.Node>();
   const queue: ts.Node[] = [];
+  /** Code inside a top-level statement other than a function declaration (a class's methods and constructor, an object literal's
+   * functions, a closure an initializer creates) comes into existence when that statement runs, so none of it can run earlier: a unit
+   * whose statement is later than the running one (or whose module is later in a cycle) is not reached yet, and is reached when code
+   * running at or after its statement names it. */
+  const notYetCreated = (node: ts.Node): boolean => {
+    let top: ts.Node = node;
+    while (top.parent !== undefined && !ts.isSourceFile(top.parent)) top = top.parent;
+    const file = top.parent;
+    if (file === undefined || ts.isFunctionDeclaration(top)) return false;
+    if (file !== sf) return cluster !== undefined && (cluster.rank.get(file) ?? -1) > cluster.rank.get(sf)!;
+    return statementIndex(top) > current;
+  };
+  let indexOfStatement: Map<ts.Node, number> | undefined;
+  const statementIndex = (top: ts.Node): number => {
+    indexOfStatement ??= new Map(statements.map((s, i) => [s as ts.Node, i]));
+    return indexOfStatement.get(top) ?? -1;
+  };
   const reach = (node: ts.Node): void => {
     if (reached.has(node)) return;
+    if (notYetCreated(node)) return;
     reached.add(node);
     queue.push(node);
   };
@@ -212,7 +232,11 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
       else out.classes.set(symbol, { name: candidate.name, reference: id });
     }
     const unit = unitsBySymbol.get(symbol);
-    if (unit !== undefined) reach(unit);
+    // A class named as the object of a member access (`C.x = v`, `C.m()`, `C[k]`) is not constructed: only the member
+    // runs, which reachMember finds by its name.
+    const parent = id.parent;
+    const memberObject = parent !== undefined && (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === id;
+    if (unit !== undefined && !(memberObject && (ts.isClassDeclaration(unit) || ts.isClassExpression(unit)))) reach(unit);
   };
   /** The method, accessor or function-valued member a property name resolves to (by symbol: other classes' same-named members do not run). */
   const reachMember = (name: ts.MemberName): void => {
