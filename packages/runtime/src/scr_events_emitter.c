@@ -181,7 +181,7 @@ struct ScrEeReg {
  * stamps pre/post from the program's preorder numbering (the
  * scr_error_vts precedent). release is the direct teardown below. */
 static void scr_emitter_release_direct(void *obj);
-ScrVt scr_emitter_vt = {0, 0, &scr_emitter_release_direct};
+SCR_EMITTER_VT_TL ScrVt scr_emitter_vt = {0, 0, &scr_emitter_release_direct};
 
 SCR_TL double scr_emitter_default_max = 10; /* EventEmitter.defaultMaxListeners */
 

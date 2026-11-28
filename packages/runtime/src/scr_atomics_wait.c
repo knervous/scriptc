@@ -159,9 +159,28 @@ ScrStr *scr_atomics_wait(ScrBytes *arr, double idx, double expected, double time
     deadline.tv_sec += (time_t)(ns / 1e9);
     deadline.tv_nsec = (long)fmod(ns, 1e9);
   }
+  bool stopped = false;
   while (!w.notified) {
+#ifdef SCR_WORKERS
+    /* A worker's Worker.terminate() must reach a parked wait: wait in slices
+     * of at most 10 ms, and between them take the context's cancellation
+     * checkpoint with the stripe unlocked. A notify that arrives meanwhile
+     * still marks the linked waiter. */
+    struct timespec slice;
+    clock_gettime(CLOCK_REALTIME, &slice);
+    slice.tv_nsec += 10000000L;
+    if (slice.tv_nsec >= 1000000000L) { slice.tv_sec += 1; slice.tv_nsec -= 1000000000L; }
+    bool last = !isinf(ms) && (slice.tv_sec > deadline.tv_sec || (slice.tv_sec == deadline.tv_sec && slice.tv_nsec >= deadline.tv_nsec));
+    if (pthread_cond_timedwait(&w.cond, &s->lock, last ? &deadline : &slice) == ETIMEDOUT && last) break;
+    if (w.notified) break;
+    SCR_AT_UNLOCK(s);
+    stopped = scr_context_checkpoint();
+    SCR_AT_LOCK(s);
+    if (stopped) break;
+#else
     if (isinf(ms)) (void)pthread_cond_wait(&w.cond, &s->lock);
     else if (pthread_cond_timedwait(&w.cond, &s->lock, &deadline) == ETIMEDOUT) break;
+#endif
   }
 #endif
   bool ok = w.notified;
@@ -169,6 +188,11 @@ ScrStr *scr_atomics_wait(ScrBytes *arr, double idx, double expected, double time
   SCR_AT_UNLOCK(s);
 #ifndef _WIN32
   (void)pthread_cond_destroy(&w.cond);
+#endif
+#if defined(SCR_WORKERS) && !defined(_WIN32)
+  /* Termination unwinds from here without a result (the emitter's pending
+   * check), so no catch or finally of the program runs. */
+  if (stopped && !ok) return NULL;
 #endif
   return ok ? scr_str_new("ok", 2) : scr_str_new("timed-out", 9);
 }

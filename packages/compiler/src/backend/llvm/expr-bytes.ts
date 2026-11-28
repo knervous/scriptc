@@ -315,6 +315,9 @@ function emitSharedBytesSplit(host: LlvmEmitterContext, receiver: string): strin
   return local;
 }
 
+/** JS's undefined in a number slot (runtime SCR_UNDEF_NAN_BITS, WasmGC UNDEF_NAN_BITS). */
+export const UNDEF_NAN = "0x7FF4000000000001";
+
 export function emitBytesGet(
   host: LlvmEmitterContext,
   elem: IrBytesElem,
@@ -350,7 +353,9 @@ function emitScopedBytesGet(
   if (!invalidNaN)
     return emitBytesLoad(host, elem, receiver, index, expr, inBounds, undefined, owned);
   // The numeric view of an ordinary read: an invalid index never touches
-  // storage and reads as NaN — ToNumber of Node's undefined.
+  // storage and reads Node's undefined, held as the reserved undefined NaN
+  // (UNDEF_NAN; WasmGC's UNDEF_NAN_BITS): it formats and boxes as undefined,
+  // and any arithmetic makes it an ordinary NaN (ToNumber of undefined).
   const invalid = B.newLabel("bytes.read.invalid");
   const done = B.newLabel("bytes.read.done");
   const loaded = emitBytesLoad(host, elem, receiver, index, expr, inBounds, invalid, owned);
@@ -363,7 +368,7 @@ function emitScopedBytesGet(
   B.startBlock(done);
   const out = B.tmp();
   if (loaded.uint32 === undefined) {
-    B.line(`${out} = phi double [ ${loaded.name}, %${ok} ], [ ${f64Lit(NaN)}, %${invalid} ]`);
+    B.line(`${out} = phi double [ ${loaded.name}, %${ok} ], [ ${UNDEF_NAN}, %${invalid} ]`);
     return { name: out, type: F64 };
   }
   // The hint is ToUint32 of the value, and ToUint32(NaN) is 0, so it holds
@@ -384,7 +389,7 @@ function emitScopedBytesGet(
   B.line(`${valid} = phi i1 [ true, %${ok} ], [ false, %${invalid} ]`);
   const signed = elem === "i8" || elem === "i16" || elem === "i32";
   B.line(`${number} = ${signed ? "sitofp" : "uitofp"} i32 ${u32} to double`);
-  B.line(`${out} = select i1 ${valid}, double ${number}, double ${f64Lit(NaN)}`);
+  B.line(`${out} = select i1 ${valid}, double ${number}, double ${UNDEF_NAN}`);
   const integer = B.tmp();
   B.line(`${integer} = ${signed ? "sext" : "zext"} i32 ${u32} to i64`);
   return { name: out, type: F64, uint32: u32, ordered: valid, nanInteger: integer };
@@ -773,7 +778,15 @@ function emitScopedBytesSet(
     B.line(`${operand} = fptrunc double ${value.name} to float`);
   } else if (elem === "f64") {
     ty = "double";
-    operand = value.name;
+    // An undefined (an out-of-range read's reserved undefined NaN, UNDEF_NAN)
+    // stores as ToNumber(undefined): an ordinary NaN. Other NaN payloads keep
+    // their bits, as V8 keeps them.
+    const bits = B.tmp(),
+      undef = B.tmp();
+    operand = B.tmp();
+    B.line(`${bits} = bitcast double ${value.name} to i64`);
+    B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+    B.line(`${operand} = select i1 ${undef}, double 0x7FF8000000000000, double ${value.name}`);
   } else {
     ty = "i32";
     operand = stored!;

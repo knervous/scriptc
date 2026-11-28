@@ -8,8 +8,8 @@
     "tiers": {
       "static": {
         "replace-refusal": 42,
-        "verify-gap": 2594,
-        "audit-partial": 717,
+        "verify-gap": 2559,
+        "audit-partial": 752,
         "classify": 66,
         "implement": 85
       },
@@ -113678,12 +113678,14 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.BroadcastChannel extends EventTarget",
+          "tests": [
+            "tests/corpus/5801-broadcast-channel.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -113711,12 +113713,14 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.broadcastChannel.close",
+          "tests": [
+            "tests/corpus/5801-broadcast-channel.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -113744,12 +113748,14 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.broadcastChannel.postMessage",
+          "tests": [
+            "tests/corpus/5801-broadcast-channel.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -113777,12 +113783,14 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.broadcastChannel.ref",
+          "tests": [
+            "tests/corpus/5801-broadcast-channel.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -113810,12 +113818,14 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.broadcastChannel.unref",
+          "tests": [
+            "tests/corpus/5801-broadcast-channel.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -113909,12 +113919,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.MessageChannel",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -113944,12 +113961,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.MessagePort",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -113979,12 +114003,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.close",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114014,12 +114045,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.postMessage",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114049,12 +114087,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.hasRef",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114084,12 +114129,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.ref",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114119,12 +114171,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.start",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114154,12 +114213,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.port.unref",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114189,12 +114255,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'close'",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114222,12 +114295,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'message'",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114288,12 +114370,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.Worker",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "refused",
@@ -114420,12 +114511,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker.postMessage",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114453,12 +114553,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker.ref",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114552,12 +114661,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker.terminate",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114585,12 +114703,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker.unref",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114717,12 +114844,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.resourceLimits",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -114752,12 +114886,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.stderr",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114818,12 +114961,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.stdout",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114855,9 +115007,14 @@
           "action": "audit-partial",
           "verification": "test-backed",
           "confidence": "high",
-          "source": "surface-manifest:node-builtin.worker_threads.threadId",
+          "source": "compiler-feature:worker_threads.threadId",
           "tests": [
-            "tests/corpus/957-builtins-namespace.ts"
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
           ]
         },
         "dynamic": {
@@ -114888,12 +115045,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.threadName",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114921,12 +115085,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'error'",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114954,12 +115127,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'exit'",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -114987,12 +115169,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'message'",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -115053,12 +115244,21 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.'online'",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-error.ts",
+            "tests/corpus/native-worker-exit-listeners.ts",
+            "tests/corpus/native-worker-terminate-loop.ts",
+            "tests/corpus/native-worker-references.ts",
+            "tests/corpus/native-worker-io.ts",
+            "tests/corpus/5874-worker-stdio-streams.ts",
+            "tests/corpus/5875-worker-stdout-pipe.cjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -115086,12 +115286,15 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker_threads.getEnvironmentData",
+          "tests": [
+            "tests/corpus/5803-worker-environment-data.ts",
+            "tests/corpus/5804-worker-environment-data.cjs"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -115288,12 +115491,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker_threads.receiveMessageOnPort",
+          "tests": [
+            "tests/corpus/5794-worker-message-port-close-order.ts",
+            "tests/corpus/5795-worker-message-port-batches.ts",
+            "tests/corpus/5796-worker-message-channel.cjs",
+            "tests/corpus/5797-worker-message-port-transfer.ts",
+            "tests/corpus/5805-worker-receive-message-parent-port.ts",
+            "tests/corpus/native-worker-port-lifetime.ts"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -115323,12 +115533,15 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker_threads.setEnvironmentData",
+          "tests": [
+            "tests/corpus/5803-worker-environment-data.ts",
+            "tests/corpus/5804-worker-environment-data.cjs"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -115395,9 +115608,14 @@
           "action": "audit-partial",
           "verification": "test-backed",
           "confidence": "high",
-          "source": "surface-manifest:node-builtin.worker_threads.isMainThread",
+          "source": "compiler-feature:worker_threads.isMainThread",
           "tests": [
-            "tests/corpus/957-builtins-namespace.ts"
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
           ]
         },
         "dynamic": {
@@ -115428,12 +115646,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.parentPort",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -115463,12 +115688,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.resourceLimits",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "partial",
@@ -115537,9 +115769,14 @@
           "action": "audit-partial",
           "verification": "test-backed",
           "confidence": "high",
-          "source": "surface-manifest:node-builtin.worker_threads.threadId",
+          "source": "compiler-feature:worker_threads.threadId",
           "tests": [
-            "tests/corpus/957-builtins-namespace.ts"
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
           ]
         },
         "dynamic": {
@@ -115570,12 +115807,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.threadName",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "not-implemented",
@@ -115603,12 +115847,19 @@
       "priority": "high",
       "tiers": {
         "static": {
-          "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:worker_threads",
-          "tests": []
+          "status": "partial",
+          "action": "audit-partial",
+          "verification": "test-backed",
+          "confidence": "high",
+          "source": "compiler-feature:worker_threads.worker_threads.workerData",
+          "tests": [
+            "tests/corpus/native-worker-messages.ts",
+            "tests/corpus/native-worker-environment.ts",
+            "tests/corpus/native-worker-commonjs.cjs",
+            "tests/corpus/native-worker-roots/main.ts",
+            "tests/corpus/5806-worker-resource-limits.ts",
+            "tests/corpus/5992-worker-thread-name-lifetime.mjs"
+          ]
         },
         "dynamic": {
           "status": "partial",

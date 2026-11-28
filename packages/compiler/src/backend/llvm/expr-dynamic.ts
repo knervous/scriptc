@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { UNDEF_NAN } from "./expr-bytes.js";
 import { classMembershipIntervals } from "./classes.js";
 import {
   emitCaughtInstanceof,
@@ -470,6 +471,31 @@ export function emitDynamicExpr(
       }
       const v = host.emitExpr(e.value);
       if (isRefCounted(arm)) host.toHeap(v);
+      // A number into a union with an undefined arm: the number may be an
+      // out-of-range typed-array read, JS's undefined held as the reserved
+      // undefined NaN (expr-bytes.ts UNDEF_NAN), which wraps as that arm.
+      if (arm.kind === "f64") {
+        const undefTag = host.unionsById.get(e.unionId)?.arms.findIndex((a) => a.kind === "undefinedT") ?? -1;
+        if (undefTag >= 0) {
+          const bits = B.tmp(), is = B.tmp();
+          B.line(`${bits} = bitcast double ${v.name} to i64`);
+          B.line(`${is} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+          const unit = B.newLabel("uw.undef"), num = B.newLabel("uw.num"), join = B.newLabel("uw.j");
+          B.condBr(is, unit, num);
+          B.startBlock(unit);
+          const u = host.unitInstanceRef(e.unionId, undefTag);
+          const unitEnd = B.currentLabel();
+          B.br(join);
+          B.startBlock(num);
+          const boxed = host.unionNewOwned(e.unionId, e.tag, v);
+          const numEnd = B.currentLabel();
+          B.br(join);
+          B.startBlock(join);
+          const out = B.tmp();
+          B.line(`${out} = phi ptr [ ${u}, %${unitEnd} ], [ ${boxed}, %${numEnd} ]`);
+          return host.own({ name: out, type: e.type });
+        }
+      }
       return host.own({ name: host.unionNewOwned(e.unionId, e.tag, v), type: e.type });
     }
     case "unionNarrow": {

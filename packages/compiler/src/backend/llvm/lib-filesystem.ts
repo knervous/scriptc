@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Focused LLVM library-call emission extracted from emitter.ts. */
+import { UNDEF_NAN } from "./expr-bytes.js";
 import { InternalCompilerError } from "../../errors.js";
 import { undefinedArmTag } from "../../ir/analysis.js";
 import { DYN, F64, STRING, type IrExpr, type IrType } from "../../ir/ir.js";
@@ -1585,6 +1586,20 @@ export function emitPowerOfTwoQuotient(
   return out;
 }
 
+/** `x` with JS's undefined (the reserved undefined NaN, UNDEF_NAN) made an
+ * ordinary NaN: a Math result that can return its NaN operand unchanged
+ * (a select, fabs) is ToNumber of its argument, never undefined. */
+function canonUndef(host: LlvmEmitterContext, x: string): string {
+  const B = host.B;
+  const bits = B.tmp(),
+    undef = B.tmp(),
+    out = B.tmp();
+  B.line(`${bits} = bitcast double ${x} to i64`);
+  B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+  B.line(`${out} = select i1 ${undef}, double 0x7FF8000000000000, double ${x}`);
+  return out;
+}
+
 export function emitPrimitiveLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
   const B = host.B;
   if (e.fn === "math.min" || e.fn === "math.max") {
@@ -1596,11 +1611,11 @@ export function emitPrimitiveLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     host.declare(`declare double @llvm.${intr}.f64(double, double)`);
     const t = B.tmp();
     B.line(`${t} = call double @llvm.${intr}.f64(double ${a.name}, double ${b.name})`);
-    return { name: t, type: e.type };
+    return { name: canonUndef(host, t), type: e.type };
   }
   if (e.fn === "math.trunc") {
     const v = host.emitExpr(e.args[0]!);
-    return { name: emitTruncF64(host, v.name), type: e.type };
+    return { name: canonUndef(host, emitTruncF64(host, v.name)), type: e.type };
   }
   if (e.fn === "math.pow" && e.args[0]!.kind === "numLit" && e.args[0]!.value === 2) {
     const v = host.emitExpr(e.args[1]!);
@@ -1624,7 +1639,7 @@ export function emitPrimitiveLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     host.declare(`declare double @llvm.fabs.f64(double)`);
     const t = B.tmp();
     B.line(`${t} = call double @llvm.fabs.f64(double ${v.name})`);
-    return { name: t, type: e.type };
+    return { name: canonUndef(host, t), type: e.type };
   }
   if (e.fn === "math.sign") {
     const v = host.emitExpr(e.args[0]!);
@@ -1636,7 +1651,7 @@ export function emitPrimitiveLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     B.line(`${nonPositive} = select i1 ${negative}, double ${f64Lit(-1)}, double ${v.name}`);
     const t = B.tmp();
     B.line(`${t} = select i1 ${positive}, double ${f64Lit(1)}, double ${nonPositive}`);
-    return { name: t, type: e.type };
+    return { name: canonUndef(host, t), type: e.type };
   }
   if (e.fn === "math.clz32") {
     markWrappingOperands(host, e.args[0]!);

@@ -38,6 +38,8 @@ import { collectInheritedJsFieldWrites, collectVirtualJsMethods, decoratorNodesO
 import { isMixinFnBinding, mixinResultBindingClassOf } from "./lower-mixins.js";
 import { cjsModuleRef, cjsModuleRegistryPrelude } from "./lower-node-module.js";
 import { forkTargetPaths } from "../fork-target.js";
+import { workerTargetPaths } from "../worker-target.js";
+import { THREADS_MODULE } from "../threads-import.js";
 import { isNativeProxyInitializer } from "./expressions/native-proxy.js";
 
 /** One file's declarations, split for collection and init-body lowering. */
@@ -57,6 +59,29 @@ export function appendForkModules(
   program: ts.Program,
   order: ts.SourceFile[],
   targets: ts.SourceFile[],
+  onCycle: (cycle: string, reason: string) => void,
+): void {
+  appendEntryModules(program, order, targets, forkTargetPaths(program, order), onCycle);
+}
+
+/** Program modules that node:worker_threads Worker constructions name
+ * statically join the graph the same way: each is a worker root whose
+ * %init runs only on its own worker thread (buildMain's worker.root()
+ * dispatch). */
+export function appendWorkerModules(
+  program: ts.Program,
+  order: ts.SourceFile[],
+  targets: ts.SourceFile[],
+  onCycle: (cycle: string, reason: string) => void,
+): void {
+  appendEntryModules(program, order, targets, workerTargetPaths(program, order), onCycle);
+}
+
+function appendEntryModules(
+  program: ts.Program,
+  order: ts.SourceFile[],
+  targets: ts.SourceFile[],
+  paths: readonly string[],
   onCycle: (cycle: string, reason: string) => void,
 ): void {
   if (order.length === 0) return;
@@ -98,7 +123,7 @@ export function appendForkModules(
   };
 
   const knownTargets = new Set(targets);
-  for (const path of forkTargetPaths(program, order)) {
+  for (const path of paths) {
     const target = byPath.get(resolvePath(path));
     if (!target || target.isDeclarationFile || target.fileName.endsWith(".json")) continue;
     if (!knownTargets.has(target)) {
@@ -484,6 +509,9 @@ export function appendForkModules(
         // island runtime implementation; the preflight/import-use SC1010
         // fences are the whole story.
         if (lowerer.externalTypes.has(spec)) continue;
+        // scriptc's own @scriptc/threads: its exports lower at their use
+        // sites (threads-import.ts); its Node.js body never runs.
+        if (spec === THREADS_MODULE) continue;
         // `import text from "./x.wgsl?raw"` (the bundler's raw-text import): the file's text, inlined at compile time
         // as a string constant. As a host-provided module it depended on the host answering with the file, and a host
         // that could not (the native one) left raw-imported shader sources without their text.
@@ -2651,7 +2679,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
   export function buildMain(lowerer: Lowerer): IrFunction {
     const loc: SrcLoc = { file: lowerer.entry.fileName, start: 0, end: 0 };
     const body: IrStmt[] = [...cjsModuleRegistryPrelude(lowerer, loc)];
-    const roots = [lowerer.entry, ...lowerer.forkTargets];
+    const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets];
     const isAsync = roots.some((root) => lowerer.asyncInitFiles.has(root));
     const callRoot = (root: ts.SourceFile): IrStmt[] => {
       const init = lowerer.initNameOf.get(root);
@@ -2729,6 +2757,38 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
     // never runs. The init still lowers — the program must otherwise
     // compile, exactly like Node parses every module before its
     // fetch/instantiate phases refuse the graph.
+    // node:worker_threads: every thread enters through this %main. The main
+    // thread runs the entry (and fork) selection above; a worker thread runs
+    // its own root's %init, picked by worker.root(), after the CommonJS
+    // registry its modules read. A root that is also the entry
+    // (`new Worker(new URL(import.meta.url))`) is the same init in both arms.
+    if (lowerer.workerTargets.length > 0) {
+      const mainBody = body.splice(0);
+      let workerBody: IrStmt[] | null = null;
+      for (let id = lowerer.workerTargets.length - 1; id >= 0; id--) {
+        workerBody = [{
+          kind: "if",
+          cond: {
+            kind: "bin",
+            op: "===",
+            left: { kind: "libCall", fn: "worker.root", args: [], type: F64, loc },
+            right: { kind: "numLit", value: id, type: F64, loc },
+            type: BOOL,
+            loc,
+          },
+          then: callRoot(lowerer.workerTargets[id]!),
+          else_: workerBody,
+          loc,
+        }];
+      }
+      body.push({
+        kind: "if",
+        cond: { kind: "libCall", fn: "worker.isMainThread", args: [], type: BOOL, loc },
+        then: mainBody,
+        else_: [...cjsModuleRegistryPrelude(lowerer, loc), ...(workerBody ?? [])],
+        loc,
+      });
+    }
     if (lowerer.startupCrash !== null) {
       const crashLoc: SrcLoc = lowerer.startupCrash.loc;
       body.unshift({

@@ -94,6 +94,7 @@ import {
 } from "./tsc-codes.js";
 import { trackedFileExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
 import { forkTargetPaths } from "./fork-target.js";
+import { workerTargetPaths } from "./worker-target.js";
 import { inferredJsDiagnosticSuppressed } from "./inferred-js-diagnostics.js";
 
 const BASE_OPTIONS: ts.Ts7CompilerOptions = {
@@ -691,7 +692,7 @@ function loadProgram7(
     if (!cached) {
       let p = host.createProgram([...programRoots, overridesDtsPath()], options);
       for (let pass = 0; pass < 32; pass++) {
-        const candidates = [...entryPackageProgramRoots7(p, entryPath), ...createRequireProgramRoots7(p), ...forkTargetPaths(p, p.getSourceFiles())];
+        const candidates = [...entryPackageProgramRoots7(p, entryPath), ...createRequireProgramRoots7(p), ...forkTargetPaths(p, p.getSourceFiles()), ...workerTargetPaths(p, p.getSourceFiles())];
         const extra = candidates.filter((root, index) => !programRoots.includes(root) && candidates.indexOf(root) === index);
         if (extra.length === 0) break;
         p.dispose();
@@ -719,6 +720,7 @@ function loadProgram7(
         ...entryPackageProgramRoots7(program, entryPath),
         ...createRequireProgramRoots7(program),
         ...forkTargetPaths(program, program.getSourceFiles(), diagnosticsOnly),
+        ...workerTargetPaths(program, program.getSourceFiles()),
       ];
       const extraRoots = candidates.filter(
         (root, index) => !programRoots.includes(root) && candidates.indexOf(root) === index,
@@ -2759,7 +2761,7 @@ function preflight7(load: LoadResult): {
         program,
         entry,
         programFiles,
-        [...createRequireProgramRoots7(program), ...forkTargetPaths(program, program.getSourceFiles())],
+        [...createRequireProgramRoots7(program), ...forkTargetPaths(program, program.getSourceFiles()), ...workerTargetPaths(program, program.getSourceFiles())],
         (sf, spec, resolutionKind) => resolveImport7(program, sf, spec, resolutionKind) ?? npmStaticDepSf7(program, sf, spec, resolutionKind),
       )
     : programFiles;

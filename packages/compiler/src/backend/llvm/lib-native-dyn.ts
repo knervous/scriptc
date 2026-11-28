@@ -3,6 +3,7 @@
  * these against its dyn structs ($typedrec, dyn:arr, $classbase); here typed class instances cross into dyn as
  * TYPED_REF capsules, records as ordinary dyn object copies, and host values as JSVAL nodes. The runtime half is
  * scr_dyn_native.c (and scr_dyn_native_symbol.c). */
+import { UNDEF_NAN } from "./expr-bytes.js";
 import type { LibCallExpr, LlValue, LlvmEmitterContext } from "./expr-context.js";
 import { InternalCompilerError } from "../../errors.js";
 import { STRING } from "../../ir/ir.js";
@@ -34,10 +35,15 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     // an ordinary dyn object when it crosses (sc_td_* for a record shape), so no dyn value is a typed record; the
     // class property dispatch's fallback reads that copy exactly as the record access would.
     case "dyn.isTypedRecord":
-    // A number slot holding JS's undefined (WasmGC's reserved NaN, an out-of-range typed-array read): an LLVM f64
-    // never holds it (that read throws a RangeError here instead), so the test is false once the operand has been
-    // evaluated (num.typeof's reasoning).
-    case "num.isUndefined":
+    // A number slot holding JS's undefined: the reserved undefined NaN an out-of-range typed-array read answers
+    // (expr-bytes.ts UNDEF_NAN, WasmGC's UNDEF_NAN_BITS).
+    case "num.isUndefined": {
+      const value = host.emitExpr(e.args[0]!);
+      const bits = host.B.tmp(), is = host.B.tmp();
+      host.B.line(`${bits} = bitcast double ${value.name} to i64`);
+      host.B.line(`${is} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+      return { name: is, type: e.type };
+    }
     // A record built from untyped data that kept undeclared or reordered own keys (WasmGC's record extension): LLVM's
     // dyn-to-record conversion keeps only the declared fields, so no record answers 1.
     case "record.hasSrc": {

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as ts from "./ts7/adapter.js";
 import { canonicalBuiltinModule } from "./builtin-modules.js";
+import { fallbackDtsPath, isNodeTypesPath } from "./dts-paths.js";
 
 function strip(expr: ts.Expression): ts.Expression {
   let current = expr;
@@ -15,6 +16,21 @@ function strip(expr: ts.Expression): ts.Expression {
     current = current.expression;
   }
   return current;
+}
+
+/** True when every declaration of an identifier's symbol is in Node's type surface (the shipped fallback or
+ * @types/node): a global such as require or __filename that the program does not shadow. */
+export function isNodeGlobal(program: ts.Program, expression: ts.Identifier): boolean {
+  const checker = program.getTypeChecker();
+  const symbol = checker.getSymbolAtLocation(expression);
+  const declarations = symbol ? checker.declarationsOf(symbol) : [];
+  return (
+    declarations.length > 0 &&
+    declarations.every((declaration) => {
+      const source = declaration.getSourceFile();
+      return source.isDeclarationFile && (source.fileName === fallbackDtsPath() || isNodeTypesPath(source.fileName));
+    })
+  );
 }
 
 /** True when an identifier is a named import of one Node builtin member.
@@ -55,7 +71,7 @@ export function isBuiltinMemberImport(
 /** True when an identifier is the namespace/default binding for one Node
  * builtin module. JavaScript default imports of CommonJS builtins expose the
  * same module object as namespace imports, matching lowering's provenance. */
-function isBuiltinNamespaceImport(
+export function isBuiltinNamespaceImport(
   program: ts.Program,
   ident: ts.Identifier,
   moduleName: string,

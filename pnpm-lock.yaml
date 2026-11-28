@@ -11,6 +11,9 @@ importers:
 
   .:
     devDependencies:
+      '@scriptc/threads':
+        specifier: workspace:*
+        version: link:packages/threads
       '@scriptc/types':
         specifier: workspace:*
         version: link:packages/types
@@ -211,6 +214,8 @@ importers:
   packages/runtime-wasm32-wasi: {}
 
   packages/runtime-win32-x64-msvc: {}
+
+  packages/threads: {}
 
   packages/types: {}
 

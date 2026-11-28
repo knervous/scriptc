@@ -43,7 +43,14 @@ typedef struct ScrEmitter {
   const char *cls; /* display name for the leak warning ("EventEmitter") */
 } ScrEmitter;
 
-extern ScrVt scr_emitter_vt; /* main() stamps pre/post */
+/* Worker executables stamp it per context, as the error and stream vtables:
+ * the program declares it thread_local under SCR_WORKERS. */
+#ifdef SCR_WORKERS
+#define SCR_EMITTER_VT_TL _Thread_local
+#else
+#define SCR_EMITTER_VT_TL
+#endif
+extern SCR_EMITTER_VT_TL ScrVt scr_emitter_vt; /* main() stamps pre/post */
 extern SCR_TL double scr_emitter_default_max;
 
 ScrEmitter *scr_emitter_new(void); /* +1, collector-headered */

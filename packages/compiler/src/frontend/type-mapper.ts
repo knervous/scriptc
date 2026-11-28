@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedId, opaqueModuleId } from "./lowering/stable-names.js";
-import { browserTarget, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, runtimeModuleId, stripSourceSites } from "./browser-target.js";
+import { browserTarget, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, runtimeModuleId, stripSourceSites, wasmGcLaneTarget } from "./browser-target.js";
 import { InternalCompilerError } from "../errors.js";
 import * as ts from "./ts7/adapter.js";
 import { bodyReadsArguments, bodyReturnsValue } from "./arguments-usage.js";
@@ -11,6 +11,7 @@ import { literalValues } from "./literal-values.js";
 import { remapUnionDiscriminant } from "./union-discriminants.js";
 
 import { isJsSourceFile, isNodeTypesPath } from "./program.js";
+import { fallbackDtsPath } from "./dts-paths.js";
 import { functionCanReturnUndefined } from "./function-completion.js";
 import { accessorSlotProp, recordTextCodecClass } from "../ir/ir.js";
 // typeKey moved to ir/ir.ts (the backend needs it too, for per-type
@@ -861,6 +862,48 @@ function esOwnKeyOrder(names: string[]): string[] {
   };
   const indices = names.filter(isArrayIndex).sort((a, b) => Number(a) - Number(b));
   return indices.length === 0 ? names : [...indices, ...names.filter((n) => !isArrayIndex(n))];
+}
+
+/** worker_threads' Worker, MessagePort, MessageChannel and BroadcastChannel
+ * on the native lane: owned runtime handles (scr_worker*.c) that keep their
+ * live object representation (DYN) wherever they are stored, and whose
+ * members dispatch on that handle. The globals are the same classes, which
+ * the fallback declarations declare beside the module. WasmGC lanes keep
+ * their own page classes and are untouched. */
+export function isWorkerHandleSymbol(
+  symbol: ts.Symbol | undefined,
+  ctx: Pick<TypeMapperCtx, "checker" | "isStdlibFile">,
+): boolean {
+  if (symbol === undefined || wasmGcLaneTarget()) return false;
+  const name = symbol.name;
+  if (name !== "Worker" && name !== "MessagePort" && name !== "MessageChannel" && name !== "BroadcastChannel") return false;
+  return ctx.checker.declarationsOf(symbol).some(
+    (d) =>
+      (ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d)) &&
+      ctx.isStdlibFile(d.getSourceFile()) &&
+      (isDeclaredInAmbientModule(d, "worker_threads") ||
+        (name !== "Worker" && d.getSourceFile().fileName === fallbackDtsPath())),
+  );
+}
+
+/** A type that is a worker handle, a nullable one, or an array of them. */
+export function isWorkerHandleType(
+  type: ts.Type,
+  ctx: Pick<TypeMapperCtx, "checker" | "isStdlibFile">,
+): boolean {
+  const members = type.isUnionType() ? ts.constituentTypes(type) : [type];
+  let handle = false;
+  for (const member of members) {
+    if (member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) continue;
+    if (ctx.checker.isArrayType(member)) {
+      const element = ctx.checker.getTypeArguments(member as ts.TypeReference)[0];
+      if (element === undefined || !isWorkerHandleType(element, ctx)) return false;
+    } else if (!isWorkerHandleSymbol(member.getSymbol(), ctx)) {
+      return false;
+    }
+    handle = true;
+  }
+  return handle;
 }
 
 function isDeclaredInAmbientModule(d: ts.Declaration, name: string): boolean {
@@ -2303,6 +2346,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // space, so clearTimeout of an Immediate no-ops like Node.
   if (isStdlibInterface("Immediate")) return F64;
   if (isStdlibInterface("ArrayBuffer") || isStdlibInterface("PropertyDescriptor") || isStdlibInterface("ProcessVersions")) return DYN;
+  // SharedArrayBuffer on the native lane: the runtime's shared storage
+  // (scr_shared.c) behind the same checked-dynamic buffer value as an
+  // ArrayBuffer. WasmGC lanes keep their own rule.
+  if (isStdlibInterface("SharedArrayBuffer") && !wasmGcLaneTarget()) return DYN;
   if (Object.values(FORK_BYTES_ELEMENT_NAME).some((name) => isStdlibInterface(`${name}Constructor`))) return DYN;
   if (isStdlibInterface("Uint8Array")) return bytesOf("u8");
   if (isStdlibInterface("Uint32Array")) return bytesOf("u32");
@@ -2413,6 +2460,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   ) {
     return { kind: "spawnRes" };
   }
+  if (isWorkerHandleSymbol(psym, ctx)) return DYN;
   // child_process.ChildProcess and @types/node's stdio-refined return
   // interfaces: all carry the same runtime child handle; the generic
   // refinements only tell the checker which stdio properties are null.

@@ -1,4 +1,5 @@
 import { widensReducedRecords } from "./reduced-returns.js";
+import { lowerWorkerThreadsCall } from "./builtins/workers.js";
 import { keyedHelperName } from "./stable-names.js";
 import { browserTarget, hostHandlesEnabled, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { staticTextDecoderEncoding } from "./text-decoder-encoding.js";
@@ -613,6 +614,7 @@ export function isNativeFfiRequire(lowerer: Lowerer, expr: ts.Expression | undef
     bi: { module: string; member: string },
     loc: SrcLoc,
   ): IrExpr | null {
+    if (bi.module === "worker_threads") return lowerWorkerThreadsCall(lowerer, expr, bi.member);
     if (bi.module !== "module") return null;
     if (bi.member === "syncBuiltinESMExports") {
       if (expr.arguments.length !== 0 || expr.arguments.some(ts.isSpreadElement)) {
@@ -6676,9 +6678,14 @@ function lowerOptionalStringSearchParams(lowerer: Lowerer, init: IrExpr, loc: Sr
         lowerer.noLowering(`Atomics.${member} over '${lowerer.checker.typeToString(lowerer.typeOf(arrNode))}' values`, arrNode,
           waits ? `${member} needs an Int32Array` : "an integer typed array (not Uint8ClampedArray or a float array) is required");
       }
-      const args = [lowerer.lowerExpr(arrNode), ...call.arguments.slice(1).map(a => lowerer.lowerExprExpecting(a, F64))];
-      // The optional trailing argument defaults to +Infinity: wake everyone, wait forever.
-      if (waits && count === want![0]) args.push({ kind: "numLit", value: Infinity, type: F64, loc });
+      // The optional trailing argument defaults to +Infinity: wake everyone, wait forever. An explicit `undefined`
+      // is the same default (ToNumber gives NaN, which wait and notify both read as +Infinity).
+      const trailing = waits ? call.arguments[1 + want![1]] : undefined;
+      const defaulted = trailing !== undefined && ts.isIdentifier(trailing) && trailing.text === "undefined" &&
+        (lowerer.typeOf(trailing).flags & ts.TypeFlags.Undefined) !== 0;
+      const values = defaulted ? call.arguments.slice(1, -1) : call.arguments.slice(1);
+      const args = [lowerer.lowerExpr(arrNode), ...values.map(a => lowerer.lowerExprExpecting(a, F64))];
+      if (waits && (count === want![0] || defaulted)) args.push({ kind: "numLit", value: Infinity, type: F64, loc });
       return { kind: "libCall", fn: `atomics.${member}` as IrLibFn, args, type: member === "wait" ? STRING : F64, loc };
     }
     // Browser (WasmGC, shared memory under COI): the integer-typed-array

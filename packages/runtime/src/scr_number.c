@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* JS-exact double → string.
  *
  * ECMA-262 §6.1.6.1.20 (Number::toString, radix 10) requires the shortest
@@ -165,7 +166,7 @@ size_t scr_f64_to_str(double x, char *buf) {
     uint32_t v = (uint32_t)x;
     if ((double)v == x) return scr_u32_to_str(v, buf); /* 0 and -0 print "0" */
   }
-  if (isnan(x)) return (size_t)(stpcpy(buf, "NaN") - buf);
+  if (isnan(x)) return (size_t)(stpcpy(buf, scr_f64_is_undef(x) ? "undefined" : "NaN") - buf);
   if (x == 0) return (size_t)(stpcpy(buf, "0") - buf); /* covers -0 */
   if (isinf(x)) {
     return (size_t)(stpcpy(buf, x < 0 ? "-Infinity" : "Infinity") - buf);

@@ -52,5 +52,8 @@ export const numSignatures = defineLibFnSignatures({
    * flag instead — this is the both-f64 fast path.) */
   "num.sameValue": { argTypes: [F64, F64], result: BOOL },
 "num.isUndefined": { argTypes: [F64], result: BOOL },
+/** ToNumber of a number (unary plus, Number(x)): the value, with JS's undefined held in a number slot (an
+ * out-of-range typed-array read) made NaN. Native lane only. */
+"num.canon": { argTypes: [F64], result: F64 },
 "num.typeof": { argTypes: [F64], result: STRING },
 });

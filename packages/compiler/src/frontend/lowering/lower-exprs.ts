@@ -1,8 +1,10 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { threadsImportOf } from "../threads-import.js";
+import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
 import { literalValues } from "../literal-values.js";
@@ -1029,7 +1031,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         undefinedT: "undefined", nullT: "object",
       };
       // A number slot may hold an undefined typed-array read.
-      if (operand.type.kind === "f64" && browserTarget()) return { kind: "libCall", fn: "num.typeof", args: [operand], type: STRING, loc };
+      if (operand.type.kind === "f64" && (wasmGcLaneTarget() || llvmLaneTarget())) return { kind: "libCall", fn: "num.typeof", args: [operand], type: STRING, loc };
       const folded = FOLD[operand.type.kind];
       if (folded) {
         const result: IrExpr = { kind: "strLit", value: folded, type: STRING, loc };
@@ -1365,8 +1367,16 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // representation (they lower to libCall at call sites only); members
       // with no lowering at all fence with the module-qualified name.
       {
+        const threads = threadsImportOf(lowerer.program, expr);
+        // scriptc delivers published graphs by reference.
+        if (threads === "sharesPublishedGraphs") return { kind: "boolLit", value: true, type: BOOL, loc };
+        if (threads === "publish") lowerer.noLowering("publish (@scriptc/threads) as a value", expr, "call publish(value) directly");
         const bi = lowerer.builtinImportOf(expr);
         if (bi) {
+          if (bi.module === "worker_threads") {
+            const worker = lowerWorkerMetadata(lowerer, bi.member, loc);
+            if (worker) return worker;
+          }
           const c = builtinModuleConstOf(lowerer, bi.module, bi.member);
           if (c !== undefined) return builtinConstLit(c, loc);
           // module.builtinModules — the baked Node v24 list, a fresh
@@ -3790,7 +3800,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     if (other.type.kind === "void") return null;
     // A number can hold JS's undefined when it came from an out-of-range
     // typed-array read: test the slot instead of folding.
-    if (other.type.kind === "f64" && unit.unit === "undefined" && browserTarget()) {
+    if (other.type.kind === "f64" && unit.unit === "undefined" && (wasmGcLaneTarget() || llvmLaneTarget())) {
       const test: IrExpr = { kind: "libCall", fn: "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
@@ -3877,7 +3887,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // `null == null`, `undefined == null`: units are mutually loose-equal.
       return decidedAfter(other, !negated, loc);
     }
-    if (other.type.kind === "f64" && browserTarget()) {
+    if (other.type.kind === "f64" && (wasmGcLaneTarget() || llvmLaneTarget())) {
       const test: IrExpr = { kind: "libCall", fn: "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
@@ -4013,7 +4023,7 @@ const isPrimitiveArm = (t: IrType): boolean => t.kind === "f64" || t.kind === "s
 function lowerNullishPair(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc, left: IrExpr): IrExpr {
     // Browser target: a number slot may hold JS's undefined (an undefined
     // typed-array read), which `??` replaces.
-    if (browserTarget() && left.type.kind === "f64") {
+    if ((wasmGcLaneTarget() || llvmLaneTarget()) && left.type.kind === "f64") {
       const tmp = lowerer.declareHiddenLocal("%nullishNum", F64);
       const ref = (): IrExpr => ({ kind: "varRef", localId: tmp.id, type: F64, loc });
       const right = lowerSkippableOperand(lowerer, expr.right, left.type);
@@ -8063,6 +8073,10 @@ export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpressio
         }
         const operand = boolishToNumber(lowerer, raw, loc) ?? lowerOptionalNumber(lowerer, raw, loc, expr.operand);
         if (operand.type.kind !== "f64") lowerer.unsupported("SC1043", expr);
+        // A number operand may be JS's undefined (an out-of-range typed-array
+        // read's reserved NaN on the native lane), which ToNumber makes NaN.
+        if (raw.type.kind === "f64" && llvmLaneTarget() && raw.kind !== "numLit")
+          return { kind: "libCall", fn: "num.canon", args: [operand], type: F64, loc };
         return operand;
       }
       case ts.SyntaxKind.ExclamationToken: {
@@ -10457,6 +10471,10 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
     if (lowerer.isStdlibGlobal(expr.right, "ArrayBuffer")) {
       const value = lowerer.coerceInto(expr.left, lowerer.lowerExpr(expr.left), DYN);
       return { kind: "libCall", fn: "arrayBuffer.is", args: [value], type: BOOL, loc };
+    }
+    if (lowerer.isStdlibGlobal(expr.right, "SharedArrayBuffer") && !wasmGcLaneTarget()) {
+      const value = lowerer.coerceInto(expr.left, lowerer.lowerExpr(expr.left), DYN);
+      return { kind: "libCall", fn: "sharedArrayBuffer.is", args: [value], type: BOOL, loc };
     }
     const rhsSymbol = ts.isIdentifier(expr.right) ? lowerer.resolveValueSymbol(expr.right) : null;
     // `x instanceof events.EventEmitter` — the namespace-member spelling

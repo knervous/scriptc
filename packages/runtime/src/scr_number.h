@@ -437,6 +437,15 @@ void scr_jsval_cast_fail(ScrJsval *v, const ScrStr *target);
  * 10): shortest digit string that round-trips, ECMA placement rules.
  * Writes NUL-terminated result into buf (>= 32 bytes), returns length.
  */
+/* JS's undefined in a number slot: the reserved NaN an out-of-range
+ * typed-array element read answers (the WasmGC lane's UNDEF_NAN_BITS). It
+ * formats and boxes as undefined; arithmetic quiets it into an ordinary NaN. */
+#define SCR_UNDEF_NAN_BITS 0x7ff4000000000001ULL
+static inline bool scr_f64_is_undef(double x) {
+  uint64_t bits;
+  memcpy(&bits, &x, sizeof bits);
+  return bits == SCR_UNDEF_NAN_BITS;
+}
 size_t scr_f64_to_str(double x, char *buf);
 
 /* The Ryū digit core (scr_number.c), shared with the Intl en-US number

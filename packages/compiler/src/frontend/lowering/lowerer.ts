@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { constructedValue, type ConstructorReturnPlan } from "./constructor-returns.js";
 import { keyedHelperName, setStableNameFiles, setStableNameRoot, stableFileName } from "./stable-names.js";
 import { createHash } from "node:crypto";
@@ -138,7 +139,7 @@ import {
   contextResolutionCount,
 } from "../type-mapper.js";
 import { type CompoundOp, type IslandFnEntry, boundaryIntoIslandMsg, boundaryOutOfIslandMsg, type BuiltinModuleFn, builtinConstLit, builtinModuleConstOf, builtinModulesArrayLit, builtinFenceHintOf, builtinModuleFnOf, stdlibMemberFence, isStdlibMember, isStdlibSymbol, isStdlibGlobal, stdlibGlobalNameOf, stdlibGlobalAliasNameOf, stdlibGlobalMember, nodeTypesOnlySymbol } from "./surfaces.js";
-import { type FileParts, splitFiles, collectProgram, collectNpmImports, collectJsonImports, moduleArtifacts, collectGlobals, declSymbolOf, defaultExportSymbolOf, lowerFileInit, lowerDefaultExport, buildMain, appendDynamicImportModules, appendTypeOnlyClassModules, appendForkModules } from "./lower-modules.js";
+import { type FileParts, splitFiles, collectProgram, collectNpmImports, collectJsonImports, moduleArtifacts, collectGlobals, declSymbolOf, defaultExportSymbolOf, lowerFileInit, lowerDefaultExport, buildMain, appendDynamicImportModules, appendTypeOnlyClassModules, appendForkModules, appendWorkerModules } from "./lower-modules.js";
 import { LiteralTexts } from "./literal-texts.js";
 import { withoutUnreachedFunctions } from "../../ir/function-references.js";
 import { prepareCjsModuleGraph } from "./lower-node-module.js";
@@ -421,6 +422,8 @@ export interface LowererMode {
   ffiManifestCapacity?: boolean;
   /** Statically resolved child_process.fork program roots, in stable target-id order. */
   forkTargets?: readonly ts.SourceFile[];
+  /** Statically resolved node:worker_threads Worker entry roots, in stable worker-root order. */
+  workerTargets?: readonly ts.SourceFile[];
   /** Program-validated ambient declaration symbols for each FFI name.
    * Undefined in discovery's legacy call-local validation path. */
   ffiBindingSymbols?: ReadonlyMap<string, ReadonlySet<ts.Symbol>>;
@@ -507,6 +510,7 @@ export function lowerToIr(
   const extraModuleCycleDiags: ScrDiagnostic[] = [];
   const cycleKeys = new Set<string>();
   const forkTargets: ts.SourceFile[] = [];
+  const workerTargets: ts.SourceFile[] = [];
   const onExtraCycle = (cycle: string, reason: string): void => {
     const key = `${cycle}\0${reason}`;
     if (cycleKeys.has(key)) return;
@@ -520,6 +524,7 @@ export function lowerToIr(
     appendDynamicImportModules(program, moduleOrder, onExtraCycle);
     appendTypeOnlyClassModules(program, moduleOrder, onExtraCycle);
     appendForkModules(program, moduleOrder, forkTargets, onExtraCycle);
+    appendWorkerModules(program, moduleOrder, workerTargets, onExtraCycle);
     if (moduleOrder.length === before) break;
     if (pass === 31) throw new Error("dynamic import and fork module discovery did not converge");
   }
@@ -537,6 +542,7 @@ export function lowerToIr(
     libraryCallbacks,
     ffiManifestCapacity,
     forkTargets,
+    workerTargets,
     externalTypes,
     externalTypeSpecifiersByFile,
     ...(options.objectUnit ? { objectUnit: options.objectUnit } : {}),
@@ -558,6 +564,7 @@ export function lowerToIr(
         libraryCallbacks,
         ffiManifestCapacity,
         forkTargets,
+        workerTargets,
         externalTypes,
         externalTypeSpecifiersByFile,
         ffiBindingSymbols: ffiValidation.symbolsByName,
@@ -587,6 +594,7 @@ export function lowerToIr(
       libraryCallbacks,
       ffiManifestCapacity,
       forkTargets,
+      workerTargets,
       ffiBindingSymbols: ffiValidation.symbolsByName,
       externalTypes,
       externalTypeSpecifiersByFile,
@@ -674,6 +682,7 @@ export function lowerToIr(
     libraryCallbacks,
     ffiManifestCapacity,
     forkTargets,
+    workerTargets,
     ffiBindingSymbols: ffiValidation.symbolsByName,
     externalTypes,
     externalTypeSpecifiersByFile,
@@ -2091,6 +2100,13 @@ export class Lowerer {
   /** Embedded fork roots and their private startup ids. */
   readonly forkTargets: readonly ts.SourceFile[];
   readonly forkTargetIdByPath = new Map<string, number>();
+  /** node:worker_threads entry roots and their worker.root() ids. */
+  readonly workerTargets: readonly ts.SourceFile[];
+  readonly workerTargetIdByPath = new Map<string, number>();
+  /** Set by any lowering that needs the worker runtime: the module is then
+   * emitted with `workers: true` (thread-local module state, the worker
+   * entry and the SCR_WORKERS runtime units). */
+  usesWorkers = false;
   /** Namespace ModuleBlocks this program lowers, filled by splitFiles:
    * "flattened" — an instantiated namespace whose body joined the file's
    * parts (members resolve statically); "typeOnly" — a skipped
@@ -2427,6 +2443,10 @@ export class Lowerer {
     this.forkTargets = mode.forkTargets ?? [];
     this.forkTargets.forEach((sf, id) => {
       this.forkTargetIdByPath.set(tsgoPath(resolve(sf.fileName)), id);
+    });
+    this.workerTargets = mode.workerTargets ?? [];
+    this.workerTargets.forEach((sf, id) => {
+      this.workerTargetIdByPath.set(tsgoPath(resolve(sf.fileName)), id);
     });
     this.ffiImportsByName = new Map(this.ffiImports.map((entry) => [entry.name, entry]));
     this.ffiBindingSymbols = mode.ffiBindingSymbols ?? null;
@@ -5150,6 +5170,7 @@ export class Lowerer {
             globals: [...this.globalsList].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
             ...(this.npmEmbedded ? { embedded: this.npmEmbedded } : {}),
             entry: ENTRY_NAME,
+            ...(this.usesWorkers ? { workers: true } : {}),
             ...(this.ffiImports.length > 0 ? { ffiImports: [...this.ffiImports] } : {}),
             ...((): { intrinsics?: IrIntrinsicModule[] } => {
               const out: IrIntrinsicModule[] = [];
@@ -13206,6 +13227,10 @@ export class Lowerer {
     // write twin routes through emitter.setDefaultMaxChk).
     if (bi.module === "events" && bi.member === "defaultMaxListeners") {
       return { kind: "libCall", fn: "emitter.getDefaultMax", args: [], type: F64, loc };
+    }
+    if (bi.module === "worker_threads") {
+      const worker = lowerWorkerMetadata(this, bi.member, loc);
+      if (worker) return worker;
     }
     const c = builtinModuleConstOf(this, bi.module, bi.member);
     if (c !== undefined) return builtinConstLit(c, loc);

@@ -10164,7 +10164,8 @@ double scr_math_max(double a, double b) {
  * comparison decides losslessly; results in (-0.5, 0] keep the sign (JS:
  * Math.round(-0.3) is -0). */
 double scr_math_round(double x) {
-  if (isnan(x) || isinf(x) || x == 0.0) return x;
+  if (isnan(x)) return NAN; /* an undefined (SCR_UNDEF_NAN_BITS) rounds to NaN */
+  if (isinf(x) || x == 0.0) return x;
   double f = floor(x);
   double diff = x - f;
   double r = diff < 0.5 ? f : f + 1.0;

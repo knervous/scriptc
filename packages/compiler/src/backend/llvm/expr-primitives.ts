@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Focused LLVM expression emission extracted from emitter.ts. */
+import { UNDEF_NAN } from "./expr-bytes.js";
 import {
   emitInlineArrayGet,
   emitInlineArrayState,
@@ -589,6 +590,25 @@ export function emitOperatorExpr(
           return { name: emitPowerOfTwoQuotient(host, l.name, r.name), type: e.type };
         if (arith[e.op] !== undefined) {
           B.line(`${t} = ${arith[e.op]} double ${l.name}, ${r.name}`);
+          // `x * 1`, `x / 1`, `x + 0`, `x - 0`, `1 * x`, `0 + x`: LLVM folds the
+          // identity, which would keep JS's undefined (an out-of-range read's
+          // reserved undefined NaN, UNDEF_NAN) where the arithmetic makes it NaN.
+          {
+            const lit = (x: IrExpr, v: number): boolean => x.kind === "numLit" && Object.is(x.value, v);
+            const other =
+              ((e.op === "*" || e.op === "/") && lit(e.right, 1)) || ((e.op === "+" || e.op === "-") && (lit(e.right, 0) || lit(e.right, -0)))
+                ? li
+                : (e.op === "*" && lit(e.left, 1)) || (e.op === "+" && (lit(e.left, 0) || lit(e.left, -0)))
+                  ? ri
+                  : undefined;
+            if (other === null) {
+              const bits = B.tmp(), undef = B.tmp(), canon = B.tmp();
+              B.line(`${bits} = bitcast double ${t} to i64`);
+              B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+              B.line(`${canon} = select i1 ${undef}, double 0x7FF8000000000000, double ${t}`);
+              return { name: canon, type: e.type };
+            }
+          }
           const wrapped = emitWrappingSum(host, e, l, r, li, ri);
           // The exact integer beside the double, for index consumers.
           const wideInteger = wideArithmetic(host, e.op, l, li, r, ri);
@@ -615,6 +635,25 @@ export function emitOperatorExpr(
           const nanCoded = emitIntegerOrNaNCompare(host, e, l, li, r, ri);
           if (nanCoded) return { name: nanCoded, type: e.type };
           B.line(`${t} = fcmp ${cmp[e.op]} double ${l.name}, ${r.name}`);
+          // undefined === undefined: two numbers that both hold JS's
+          // undefined (out-of-range typed-array reads, UNDEF_NAN) are equal.
+          // A literal or a proven integer never holds it.
+          if ((e.op === "===" || e.op === "!==") && e.left.kind !== "numLit" && e.right.kind !== "numLit" && li === null && ri === null) {
+            const lb = B.tmp(), rb = B.tmp(), lu = B.tmp(), ru = B.tmp(), both = B.tmp(), out = B.tmp();
+            B.line(`${lb} = bitcast double ${l.name} to i64`);
+            B.line(`${rb} = bitcast double ${r.name} to i64`);
+            B.line(`${lu} = icmp eq i64 ${lb}, ${BigInt(UNDEF_NAN)}`);
+            B.line(`${ru} = icmp eq i64 ${rb}, ${BigInt(UNDEF_NAN)}`);
+            B.line(`${both} = and i1 ${lu}, ${ru}`);
+            if (e.op === "===") {
+              B.line(`${out} = or i1 ${t}, ${both}`);
+            } else {
+              const distinct = B.tmp();
+              B.line(`${distinct} = xor i1 ${both}, true`);
+              B.line(`${out} = and i1 ${t}, ${distinct}`);
+            }
+            return { name: out, type: e.type };
+          }
         }
       } else if (bit[e.op] !== undefined) {
         if (e.left.type.kind !== "f64" || e.right.type.kind !== "f64") {

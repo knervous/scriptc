@@ -6088,8 +6088,12 @@ ScrStr *scr_arr_join(ScrArr *a, ScrStr *sep) {
     if (state != SCR_ARR_VALUE) continue;
     switch (a->elem) {
       case SCR_ELEM_F64: {
+        /* An undefined element (an out-of-range typed-array read stored as a
+         * number) joins as the empty string, as Array.prototype.join gives it. */
+        double x = scr_slot_to_f64(slot);
+        if (scr_f64_is_undef(x)) break;
         char nb[32];
-        size_t n = scr_f64_to_str(scr_slot_to_f64(slot), nb);
+        size_t n = scr_f64_to_str(x, nb);
         scr_join_append(&out, nb, n);
         break;
       }

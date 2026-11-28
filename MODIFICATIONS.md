@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1137 files are modified from that upstream commit and 3589 files are new; 23266 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3590 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -229,6 +229,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/src/frontend/lowering/abstract-equality.ts`
 - `packages/compiler/src/frontend/lowering/array-indexed-mutation.ts`
 - `packages/compiler/src/frontend/lowering/array-values.ts`
+- `packages/compiler/src/frontend/lowering/builtins/workers.ts`
 - `packages/compiler/src/frontend/lowering/callback-arg.ts`
 - `packages/compiler/src/frontend/lowering/checked-iterable-spread.ts`
 - `packages/compiler/src/frontend/lowering/checked-promise-all.ts`
@@ -363,6 +364,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/src/frontend/services-node.ts`
 - `packages/compiler/src/frontend/services.test.ts`
 - `packages/compiler/src/frontend/services.ts`
+- `packages/compiler/src/frontend/threads-import.ts`
 - `packages/compiler/src/frontend/ts7/adapter.ts`
 - `packages/compiler/src/frontend/ts7/api.ts`
 - `packages/compiler/src/frontend/ts7/ast-bytes.test.ts`
@@ -427,6 +429,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/compiler/src/frontend/type-mapper.ts`
 - `packages/compiler/src/frontend/union-discriminants.test.ts`
 - `packages/compiler/src/frontend/union-discriminants.ts`
+- `packages/compiler/src/frontend/worker-target.ts`
 - `packages/compiler/src/frontend/workspace-registry.ts`
 - `packages/compiler/src/index.ts`
 - `packages/compiler/src/ir/analysis.ts`
@@ -652,6 +655,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/runtime/src/scr_map.c`
 - `packages/runtime/src/scr_net.c`
 - `packages/runtime/src/scr_net.h`
+- `packages/runtime/src/scr_number.c`
 - `packages/runtime/src/scr_number.h`
 - `packages/runtime/src/scr_rc.h`
 - `packages/runtime/src/scr_readline.h`
@@ -668,6 +672,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `packages/runtime/src/scr_zlib.h`
 - `packages/runtime/test/error-seed-atexit.test.ts`
 - `packages/runtime/vendor/README.md`
+- `packages/threads/package.json`
 - `packages/types/README.md`
 - `packages/types/index.d.ts`
 - `packages/types/package.json`
@@ -3058,6 +3063,7 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 - `tests/corpus/process-kill-untyped-signal.ts`
 - `tests/corpus/regex-stored-match-index.ts`
 - `tests/corpus/typed-array-missing-index-read.ts`
+- `tests/corpus/typed-array-out-of-bounds-reads.ts`
 - `tests/corpus/typed-array-sort.ts`
 - `tests/corpus/typed-array-to-reversed.ts`
 - `tests/corpus/typed-array-union-loops.ts`
@@ -4738,12 +4744,12 @@ As section 4(b) of the license requires, the files below carry changes. 1137 fil
 
 ## Removed files
 
-These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a35e` and not in this tree. Most were added upstream after the state this fork's frontend and tests follow; the rest were removed by the fork. By directory:
+These 23240 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a35e` and not in this tree. Most were added upstream after the state this fork's frontend and tests follow; the rest were removed by the fork. By directory:
 
 <table>
 <tr><th>Directory</th><th>Files</th></tr>
-<tr><td><code>packages/compiler/</code></td><td>9199</td></tr>
-<tr><td><code>tests/corpus/</code></td><td>8325</td></tr>
+<tr><td><code>packages/compiler/</code></td><td>9196</td></tr>
+<tr><td><code>tests/corpus/</code></td><td>8306</td></tr>
 <tr><td><code>tests/fixtures/</code></td><td>3320</td></tr>
 <tr><td><code>tests/harness/</code></td><td>656</td></tr>
 <tr><td><code>tests/diagnostics/</code></td><td>434</td></tr>
@@ -4756,11 +4762,11 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 <tr><td><code>scripts/</code></td><td>67</td></tr>
 <tr><td><code>tests/corpus-node-islands-order/</code></td><td>37</td></tr>
 <tr><td><code>tests/library-mode/</code></td><td>23</td></tr>
-<tr><td>26 other directories</td><td>173</td></tr>
+<tr><td>25 other directories</td><td>169</td></tr>
 </table>
 
 <details>
-<summary>All 23266 removed paths</summary>
+<summary>All 23240 removed paths</summary>
 
 - `.agents/skills/scriptc-dev-loop/SKILL.md`
 - `.agents/skills/technical-writer/SKILL.md`
@@ -5844,7 +5850,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `packages/compiler/src/frontend/lowering/builtins/web-streams-dyn.ts`
 - `packages/compiler/src/frontend/lowering/builtins/webassembly.ts`
 - `packages/compiler/src/frontend/lowering/builtins/webcrypto.ts`
-- `packages/compiler/src/frontend/lowering/builtins/workers.ts`
 - `packages/compiler/src/frontend/lowering/builtins/x509.ts`
 - `packages/compiler/src/frontend/lowering/call-arguments.ts`
 - `packages/compiler/src/frontend/lowering/call-signatures.ts`
@@ -6144,7 +6149,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `packages/compiler/src/frontend/source-phase-imports.test.ts`
 - `packages/compiler/src/frontend/specifier-bounds.test.ts`
 - `packages/compiler/src/frontend/specifier-bounds.ts`
-- `packages/compiler/src/frontend/threads-import.ts`
 - `packages/compiler/src/frontend/tier-analysis.ts`
 - `packages/compiler/src/frontend/token-equivalence.test.ts`
 - `packages/compiler/src/frontend/token-equivalence.ts`
@@ -6173,7 +6177,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `packages/compiler/src/frontend/type-patches/semver.test.ts`
 - `packages/compiler/src/frontend/type-patches/semver.ts`
 - `packages/compiler/src/frontend/worker-target.test.ts`
-- `packages/compiler/src/frontend/worker-target.ts`
 - `packages/compiler/src/heap-collection.test.ts`
 - `packages/compiler/src/heap-collection.ts`
 - `packages/compiler/src/index.test.ts`
@@ -14853,10 +14856,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `packages/node/index.d.ts`
 - `packages/node/index.js`
 - `packages/node/package.json`
-- `packages/threads/README.md`
-- `packages/threads/index.d.ts`
-- `packages/threads/index.js`
-- `packages/threads/package.json`
 - `patches/vitest@3.2.7.patch`
 - `scratch-cov4.mjs`
 - `scratch-cov5.mjs`
@@ -15641,21 +15640,11 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/5792-json-parse-repeated-layouts.ts`
 - `tests/corpus/5792-readline-keypress-listeners.ts`
 - `tests/corpus/5793-worker-message-channel.ts`
-- `tests/corpus/5794-worker-message-port-close-order.ts`
-- `tests/corpus/5795-worker-message-port-batches.ts`
-- `tests/corpus/5796-worker-message-channel.cjs`
-- `tests/corpus/5797-worker-message-port-transfer.ts`
 - `tests/corpus/5798-record-field-dyn-into-union.ts`
 - `tests/corpus/5799-async-return-record-literal-slot.ts`
 - `tests/corpus/5800-broadcast-channel.ts`
-- `tests/corpus/5801-broadcast-channel.cjs`
 - `tests/corpus/5802-broadcast-channel-workers.ts`
-- `tests/corpus/5803-worker-environment-data.ts`
-- `tests/corpus/5804-worker-environment-data.cjs`
-- `tests/corpus/5805-worker-receive-message-parent-port.ts`
-- `tests/corpus/5806-worker-resource-limits.ts`
 - `tests/corpus/5807-worker-error-values.ts`
-- `tests/corpus/5808-worker-unhandled-rejections.ts`
 - `tests/corpus/5809-process-exit-and-rejections.cjs`
 - `tests/corpus/5810-mock-method-records.ts`
 - `tests/corpus/5811-mock-tracker-restore.ts`
@@ -15704,8 +15693,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/5871-worker-untransferable.cjs`
 - `tests/corpus/5872-readline-positional-create-interface.mjs`
 - `tests/corpus/5873-readline-promises-namespace.cjs`
-- `tests/corpus/5874-worker-stdio-streams.ts`
-- `tests/corpus/5875-worker-stdout-pipe.cjs`
 - `tests/corpus/5876-readline-dispose-instanceof.ts`
 - `tests/corpus/5877-readline-question-query.cjs`
 - `tests/corpus/5878-readline-dynamic-streams.mjs`
@@ -15811,7 +15798,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/5985-self-capturing-closures.ts`
 - `tests/corpus/5990-worker-uncloneable.mjs`
 - `tests/corpus/5991-worker-async-dispose.mjs`
-- `tests/corpus/5992-worker-thread-name-lifetime.mjs`
 - `tests/corpus/5993-array-length-loop-resizing.ts`
 - `tests/corpus/5994-array-length-sparse-loops.ts`
 - `tests/corpus/5995-array-dense-loop-boundaries.ts`
@@ -16011,8 +15997,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/6208-fs-constants-require.cjs`
 - `tests/corpus/6209-buffer-module-alias.cjs`
 - `tests/corpus/6210-typeof-global-static-members.js`
-- `tests/corpus/6211-worker-message-batches.ts`
-- `tests/corpus/6212-worker-message-batch-ports.ts`
 - `tests/corpus/6230-date-parse-legacy.ts`
 - `tests/corpus/6230-optional-chain-unchecked-receivers.ts`
 - `tests/corpus/6231-date-local-fields.ts`
@@ -16980,7 +16964,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/6992-typed-array-length-loop-versions.ts`
 - `tests/corpus/6993-typed-array-length-loop-bindings.ts`
 - `tests/corpus/6994-uint8-clamped-store-rounding.ts`
-- `tests/corpus/6995-worker-typed-array-loop-versions.ts`
 - `tests/corpus/6996-typed-array-index-temps.ts`
 - `tests/corpus/6997-typed-array-invariant-index-terms.ts`
 - `tests/corpus/6998-typed-array-while-loop-versions.ts`
@@ -17227,7 +17210,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/7325-array-index-products-near-2-53.ts`
 - `tests/corpus/7326-int32-element-arrays.ts`
 - `tests/corpus/7327-int32-array-widening.ts`
-- `tests/corpus/7360-worker-typed-records.ts`
 - `tests/corpus/7361-message-listeners-share-value.ts`
 - `tests/corpus/7362-globalthis-intersection-singleton.ts`
 - `tests/corpus/7363-json-stringify-live-capsules.ts`
@@ -17728,7 +17710,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/8326-never-promise-instanceof.ts`
 - `tests/corpus/8330-optional-element-undefined-receivers.ts`
 - `tests/corpus/8331-map-number-hashed-integer-keys.ts`
-- `tests/corpus/8332-worker-shared-counted-loops.ts`
 - `tests/corpus/8333-array-subclass-view-writes.ts`
 - `tests/corpus/8334-array-subclass-inspect-depth.ts`
 - `tests/corpus/8344-readline-chunk-splitting.ts`
@@ -17736,7 +17717,6 @@ These 23266 files are in upstream commit `97248e92994ff55f7009e0057700241b9109a3
 - `tests/corpus/8346-replace-callback-untyped-params.mjs`
 - `tests/corpus/8347-string-iteration-code-points.ts`
 - `tests/corpus/8348-string-iteration-worker-characters.ts`
-- `tests/corpus/8350-worker-shared-loop-bounds.ts`
 - `tests/corpus/8351-regex-literal-replacers.ts`
 - `tests/corpus/8355-row-pair-columns.ts`
 - `tests/corpus/8356-shared-view-loop-versions.ts`

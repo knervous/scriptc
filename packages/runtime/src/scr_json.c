@@ -3209,6 +3209,7 @@ ScrDyn *scr_dyn_new_num(double n) {
     int value = (int)n;
     if ((double)value == n && (value != 0 || !signbit(n))) return &scr_dyn_small_ints[value + 128];
   }
+  if (scr_f64_is_undef(n)) return scr_dyn_retain_v(scr_dyn_undefined());
   ScrDyn *d = scr_dyn_leaf_alloc(SCR_DYN_NUM);
   d->v.num = n;
   return d;

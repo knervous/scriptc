@@ -4,7 +4,7 @@ import { BUF_NUM_METHODS } from "./buffer-numeric-methods.js";
 import * as ts from "../../ts7/adapter.js";
 import { FORK_BYTES_ELEMENT_SIZE, BIGINT_T, BOOL, BYTES_U8, DYN, F64, JSVAL, type IrBytesElem, type IrBytesIntrinsicMethod, type IrExpr, type IrStmt, type IrType, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, bytesOf, isUnitType, typeEquals, typeKey } from "../../../ir/ir.js";
 import { isJsSourceFile, isNodeTypesPath, locOf } from "../../program.js";
-import { browserTarget, isDomLibFile, nativeDyn } from "../../browser-target.js";
+import { browserTarget, isDomLibFile, nativeDyn, wasmGcLaneTarget } from "../../browser-target.js";
 import type { Lowerer } from "../lowerer.js";
 import { dynUndefinedExpr, newFnCtx, own } from "../lowerer.js";
 import { buildBytesSortFn } from "../lower-array-sort.js";
@@ -137,6 +137,19 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
     const length = args[0] ? lowerer.coerceInto(args[0], lowerer.lowerExpr(args[0]), DYN) : dynUndefinedExpr(locOf(expr));
     return { kind: "libCall", fn: "arrayBuffer.new", args: [length], type: DYN, loc: locOf(expr) };
   }
+  // `new SharedArrayBuffer(n)` on the native lane: fixed-length storage the
+  // worker threads share (scr_shared.c; every access to it is atomic, and a
+  // clone posted to another thread shares the storage under a separate
+  // wrapper). Growable shared storage stays refused. WasmGC lanes keep their
+  // own rule.
+  if (symbol != null && symbol.name === "SharedArrayBuffer" && lowerer.isStdlibSymbol(symbol) && !wasmGcLaneTarget()) {
+    const args = expr.arguments ?? [];
+    if (args.length > 1 || args.some(ts.isSpreadElement)) {
+      lowerer.noLowering("growable SharedArrayBuffer construction", expr, "fixed-length SharedArrayBuffers accept a byte length; growable shared storage is not supported yet");
+    }
+    const length = args[0] ? lowerer.coerceInto(args[0], lowerer.lowerExpr(args[0]), DYN) : dynUndefinedExpr(locOf(expr));
+    return { kind: "libCall", fn: "sharedArrayBuffer.new", args: [length], type: DYN, loc: locOf(expr) };
+  }
   if (symbol && symbol.name === "DataView" && lowerer.isStdlibSymbol(symbol)) {
     return lowerDataViewNew(lowerer, expr);
   }
@@ -171,7 +184,10 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
     // threads) nor aliasing is observable — SEMANTICS.md documents the
     // stance. The RESIZABLE form (a maxByteLength options bag) fences by
     // name: this erasure has no shared or growable buffer representation.
+    // A native program with worker threads can share the buffer (a view
+    // posted to a worker shares its storage), so there it is constructed.
     if (
+      !(lowerer.workerTargets.length > 0 && !wasmGcLaneTarget()) &&
       ts.isNewExpression(argNode) &&
       ts.isIdentifier(argNode.expression) &&
       argNode.expression.text === "SharedArrayBuffer" &&

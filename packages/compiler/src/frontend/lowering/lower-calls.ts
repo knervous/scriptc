@@ -1,11 +1,12 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { threadsImportOf } from "../threads-import.js";
 import { keyedHelperName } from "./stable-names.js";
 import { widenReducedReturn } from "./reduced-returns.js";
 import { lowerHostModuleCall } from "./lower-host-modules.js";
 import { checkedArmExtraction } from "./checked-arm-extraction.js";
 import { lowerNew } from "./lower-classes.js";
 import { lowerFunctionReturnThis } from "./lower-global-value.js";
-import { browserTarget, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile } from "../browser-target.js";
+import { browserTarget, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Call lowering: the lowerCall dispatch chain, parameter-shape analysis and
@@ -4570,7 +4571,14 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
       // representation (`Boolean(rec && list.some(f))` — a record and a
       // bool) that a value lowering of the `&&` would fence on.
       if (name === "Boolean") return lowerer.lowerCondition(argNode);
-      if (name === "Number") return lowerNumberConstructorValue(lowerer, argNode, loc);
+      if (name === "Number") {
+        const value = lowerNumberConstructorValue(lowerer, argNode, loc);
+        // Number(x) of a number slot that may hold JS's undefined (an
+        // out-of-range typed-array read, native lane): NaN.
+        if (llvmLaneTarget() && value.type.kind === "f64" && value.kind !== "numLit" && value.kind !== "libCall" && lowerer.typeOf(argNode).flags & ts.TypeFlags.NumberLike)
+          return { kind: "libCall", fn: "num.canon", args: [value], type: F64, loc };
+        return value;
+      }
       const arg = lowerer.lowerExpr(argNode);
       if (name === "String" && (arg.type.kind === "dyn" || arg.type.kind === "union" &&
           lowerer.unions.get(arg.type.unionId)?.arms.some((arm) => arm.kind === "symbol") && lowerer.dynConvertible(arg.type))) {
@@ -4864,6 +4872,16 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
         // client lowering with the RUNTIME-secure dial.
         const rf = sym ? httpClientFnBindingOf(lowerer, sym) : undefined;
         if (rf) return lowerHttpClientFnCall(lowerer, expr, rf, loc);
+      }
+      if (threadsImportOf(lowerer.program, expr.expression) === "publish") {
+        // @scriptc/threads publish(value): the same value, its graph made
+        // immortal and immutable (backend/llvm/publish.ts).
+        if (expr.arguments.length !== 1 || ts.isSpreadElement(expr.arguments[0]!))
+          lowerer.noLowering(`publish with ${expr.arguments.length} arguments`, expr);
+        if (wasmGcLaneTarget())
+          lowerer.noLowering("publish (@scriptc/threads) in a WasmGC program", expr, "published graphs are a native worker-thread feature");
+        const value = lowerer.lowerExpr(expr.arguments[0]!);
+        return { kind: "intrinsic", name: "threads.publish", args: [value], type: value.type, loc };
       }
       const bi = lowerer.builtinImportOf(expr.expression);
       if (bi) {
@@ -6902,7 +6920,11 @@ function lowerOptionalStringNumber(
   function lowerDynReceiverMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (lowerer.chainBlocked(call, access)) return null;
-    if (stdlibGlobalNameOf(lowerer, access.expression) !== null) return null;
+    // worker_threads' parentPort, imported by name, is the stdlib export's
+    // binding but its value is this thread's runtime port handle.
+    const workerPort = ts.isIdentifier(access.expression) && lowerer.workerTargets.length > 0 &&
+      lowerer.builtinImportOf(access.expression)?.module === "worker_threads";
+    if (stdlibGlobalNameOf(lowerer, access.expression) !== null && !workerPort) return null;
     // Only checker-untyped receivers: `any`/`unknown`, or the `any[]` an
     // Array.isArray guard narrows them to (the value is STILL the checked-dynamic tree
     // array — scalar narrowings bridge through maybeNarrow's dynCheck and

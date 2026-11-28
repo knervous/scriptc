@@ -1,4 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
+import { isWorkerHandleType } from "../type-mapper.js";
 import { constructedFromValue, constructedValue, refuseSuperIntoResultSlot } from "./constructor-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { constructionExposesThis, exposedFields } from "./construction-exposure.js";
@@ -1814,7 +1816,8 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
             const type = lowerer.irTypeOf(member.name);
             if (type.kind === "void") lowerer.badType(member.name, lowerer.typeOf(member.name));
             if (type.kind === "dyn" && !isJsSourceFile(member.getSourceFile()) && !isEngineContainerSlot(lowerer, member.name) &&
-                (member.type !== undefined || (lowerer.typeOf(member.name).flags & ts.TypeFlags.Any) === 0)) {
+                (member.type !== undefined || (lowerer.typeOf(member.name).flags & ts.TypeFlags.Any) === 0) &&
+                !isWorkerHandleType(lowerer.typeOf(member.name), lowerer.typeCtx)) {
               lowerer.unsupported("SC1090", member.name, "'unknown'-typed static fields");
             }
             staticFields.push({
@@ -2183,7 +2186,9 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           // The browser target stores an unknown-typed TS field the same way
           // (a page-facing bag such as a render handle's `extras`, an opaque
           // engine token); elsewhere the rule stays narrow.
-          if (type.kind === "dyn" && !isJsSourceFile(member.getSourceFile()) && !isEngineContainerSlot(lowerer, member.name) && !browserTarget()) {
+          if (type.kind === "dyn" && !isJsSourceFile(member.getSourceFile()) && !isEngineContainerSlot(lowerer, member.name) && !browserTarget() &&
+              // A worker_threads handle (Worker, MessagePort) is an owned runtime object stored as its live value.
+              !isWorkerHandleType(lowerer.typeOf(member.name), lowerer.typeCtx)) {
             lowerer.unsupported("SC1090", member.name, "'unknown'-typed class fields");
           }
           const undefinedInitializer = type.kind === "dyn" && !member.initializer ? locOf(member) : undefined;
@@ -2309,7 +2314,8 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
             const type = shape.bodyType ?? shape.type;
             if (type.kind === "void") lowerer.badType(p.name, lowerer.typeOf(p.name));
             // The class-field dyn rule verbatim (KEEP NARROW).
-            if (type.kind === "dyn" && !isEngineContainerSlot(lowerer, p.name) && !browserTarget()) {
+            if (type.kind === "dyn" && !isEngineContainerSlot(lowerer, p.name) && !browserTarget() &&
+                !isWorkerHandleType(lowerer.typeOf(p.name), lowerer.typeCtx)) {
               lowerer.unsupported("SC1090", p.name, "'unknown'-typed class fields");
             }
             // `override x` (and any same-named inherited member) would
@@ -6515,6 +6521,8 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
     if (intl && intl !== "Segmenter") lowerer.noLowering(`new Intl.${intl}`, expr, undefined, lowerer.checker.getSymbolAtLocation(expr.expression));
     // `new Function("return this")`: the global-object probe (lower-global-value.ts).
     { const probe = lowerFunctionReturnThis(lowerer, expr); if (probe) return probe; }
+    // node:worker_threads' Worker and its channel classes (workers.ts).
+    { const worker = lowerWorkerNew(lowerer, expr) ?? lowerWorkerChannelNew(lowerer, expr); if (worker) return worker; }
     const instanceConstructor = lowerInstanceConstructorNew(lowerer, expr);
     if (instanceConstructor) return instanceConstructor;
     const objectFactory = lowerObjectFactoryNew(lowerer, expr);

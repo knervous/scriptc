@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { UNDEF_NAN } from "./expr-bytes.js";
 import { arrayClassDescriptor } from "./classes.js";
 import { mangleRecordNew } from "../mangle.js";
 import { emitBigIntWrap } from "./bigint-wrap.js";
@@ -1616,11 +1617,25 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     if (typed) return typed;
   }
   if (e.fn === "process.nextTick") return host.emitAsyncContextLibCall(e);
-  // typeof of a number slot (browser targets): WasmGC's slot may hold an undefined typed-array read; an LLVM f64
-  // never does, so it is "number" once the operand has been evaluated.
+  // typeof of a number slot: the slot may hold an out-of-range typed-array read's undefined (the reserved
+  // undefined NaN, expr-bytes.ts UNDEF_NAN).
+  if (e.fn === "num.canon") {
+    const value = host.emitExpr(e.args[0]!);
+    const bits = host.B.tmp(), is = host.B.tmp(), out = host.B.tmp();
+    host.B.line(`${bits} = bitcast double ${value.name} to i64`);
+    host.B.line(`${is} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+    host.B.line(`${out} = select i1 ${is}, double 0x7FF8000000000000, double ${value.name}`);
+    return { name: out, type: e.type };
+  }
   if (e.fn === "num.typeof") {
-    host.emitExpr(e.args[0]!);
-    return host.emitExpr({ kind: "strLit", value: "number", type: e.type, loc: e.loc });
+    const value = host.emitExpr(e.args[0]!);
+    const undef = host.emitExpr({ kind: "strLit", value: "undefined", type: e.type, loc: e.loc });
+    const number = host.emitExpr({ kind: "strLit", value: "number", type: e.type, loc: e.loc });
+    const bits = host.B.tmp(), is = host.B.tmp(), out = host.B.tmp();
+    host.B.line(`${bits} = bitcast double ${value.name} to i64`);
+    host.B.line(`${is} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+    host.B.line(`${out} = select i1 ${is}, ptr ${undef.name}, ptr ${number.name}`);
+    return { name: out, type: e.type };
   }
   const nativeDyn = emitNativeDynLibCall(host, e);
   if (nativeDyn) return nativeDyn;
