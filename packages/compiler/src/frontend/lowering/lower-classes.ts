@@ -344,6 +344,11 @@ export interface ClassInfo {
    * base-typed write reaches this class and throws TypeError (Node's
    * behavior, matched exactly — see collectClassShape). */
   throwingSetters: string[];
+  /** Property names whose getter this class SYNTHESIZES as answering
+   * undefined: a JavaScript setter-only override shadows an inherited
+   * get/set pair whose getter is untyped, so a read reaches this class and
+   * answers undefined, as in JavaScript (see collectClassShape). */
+  undefinedGetters?: string[];
   /** Accessor halves ("get:p"/"set:p") this class SYNTHESIZES over its own
    * field `p`: the field implements an inherited ABSTRACT property or
    * accessor, which declares a vtable slot, so base-typed reads and writes
@@ -762,7 +767,11 @@ function jsFieldInitializerType(lowerer: Lowerer, type: IrType, expression: ts.E
         if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
             ts.isPropertyAccessExpression(node.left) && node.left.expression.kind === ts.SyntaxKind.ThisKeyword && node.left.name.text === field) {
           let rhs = node.right;
-          while (ts.isParenthesizedExpression(rhs)) rhs = rhs.expression;
+          // `(a(), b())`: the value is the comma list's last operand (TypeScript's decorator emit writes every
+          // decorated field so: `this.x = (__runInitializers(...), __runInitializers(this, inits, 0))`).
+          while (ts.isParenthesizedExpression(rhs) || (ts.isBinaryExpression(rhs) && rhs.operatorToken.kind === ts.SyntaxKind.CommaToken)) {
+            rhs = ts.isParenthesizedExpression(rhs) ? rhs.expression : rhs.right;
+          }
           if (ts.isCallExpression(rhs) || ts.isElementAccessExpression(rhs)) acceptsUnchecked = true;
         }
         node.forEachChild(scan);
@@ -826,6 +835,7 @@ function jsFieldInitializerType(lowerer: Lowerer, type: IrType, expression: ts.E
     return jsFieldInitializerType(lowerer, jsFieldInitializerType(lowerer, type, node.whenTrue), node.whenFalse);
   }
   if (ts.isBinaryExpression(node)) {
+    if (node.operatorToken.kind === ts.SyntaxKind.CommaToken) return jsFieldInitializerType(lowerer, type, node.right);
     if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) type = jsFieldInitializerType(lowerer, type, node.left);
     if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
         node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
@@ -2460,7 +2470,10 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               if (shape.bodyType) shape.bodyType = DYN;
             }
             ft.params = shapes.map((shape) => shape.type);
-            if (ft.ret.kind !== "void" || lowerer.checkedVirtualJsValueReturns.has(member)) ft.ret = DYN;
+            // An async method's promise stays a promise (of a checked value): its body settles one. (Engine dyn has no
+            // promise of a checked value; it keeps the untyped return, refused where it is used.)
+            if (ft.ret.kind === "promise" && nativeDyn()) ft.ret = { ...ft.ret, inner: DYN };
+            else if (ft.ret.kind !== "void" || lowerer.checkedVirtualJsValueReturns.has(member)) ft.ret = DYN;
           }
           // JS inference may retain only a symbol sentinel while a method
           // also returns values from an untyped mutable field or local.
@@ -2473,7 +2486,8 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               if (shape.bodyType) shape.bodyType = DYN;
             }
             ft.params = shapes.map((shape) => shape.type);
-            if (ft.ret.kind !== "void") ft.ret = DYN;
+            if (ft.ret.kind === "promise" && nativeDyn()) ft.ret = { ...ft.ret, inner: DYN };
+            else if (ft.ret.kind !== "void") ft.ret = DYN;
           }
           // JS subclasses can add parameters to a method. Reserve checked
           // argument slots in the base before constructing its vtable; shorter
@@ -2823,6 +2837,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
       //     through a base-typed reference yields undefined — a value
       //     these property types cannot represent. Rejected.
       const throwingSetters: string[] = [];
+      const undefinedGetters: string[] = [];
       for (const [mName, node] of accessorNodes) {
         const prop = mName.slice(4);
         if (mName.startsWith("get:") && !accessorNodes.has(`set:${prop}`)) {
@@ -2845,7 +2860,12 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
         if (mName.startsWith("set:") && !accessorNodes.has(`get:${prop}`)) {
           // The abstract-inherited-getter case is the same erasure story.
           const baseGet = lowerer.findMethodOn(base, `get:${prop}`);
-          if (baseGet && baseGet.sig.abstract !== true) {
+          // A JavaScript class whose inherited getter is untyped reads undefined exactly: the synthesized getter
+          // answers it.
+          if (baseGet && baseGet.sig.abstract !== true && baseGet.sig.ret.kind === "dyn" && isJsSourceFile(decl.getSourceFile())) {
+            methods.set(`get:${prop}`, { params: [], ret: DYN });
+            undefinedGetters.push(prop);
+          } else if (baseGet && baseGet.sig.abstract !== true) {
             lowerer.unsupported(
               "SC1090",
               node.name,
@@ -2925,7 +2945,9 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               // TS-annotated `unknown` fields keep their fence (KEEP NARROW
               // applies where an annotation could say better).
               let type = t ? (lowerer.mapTypeOf(t) ?? dynFallbackType(lowerer, assign, t)) : null;
-              if (t && (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0 && isJsSourceFile(decl.getSourceFile())) type = DYN;
+              // (`void` too: a JavaScript value inferred from a call that only throws, such as a parameter whose default
+              // is a factory another module replaces, is undefined at most.)
+              if (t && (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) !== 0 && isJsSourceFile(decl.getSourceFile())) type = DYN;
               if (type) type = jsOpenObjectType(assign, type, lowerer.shapes, lowerer.unions);
               if (type?.kind === "dyn") {
                 type = inferredEmptyCollectionFieldType(lowerer, decl, name, rhs) ?? type;
@@ -3214,6 +3236,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
         ...(factoryBaseExpression ? { factoryBaseExpression } : {}),
         subclasses: [],
         throwingSetters,
+        ...(undefinedGetters.length > 0 ? { undefinedGetters } : {}),
         ...(fieldAccessors.length > 0 ? { fieldAccessors } : {}),
         staticFields,
         ...(staticMethods.size > 0 ? { staticMethods } : {}),
@@ -5278,6 +5301,9 @@ export function lowerClassMembers(lowerer: Lowerer, info: ClassInfo): IrFunction
     for (const prop of info.throwingSetters) {
       if (always || lowerer.wantBody(`%${className}.set:${prop}`)) out.push(lowerer.throwingSetterFn(info, prop));
     }
+    for (const prop of info.undefinedGetters ?? []) {
+      if (always || lowerer.wantBody(`%${className}.get:${prop}`)) out.push(undefinedGetterFn(lowerer, info, prop));
+    }
     for (const half of info.fieldAccessors ?? []) {
       if (always || lowerer.wantBody(`%${className}.${half}`)) out.push(fieldAccessorFn(lowerer, info, half));
     }
@@ -5870,6 +5896,21 @@ export function lowerClassMembers(lowerer: Lowerer, info: ClassInfo): IrFunction
           loc,
         },
       ],
+      loc,
+    };
+  }
+
+/** The synthesized getter of a JavaScript setter-only override (ClassInfo.undefinedGetters): it answers undefined. */
+  export function undefinedGetterFn(lowerer: Lowerer, info: ClassInfo, prop: string): IrFunction {
+    const className = info.def.name;
+    const loc = locOf(info.decl!);
+    const locals: IrLocal[] = [{ id: "this.0", name: "this", type: { kind: "object", className }, mutable: false }];
+    return {
+      name: `%${className}.get:${prop}`,
+      params: locals.map((l) => ({ localId: l.id, name: l.name, type: l.type })),
+      returnType: DYN,
+      locals,
+      body: [{ kind: "return", value: dynUndefinedExpr(loc), loc }],
       loc,
     };
   }

@@ -126,6 +126,14 @@ scriptc checks programs against the `es2025` standard library and its own ambien
 
 A program that passes its project's TypeScript check may still use unsupported operations. A second preflight using the project's declarations distinguishes those sites from ordinary type errors and reports scriptc diagnostics with rewrite hints. Declared APIs without a compiler implementation, such as unsupported console members, produce `SC2020`.
 
+### Decorated classes in packages
+
+A package class built by TypeScript's down-levelled standard decorators (an immediately invoked function that defines the class and runs tslib's `__esDecorate` and `__runInitializers`) compiles as an ordinary class when the package is compiled in, and other classes can extend it. Field initializers, `addInitializer` callbacks and `context.metadata` run as the package's own helpers run them, and `Symbol.metadata` is `undefined` until a polyfill defines it, as in Node.js 24.
+
+A decorated method, getter, setter or accessor keeps a member of its own name that calls what the decorators returned. Calls, reads and writes behave as in JavaScript, but reflection on the class or its prototype sees that member rather than the decorator's function: `Object.getOwnPropertyDescriptor(C.prototype, "m")`, `C.prototype.m === f`, and the function's `name` and `length` differ.
+
+These shapes stay uncompiled, and a class that extends one is refused as before: an exported or reassigned binding, a helper local whose name the module also uses, a decorated member that uses `super`, `arguments` or a `#private` name, a static field or block before a decorated member, and TypeScript's ES2022 emit when it decorates a method, getter, setter or accessor (field decorators in that emit compile).
+
 ### three.js
 
 With `--npm-static=three`, native and WASI builds support published package imports and tested CPU workflows for math, bounds, procedural geometry, curves, shapes, extrusion, text geometry, scene graphs, cameras, lights, materials, textures, and render-target data. Mesh workflows include instancing, batching, morph targets, skeletal deformation, LOD, and sprites. Raycasting includes mesh intersections, sorted results, recursive traversal, layers, distance limits, camera rays, lines, and points.

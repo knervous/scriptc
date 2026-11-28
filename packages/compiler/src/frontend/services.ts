@@ -7,6 +7,7 @@ import { isBundlerCjsCandidate } from "./npm-static-rewrite-syntax.js";
 import * as syntax from "./npm-static-declaration-syntax.js";
 import { applyNpmStaticDefinedBranches } from "./npm-static-defined-branches.js";
 import { applyNpmStaticForwardingImports } from "./npm-static-forwarding-imports.js";
+import { applyNpmStaticDecoratedClasses } from "./npm-static-decorated-classes.js";
 import type { SourceFile } from "./ts7/ast-types.js";
 
 /** Evaluate an isolated, self-contained TypeScript callback under a finite
@@ -81,6 +82,11 @@ export class FrontendServices {
     this.ensureOpen();
     if (!/^\s*export\s*\{/m.test(source) || !/^\s*import\s*\{/m.test(source)) return null;
     return applyNpmStaticForwardingImports(this.parse(path, source, "js"), source);
+  }
+  decoratedClasses(path: string, source: string): string | null {
+    this.ensureOpen();
+    if (!source.includes("__esDecorate")) return null;
+    return applyNpmStaticDecoratedClasses(this.parse(path, source, "js"), source);
   }
   shadowedModuleParams(path: string, source: string): string | null {
     this.ensureOpen();

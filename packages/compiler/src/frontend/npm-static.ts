@@ -403,7 +403,11 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
           // A barrel's forwarding imports become re-exports the pruning can drop (npm-static-forwarding-imports.ts).
           const unforwarded = folded ?? read;
           const forwarded = unforwarded === null ? null : services.forwardingImports(path, unforwarded);
-          const original = forwarded ?? unforwarded;
+          // A class built by down-levelled standard decorators becomes the module's own declaration
+          // (npm-static-decorated-classes.ts).
+          const undecorated = forwarded ?? unforwarded;
+          const declared = undecorated === null ? null : services.decoratedClasses(path, undecorated);
+          const original = declared ?? undecorated;
           if (original !== null) {
             const unshadowed = services.shadowedModuleParams(path, original);
             const namepaths = services.jsDocNamepaths(path, unshadowed ?? original) ?? unshadowed;
@@ -430,7 +434,7 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
             if (answer !== null && typeof answer === "object") {
               reportNpmStaticOffender(target.pkg, answer.degrade);
             } else {
-              rewritten = answer ?? latest ?? namepaths ?? forwarded ?? folded ?? (read !== disk ? read : null);
+              rewritten = answer ?? latest ?? namepaths ?? declared ?? forwarded ?? folded ?? (read !== disk ? read : null);
             }
           }
         } catch {

@@ -24,6 +24,7 @@ import { OBJECT_CALLABLE_VALUES } from "./surfaces.js";
 import { wasiGuestPath } from "../../wasi-paths.js";
 import { BIGINT_T, FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, BOOL, CAUGHT, DYN, DYN_CLASS_PROPERTIES, DYN_HANDLE_KINDS, F64, type IrBytesElem, type IrExpr, type IrFunction, type IrJsOp, type IrLocal, type IrRecordShape, type IrStmt, type IrType, JSVAL, NULL_T, REF_TRUTHY_KINDS, REGEX, RUNTIME_ERROR_CLASSES, SEARCH_PARAMS_T, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canAdaptDynFuncTo, canDynCheckTo, canBoxFuncIntoDyn, funcOf, isDynTypedRefType, isSupportedArrayElem, isUnitType, jsOpResultKind, shapeHasAccessorSlots, typeEquals, typeKey, sortArms, unionContainerArmsOk } from "../../ir/ir.js";
 import { cjsClassExprWholeExportOf, cjsExportAssignmentOf, cjsExportDiscardReason, isCjsExportTableLiteral, isCjsJsFile, isJsSourceFile, isModuleExportsAccess, isNodeEsmFile, locOf } from "../program.js";
+import { lowerSymbolMetadataRead } from "./symbol-metadata.js";
 import { ARRAY_METHODS, builtinConstLit, builtinFenceHintOf, builtinModuleConstOf, builtinModulesArrayLit, builtinModuleFnOf, COMPOUND_ASSIGN_OPS, type CompoundOp, ISLAND_SURFACE, isChildSurfaceMember, MAP_METHODS, NARROW_FIRST, SET_METHODS, STRING_INDEX_METHODS, STR_METHODS, UNSUPPORTED_EXPR, sideEffectFreeOptionValue, stdlibGlobalNameOf } from "./surfaces.js";
 import { UNSUPPORTED, blockedBindingUseDiag, requiresDynamicPackageDiag, strictFrontendAnyDiag, unsupportedDiag } from "../../diagnostics/diagnostic.js";
 import { PoisonError, dynFallbackType, dynUndefinedExpr, jsFuncNameOf, neverTaintedJsType, nodeThrowExpr, own } from "./lowerer.js";
@@ -1991,6 +1992,8 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       if (requireMain) return requireMain;
       const moduleProperty = lowerNodeModuleProperty(lowerer, expr);
       if (moduleProperty) return moduleProperty;
+      const symbolMetadata = lowerSymbolMetadataRead(lowerer, expr);
+      if (symbolMetadata) return symbolMetadata;
       if (stdlibGlobalNameOf(lowerer, expr.expression) === "Symbol" &&
           ["iterator", "asyncIterator", "toStringTag", "toPrimitive", "hasInstance", "isConcatSpreadable", "match", "matchAll", "replace", "search", "split", "species", "unscopables", "dispose", "asyncDispose"].includes(expr.name.text)) {
         return { kind: "libCall", fn: "sym.wellKnown", args: [{ kind: "strLit", value: expr.name.text, type: STRING, loc }], type: { kind: "symbol" }, loc };
@@ -5727,7 +5730,7 @@ export function lowerOptionalNumber(
       if (receiver.type.kind === "func" || receiver.type.kind === "generator" ||
           ((receiver.type.kind === "array" || receiver.type.kind === "string" || receiver.type.kind === "bytes") && lowerer.dynConvertible(receiver.type)) ||
           (receiver.type.kind === "object" && lowerer.dynConvertible(receiver.type)) || isDynTypedRefType(receiver.type) ||
-          (classInfo && (classInfo.callableBase || hasRuntimeStatics(classInfo))) || ((receiver.type.kind === "map" || receiver.type.kind === "set") && lowerer.dynConvertible(receiver.type))) {
+          (classInfo && (classInfo.callableBase || hasRuntimeStatics(classInfo) || isJsSourceFile(expr.getSourceFile()))) || ((receiver.type.kind === "map" || receiver.type.kind === "set") && lowerer.dynConvertible(receiver.type))) {
         const fnName = jsFuncNameOf(expr.expression);
         receiver = { kind: "dynFrom", value: receiver, type: DYN, loc: locOf(expr),
           ...(fnName !== null ? { fnName } : {}) };
@@ -6794,6 +6797,15 @@ export function lowerOptionalNumber(
     return Number.isInteger(n) && n >= 0 ? n : null;
   }
 
+/** The receiver of a typed-array element store whose checker type is the typed array but whose value is held in a
+ * wider slot (a JavaScript field first assigned in a method is undefined-armed): narrowed to the typed array,
+ * checked, as a read narrows it; any other receiver as it is. */
+function typedArrayStoreReceiver(lowerer: Lowerer, node: ts.Expression, value: IrExpr, mapped: IrType): IrExpr {
+  if (value.type.kind !== "union") return value;
+  if (mapped.kind !== "bytes" || !lowerer.unions.get(value.type.unionId)?.arms.some((a) => typeEquals(a, mapped))) return value;
+  return lowerer.coerceInto(node, value, mapped);
+}
+
 /** `a[i] op= rhs` over native arrays and byte views. A compound assignment
  * evaluates the receiver and index, reads the old element, evaluates rhs,
  * then writes. Capture each stage so a call in the index or rhs cannot
@@ -6861,7 +6873,11 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
       return { kind: "seqExpr", stmts, result: result!, type: result!.type, loc };
     }
   }
-  const receiverType = checked.type.kind === "array" || checked.type.kind === "bytes" ? checked.type : lowerer.mapTypeOf(lowerer.typeOf(target.expression));
+  // An undefined-armed receiver (a JavaScript field first assigned in a method) stores through its present arm,
+  // narrowed below.
+  const present = checked.type.kind === "union" && lowerer.armTag(checked.type.unionId, UNDEFINED_T) >= 0 ? lowerer.stripUndefinedArm(checked.type) : null;
+  const receiverType = checked.type.kind === "array" || checked.type.kind === "bytes" ? checked.type
+    : present?.kind === "array" || present?.kind === "bytes" ? present : lowerer.mapTypeOf(lowerer.typeOf(target.expression));
   if (receiverType?.kind !== "array" && receiverType?.kind !== "bytes") {
     lowerer.unsupported("SC1090", target, "compound assignment to non-array elements");
   }
@@ -7177,7 +7193,7 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
     // Typed-array element write `b[i] = v` — bytesSet: the value is an f64
     // the runtime coerces JS-exactly; invalid indices are ignored.
     if (receiverIr?.kind === "bytes") {
-      const recv = lowerer.lowerExpr(target.expression);
+      const recv = typedArrayStoreReceiver(lowerer, target.expression, lowerer.lowerExpr(target.expression), receiverIr);
       // The write twin: a typed-array .d.ts surface whose VALUE is a
       // handle takes the engine keyed write.
       if (recv.type.kind === "jsval") {
@@ -8210,7 +8226,8 @@ export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpressio
     if (target.type.kind === "dyn") {
       const old = lowerer.declareHiddenLocal("%numericOld", DYN);
       const next = lowerer.declareHiddenLocal("%numericNext", DYN);
-      const read = lowerer.lowerExpr(operand);
+      // (The read may be narrowed: `x = 1; x++` reads a number from the dynamic slot.)
+      const read = lowerer.coerceInto(operand, lowerer.lowerExpr(operand), DYN);
       return { kind: "seqExpr", stmts: [
         { kind: "varDecl", localId: old.id, init: { kind: "libCall", fn: "dyn.toNumeric", args: [read], type: DYN, loc }, loc },
         { kind: "varDecl", localId: next.id, init: { kind: "libCall", fn: "dyn.increment", args: [varRef(old.id, DYN, loc), { kind: "boolLit", value: op === "+", type: BOOL, loc }], type: DYN, loc }, loc },

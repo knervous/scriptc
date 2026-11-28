@@ -28,6 +28,7 @@ import { genResultRecord, isGenericCallableMemberType, jsOpenObjectType, typeKey
 import { sortArms } from "../../ir/ir.js";
 import { PoisonError, dynFallbackType, dynUndefinedExpr, importCallHandleType, jsFuncNameOf, jsLengthOf, jsMethodNameOf, neverTaintedJsType, newFnCtx, nodeThrowExpr, staticImportNamespaceType } from "./lowerer.js";
 import { enforceLibBoundary, lowerSurplusCalls } from "./lib-boundary.js";
+import { lowerSymbolMetadataDefine } from "./symbol-metadata.js";
 import { NARROW_FIRST, STRING_INDEX_METHODS, STR_METHODS, builtinFenceHintOf, builtinModuleFnOf, stdlibGlobalNameOf } from "./surfaces.js";
 import { ffiBindingDiag, ffiSignatureDiag, libCallbackDiag, requiresDynamicDiag } from "../../diagnostics/diagnostic.js";
 import type { ScrDiagnostic } from "../../diagnostics/diagnostic.js";
@@ -10759,6 +10760,10 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
     if ((member === "defineProperty" && call.arguments.length === 3) ||
         (member === "getOwnPropertyDescriptor" && call.arguments.length === 2)) {
       if (call.arguments.some((a) => ts.isSpreadElement(a))) return null;
+      if (member === "defineProperty") {
+        const symbolMetadata = lowerSymbolMetadataDefine(lowerer, call);
+        if (symbolMetadata) return symbolMetadata;
+      }
       let target = tryLowerExpression(lowerer, call.arguments[0]!);
       const targetNode = call.arguments[0]!;
       // The checker gives C.prototype the instance type, but its lowered

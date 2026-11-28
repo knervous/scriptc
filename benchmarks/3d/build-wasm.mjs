@@ -2,12 +2,14 @@
 // (npm/wasmgc/lib/compile.mjs: what `scriptw build --browser --release` passes).
 //
 //   node benchmarks/3d/build-wasm.mjs <three|lite|lite-tree|lite-mat|core> [out.wasm] [--compile-packages <list> [--no-native-any]]
-//     [--intrinsics <manifest>] [--dev]
+//     [--intrinsics <manifest>] [--dev | --fenced]
 //
 // Without --compile-packages the library stays npm JavaScript, which the page hands to the loader (`modules`); with it,
 // the named packages are compiled into the module, and the app's `any` values are compiled values as the package does it
 // (--no-native-any keeps them page values). The module exports setup(id, n) and frame(t), and ready() where the library
 // starts asynchronously. --intrinsics names an intrinsics manifest (recipes/), as `scriptw build --intrinsics` does.
+// --fenced is the optimized build without the release refusal of runtime fences: an operation the compiler cannot lower
+// stays a trap that throws if the program reaches it (as a --dev build does).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +25,7 @@ const { compile } = await import(path.join(root, "packages/compiler/dist/index.j
 const t0 = Date.now();
 fs.mkdirSync(path.dirname(out), { recursive: true });
 const r = await compile(path.join(here, lib, "entry.ts"), {
-  outDir: path.dirname(out), outPath: out, outputKind: "wasmgc", release: !argv.includes("--dev"), browser: true, dynModel: "native", conditions: ["wasmgc"],
+  outDir: path.dirname(out), outPath: out, outputKind: "wasmgc", release: !argv.includes("--dev") && !argv.includes("--fenced"), browser: true, dynModel: "native", conditions: ["wasmgc"],
   capabilities: "auto", optimization: argv.includes("--dev") ? "dev" : undefined,
   ...(compilePackages ? { npmStatic: compilePackages } : {}),
   ...(compilePackages && !argv.includes("--no-native-any") ? { experimentalTsNativeAny: true } : {}),
