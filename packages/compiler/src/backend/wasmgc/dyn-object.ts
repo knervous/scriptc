@@ -13,14 +13,18 @@
  * computed keys are interned at runtime through a js-string hash table.
  *
  * Conventions: undefined is the null anyref; a null proto field means the
- * default Object.prototype. Data properties only: non-default attributes
- * (read-only, non-enumerable, non-configurable) move the object to a
- * dictionary shape, whose SHAPE_FLAGS byte per slot holds them; caches never
- * use dictionary shapes, so their fast paths stay attribute-free. Accessor
- * properties are refused by the caller. */
+ * default Object.prototype. A slot's attributes (read-only, non-enumerable,
+ * non-configurable, and ATTR_ACCESSOR: the slot holds a {get, set} pair) are
+ * its SHAPE_FLAGS byte (no array: all default). A shared shape's flags never
+ * change: an attribute change takes a reflag transition to the shape with the
+ * new byte, so objects that took the same definitions share a shape. A read
+ * cache's inline hit is a data slot, a write cache's a writable data slot;
+ * an accessor slot is cached apart (IC_ASHAPE), and its hit runs the object's
+ * own getter or setter. Dictionary shapes hold their flags in place and are
+ * never cached. */
 import binaryen from "binaryen";
 import type { GcTypes } from "./types.js";
-import { IC_SHAPE, IC_SLOT, IC_TEPOCH, IC_TFROM, IC_TPROTO, IC_TSLOT, IC_TTO, OBJ_PROTO, OBJ_SHAPE, OBJ_SLOTS, SHAPE_COUNT, SHAPE_DICT, SHAPE_FLAGS, SHAPE_KEYS, SHAPE_PARENT, SHAPE_SLACK, SHAPE_INDEX, SHAPE_TCOUNT, SHAPE_TKEYS, SHAPE_TSHAPES } from "./types.js";
+import { IC_ASHAPE, IC_ASLOT, IC_SHAPE, IC_SLOT, IC_TEPOCH, IC_TFROM, IC_TPROTO, IC_TSLOT, IC_TTO, OBJ_PROTO, OBJ_SHAPE, OBJ_SLOTS, SHAPE_COUNT, SHAPE_DICT, SHAPE_FLAGS, SHAPE_KEYS, SHAPE_PARENT, SHAPE_SLACK, SHAPE_INDEX, SHAPE_TCOUNT, SHAPE_TKEYS, SHAPE_TSHAPES } from "./types.js";
 
 export interface DynObjectContext {
   m: binaryen.Module;
@@ -110,6 +114,9 @@ export function ctorFieldLayout(kinds: readonly ("any" | "i32" | "f64")[], inl: 
 export const ATTR_READONLY = 1, ATTR_HIDDEN = 2, ATTR_FIXED = 4;
 /** An engine-internal slot (a built-in iterator's state): in no key listing. */
 export const ATTR_INTERNAL = 8;
+/** The slot holds an accessor (a dyn:acc {get, set} pair). Kept by $obj.defineRaw, the one way an accessor is
+ * stored or replaced; the attribute bits callers record (setFlags) leave it as it is. */
+export const ATTR_ACCESSOR = 16;
 
 /** Objects beyond this many properties move to an unshared dictionary shape. */
 const DICT_LIMIT = 64;
@@ -185,8 +192,8 @@ export function dynObjects(ctx: DynObjectContext) {
     // from `{}` adds its first key there, so that table is the one with
     // hundreds of entries. Shared with the shape tree under a shared runtime.
     rt("$shape.rootKids", SHS(), m.ref.null(SHS()));
-    // Set once any accessor property exists: only then do new-key writes
-    // look for an inherited setter.
+    // Set once any accessor or read-only property exists: only then do
+    // new-key writes look for an inherited setter or read-only property.
     rt("$acc.any", I, c(0));
     // Bumped by every accessor definition and prototype change of an existing
     // object: a cached add transition checked against one prototype chain
@@ -348,8 +355,8 @@ export function dynObjects(ctx: DynObjectContext) {
   /** A shape of `n()` keys. Its slack starts at n: the largest key count any
    * object reached through it (raised as descendants appear), which sizes
    * slot arrays when they grow. */
-  const newShape = (keys: number, n: () => number, parent: number, dict: number) =>
-    m.struct.new([keys, n(), parent, m.ref.null(I32S()), m.ref.null(SHS()), c(0), dict, m.ref.null(I8S()), n(), m.ref.null(I32S())], heap(SH()));
+  const newShape = (keys: number, n: () => number, parent: number, dict: number, flags = m.ref.null(I8S()), slack = n) =>
+    m.struct.new([keys, n(), parent, m.ref.null(I32S()), m.ref.null(SHS()), c(0), dict, flags, slack(), m.ref.null(I32S())], heap(SH()));
   const root = () => helper("$shape.root", [], SH(), [], () => {
     declareGlobals();
     return m.block(null, [
@@ -467,12 +474,66 @@ export function dynObjects(ctx: DynObjectContext) {
     m.array.get(L(2, I8S()), L(1, I), I, false),
   ], I));
   /** An unshared dictionary copy of a shape (room for growth). */
-  const toDict = () => helper("$shape.toDict", [SH()], SH(), [I32S(), I], () => m.block(null, [
+  const toDict = () => helper("$shape.toDict", [SH()], SH(), [I32S(), I, I8S()], () => m.block(null, [
     S(2, shapeGet(SHAPE_COUNT, L(0, SH()), I)),
     S(1, m.array.new_default(heap(I32S()), m.i32.add(L(2, I), c(4)))),
     m.array.copy(L(1, I32S()), c(0), shapeGet(SHAPE_KEYS, L(0, SH()), I32S()), c(0), L(2, I)),
-    newShape(L(1, I32S()), () => L(2, I), m.ref.null(SH()), c(1)),
+    // A shared shape's attribute bytes, copied for its slots (the dictionary's are mutated in place).
+    m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_FLAGS, L(0, SH()), I8S()))), m.block(null, [
+      S(3, m.array.new_default(heap(I8S()), m.array.len(L(1, I32S())))),
+      m.array.copy(L(3, I8S()), c(0), shapeGet(SHAPE_FLAGS, L(0, SH()), I8S()), c(0),
+        m.select(m.i32.lt_u(L(2, I), m.array.len(shapeGet(SHAPE_FLAGS, L(0, SH()), I8S()))), L(2, I), m.array.len(shapeGet(SHAPE_FLAGS, L(0, SH()), I8S()))))])),
+    newShape(L(1, I32S()), () => L(2, I), m.ref.null(SH()), c(1), L(3, I8S())),
   ], SH()));
+  /** A transition of shape s recorded under `key`, or null. */
+  const transFind = () => helper("$shape.trans.find", [SH(), I], SH(), [I], () => m.block(null, [
+    m.if(m.ref.is_null(shapeGet(SHAPE_TKEYS, L(0, SH()), I32S())), m.return(m.ref.null(SH()))),
+    forRange(2, c(0), () => shapeGet(SHAPE_TCOUNT, L(0, SH()), I), [
+      m.if(m.i32.eq(m.array.get(shapeGet(SHAPE_TKEYS, L(0, SH()), I32S()), L(2, I), I, false), L(1, I)),
+        m.return(m.array.get(shapeGet(SHAPE_TSHAPES, L(0, SH()), SHS()), L(2, I), SH(), false)))]),
+    m.ref.null(SH()),
+  ], SH()));
+  /** Record `child` as shape s's transition under `key` (the tables grow by doubling). */
+  const transPut = () => helper("$shape.trans.put", [SH(), I, SH()], N, [I32S(), SHS()], () => {
+    const s = () => L(0, SH()), tkeys = () => shapeGet(SHAPE_TKEYS, s(), I32S()), tshapes = () => shapeGet(SHAPE_TSHAPES, s(), SHS()), tcount = () => shapeGet(SHAPE_TCOUNT, s(), I);
+    return m.block(null, [
+      m.if(m.ref.is_null(tkeys()), m.block(null, [
+        m.struct.set(SHAPE_TKEYS, s(), m.array.new_default(heap(I32S()), c(4))),
+        m.struct.set(SHAPE_TSHAPES, s(), m.array.new_default(heap(SHS()), c(4)))])),
+      m.if(m.i32.ge_s(tcount(), m.array.len(tkeys())), m.block(null, [
+        S(3, m.array.new_default(heap(I32S()), m.i32.shl(tcount(), c(1)))),
+        m.array.copy(L(3, I32S()), c(0), tkeys(), c(0), tcount()), m.struct.set(SHAPE_TKEYS, s(), L(3, I32S())),
+        S(4, m.array.new_default(heap(SHS()), m.i32.shl(tcount(), c(1)))),
+        m.array.copy(L(4, SHS()), c(0), tshapes(), c(0), tcount()), m.struct.set(SHAPE_TSHAPES, s(), L(4, SHS()))])),
+      m.array.set(tkeys(), tcount(), L(1, I)),
+      m.array.set(tshapes(), tcount(), L(2, SH())),
+      m.struct.set(SHAPE_TCOUNT, s(), m.i32.add(tcount(), c(1))),
+    ]);
+  });
+  /** The shared shape like s but with slot k's attribute byte `f` (s shared, f differing from its byte). The
+   * transition key is -(atom * 32 + f) - 1: negative, so never an add's (an atom), and never confused with a
+   * flagged add of the same key either (a reflag needs the key present). The keys array is s's own (a shared
+   * shape's never changes); the child has no parent (a delete of its last key makes a dictionary). */
+  const reflag = () => helper("$shape.reflag", [SH(), I, I], SH(), [I, SH(), I8S(), I, I], () => {
+    const s = () => L(0, SH()), k = () => L(1, I), f = () => L(2, I), key = () => L(3, I), child = () => L(4, SH()), fl = () => L(5, I8S()), n = () => L(6, I), j = () => L(7, I);
+    const old = () => shapeGet(SHAPE_FLAGS, s(), I8S()), nz = `rf.nz.${loops++}`;
+    return m.block(null, [
+      S(3, m.i32.sub(m.i32.sub(c(0), m.i32.add(m.i32.mul(m.array.get(shapeGet(SHAPE_KEYS, s(), I32S()), k(), I, false), c(32)), f())), c(1))),
+      S(4, m.call(transFind(), [s(), key()], SH())),
+      m.if(m.i32.eqz(m.ref.is_null(child())), m.return(child())),
+      S(6, shapeGet(SHAPE_COUNT, s(), I)),
+      S(5, m.array.new_default(heap(I8S()), n())),
+      m.if(m.i32.eqz(m.ref.is_null(old())),
+        m.array.copy(fl(), c(0), old(), c(0), m.select(m.i32.lt_u(n(), m.array.len(old())), n(), m.array.len(old())))),
+      m.array.set(fl(), k(), f()),
+      // All default again: no array (the plain fast paths test for none).
+      S(7, c(0)),
+      m.block(nz, [forRange(7, c(0), n, [m.br(nz, m.array.get(fl(), j(), I, false))]), S(5, m.ref.null(I8S()))]),
+      S(4, newShape(shapeGet(SHAPE_KEYS, s(), I32S()), n, m.ref.null(SH()), c(0), fl(), () => shapeGet(SHAPE_SLACK, s(), I))),
+      m.call(transPut(), [s(), key(), child()], N),
+      child(),
+    ], SH());
+  });
   /** Record `child` as the empty shape's transition for atom `a` (the array grows by doubling). */
   const rootKidSet = () => helper("$shape.rootKids.set", [I, SH()], N, [SHS(), SHS()], () => {
     declareGlobals();
@@ -529,9 +590,15 @@ export function dynObjects(ctx: DynObjectContext) {
       S(3, m.array.new_default(heap(I32S()), m.i32.add(n(), c(1)))),
       m.array.copy(keys(), c(0), shapeGet(SHAPE_KEYS, s(), I32S()), c(0), n()),
       m.array.set(keys(), n(), a()),
+      // The parent's attribute bytes carry over (the new slot's is 0).
+      S(7, m.ref.null(I8S())),
+      m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_FLAGS, s(), I8S()))), m.block(null, [
+        S(7, m.array.new_default(heap(I8S()), m.i32.add(n(), c(1)))),
+        m.array.copy(L(7, I8S()), c(0), shapeGet(SHAPE_FLAGS, s(), I8S()), c(0),
+          m.select(m.i32.lt_u(n(), m.array.len(shapeGet(SHAPE_FLAGS, s(), I8S()))), n(), m.array.len(shapeGet(SHAPE_FLAGS, s(), I8S()))))])),
       // Past the limit: an unshared dictionary shape, never a transition.
-      m.if(m.i32.ge_s(n(), c(DICT_LIMIT)), m.return(m.call(toDict(), [newShape(keys(), () => m.i32.add(n(), c(1)), m.ref.null(SH()), c(0))], SH()))),
-      S(2, newShape(keys(), () => m.i32.add(n(), c(1)), s(), c(0))),
+      m.if(m.i32.ge_s(n(), c(DICT_LIMIT)), m.return(m.call(toDict(), [newShape(keys(), () => m.i32.add(n(), c(1)), m.ref.null(SH()), c(0), L(7, I8S()))], SH()))),
+      S(2, newShape(keys(), () => m.i32.add(n(), c(1)), s(), c(0), L(7, I8S()))),
       // Raise the slack of every ancestor to the new key count (once per new shape).
       S(8, s()),
       m.block(`slack.end.${sl}`, [m.loop(`slack.top.${sl}`, m.block(null, [
@@ -614,14 +681,27 @@ export function dynObjects(ctx: DynObjectContext) {
     const o = () => L(0, OB()), a = () => L(1, I), ic = () => L(2, IC()), s = () => L(3, SH()), k = () => L(4, I), cur = () => L(5, A), co = () => L(6, OB());
     const n = loops++;
     return m.block(null, [
-      S(3, shapeOf(o())), S(4, m.call(find(), [s(), a()], I)),
+      S(3, shapeOf(o())),
+      // The site's cached accessor slot: the object's own getter runs (no search). Slot -1: the key is not
+      // the shape's, so an object of the shape with the default prototype reads Object.prototype's.
+      m.if(m.i32.eqz(m.ref.is_null(ic())), m.if(m.ref.eq(s(), m.struct.get(IC_ASHAPE, ic(), SH(), false)),
+        m.if(m.i32.ge_s(m.struct.get(IC_ASLOT, ic(), I, false), c(0)),
+          m.return(m.call(resolve(), [slotGet(o(), m.struct.get(IC_ASLOT, ic(), I, false)), o()], A)),
+          m.if(m.ref.is_null(protoOf(o())), m.return(ctx.objectProto(a())))))),
+      S(4, m.call(find(), [s(), a()], I)),
       m.if(m.i32.ge_s(k(), c(0)), m.block(null, [
         // A struct object: the field (plain data, never an accessor).
         ...(structOn ? [m.if(isStruct(s()), m.return(m.call(ctorGet(), [o(), k()], A)))] : []),
+        // A shared shape: a data slot is the inline hit, an accessor slot the accessor cache.
         m.if(m.i32.and(m.i32.eqz(m.ref.is_null(ic())), m.i32.eqz(shapeGet(SHAPE_DICT, s(), I))),
-          m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())])),
+          m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_ACCESSOR)),
+            m.block(null, [m.struct.set(IC_ASHAPE, ic(), s()), m.struct.set(IC_ASLOT, ic(), k())]),
+            m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())]))),
         m.return(m.call(resolve(), [slotGet(o(), k()), o()], A))])),
       S(5, protoOf(o())),
+      // Absent from a shared shape whose object has the default prototype: the site remembers it (slot -1).
+      m.if(m.i32.and(m.ref.is_null(cur()), m.i32.eqz(m.ref.is_null(ic()))), m.if(m.i32.eqz(shapeGet(SHAPE_DICT, s(), I)),
+        m.block(null, [m.struct.set(IC_ASHAPE, ic(), s()), m.struct.set(IC_ASLOT, ic(), c(-1))]))),
       m.loop(`proto.${n}`, m.block(null, [
         // A null proto field is the default Object.prototype (its builtin
         // methods); the explicit null box (or anything else) ends the chain.
@@ -661,12 +741,17 @@ export function dynObjects(ctx: DynObjectContext) {
         m.call(ctorDemote(), [o()], N)]))] : []),
       S(4, shapeOf(o())), S(5, m.call(find(), [s(), a()], I)),
       m.if(m.i32.ge_s(k(), c(0)), m.block(null, [
-        m.if(m.ref.test(slotGet(o(), k()), nn(ACC())), runSetter(m.ref.cast(slotGet(o(), k()), nn(ACC())), o(), v())),
+        m.if(m.ref.test(slotGet(o(), k()), nn(ACC())), m.block(null, [
+          // A shared shape's accessor slot: the site's accessor cache.
+          m.if(m.i32.and(m.i32.eqz(m.ref.is_null(ic())), m.i32.eqz(shapeGet(SHAPE_DICT, s(), I))),
+            m.block(null, [m.struct.set(IC_ASHAPE, ic(), s()), m.struct.set(IC_ASLOT, ic(), k())])),
+          runSetter(m.ref.cast(slotGet(o(), k()), nn(ACC())), o(), v())])),
         m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_READONLY)), m.return(c(0))),
         m.if(m.i32.and(m.i32.eqz(m.ref.is_null(ic())), m.i32.eqz(shapeGet(SHAPE_DICT, s(), I))),
           m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())])),
         slotSet(o(), k(), v()), m.return(c(1))])),
-      // A new own key: an inherited accessor's setter takes the write instead.
+      // A new own key: an inherited accessor's setter takes the write instead, and an inherited read-only
+      // data property refuses it ($acc.any is also set once any read-only property exists).
       m.if(m.global.get("$acc.any", I), m.block(`set.walk.end.${lp}`, [
         S(9, protoOf(o())),
         m.loop(`set.walk.${lp}`, m.block(null, [
@@ -677,6 +762,8 @@ export function dynObjects(ctx: DynObjectContext) {
             // A struct object's fields are plain data (never an accessor).
             ...(structOn ? [m.br(`set.walk.end.${lp}`, isStruct(shapeOf(co())))] : []),
             m.if(m.ref.test(slotGet(co(), k()), nn(ACC())), runSetter(m.ref.cast(slotGet(co(), k()), nn(ACC())), o(), v())),
+            // An inherited read-only data property refuses the write (no own key is made).
+            m.if(m.i32.and(m.call(flagsAt(), [shapeOf(co()), k()], I), c(ATTR_READONLY)), m.return(c(0))),
             m.br(`set.walk.end.${lp}`)])),
           S(9, protoOf(co())), m.br(`set.walk.${lp}`)]))])),
       // A non-extensible object refuses the new key (0).
@@ -703,6 +790,9 @@ export function dynObjects(ctx: DynObjectContext) {
     declareGlobals();
     const o = () => L(0, OB()), ic = () => L(3, nn(IC())), k = () => L(4, I), sl = () => L(5, ANY());
     return m.block(null, [
+      // The site's cached accessor slot: the object's own setter runs (0 when it has none).
+      m.if(m.i32.and(m.ref.eq(shapeOf(o()), m.struct.get(IC_ASHAPE, ic(), SH(), false)), m.i32.ge_s(m.struct.get(IC_ASLOT, ic(), I, false), c(0))),
+        runSetter(m.ref.cast(slotGet(o(), m.struct.get(IC_ASLOT, ic(), I, false)), nn(ACC())), o(), L(2, A))),
       m.if(m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_TFROM, ic(), SH(), false)),
         m.if(m.global.get("$acc.any", I), m.call(sameProto(), [o(), ic()], I), c(1)), c(0)), m.block(null, [
         S(4, m.struct.get(IC_TSLOT, ic(), I, false)),
@@ -777,11 +867,37 @@ export function dynObjects(ctx: DynObjectContext) {
       c(1),
     ], I);
   });
-  /** Definition: own slot `a` holds `v` directly (no setter, no attribute check). */
-  const defineRaw = () => helper("$obj.defineRaw", [OB(), I, A], N, [I], () => m.block(null, [
-    ...demoteFirst(() => L(0, OB())),
-    S(3, m.call(find(), [shapeOf(L(0, OB())), L(1, I)], I)),
-    m.if(m.i32.ge_s(L(3, I), c(0)), slotSet(L(0, OB()), L(3, I), L(2, A)), m.drop(m.call(append(), [L(0, OB()), L(1, I), L(2, A)], I)))]));
+  /** Definition: own slot `a` holds `v` directly (no setter, no attribute check). The slot's ATTR_ACCESSOR bit
+   * follows what it now holds (a reflag transition, or the dictionary's byte). */
+  const defineRaw = () => helper("$obj.defineRaw", [OB(), I, A], N, [I, I, I], () => {
+    const o = () => L(0, OB()), k = () => L(3, I), cur = () => L(4, I), want = () => L(5, I);
+    return m.block(null, [
+      ...demoteFirst(o),
+      S(3, m.call(find(), [shapeOf(o()), L(1, I)], I)),
+      m.if(m.i32.ge_s(k(), c(0)), slotSet(o(), k(), L(2, A)), m.block(null, [
+        m.if(m.i32.eqz(m.call(append(), [o(), L(1, I), L(2, A)], I)), m.return()),
+        S(3, m.i32.sub(shapeGet(SHAPE_COUNT, shapeOf(o()), I), c(1)))])),
+      S(4, m.call(flagsAt(), [shapeOf(o()), k()], I)),
+      S(5, m.if(m.ref.test(L(2, A), nn(ACC())), m.i32.or(cur(), c(ATTR_ACCESSOR)), m.i32.and(cur(), c(~ATTR_ACCESSOR)))),
+      m.if(m.i32.ne(want(), cur()), m.call(reflagAt(), [o(), k(), want()], N)),
+    ]);
+  });
+  /** Slot k of o (not a struct object) takes attribute byte `f`: a shared shape's reflag transition, or a
+   * dictionary's byte in place. */
+  const reflagAt = () => helper("$obj.reflagAt", [OB(), I, I], N, [SH(), I8S()], () => {
+    const o = () => L(0, OB()), k = () => L(1, I), f = () => L(2, I), d = () => L(3, SH()), fl = () => L(4, I8S());
+    return m.block(null, [
+      S(3, shapeOf(o())),
+      m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), m.block(null, [m.struct.set(OBJ_SHAPE, o(), m.call(reflag(), [d(), k(), f()], SH())), m.return()])),
+      S(4, shapeGet(SHAPE_FLAGS, d(), I8S())),
+      m.if(m.if(m.ref.is_null(fl()), c(1), m.i32.ge_u(k(), m.array.len(fl()))), m.block(null, [
+        S(4, m.array.new_default(heap(I8S()), m.array.len(shapeGet(SHAPE_KEYS, d(), I32S())))),
+        m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_FLAGS, d(), I8S()))),
+          m.array.copy(fl(), c(0), shapeGet(SHAPE_FLAGS, d(), I8S()), c(0), m.array.len(shapeGet(SHAPE_FLAGS, d(), I8S())))),
+        m.struct.set(SHAPE_FLAGS, d(), fl())])),
+      m.array.set(fl(), k(), f()),
+    ]);
+  });
   /** `delete o[atom]`: the object moves to a dictionary shape; 0 when the property is non-configurable. */
   const del = () => helper("$obj.delete", [OB(), I], I, [I, SH(), I, I], () => {
     const o = () => L(0, OB()), k = () => L(2, I), d = () => L(3, SH()), n = () => L(4, I), j = () => L(5, I);
@@ -792,6 +908,11 @@ export function dynObjects(ctx: DynObjectContext) {
       ...demoteFirst(o),
       m.if(m.i32.and(m.call(flagsAt(), [shapeOf(o()), k()], I), c(ATTR_FIXED)), m.return(c(0))),
       S(3, shapeOf(o())),
+      // The last key of a shared shape it was added to: back to the shape it was added from (same keys before it,
+      // same attributes), which stays shared and cached.
+      m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), m.if(m.i32.eq(k(), m.i32.sub(shapeGet(SHAPE_COUNT, d(), I), c(1))),
+        m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_PARENT, d(), SH()))), m.if(m.i32.eq(shapeGet(SHAPE_COUNT, shapeGet(SHAPE_PARENT, d(), SH()), I), k()),
+          m.block(null, [slotSet(o(), k(), m.ref.null(A)), m.struct.set(OBJ_SHAPE, o(), shapeGet(SHAPE_PARENT, d(), SH())), m.return(c(1))]))))),
       m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), S(3, m.call(toDict(), [d()], SH()))),
       S(4, m.i32.sub(shapeGet(SHAPE_COUNT, d(), I), c(1))),
       // The index drops the key and renumbers the later slots (before the keys move down).
@@ -895,8 +1016,8 @@ export function dynObjects(ctx: DynObjectContext) {
 
   /** The atoms a for-in over `v` visits, when they are exactly its shape's
    * key list in order, or null. That holds for a native object whose shape is
-   * shared (non-dictionary: its key array is never mutated, and every key is
-   * enumerable), with no array-index key (those enumerate first, ascending),
+   * shared with no attribute bytes (its key array is never mutated, and every
+   * key is enumerable), with no array-index key (those enumerate first, ascending),
    * and whose prototype adds nothing (not a native object: the default
    * Object.prototype has no enumerable keys). The array is the live shape's
    * own, so the caller holds a snapshot without copying it. */
@@ -906,6 +1027,8 @@ export function dynObjects(ctx: DynObjectContext) {
       m.if(m.i32.eqz(m.ref.test(v(), OBN())), m.return(m.ref.null(I32S()))),
       S(1, m.ref.cast(v(), OBN())), S(2, shapeOf(o())),
       m.if(shapeGet(SHAPE_DICT, s(), I), m.return(m.ref.null(I32S()))),
+      // A shape with attribute bytes may hide keys: the full enumeration decides.
+      m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_FLAGS, s(), I8S()))), m.return(m.ref.null(I32S()))),
       m.if(m.ref.test(protoOf(o()), OBN()), m.return(m.ref.null(I32S()))),
       S(3, shapeGet(SHAPE_KEYS, s(), I32S())),
       m.if(m.i32.ne(m.array.len(keys()), shapeGet(SHAPE_COUNT, s(), I)), m.return(m.ref.null(I32S()))),
@@ -916,22 +1039,19 @@ export function dynObjects(ctx: DynObjectContext) {
     ], I32S());
   });
 
-  /** Record attribute bits for an existing own property (moves the object to a dictionary shape). */
-  const setFlags = () => helper("$obj.setFlags", [OB(), I, I], N, [SH(), I, I8S()], () => {
-    const o = () => L(0, OB()), a = () => L(1, I), f = () => L(2, I), d = () => L(3, SH()), k = () => L(4, I), fl = () => L(5, I8S());
+  /** Record attribute bits for an existing own property (the slot's ATTR_ACCESSOR bit is kept): a shared shape
+   * takes the reflag transition (none when nothing changes), a dictionary records them in place. */
+  const setFlags = () => helper("$obj.setFlags", [OB(), I, I], N, [I, I, I], () => {
+    const o = () => L(0, OB()), a = () => L(1, I), f = () => L(2, I), k = () => L(3, I), cur = () => L(4, I), nf = () => L(5, I);
     return m.block(null, [
       ...demoteFirst(o),
-      S(3, shapeOf(o())),
-      m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), m.block(null, [S(3, m.call(toDict(), [d()], SH())), m.struct.set(OBJ_SHAPE, o(), d())])),
-      S(4, m.call(find(), [d(), a()], I)),
+      S(3, m.call(find(), [shapeOf(o()), a()], I)),
       m.if(m.i32.lt_s(k(), c(0)), m.return()),
-      S(5, shapeGet(SHAPE_FLAGS, d(), I8S())),
-      m.if(m.if(m.ref.is_null(fl()), c(1), m.i32.ge_u(k(), m.array.len(fl()))), m.block(null, [
-        S(5, m.array.new_default(heap(I8S()), m.array.len(shapeGet(SHAPE_KEYS, d(), I32S())))),
-        m.if(m.i32.eqz(m.ref.is_null(shapeGet(SHAPE_FLAGS, d(), I8S()))),
-          m.array.copy(fl(), c(0), shapeGet(SHAPE_FLAGS, d(), I8S()), c(0), m.array.len(shapeGet(SHAPE_FLAGS, d(), I8S())))),
-        m.struct.set(SHAPE_FLAGS, d(), fl())])),
-      m.array.set(fl(), k(), f()),
+      S(4, m.call(flagsAt(), [shapeOf(o()), k()], I)),
+      S(5, m.i32.or(m.i32.and(f(), c(~ATTR_ACCESSOR)), m.i32.and(cur(), c(ATTR_ACCESSOR)))),
+      m.if(m.i32.eq(nf(), cur()), m.return()),
+      m.call(reflagAt(), [o(), k(), nf()], N),
+      ...readOnlyMark(m.i32.and(nf(), m.i32.xor(cur(), c(-1)))),
     ]);
   });
 
@@ -954,6 +1074,7 @@ export function dynObjects(ctx: DynObjectContext) {
       forRange(5, c(0), n, [m.array.set(fl(), k(), m.i32.or(m.array.get(fl(), k(), I, false),
         m.if(m.i32.and(m.i32.eq(level(), c(2)), m.i32.eqz(m.ref.test(slotGet(o(), k()), nn(ACC())))), c(ATTR_FIXED | ATTR_READONLY), c(ATTR_FIXED))))]),
       m.struct.set(SHAPE_FLAGS, d(), fl()),
+      ...readOnlyMark(m.select(m.i32.eq(level(), c(2)), c(ATTR_READONLY), c(0))),
     ]);
   });
   /** Whether the object is at least at an integrity level: 0 not extensible, 1 sealed, 2 frozen. */
@@ -972,6 +1093,11 @@ export function dynObjects(ctx: DynObjectContext) {
   });
 
   const bumpEpoch = () => m.global.set("$acc.epoch", m.i32.add(m.global.get("$acc.epoch", I), c(1)));
+  /** After attribute bits `f` were recorded: a read-only property now exists (new-key writes check the prototype
+   * chain for one), and a cached add transition rechecks its chain (the object may be a prototype). */
+  function readOnlyMark(f: number): number[] {
+    return [m.if(m.i32.and(f, c(ATTR_READONLY)), m.block(null, [m.global.set("$acc.any", c(1)), bumpEpoch()]))];
+  }
 
   /* ── constructor structs (ctor-structs.ts) ───────────────────────────
    * A struct object's properties live in its fields; its shape is one of
@@ -1115,7 +1241,8 @@ export function dynObjects(ctx: DynObjectContext) {
         S(2, m.ref.cast(p(), OBN())),
         m.if(m.i32.eqz(isStruct(shapeOf(po()))), m.block(null, ctors[i]!.fields.map(f => m.block(null, [
           S(3, m.call(find(), [shapeOf(po()), c(atom(f.name))], I)),
-          m.if(m.i32.ge_s(k(), c(0)), m.if(m.ref.test(slotGet(po(), k()), nn(ACC())), m.return(c(0))))])))),
+          m.if(m.i32.ge_s(k(), c(0)), m.if(m.i32.or(m.ref.test(slotGet(po(), k()), nn(ACC())),
+            m.i32.and(m.call(flagsAt(), [shapeOf(po()), k()], I), c(ATTR_READONLY))), m.return(c(0))))])))),
         S(1, protoOf(po())), m.br(`ok.top.${lp}`)]))]),
       m.global.set(okProto, m.ref.cast(proto(), nn(binaryen.eqref))), m.global.set(okEpoch, epoch()),
       c(1),
@@ -1133,7 +1260,7 @@ export function dynObjects(ctx: DynObjectContext) {
   const newIC = (): string => {
     declareGlobals();
     const name = `$ic.${icCount++}`;
-    m.addGlobal(name, nn(IC()), false, m.struct.new([m.ref.null(SH()), c(0), m.ref.null(SH()), m.ref.null(SH()), c(0), m.ref.null(binaryen.eqref), c(0)], heap(IC())));
+    m.addGlobal(name, nn(IC()), false, m.struct.new([m.ref.null(SH()), c(0), m.ref.null(SH()), m.ref.null(SH()), c(0), m.ref.null(binaryen.eqref), c(0), m.ref.null(SH()), c(0)], heap(IC())));
     return name;
   };
   /** Allocation sites that remember how large their objects become (`new`):
@@ -1170,8 +1297,8 @@ export function dynObjects(ctx: DynObjectContext) {
     return { ic: icv, get: (o: () => number) => m.call(getAt(), [o(), c(atom(name)), icv()], A) };
   };
   /** Whether object `o` has the shape cache `ic` holds: then the cached slot
-   * is an own data slot (caches skip dictionary shapes, where accessors
-   * live), so reading it has no effects. */
+   * is an own data slot (an accessor slot is cached apart, and dictionary
+   * shapes not at all), so reading it has no effects. */
   const cacheHit = (o: number, ic: number) => m.ref.eq(shapeOf(o), m.struct.get(IC_SHAPE, ic, SH(), false));
   /** The value in `o`'s slot cached by `ic` (valid on a cacheHit). */
   const cachedSlot = (o: number, ic: number) => slotGet(o, m.struct.get(IC_SLOT, ic, I, false));
@@ -1221,7 +1348,8 @@ export function dynObjects(ctx: DynObjectContext) {
     newSite, siteRef: (name: string) => m.global.get(name, nn(IC())), siteType: () => nn(IC()),
     createAt, noteSize: (site: number, v: number) => m.call(noteSize(), [site, v], N),
     get: (o: number, a: number) => m.call(getAt(), [o, a, m.ref.null(IC())], A),
-    /** An own-data write that ignores attributes' refusal (definitions, initialization). */
+    /** A write whose refusal is ignored (a sloppy write, initialization of a fresh object): it runs a setter it
+     * meets and is refused by a read-only property, own or inherited. A definition is defineValue. */
     set: (o: number, a: number, v: number) => m.drop(m.call(setAt(), [o, a, v, m.ref.null(IC())], I)),
     /** A strict write: 1 written, 0 refused (read-only). */
     trySet: (o: number, a: number, v: number) => m.call(setAt(), [o, a, v, m.ref.null(IC())], I),

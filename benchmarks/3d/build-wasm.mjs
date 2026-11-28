@@ -1,7 +1,7 @@
 // Builds a scene app to WasmGC with this repository's compiler and the scriptw package's own compile options
 // (npm/wasmgc/lib/compile.mjs: what `scriptw build --browser --release` passes).
 //
-//   node benchmarks/3d/build-wasm.mjs <three|lite|lite-tree|core> [out.wasm] [--compile-packages <list> [--no-native-any]]
+//   node benchmarks/3d/build-wasm.mjs <three|lite|lite-tree|lite-mat|core> [out.wasm] [--compile-packages <list> [--no-native-any]]
 //     [--intrinsics <manifest>] [--dev]
 //
 // Without --compile-packages the library stays npm JavaScript, which the page hands to the loader (`modules`); with it,

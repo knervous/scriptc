@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3590 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3620 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1165,6 +1165,9 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `benchmarks/3d/core/modules.ts`
 - `benchmarks/3d/kernels/mat4.ts`
 - `benchmarks/3d/kernels/run.mjs`
+- `benchmarks/3d/lite-mat/app.ts`
+- `benchmarks/3d/lite-mat/entry.ts`
+- `benchmarks/3d/lite-mat/modules.ts`
 - `benchmarks/3d/lite-tree/app.ts`
 - `benchmarks/3d/lite-tree/entry.ts`
 - `benchmarks/3d/lite-tree/modules.ts`
@@ -1175,15 +1178,20 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `benchmarks/3d/package.json`
 - `benchmarks/3d/page/bench.js`
 - `benchmarks/3d/page/index.html`
+- `benchmarks/3d/profile.mjs`
 - `benchmarks/3d/receipts/library-perf-compiled-in.json`
 - `benchmarks/3d/receipts/library-perf-counts.json`
 - `benchmarks/3d/receipts/library-perf-lite-10k.json`
 - `benchmarks/3d/receipts/library-perf-scenes.json`
 - `benchmarks/3d/receipts/lite-compiled-counts.json`
 - `benchmarks/3d/receipts/lite-compiled.json`
+- `benchmarks/3d/receipts/lite-object-model-counts.json`
+- `benchmarks/3d/receipts/lite-object-model.json`
 - `benchmarks/3d/receipts/lite-tree.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
+- `benchmarks/3d/receipts/three-class-dispatch-counts.json`
+- `benchmarks/3d/receipts/three-class-dispatch.json`
 - `benchmarks/3d/receipts/three-compiled-counts.json`
 - `benchmarks/3d/receipts/three-compiled.json`
 - `benchmarks/3d/recipes/lite.intrinsics.json`
@@ -1211,8 +1219,10 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `benchmarks/frameworks/receipts/final-lui.json`
 - `benchmarks/frameworks/receipts/final.json`
 - `benchmarks/frameworks/receipts/lanes-1.json`
+- `benchmarks/frameworks/receipts/object-model-quick.json`
 - `benchmarks/frameworks/receipts/react-after-codegen.json`
 - `benchmarks/frameworks/receipts/react-compiled-counts.json`
+- `benchmarks/frameworks/receipts/react-compiled-object-model.json`
 - `benchmarks/frameworks/receipts/react-lanes-ab.json`
 - `benchmarks/frameworks/receipts/react-literals-counts.json`
 - `benchmarks/frameworks/receipts/react-literals.json`
@@ -3554,6 +3564,14 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/wasmgc-browser/fixtures/dyn-callee-page-spread.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field-reject.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-static-getter-inherited-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-static-getter-inherited.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-value-prototype-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-value-prototype.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-value-set-prototype-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-value-set-prototype.ts`
 - `tests/wasmgc-browser/fixtures/dyn-construct-boxes-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-construct-boxes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-destructure-messages-helper.js`
@@ -3568,11 +3586,19 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/wasmgc-browser/fixtures/dyn-invoke-receivers-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-invoke-receivers.ts`
 - `tests/wasmgc-browser/fixtures/dyn-invoker-unchecked.ts`
+- `tests/wasmgc-browser/fixtures/dyn-iter-page-epoch-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-iter-page-epoch.ts`
 - `tests/wasmgc-browser/fixtures/dyn-key-intern-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-key-intern.ts`
 - `tests/wasmgc-browser/fixtures/dyn-map-trailing-holes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod.ts`
+- `tests/wasmgc-browser/fixtures/dyn-optional-number-args-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-optional-number-args.ts`
+- `tests/wasmgc-browser/fixtures/dyn-param-class-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/dyn-param-class-lib/node_modules/paramclass/index.js`
+- `tests/wasmgc-browser/fixtures/dyn-param-class-lib/node_modules/paramclass/package.json`
+- `tests/wasmgc-browser/fixtures/dyn-param-class.ts`
 - `tests/wasmgc-browser/fixtures/dyn-proto-accessor-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-proto-accessor.ts`
 - `tests/wasmgc-browser/fixtures/dyn-read-unbuilt-record.ts`
@@ -3583,6 +3609,8 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/wasmgc-browser/fixtures/dyn-ref-writes-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-ref-writes-loud.ts`
 - `tests/wasmgc-browser/fixtures/dyn-ref-writes.ts`
+- `tests/wasmgc-browser/fixtures/dyn-shape-attributes-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-shape-attributes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-shared-boxes-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-shared-boxes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-strict-eq-helper.js`
@@ -3596,6 +3624,8 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/wasmgc-browser/fixtures/dyn-this-reentry.ts`
 - `tests/wasmgc-browser/fixtures/dyn-toprimitive-symbol-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-toprimitive-symbol.ts`
+- `tests/wasmgc-browser/fixtures/dyn-typed-array-alias-buffer-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-typed-array-alias-buffer.ts`
 - `tests/wasmgc-browser/fixtures/dyn-unary-minus-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-unary-minus.ts`
 - `tests/wasmgc-browser/fixtures/dynamic-import-external.ts`

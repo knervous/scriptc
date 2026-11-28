@@ -1,0 +1,58 @@
+{
+ "date": "2026-11-28T19:36:42.103Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 2,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three.compiled"
+ ],
+ "counts": {
+  "1000": {
+   "three.compiled": {
+    "callsPerFrame": 43050,
+    "calls": {
+     "host.js.eq": 9009,
+     "host.js.get@d2": 8009,
+     "host.num.toString": 5003,
+     "host.js.global.WeakMap": 4007,
+     "host.js.instanceOf": 4007,
+     "host.js.classFacade": 4007,
+     "host.js.weakMapGet@d2": 4006,
+     "host.js.arrayIterPristine": 1000,
+     "host.bytes.isKind": 1000,
+     "host.bytes.unwrap": 1000,
+     "host.js.callMethod.3@d5": 1000,
+     "host.js.callMethod.4@d6": 1000,
+     "host.js.weakMapSet": 1,
+     "host.js.callMethod.1@d3": 1
+    },
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "three.compiled": {
+    "callsPerFrame": 72741.7,
+    "calls": {
+     "host.js.eq": 15223.5,
+     "host.js.get@d2": 13533,
+     "host.num.toString": 8455.7,
+     "host.js.global.WeakMap": 6769,
+     "host.js.instanceOf": 6769,
+     "host.js.classFacade": 6769,
+     "host.js.weakMapGet@d2": 6768,
+     "host.js.arrayIterPristine": 1690.5,
+     "host.bytes.isKind": 1690.5,
+     "host.bytes.unwrap": 1690.5,
+     "host.js.callMethod.3@d5": 1690.5,
+     "host.js.callMethod.4@d6": 1690.5,
+     "host.js.weakMapSet": 1,
+     "host.js.callMethod.1@d3": 1
+    },
+    "checksum": 1792
+   }
+  }
+ },
+ "errors": []
+}

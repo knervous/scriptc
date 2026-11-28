@@ -85,6 +85,8 @@ export const SHAPE_KEYS = 0, SHAPE_COUNT = 1, SHAPE_PARENT = 2, SHAPE_TKEYS = 3,
  * transition (from, to, slot) with the prototype and accessor epoch it was
  * checked against. */
 export const IC_SHAPE = 0, IC_SLOT = 1, IC_TFROM = 2, IC_TTO = 3, IC_TSLOT = 4, IC_TPROTO = 5, IC_TEPOCH = 6;
+/** An inline cache's accessor slot (shape, slot): the object's own accessor there runs (read or write). */
+export const IC_ASHAPE = 7, IC_ASLOT = 8;
 /** Closure fields; INVOKE and PROPS exist on the native-dyn browser target only.
  * The last field is META (closureMeta): the source function's JS name,
  * length and kind ($fnmeta), null for compiler-made adapters. */
@@ -503,7 +505,7 @@ export class GcTypes {
     // and always in a shared runtime (its group cannot depend on the program).
     this.slot("dyn:obj", (b, i) => { b.setStructType(i, this.objBaseFields(b)); if (this.ctorKeys.length || this.sharedRuntime) b.setOpen(i); });
     this.slot("dyn:ic", (b, i) => b.setStructType(i, [own(b, "dyn:shape"), count, own(b, "dyn:shape"), own(b, "dyn:shape"), count,
-      { type: binaryen.eqref, packedType: binaryen.notPacked, mutable: true }, count]));
+      { type: binaryen.eqref, packedType: binaryen.notPacked, mutable: true }, count, own(b, "dyn:shape"), count]));
     // Caches of shared boxes: small integers, and atom names as dyn strings.
     this.slot("numboxes", (b, i) => b.setArrayType(i, b.getTempRefType(this.htIndex(b, this.slots.get("dyn:num")!), true), binaryen.notPacked, true));
     this.slot("strboxes", (b, i) => b.setArrayType(i, b.getTempRefType(this.htIndex(b, this.slots.get("dyn:str")!), true), binaryen.notPacked, true));

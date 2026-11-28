@@ -799,6 +799,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   if (shared && opts.experimentalJsConstructorStructs) unsupported("constructor structs with a shared runtime (their layouts are module-private; another module's generic paths could not read them)");
   const sharedOwnerNs = shared ? (shared.role === "owner" ? ns! : shared.owner) : "";
   const types = new GcTypes(mod, unsupported, opts.engineDyn === true, browser, shared !== undefined);
+  /** The page epoch (browser native dyn): bumped before every host import that may run page code, and on every
+   * entry to and exit from compiled code, so a fact about page state checked at one epoch (the array iteration
+   * protocol is the engine's own) still holds while the epoch is unchanged: page code ran in between only if it
+   * moved. A shared runtime's modules call one another directly, and keep no such facts. */
+  const pageEpochOn = types.nativeDyn && browser && !opts.hostHandles && !shared;
+  const PAGE_EPOCH = "$page.epoch";
+  // 64 bits: it never wraps back to an epoch a fact was checked at.
+  if (pageEpochOn) m.addGlobal(PAGE_EPOCH, binaryen.i64, true, m.i64.const(1n as unknown as number));
+  /** A page fact cache: whether the fact was last found true at the current page epoch, else `check` (a host call that
+   * runs no page code), remembering the epoch of a true answer. */
+  const pageFact = (cacheGlobal: string, check: () => number): number => {
+    if (!pageEpochOn) return check();
+    if (!globals.has(cacheGlobal)) { m.addGlobal(cacheGlobal, binaryen.i64, true, m.i64.const(0n as unknown as number)); globals.set(cacheGlobal, binaryen.i64); }
+    const epoch = () => m.global.get(PAGE_EPOCH, binaryen.i64);
+    return m.if(m.i64.eq(m.global.get(cacheGlobal, binaryen.i64), epoch()), m.i32.const(1),
+      m.if(check(), m.block(null, [m.global.set(cacheGlobal, epoch()), m.i32.const(1)], i32), m.i32.const(0)));
+  };
   // The lazily assigned identity id (classes, browser records, dyn Map/Set): the native host's, and the browser's own, so a compiled
   // reference hashes inside Wasm (idHash) rather than through the page's obj.id. A shared runtime (WasmGcLink.sharedRuntime) keeps
   // its module-crossing layouts without the field, and hashes through the host.
@@ -1721,13 +1738,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       hostImportsByInternal.set(internal, { name, params, result });
       // `module\0field` names a non-host import (a linked module's export).
       const sep = name.indexOf("\u0000");
-      // experimentalDomMirror: an import that may run page code changes the
-      // mirror's epoch before the call (a wrapper wasm-opt inlines).
-      const target = domMirror && !pageCodeFree(name) ? `${internal}.imp` : internal;
+      // An import that may run page code changes the page epoch (and the
+      // experimentalDomMirror's) before the call (a wrapper wasm-opt inlines).
+      const target = (domMirror || pageEpochOn) && !pageCodeFree(name) ? `${internal}.imp` : internal;
       if (sep >= 0) m.addFunctionImport(target, name.slice(0, sep), name.slice(sep + 1), binaryen.createType(params), result);
       else m.addFunctionImport(target, hostModule, name, binaryen.createType(params), result);
       if (target !== internal) m.addFunction(internal, binaryen.createType(params), result, [],
-        m.block(null, [domBump(), m.call(target, params.map((p, i) => m.local.get(i, p)), result)], result));
+        m.block(null, [pageBump(), m.call(target, params.map((p, i) => m.local.get(i, p)), result)], result));
     }
     return internal;
   };
@@ -2161,6 +2178,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const domEpoch = () => m.global.get(DOM_EPOCH, i32);
   /** Page code may have run: every structure fact of every mirror is stale. */
   const domBump = () => m.global.set(DOM_EPOCH, m.i32.add(m.global.get(DOM_EPOCH, i32), m.i32.const(1)));
+  /** Page code may run or have run: the mirror's epoch and the page epoch move. */
+  function pageBump(): number {
+    const bumps = [...(domMirror ? [domBump()] : []), ...(pageEpochOn ? [m.global.set(PAGE_EPOCH, m.i64.add(m.global.get(PAGE_EPOCH, binaryen.i64), m.i64.const(1n as unknown as number)))] : [])];
+    return bumps.length === 1 ? bumps[0]! : m.block(null, bumps);
+  }
   /** A dyn value as the page sees it: a mirror's node, any other value as itself (extern.convert_any). */
   const pageExt = (v: number): number => !domMirror ? externConvertAny(m, v) : m.call(defineHelper("$page.ext", () => {
     const x = () => m.local.get(0, binaryen.anyref);
@@ -2659,7 +2681,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.ref.is_null(holder()), m.return(opts.hostHandles ? m.i32.const(0x2545f491) : hostCall("obj.id", [pageExt(x())], [binaryen.externref], i32))),
       m.if(m.i32.lt_s(dobj.find(m.ref.as_non_null(holder()), KEY), m.i32.const(0)), m.block(null, [
         m.local.set(2, m.global.get(next, i32)), m.global.set(next, m.i32.add(id(), m.i32.const(1))),
-        dobj.set(m.ref.as_non_null(holder()), KEY, boxDyn("dyn:num", m.f64.convert_s.i32(id()))),
+        dobj.defineValue(m.ref.as_non_null(holder()), KEY, boxDyn("dyn:num", m.f64.convert_s.i32(id()))),
         dobj.setFlags(m.ref.as_non_null(holder()), KEY, m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))])),
       m.i32.mul(m.i32.trunc_s_sat.f64(numOf(dobj.get(m.ref.as_non_null(holder()), KEY))), m.i32.const(0x9e3779b1 | 0)),
     ], i32));
@@ -4188,6 +4210,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.if(m.ref.is_null(m.local.get(strBox, box.ref)), m.local.set(strBox, m.struct.new([expr(e), m.i32.const(0)], box.heap))),
         m.ref.as_non_null(m.local.get(strBox, box.ref))], nonNull(box.ref));
     }
+    // A number wrapped into a union with an undefined arm, straight into dyn: the union box would only be read back
+    // (unionWrap takes the reserved undefined NaN to the undefined arm, any other f64 to the number arm).
+    if (types.nativeDyn && e.kind === "unionWrap" && e.value && e.value.type.kind === "f64" && types.unionArms(e.unionId)[e.tag]?.kind === "f64" &&
+        types.unionArms(e.unionId).some(a => a.kind === "undefinedT")) {
+      const t = temp(f64);
+      return m.block(null, [m.local.set(t, expr(e.value)),
+        m.if(isUndefNaN(m.local.get(t, f64)), m.ref.null(binaryen.anyref), toDynValue(m.local.get(t, f64), { kind: "f64" }, e.loc))], binaryen.anyref);
+    }
     return toDynValue(expr(e), e.type, e.loc);
   };
   /** Box an already-emitted value of IR type `t` into the dyn encoding. */
@@ -4916,7 +4946,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.or(m.ref.is_null(a0()), isA(a0(), "dyn:null")), m.return(dobj.create())),
       m.if(isNativeObject(a0), m.return(a0())),
       throwError("%TypeError", "Object(primitive) boxing is not supported on compiled values yet"), m.unreachable()], A));
-    const own = (key: string, v: number, flags: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
+    const own = (key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
     m.addFunction("$ctor.Object.make", binaryen.none, A, [dynObj().ref], m.block(null, [
       m.local.set(0, dobj.create()), own("length", boxDyn("dyn:num", m.f64.const(1)), ATTR_READONLY | ATTR_HIDDEN), own("name", boxDyn("dyn:str", stringConst(m, "Object")), ATTR_READONLY | ATTR_HIDDEN),
       m.struct.new([sig(), m.ref.null(binaryen.structref), sig(), p(), m.ref.null(binaryen.externref), m.ref.null(types.fnMeta()!), m.ref.null(binaryen.anyref)], binaryen.getHeapType(types.closureFinal()!))], A));
@@ -4931,7 +4961,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.eq(argc(), m.i32.const(1)), m.return(m.call(dynArrCtor(), [a(0)], dynArr().ref))),
       m.local.set(8, m.call(uniformRest(), [m.i32.const(0), argc(), a(0), a(1), a(2), a(3), m.local.get(7, DYNARR_NULL())], dynArr().ref)),
       all()], A));
-    const own = (key: string, v: number, flags: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
+    const own = (key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
     m.addFunction("$ctor.Array.make", binaryen.none, A, [dynObj().ref], m.block(null, [
       m.local.set(0, dobj.create()), own("length", boxDyn("dyn:num", m.f64.const(1)), ATTR_READONLY | ATTR_HIDDEN), own("name", boxDyn("dyn:str", stringConst(m, "Array")), ATTR_READONLY | ATTR_HIDDEN),
       m.struct.new([sig(), m.ref.null(binaryen.structref), sig(), p(), m.ref.null(binaryen.externref), m.ref.null(types.fnMeta()!), m.ref.null(binaryen.anyref)], binaryen.getHeapType(types.closureFinal()!))], A));
@@ -7666,7 +7696,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const profileTransitions = new Map<string, { from: string; to: string; chainOk: (o: () => number) => number; add: (o: () => number, v: number) => number }>();
   /** `$pgo.chain.cold(o, atom)`: whether an add of `atom` to `o` may skip the
    * setter search: o's prototype is compiled or the default (a page
-   * prototype is never cached) and no object on its chain holds an accessor
+   * prototype is never cached) and no object on its chain holds an accessor or a read-only data property
    * for `atom` before the first one holding the key (as $obj.setAt walks). */
   const profileChain = () => defineOwn("$pgo.chain.cold", [dynObj().ref, i32], i32, () => {
     const o = () => m.local.get(0, dynObj().ref), atom = () => m.local.get(1, i32), cur = temp(A), co = temp(dynObj().ref), k = temp(i32), walk = `pgochain${labelSeq++}`;
@@ -7679,7 +7709,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(co, m.ref.cast(C(), nonNull(dynObj().ref))),
         m.local.set(k, dobj.find(CO(), atom())),
         m.if(m.i32.ge_s(m.local.get(k, i32), m.i32.const(0)), m.block(null, [
-          m.if(dobj.isAccAt(CO(), m.local.get(k, i32)), m.return(m.i32.const(0))),
+          m.if(m.i32.or(dobj.isAccAt(CO(), m.local.get(k, i32)), m.i32.and(dobj.flagsAtSlot(CO(), m.local.get(k, i32)), m.i32.const(ATTR_READONLY))), m.return(m.i32.const(0))),
           m.br(`${walk}.end`)])),
         m.local.set(cur, dobj.protoOf(CO())),
         m.br(walk)]))]),
@@ -9632,12 +9662,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const v = () => m.local.get(0, A), p = () => m.local.get(1, A), E = binaryen.externref;
     const pageProto = (ctor: string) => opts.hostHandles && ctor === "Array" ? arrayProtoObject() : opts.hostHandles && ctor === "Object" ? objectProtoObject() : opts.hostHandles && ctor === "Function" ? functionProtoObject()
       : opts.hostHandles && (ctor === "Map" || ctor === "Set") ? collProtoObject(ctor) : fromJsC([hostCall("js.protoOf", [stringConst(m, ctor)], [E], E)], A);
-    m.addFunction("$dyn.getPrototype", A, A, [A], m.block(null, [
+    m.addFunction("$dyn.getPrototype", A, A, [A, i32], m.block(null, [
       nullishThrow(v, "convert"),
       m.if(isA(v(), "dyn:obj"), m.block(null, [
         m.local.set(1, dobj.protoOf(asA(v(), "dyn:obj"))),
         m.return(m.if(m.ref.is_null(p()), pageProto("Object"), m.if(isA(p(), "dyn:null"), m.global.get("$dyn.null", dynNull.ref), p())))])),
       m.if(isA(v(), "dyn:arr"), m.return(pageProto("Array"))),
+      // A class value of a class that extends a compiled class: the base class's value (a derived class's
+      // [[Prototype]] is its heritage); any other function is Function.prototype's.
+      ...(types.fnBase() && types.nativeDyn && types.slotsHas("classval") ? (() => {
+        const derived = (mod.classes ?? []).filter((c) => c.base !== undefined && !c.runtime && !(mod.classes ?? []).find((b) => b.name === c.base)?.runtime &&
+          classIds.has(c.name) && classIds.has(c.base) && classDef(c.base) !== undefined && classDef(c.name) !== undefined);
+        if (!derived.length) return [];
+        const cid = 2;
+        return [m.if(m.ref.test(v(), nonNull(CV())), m.block(null, [
+          m.local.set(cid, classIdOf(m.ref.cast(v(), nonNull(CV())))),
+          ...derived.map((c) => m.if(m.i32.eq(m.local.get(cid, i32), m.i32.const(classIds.get(c.name)!)), m.return(classObjOf(c.base!))))]))];
+      })() : []),
       ...(types.fnBase() ? [m.if(fnTest(v()), m.return(pageProto("Function")))] : []),
       m.if(m.i32.eqz(compiledRef(v())), m.return(fromJsC([hostCall("js.objOp1", [stringConst(m, "getPrototypeOf"), pageExt(v())], [E, E], E)], A))),
       // A typed array or tuple is an array to JS (typed records stay plain objects).
@@ -9698,7 +9739,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynFnProps = () => defineHelper("$dyn.fnProps", () => {
     const fb = nonNull(types.fnBase()!), f = () => fnCast(m.local.get(0, A)), p = () => m.local.get(1, dynObj().ref);
     const MT = types.fnMeta()!, meta = () => m.local.get(2, MT), proto = () => m.local.get(3, dynObj().ref);
-    const own = (o: () => number, key: string, v: number, flags: number) => m.block(null, [dobj.set(o(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(o(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
+    const own = (o: () => number, key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(o(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(o(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
     m.addFunction("$dyn.fnProps", A, dynObj().ref, [dynObj().ref, MT, dynObj().ref], m.block(null, [
       m.local.set(1, m.struct.get(CLOSURE_PROPS, f(), dynObj().ref, false)),
       m.if(m.ref.is_null(p()), m.block(null, [m.local.set(1, dobj.create()), m.struct.set(CLOSURE_PROPS, f(), p()),
@@ -9725,6 +9766,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const f = () => m.local.get(0, A), a = () => m.local.get(1, i32), p = () => m.local.get(2, dynObj().ref);
     const fb = nonNull(types.fnBase()!), MT = types.fnMeta()!, meta = () => m.local.get(3, MT);
     m.addFunction("$dyn.fnGet", binaryen.createType([A, i32]), A, [dynObj().ref, MT], m.block(null, [
+      // `f.__proto__` (the Object.prototype accessor): the function's [[Prototype]] (a derived class value's
+      // base class, else Function.prototype) unless a static `__proto__` is defined on it or a base.
+      m.if(m.i32.eq(a(), m.i32.const(dobj.atom("__proto__"))), m.if(m.ref.is_null(m.call(dynFnHolder(), [f(), a()], dynObj().ref)),
+        m.return(m.call(dynGetPrototype(), [f()], A)))),
       m.if(m.ref.is_null(m.struct.get(CLOSURE_PROPS, fnCast(f()), dynObj().ref, false)), m.block(null, [
         m.local.set(3, m.struct.get(closureMeta(true), fnCast(f()), MT, false)),
         m.if(m.ref.is_null(meta()), m.return(m.call(dynInherited(), [f(), a()], A))),
@@ -10341,7 +10386,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     defineHelper(`${fn}.make`, () => {
       const [length, short] = { "hasOwnProperty": [1, "hasOwnProperty"], "toString": [0, "toString"], "Object.is": [2, "is"], "isPrototypeOf": [1, "isPrototypeOf"], "ArrayBuffer.slice": [2, "slice"] }[name] as [number, string];
       const p = () => m.local.get(0, dynObj().ref);
-      const own = (key: string, v: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]);
+      const own = (key: string, v: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]);
       const made = m.struct.new([fnSlot(fn, types.dynInvokeSig()), m.ref.null(binaryen.structref),
         fnSlot(fn, types.dynInvokeSig()), p(), m.ref.null(binaryen.externref), m.ref.null(types.fnMeta()!), m.ref.null(binaryen.anyref)], binaryen.getHeapType(types.closureFinal()!));
       // Browser native dyn: adopt the page's builtin (js.adoptBuiltin): page reads of it
@@ -15647,10 +15692,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.block("oc.done", [m.loop("oc.next", m.block(null, [
               m.br("oc.done", m.i32.ge_s(m.local.get(i, i32), m.struct.get(DYN_ARR_LEN, m.local.get(names, dynArr().ref), i32, false))),
               m.local.set(key, dobj.intern(m.struct.get(0, asA(item(names, () => m.local.get(i, i32)), "dyn:str"), ST, false))),
-              dobj.set(m.local.get(props, dynObj().ref), m.local.get(key, i32), item(vals, () => m.local.get(i, i32))),
+              dobj.defineValue(m.local.get(props, dynObj().ref), m.local.get(key, i32), item(vals, () => m.local.get(i, i32))),
               dobj.setFlags(m.local.get(props, dynObj().ref), m.local.get(key, i32), m.i32.const(ATTR_HIDDEN)),
               m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br("oc.next")]))]),
-            m.block(null, [dobj.set(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), objectProtoObject()),
+            m.block(null, [dobj.defineValue(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), objectProtoObject()),
               dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))])])),
           m.global.get(g, A)], A);
       } break;
@@ -15665,13 +15710,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
             m.local.set(ctor, expr(args[0]!)), m.global.set(g, m.local.get(ctor, A)),
             m.local.set(props, m.call(dynFnProps(), [m.local.get(ctor, A)], dynObj().ref)),
-            ...(id === "Function" ? [m.block(null, [dobj.set(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), functionProtoObject()),
+            ...(id === "Function" ? [m.block(null, [dobj.defineValue(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), functionProtoObject()),
               dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))])] : []),
             m.local.set(names, asA(expr(args[1]!), "dyn:arr")), m.local.set(vals, asA(expr(args[2]!), "dyn:arr")), m.local.set(i, m.i32.const(0)),
             m.block("cs.done", [m.loop("cs.next", m.block(null, [
               m.br("cs.done", m.i32.ge_s(m.local.get(i, i32), m.struct.get(DYN_ARR_LEN, m.local.get(names, dynArr().ref), i32, false))),
               m.local.set(key, dobj.intern(m.struct.get(0, asA(item(names, () => m.local.get(i, i32)), "dyn:str"), ST, false))),
-              dobj.set(m.local.get(props, dynObj().ref), m.local.get(key, i32), item(vals, () => m.local.get(i, i32))),
+              dobj.defineValue(m.local.get(props, dynObj().ref), m.local.get(key, i32), item(vals, () => m.local.get(i, i32))),
               dobj.setFlags(m.local.get(props, dynObj().ref), m.local.get(key, i32), m.i32.const(ATTR_HIDDEN | ATTR_READONLY)),
               m.local.set(i, m.i32.add(m.local.get(i, i32), m.i32.const(1))), m.br("cs.next")]))])])),
           m.global.get(g, A)], A);
@@ -15682,13 +15727,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const g = "$once.arrayCtor";
         if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
         const ctor = temp(A), props = temp(dynObj().ref);
-        const own = (key: string, v: number) => m.block(null, [dobj.set(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), v), dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))]);
+        const own = (key: string, v: number) => m.block(null, [dobj.defineValue(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), v), dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))]);
         return m.block(null, [
           m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
             m.local.set(ctor, m.call(arrayCtorMake(), [], A)), m.global.set(g, m.local.get(ctor, A)),
             m.local.set(props, m.call(dynFnProps(), [m.local.get(ctor, A)], dynObj().ref)),
             own("isArray", expr(args[0]!)), own("from", expr(args[1]!)), own("of", expr(args[2]!)),
-            m.block(null, [dobj.set(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), arrayProtoObject()),
+            m.block(null, [dobj.defineValue(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), arrayProtoObject()),
               dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom("prototype")), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))])])),
           m.global.get(g, A)], A);
       } break;
@@ -15698,7 +15743,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const g = "$once.symbolCtor";
         if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
         const ctor = temp(A), props = temp(dynObj().ref), proto = temp(dynObj().ref);
-        const own = (key: string, v: number) => m.block(null, [dobj.set(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), v), dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))]);
+        const own = (key: string, v: number) => m.block(null, [dobj.defineValue(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), v), dobj.setFlags(m.local.get(props, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))]);
         const WELL_KNOWN = ["asyncIterator", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll", "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables"];
         return m.block(null, [
           m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
@@ -15707,8 +15752,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             own("for", expr(args[1]!)), own("keyFor", expr(args[2]!)),
             // Symbol.prototype: constructor and Symbol.toStringTag (the symbol methods are the host's, on its symbols).
             m.block(null, [m.local.set(proto, dobj.create()),
-              dobj.set(m.local.get(proto, dynObj().ref), m.i32.const(dobj.atom("constructor")), m.local.get(ctor, A)), dobj.setFlags(m.local.get(proto, dynObj().ref), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN)),
-              dobj.set(m.local.get(proto, dynObj().ref), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "Symbol"))), dobj.setFlags(m.local.get(proto, dynObj().ref), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN)),
+              dobj.defineValue(m.local.get(proto, dynObj().ref), m.i32.const(dobj.atom("constructor")), m.local.get(ctor, A)), dobj.setFlags(m.local.get(proto, dynObj().ref), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN)),
+              dobj.defineValue(m.local.get(proto, dynObj().ref), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "Symbol"))), dobj.setFlags(m.local.get(proto, dynObj().ref), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN)),
               own("prototype", m.local.get(proto, dynObj().ref))]),
             ...WELL_KNOWN.map(n => own(n, fromJsC([hostCall("js.symWellKnown", [stringConst(m, n)], [S], S)], A)))])),
           m.global.get(g, A)], A);
@@ -15720,7 +15765,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (!opts.hostHandles) return pageGlobal(tag);
         const g = `$once.ns.${tag}`;
         if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
-        const setTag = (o: number) => [dobj.set(m.ref.cast(o, nonNull(dynObj().ref)), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, tag))),
+        const setTag = (o: number) => [dobj.defineValue(m.ref.cast(o, nonNull(dynObj().ref)), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, tag))),
           dobj.setFlags(m.ref.cast(o, nonNull(dynObj().ref)), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))];
         return m.block(null, [m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [m.global.set(g, expr(args[0]!)), ...setTag(m.global.get(g, A))])), m.global.get(g, A)], A);
       } break;
@@ -15767,7 +15812,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.if(m.i32.eqz(compiledRef(m.local.get(o, A))), m.drop(hostCall("js.setPrototype", [pageExt(m.local.get(o, A)), m.call(dynToJs(), [m.local.get(p, A)], binaryen.externref)], [binaryen.externref, binaryen.externref], binaryen.externref)),
               // A class instance keeps its class's prototype: setting that same
               // one (`Object.setPrototypeOf(this, new.target.prototype)`) is a no-op.
-              m.if(m.i32.eqz(m.call(classSameProto(), [m.local.get(o, A), m.local.get(p, A)], i32)),
+              // So is setting a compiled value's current prototype (a class value's base class).
+              m.if(m.i32.eqz(m.i32.or(m.call(classSameProto(), [m.local.get(o, A), m.local.get(p, A)], i32),
+                m.call(dynStrictEq(), [m.call(dynGetPrototype(), [m.local.get(o, A)], A), m.local.get(p, A)], i32))),
                 throwError("%TypeError", "Object.setPrototypeOf on this compiled value is not supported yet")))),
           m.local.get(o, A)], A);
       } break;
@@ -15886,6 +15933,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // Whether a dyn value is a compiled class instance at all (every class subtypes $classbase): the class
       // dispatch chains' early exit for everything else. A shared runtime keeps no common class root, so it answers 1.
       // A class value (a $classval struct): the guard of a class-value dispatcher.
+      // An instance of the class a type key names or of any of its subclasses: one subtype test (a checked cast's fast path).
+      case "dyn.classInstanceOf": {
+        const key = args[1]!.kind === "strLit" ? (args[1] as IrExpr & { kind: "strLit" }).value : null;
+        const value = expr(args[0]!);
+        const name = key !== null && /^(object|cls):/.test(key) ? key.slice(key.indexOf(":") + 1) : null;
+        if (!types.nativeDyn || name === null || !types.classes.has(name)) return m.block(null, [m.drop(value), m.i32.const(0)], i32);
+        return m.ref.test(value, nonNull(types.classOf(name).ref));
+      }
       case "dyn.isClassValue": {
         const value = expr(args[0]!);
         if (!types.nativeDyn || !types.slotsHas("classval")) return m.block(null, [m.drop(value), m.i32.const(0)], i32);
@@ -17617,7 +17672,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       if (id === undefined || !def) return unsupported(`class value of unknown class ${name}`);
       const t = temp(CV()), p = temp(dynObj().ref), proto = temp(A), bag = temp(A);
       const obj = () => m.ref.as_non_null(m.local.get(t, CV()));
-      const own = (key: string, v: number, flags: number) => m.block(null, [dobj.set(m.local.get(p, dynObj().ref), m.i32.const(dobj.atom(key)), v),
+      const own = (key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(m.local.get(p, dynObj().ref), m.i32.const(dobj.atom(key)), v),
         dobj.setFlags(m.local.get(p, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
       const staticHelper = functions.has(`%static.data.${name}`) ? `%static.data.${name}` : null;
       const protoHelper = def.prototypeDataHelper && functions.has(def.prototypeDataHelper) ? def.prototypeDataHelper : null;
@@ -17640,7 +17695,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.struct.set(CLASSOBJ_PROTO, obj(), m.local.get(proto, A)),
         own("prototype", m.local.get(proto, A), ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED),
         m.if(isA(m.local.get(proto, A), "dyn:obj"), m.if(m.i32.lt_s(dobj.find(asA(m.local.get(proto, A), "dyn:obj"), m.i32.const(dobj.atom("constructor"))), m.i32.const(0)),
-          m.block(null, [dobj.set(asA(m.local.get(proto, A), "dyn:obj"), m.i32.const(dobj.atom("constructor")), obj()),
+          m.block(null, [dobj.defineValue(asA(m.local.get(proto, A), "dyn:obj"), m.i32.const(dobj.atom("constructor")), obj()),
             dobj.setFlags(asA(m.local.get(proto, A), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))]))),
         obj(),
       ], nonNull(CV()));
@@ -17908,7 +17963,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     });
     defineHelper(`${fn}.make`, () => {
       const fb = types.fnBase()!, p = () => m.local.get(0, dynObj().ref), sig = () => fnSlot(fn, types.dynInvokeSig());
-      const own = (key: string, v: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]);
+      const own = (key: string, v: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]);
       m.addFunction(`${fn}.make`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.local.set(0, dobj.create()), own("length", boxDyn("dyn:num", m.f64.const(length))), own("name", boxDyn("dyn:str", stringConst(m, short))),
         m.struct.new([sig(), m.ref.null(binaryen.structref), sig(), p(), m.ref.null(binaryen.externref), m.ref.null(types.fnMeta()!), m.ref.null(binaryen.anyref)], binaryen.getHeapType(types.closureFinal()!))], A));
@@ -18016,7 +18071,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
     return m.call(defineHelper("$arrayProto.get", () => {
       const o = () => m.local.get(0, dynObj().ref);
-      const put = (key: number, v: number) => m.block(null, [dobj.set(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
+      const put = (key: number, v: number) => m.block(null, [dobj.defineValue(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
       m.addFunction("$arrayProto.get", binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, o()),
@@ -18033,7 +18088,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
     return m.call(defineHelper("$objectProto.get", () => {
       const o = () => m.local.get(0, dynObj().ref);
-      const put = (key: number, v: number) => m.block(null, [dobj.set(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
+      const put = (key: number, v: number) => m.block(null, [dobj.defineValue(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
       m.addFunction("$objectProto.get", binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, o()), m.struct.set(OBJ_PROTO_FIELD, o(), m.global.get("$dyn.null", dynNull.ref)),
@@ -18048,7 +18103,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
     return m.call(defineHelper("$functionProto.get", () => {
       const o = () => m.local.get(0, dynObj().ref);
-      const put = (key: number, v: number) => m.block(null, [dobj.set(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
+      const put = (key: number, v: number) => m.block(null, [dobj.defineValue(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
       m.addFunction("$functionProto.get", binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, o()),
@@ -18063,14 +18118,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
     return m.call(defineHelper(`$${kind}Proto.get`, () => {
       const o = () => m.local.get(0, dynObj().ref);
-      const put = (key: number, v: number) => m.block(null, [dobj.set(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
+      const put = (key: number, v: number) => m.block(null, [dobj.defineValue(o(), key, v), dobj.setFlags(o(), key, m.i32.const(ATTR_HIDDEN))]);
       m.addFunction(`$${kind}Proto.get`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, o()),
           ...PROTO_MEMBERS[kind]!.filter(name => mentionedNames.has(name)).map(name => put(m.i32.const(dobj.atom(name)), protoMember(kind, name))),
           put(symAtom("iterator"), protoMember(kind, "@@iterator")),
           put(m.i32.const(dobj.atom("constructor")), collectionCtor(kind)),
-          dobj.set(o(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, kind))), dobj.setFlags(o(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
+          dobj.defineValue(o(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, kind))), dobj.setFlags(o(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
         m.global.get(g, A)], A));
     }), [], A);
   };
@@ -18259,12 +18314,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addFunction("$iter.proto.base.get", binaryen.none, A, [dynObj().ref, A], m.block(null, [
         m.if(m.ref.is_null(m.global.get("$iter.proto.base", A)), m.block(null, [
           m.local.set(0, dobj.create()),
-          dobj.set(p(), symAtom("iterator"), iterBuiltin("$iter.self", 0, "[Symbol.iterator]", [], () => m.local.get(1, A))),
+          dobj.defineValue(p(), symAtom("iterator"), iterBuiltin("$iter.self", 0, "[Symbol.iterator]", [], () => m.local.get(1, A))),
           dobj.setFlags(p(), symAtom("iterator"), m.i32.const(ATTR_HIDDEN)),
           ...helpers.flatMap(name => [
             m.local.set(1, fromJsC([hostCall("js.iteratorHelper", [stringConst(m, name)], [binaryen.externref], binaryen.externref)], A)),
             m.if(m.i32.eqz(m.ref.is_null(m.local.get(1, A))), m.block(null, [
-              dobj.set(p(), m.i32.const(dobj.atom(name)), m.local.get(1, A)), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]))]),
+              dobj.defineValue(p(), m.i32.const(dobj.atom(name)), m.local.get(1, A)), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]))]),
           m.global.set("$iter.proto.base", p())])),
         m.global.get("$iter.proto.base", A)], A));
     });
@@ -18305,8 +18360,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()),
           m.struct.set(OBJ_PROTO_FIELD, p(), iterBaseProto()),
-          ...methods.flatMap(([key, fnv]) => [dobj.set(p(), key(), fnv), dobj.setFlags(p(), key(), m.i32.const(ATTR_HIDDEN))]),
-          ...(F.tag === "" ? [] : [dobj.set(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, F.tag))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]),
+          ...methods.flatMap(([key, fnv]) => [dobj.defineValue(p(), key(), fnv), dobj.setFlags(p(), key(), m.i32.const(ATTR_HIDDEN))]),
+          ...(F.tag === "" ? [] : [dobj.defineValue(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, F.tag))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))]),
           m.global.set(g, p())])),
         m.global.get(g, A)], A));
     });
@@ -18327,19 +18382,21 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(4, m.if(fam(IT_MAP_KEYS, IT_MAP_ENTRIES), watch("map"), m.if(fam(IT_SET_VALUES, IT_SET_ENTRIES), watch("set"), m.ref.null(A)))),
       m.local.set(3, dobj.create(2)),
       m.struct.set(OBJ_PROTO_FIELD, o(), m.if(fam(0, 6), iterFamilyProto(0), m.if(fam(7, 7), iterFamilyProto(1), m.if(fam(8, 10), iterFamilyProto(2), m.if(fam(11, 12), iterFamilyProto(3), types.hasGenerators() ? m.if(fam(13, 13), iterFamilyProto(4), iterFamilyProto(5)) : iterFamilyProto(5)))))),
-      dobj.set(o(), m.i32.const(dobj.atom(ITER_STATE_KEY)), m.struct.new([src(), m.i32.const(0), kind(), node(), m.ref.null(binaryen.externref), m.i32.const(0), len(), m.ref.null(A), m.i32.const(0)], itState().heap)),
+      dobj.defineValue(o(), m.i32.const(dobj.atom(ITER_STATE_KEY)), m.struct.new([src(), m.i32.const(0), kind(), node(), m.ref.null(binaryen.externref), m.i32.const(0), len(), m.ref.null(A), m.i32.const(0)], itState().heap)),
       dobj.setFlags(o(), m.i32.const(dobj.atom(ITER_STATE_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
       o()], A));
   });
   const iterNew = (kind: number | (() => number), src: number, len: number = m.i32.const(0)): number => m.call(iterMake(), [typeof kind === "number" ? m.i32.const(kind) : kind(), src, len], A);
   /** Whether the page's iteration protocol of a builtin kind (0 typed array, 1 string, 2 Map, 3 Set) is the engine's own. The native host has no page
    * prototypes: nothing can patch them, so it is constant true there. */
-  const iterPristineHost = (kind: number): number => opts.hostHandles ? m.i32.const(1) : hostCall("js.iterPristine", [m.i32.const(kind)], [i32], i32);
+  const iterPristineHost = (kind: number): number => opts.hostHandles ? m.i32.const(1) : pageFact(`$iter.pristineAt.${kind}`, () => hostCall("js.iterPristine", [m.i32.const(kind)], [i32], i32));
   /** The page's array iteration protocol is the engine's own, and this array (no facade, or one without its own Symbol.iterator) has none of its own. */
   const arrIterPristine = (v: () => number): number => m.call(defineHelper("$dyn.arrIterPristine", () => {
     const E = binaryen.externref, x = () => m.local.get(0, A), js = () => m.struct.get(DYN_ARR_JS, asA(x(), "dyn:arr"), E, false);
+    // The page's answer holds while the page epoch is the one it was given at (no page code ran since).
+    const pageOk = pageFact("$iter.pristineAt.array", () => hostCall("js.arrayIterPristine", [], [], i32));
     m.addFunction("$dyn.arrIterPristine", A, i32, [], m.if(isA(x(), "dyn:arr"),
-      m.if(opts.hostHandles ? m.i32.const(1) : hostCall("js.arrayIterPristine", [], [], i32),
+      m.if(opts.hostHandles ? m.i32.const(1) : pageOk,
         // hostHandles: an own Symbol.iterator lives in the array's compiled named-property table
         opts.hostHandles ? m.i32.eqz(m.call(dynArrHasNamed(), [x(), symAtom("iterator")], i32))
           : m.if(m.ref.is_null(js()), m.i32.const(1), m.i32.eqz(hostCall("js.hasOwn", [js(), hostCall("js.symWellKnown", [stringConst(m, "iterator")], [S], S)], [E, E], i32))),
@@ -18491,7 +18548,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // A first entry on an extensible key: its table. (A key that accepts no new property stays on the page.)
       m.if(m.i32.and(m.ref.is_null(t()), m.if(m.ref.is_null(h()), m.i32.const(0), dobj.extensible(m.ref.as_non_null(h())))), m.block(null, [
         m.local.set(4, m.call(rt.create, [], rt.M)),
-        dobj.set(m.ref.as_non_null(h()), EPH_KEY(), t()),
+        dobj.defineValue(m.ref.as_non_null(h()), EPH_KEY(), t()),
         dobj.setFlags(m.ref.as_non_null(h()), EPH_KEY(), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))])),
       m.if(m.i32.eqz(m.ref.is_null(t())), m.block(null, [m.call(rt.insert, [m.ref.as_non_null(t()), self(), v()], binaryen.none), m.return()])),
       kind === "map"
@@ -18518,12 +18575,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ]);
     };
     // Web: the slot (no page store yet) goes on first, so the entries filled in can reach it.
-    const slot = (kind: "map" | "set") => [dobj.set(o(), weakSlotKey(kind), m.ref.null(A)), dobj.setFlags(o(), weakSlotKey(kind), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))];
+    const slot = (kind: "map" | "set") => [dobj.defineValue(o(), weakSlotKey(kind), m.ref.null(A)), dobj.setFlags(o(), weakSlotKey(kind), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL))];
     return m.block(null, weakOnPage ? [
       m.if(isMap(), m.block(null, [...slot("map"), fill("map")]), m.block(null, [...slot("set"), fill("set")])),
       o()] : [
       m.if(isMap(), fill("map"), fill("set")),
-      dobj.set(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), m.local.get(c, A)),
+      dobj.defineValue(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), m.local.get(c, A)),
       dobj.setFlags(o(), m.i32.const(dobj.atom(WEAK_STATE_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
       o()], dynObj().ref);
   });
@@ -18577,8 +18634,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addFunction(`${g}.get`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, p()),
-          ...methods.flatMap(([name, fnv]) => [dobj.set(p(), m.i32.const(dobj.atom(name)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]),
-          dobj.set(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, tag))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
+          ...methods.flatMap(([name, fnv]) => [dobj.defineValue(p(), m.i32.const(dobj.atom(name)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]),
+          dobj.defineValue(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, tag))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
         m.global.get(g, A)], A));
     });
     return m.call(`${g}.get`, [], A);
@@ -18962,7 +19019,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // a record: its own enumerable string keys
         m.local.set(3, m.call(dynKeysOf(), [init()], A)), m.local.set(5, len(() => arr(src))), m.local.set(4, m.i32.const(0)),
         loop("r", n, [m.local.set(6, at(() => arr(src), i())), uspPair(list(), text(e()), text(m.call(dynGetComputed(), [init(), e()], A)))])]),
-      dobj.set(o(), m.i32.const(dobj.atom(USP_KEY)), list()), dobj.setFlags(o(), m.i32.const(dobj.atom(USP_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
+      dobj.defineValue(o(), m.i32.const(dobj.atom(USP_KEY)), list()), dobj.setFlags(o(), m.i32.const(dobj.atom(USP_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
       o()], dynObj().ref));
   });
   /** The URLSearchParams iterator prototype: `next` over the LIVE list (the iterator holds the list and a position, so appends are seen and deletions shift). */
@@ -18986,8 +19043,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addFunction(`${g}.get`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.struct.set(OBJ_PROTO_FIELD, p(), iterBaseProto()),
-          dobj.set(p(), m.i32.const(dobj.atom("next")), next), dobj.setFlags(p(), m.i32.const(dobj.atom("next")), m.i32.const(ATTR_HIDDEN)),
-          dobj.set(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "URLSearchParams Iterator"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN)),
+          dobj.defineValue(p(), m.i32.const(dobj.atom("next")), next), dobj.setFlags(p(), m.i32.const(dobj.atom("next")), m.i32.const(ATTR_HIDDEN)),
+          dobj.defineValue(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "URLSearchParams Iterator"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN)),
           m.global.set(g, p())])),
         m.global.get(g, A)], A));
     });
@@ -19000,7 +19057,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(2, dobj.create()), m.struct.set(OBJ_PROTO_FIELD, o(), uspIterProto()),
       m.local.set(3, newDynArr(m.i32.const(4))),
       m.call(dynArrPush(), [st(), list()], binaryen.none), m.call(dynArrPush(), [st(), boxDyn("dyn:num", m.f64.const(0))], binaryen.none), m.call(dynArrPush(), [st(), boxDyn("dyn:num", m.f64.convert_s.i32(kind()))], binaryen.none),
-      dobj.set(o(), m.i32.const(dobj.atom(USPI_KEY)), st()), dobj.setFlags(o(), m.i32.const(dobj.atom(USPI_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
+      dobj.defineValue(o(), m.i32.const(dobj.atom(USPI_KEY)), st()), dobj.setFlags(o(), m.i32.const(dobj.atom(USPI_KEY)), m.i32.const(ATTR_HIDDEN | ATTR_INTERNAL)),
       o()], A));
   });
   /** URLSearchParams.prototype: hidden methods, the Symbol.iterator alias of `entries`, the `size` accessor and the toStringTag. */
@@ -19053,10 +19110,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addFunction(`${g}.get`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, p()),
-          ...methods.flatMap(([nm, fnv]) => [dobj.set(p(), m.i32.const(dobj.atom(nm)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(nm)), m.i32.const(ATTR_HIDDEN))]),
-          dobj.set(p(), symAtom("iterator"), entries[1]), dobj.setFlags(p(), symAtom("iterator"), m.i32.const(ATTR_HIDDEN)),
+          ...methods.flatMap(([nm, fnv]) => [dobj.defineValue(p(), m.i32.const(dobj.atom(nm)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(nm)), m.i32.const(ATTR_HIDDEN))]),
+          dobj.defineValue(p(), symAtom("iterator"), entries[1]), dobj.setFlags(p(), symAtom("iterator"), m.i32.const(ATTR_HIDDEN)),
           dobj.defineAccessor(p(), m.i32.const(dobj.atom("size")), sizeGetter, m.ref.null(A)), dobj.setFlags(p(), m.i32.const(dobj.atom("size")), m.i32.const(ATTR_HIDDEN)),
-          dobj.set(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "URLSearchParams"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
+          dobj.defineValue(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "URLSearchParams"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
         m.global.get(g, A)], A));
     });
     return m.call(`${g}.get`, [], A);
@@ -19064,7 +19121,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** The statics of the compiled Promise constructor, installed on its function object `p`. */
   const promiseStatics = (p: () => number): number[] => {
     const rt = promiseRt(), P = types.promiseRef(), a0 = () => m.local.get(3, A);
-    const own = (key: string, v: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))]);
+    const own = (key: string, v: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))]);
     return [
       own("resolve", iterBuiltin("$promise.static.resolve", 1, "resolve", [], () => m.call(dynpResolve(), [a0()], A))),
       own("reject", iterBuiltin("$promise.static.reject", 1, "reject", [P], () => m.block(null, [m.local.set(8, m.call(rt.create, [], P)),
@@ -19147,7 +19204,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     defineHelper(g, () => {
       m.addGlobal(g, A, true, m.ref.null(A));
       const p = () => m.local.get(0, dynObj().ref), S_ = binaryen.externref;
-      const hidden = (key: string, v: number) => [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))];
+      const hidden = (key: string, v: number) => [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(ATTR_HIDDEN))];
       // Error.prototype.toString: name (default "Error") and message (default ""), joined by ": " unless one is empty.
       const toStr = lib !== "Error" ? [] : hidden("toString", iterBuiltin("$errproto.toString", 0, "toString", [S_, S_], () => {
         const self = () => m.local.get(1, A), n = () => m.local.get(8, S_), msg = () => m.local.get(9, S_);
@@ -19186,8 +19243,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addFunction(`${g}.get`, binaryen.none, A, [dynObj().ref], m.block(null, [
         m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
           m.local.set(0, dobj.create()), m.global.set(g, p()),
-          ...methods.flatMap(([name, fnv]) => [dobj.set(p(), m.i32.const(dobj.atom(name)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]),
-          dobj.set(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "Promise"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
+          ...methods.flatMap(([name, fnv]) => [dobj.defineValue(p(), m.i32.const(dobj.atom(name)), fnv), dobj.setFlags(p(), m.i32.const(dobj.atom(name)), m.i32.const(ATTR_HIDDEN))]),
+          dobj.defineValue(p(), symAtom("toStringTag"), boxDyn("dyn:str", stringConst(m, "Promise"))), dobj.setFlags(p(), symAtom("toStringTag"), m.i32.const(ATTR_READONLY | ATTR_HIDDEN))])),
         m.global.get(g, A)], A));
     });
     return m.call(`${g}.get`, [], A);
@@ -19232,7 +19289,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     });
     defineHelper(`${fn}.make`, () => {
       const fb = types.fnBase()!, p = () => m.local.get(0, dynObj().ref), sig = () => fnSlot(fn, types.dynInvokeSig());
-      const own = (key: string, v: number, flags: number) => m.block(null, [dobj.set(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
+      const own = (key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(p(), m.i32.const(dobj.atom(key)), v), dobj.setFlags(p(), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
       m.addFunction(`${fn}.make`, binaryen.none, A, [dynObj().ref, A], m.block(null, [
         m.local.set(0, dobj.create()), own("length", boxDyn("dyn:num", m.f64.const(0)), ATTR_READONLY | ATTR_HIDDEN), own("name", boxDyn("dyn:str", stringConst(m, name)), ATTR_READONLY | ATTR_HIDDEN),
         ...(name === "Promise" ? promiseStatics(p) : []),
@@ -19245,13 +19302,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(1, m.struct.new([sig(), m.ref.null(binaryen.structref), sig(), p(), m.ref.null(binaryen.externref), m.ref.null(types.fnMeta()!), m.ref.null(binaryen.anyref)], binaryen.getHeapType(types.closureFinal()!))),
         // (the native host's Map / Set prototype objects: the constructor is interned first, so the prototype's own `constructor` read finds it)
         ...(opts.hostHandles && (name === "Map" || name === "Set") ? [m.global.set(g, m.local.get(1, A)), own("prototype", collProtoObject(name), ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED)] : []),
-        ...(name === "URLSearchParams" ? [dobj.set(asA(uspProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
+        ...(name === "URLSearchParams" ? [dobj.defineValue(asA(uspProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
           dobj.setFlags(asA(uspProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))]
-          : weak ? [dobj.set(asA(weakProto(isMap), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
+          : weak ? [dobj.defineValue(asA(weakProto(isMap), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
           dobj.setFlags(asA(weakProto(isMap), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))]
-          : errorClass !== undefined && opts.hostHandles ? [dobj.set(asA(errorProto(name), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
+          : errorClass !== undefined && opts.hostHandles ? [dobj.defineValue(asA(errorProto(name), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
             dobj.setFlags(asA(errorProto(name), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))]
-          : name === "Promise" && opts.hostHandles ? [dobj.set(asA(promiseProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
+          : name === "Promise" && opts.hostHandles ? [dobj.defineValue(asA(promiseProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.local.get(1, A)),
             dobj.setFlags(asA(promiseProto(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))] : []),
         m.local.get(1, A)], A));
     });
@@ -21343,13 +21400,28 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const inner = armHolds(cond.operand, value, name);
       return inner === null ? null : !inner;
     }
-    // `instanceof D` of the value checked to a class it is an instance of (a check that would fail is no decision).
-    if (cond.kind === "instanceOf" && cond.value.kind === "dynCheck" && cond.value.value.kind === "varRef" && cond.value.value.localId === value &&
-        cond.value.type.kind === "object") {
-      return isOrExtends(name, cond.value.type.className) ? isOrExtends(name, cond.className) : null;
+    // `instanceof D` of the value as some class it is an instance of: checked to it, downcast from such a check, or chosen
+    // between such casts by conditions the chain decides (a receiver a dispatcher selects by class). A cast that would fail
+    // is no decision.
+    if (cond.kind === "instanceOf") return armReceiverHolds(cond.value, value, name) ? isOrExtends(name, cond.className) : null;
+    return null;
+  };
+  /** Whether evaluating `e` (a receiver cast of the dispatcher's value) succeeds for an instance of class `name`: true, or
+   * null when it would fail or cannot be decided. */
+  const armReceiverHolds = (e: IrExpr, value: string, name: string): true | null => {
+    if (e.kind === "dynCheck" && e.value.kind === "varRef" && e.value.localId === value && e.type.kind === "object") return isOrExtends(name, e.type.className) ? true : null;
+    if (e.kind === "downcast" && e.type.kind === "object") return armReceiverHolds(e.value, value, name) && isOrExtends(name, e.type.className) ? true : null;
+    if (e.kind === "ternary") {
+      const pick = armHolds(e.cond, value, name);
+      return pick === null ? null : armReceiverHolds(pick ? e.then : e.else_, value, name);
     }
     return null;
   };
+  /** The receiver shapes armReceiverHolds evaluates. */
+  const armReceiverDecidable = (e: IrExpr, value: string): boolean =>
+    e.kind === "dynCheck" ? e.value.kind === "varRef" && e.value.localId === value && e.type.kind === "object"
+      : e.kind === "downcast" ? e.type.kind === "object" && armReceiverDecidable(e.value, value)
+      : e.kind === "ternary" && armDecidable(e.cond, value) && armReceiverDecidable(e.then, value) && armReceiverDecidable(e.else_, value);
   /** Whether armHolds can decide `cond` for some class: its shape, whatever the class. */
   const armDecidable = (cond: IrExpr, value: string): boolean => {
     if (cond.kind === "libCall" && cond.fn === "dyn.typedRefIs") {
@@ -21359,8 +21431,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (cond.kind === "ternary") return cond.else_.kind === "boolLit" && cond.else_.value === false && cond.then.kind === "instanceOf" && armDecidable(cond.cond, value);
     if (cond.kind === "logical") return armDecidable(cond.left, value) && armDecidable(cond.right, value);
     if (cond.kind === "unary" && cond.op === "!") return armDecidable(cond.operand, value);
-    return cond.kind === "instanceOf" && cond.value.kind === "dynCheck" && cond.value.value.kind === "varRef" && cond.value.value.localId === value &&
-      cond.value.type.kind === "object";
+    return cond.kind === "instanceOf" && armReceiverDecidable(cond.value, value);
   };
   const classArmRun = (list: IrStmt[], i: number): { length: number; code: number } | null => {
     if (!types.classesHaveCid) return null;
@@ -23695,9 +23766,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   // A shared-runtime owner defines every piece of state a client may import.
   if (shared?.role === "owner") fnForwardMeta();
   dobj.finalize();
-  // experimentalDomMirror: JavaScript entering compiled code (and compiled
-  // code returning or throwing to it) means page code may run or have run.
-  if (domMirror) {
+  // JavaScript entering compiled code (and compiled code returning or throwing
+  // to it) means page code may run or have run: the page epoch moves (and the
+  // experimentalDomMirror's).
+  if (domMirror || pageEpochOn) {
     const exempt = new Set(["$dyn.fromNumExport", "$exn.text", "__pgo_sites", "__pgo_count", "$rt.link"]);
     const entries: { name: string; fn: string }[] = [];
     for (let i = 0; i < m.getNumExports(); i++) {
@@ -23708,14 +23780,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     for (const { name, fn } of entries) {
       let wrapper = wrapped.get(fn);
       if (!wrapper) {
-        wrapper = `$dom.entry.${fn}`;
+        wrapper = `$page.entry.${fn}`;
         wrapped.set(fn, wrapper);
         const info = binaryen.getFunctionInfo(m.getFunction(fn));
         const params = binaryen.expandType(info.params), result = info.results;
-        const label = "dom.entry";
-        const call = m.try(label, m.call(fn, params.map((p, k) => m.local.get(k, p)), result), [], [m.block(null, [domBump(), m.rethrow(label)], binaryen.unreachable)]);
-        const body = result === binaryen.none ? m.block(null, [domBump(), call, domBump()])
-          : m.block(null, [domBump(), m.local.set(params.length, call), domBump(), m.local.get(params.length, result)], result);
+        const label = "page.entry";
+        const call = m.try(label, m.call(fn, params.map((p, k) => m.local.get(k, p)), result), [], [m.block(null, [pageBump(), m.rethrow(label)], binaryen.unreachable)]);
+        const body = result === binaryen.none ? m.block(null, [pageBump(), call, pageBump()])
+          : m.block(null, [pageBump(), m.local.set(params.length, call), pageBump(), m.local.get(params.length, result)], result);
         m.addFunction(wrapper, info.params, result, result === binaryen.none ? [] : [result], body);
       }
       m.removeExport(name);

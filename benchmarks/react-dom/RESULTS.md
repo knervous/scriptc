@@ -75,3 +75,7 @@ The remaining gap is mostly compiled React running about 2.5× slower than JIT-c
 - **Typing React's remaining hot untyped slots,** as step 4 did for elements: `stateNode` by fiber tag, `updateQueue`, `memoizedState`. This only pays where a slot's values have a fixed shape. Props stay open-ended objects whatever their type says.
 - **Integer arithmetic for numeric fields.** This needs either the slots above typed (so int32 fields can be proven) or a checked int32 representation in the compiler.
 - **A cheaper replay of the DOM stream.** At most about 1.5–2 ms of create1k, and only part of that is decoding.
+
+## Compiled-in React and the object model
+
+Published React compiled into the module was measured against the object model's shapes with accessors and the array iteration check per page epoch in `../frameworks/RESULTS.md` (react-compiled-object-model): no change beyond the run-to-run spread, since its time is untyped fiber dispatch and per-call DOM work.

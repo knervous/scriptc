@@ -6,6 +6,8 @@ A CPU-side benchmark of three 3D libraries from npm, unmodified: three.js (`thre
 - `build-js.mjs`: esbuild bundles, `out/<lib>.js` (the JavaScript lane) and `out/<lib>-modules.js` (the library for a WasmGC build that leaves it as JavaScript).
 - `build-wasm.mjs <lib> [out.wasm] [--compile-packages <list> [--no-native-any]] [--dev]`: the WasmGC build, with the scriptw package's own options (`scriptw build --browser --release`). `--compile-packages @babylonjs/lite` (or `three`) compiles the library into the module; with packages compiled in, the app's `any` values are compiled values, as the package's `--compile-packages` makes them; `--no-native-any` keeps them page values.
 - `run.mjs`: the runner (`page/` is the page). `--count` counts host calls per frame instead of timing.
+- `lite-mat/`: a Babylon Lite app whose frame is `n` calls of the library's public `multiplyMat4` (each allocates its result through the library's own allocator), with one camera in the scene: what an app pays to call the library's matrix math.
+- `profile.mjs`: a CPU profile of one lane's timed frames, the top functions by self and inclusive time (`--callees <function>` splits one function's time by what it calls). A WasmGC build keeps its function names with `SCRIPTC_WASMGC_NAMED=1`.
 
 ```console
 $ (cd benchmarks/3d && npm install)

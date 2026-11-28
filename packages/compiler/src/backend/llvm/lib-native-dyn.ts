@@ -59,6 +59,8 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     // Whether a dyn value is a class value: the guard of `%dyn.class.staticProperties`. Answering true keeps the chain,
     // whose every arm tests the value's class itself.
     case "dyn.isClassValue": return { name: "true", type: e.type };
+    // A checked cast's fast path (`%dyn.class.cast:C`): answering false keeps the cast's arms, which test the class themselves.
+    case "dyn.classInstanceOf": return { name: "false", type: e.type };
     case "dyn.isClassInstance": {
       const B = host.B;
       const value = host.emitReadReceiver(e.args[0]!);

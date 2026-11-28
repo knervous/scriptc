@@ -89,6 +89,54 @@ The library's own rendering is not where the time goes: in a CPU profile of the 
 
 With `--no-native-any` the app's loop also crosses the page for every write: the app types its meshes with the package's `Mesh`, which comes from the shipped declarations, while a compiled-in package is typed from its JavaScript, where that name is `any`; as a page value each `mesh.rotation.x = …` is a page write of a compiled object, reached through a facade (19 host calls per mesh).
 
+## The object model on Babylon Lite compiled in
+
+Three changes to the compiled object model and its crossings, measured on the compiled-in lane (`receipts/lite-object-model.json`, `receipts/lite-object-model-counts.json`: 3 fresh pages per lane and mesh count, 30 untimed and 60 timed frames each, every checksum matching JavaScript's; "before" is the same build from the compiler as of the section above, built and run in the same session):
+
+- **Shapes that carry accessors and attributes.** A getter, a setter, a non-enumerable or read-only property no longer moves an object to a dictionary shape. A shared shape holds a byte of attributes per slot, an attribute change takes a cached transition to the shape with the new byte, and objects that took the same definitions share a shape again. A read cache still hits only data slots and a write cache only writable data slots; an accessor slot is cached on the out-of-line path, where a hit runs the object's own getter or setter without a search, and the same cache remembers a key that a shape lacks when its object has the default prototype (`node._localMatrixLocked`, read on every transform write).
+- **The iteration check per page epoch.** A loop over a compiled array still asks whether the page's array iteration protocol is the engine's own, but a true answer now holds until page code may have run: the module keeps an epoch that moves before every host import that can run page code and on every entry to and exit from compiled code. The 30,010 `js.arrayIterPristine` calls per frame at 10,000 meshes become 3.
+- **Numbers into dynamic calls without a union box.** A number that may be undefined (here the four elements destructured from `eulerXYZToQuatTuple`) passed to an untyped call was boxed as its union and the box converted at once; it now converts straight to its dynamic number. That was eight allocations per `rq.set(a, b, c, d)`.
+
+Script time per frame, as the ratio to JavaScript's median:
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>page JS</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>0.625 ms</td><td>1.56</td><td>2.06</td><td>1.25</td></tr>
+<tr><td>10,000</td><td>4.40 ms</td><td>2.13</td><td>3.05</td><td>1.71</td></tr>
+</tbody>
+</table>
+
+Run-to-run spread on this machine is large (the same build's 10,000-mesh median has ranged from 7.5 to 12 ms across sessions); the before and after columns come from one run. Host calls per frame:
+
+<table>
+<thead><tr><th>Meshes</th><th>page JS</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>11,003</td><td>3,076</td><td>69</td></tr>
+<tr><td>10,000</td><td>109,967</td><td>30,076</td><td>69</td></tr>
+</tbody>
+</table>
+
+The library compiled in is now faster than left as the page's JavaScript at both mesh counts. Where its frame goes now, from a CPU profile of a build with function names (`SCRIPTC_WASMGC_NAMED=1`, `node benchmarks/3d/profile.mjs --wasm <build> --count 10000`; self and inclusive shares of the sampled time):
+
+<table>
+<thead><tr><th>Function</th><th>Self</th><th>Inclusive</th></tr></thead>
+<tbody>
+<tr><td>the cached setter call of <code>rotation.x</code>/<code>.y</code> (<code>$obj.setIC</code>)</td><td>16.9%</td><td>76.5%</td></tr>
+<tr><td><code>onWmDirty</code> (the dirty callback of every transform write)</td><td>13.8%</td><td>15.9%</td></tr>
+<tr><td>the dispatch of <code>rq.set(…)</code> to <code>ObservableQuat.set</code></td><td>8.3%</td><td>26.3%</td></tr>
+<tr><td>the Euler proxy's <code>apply</code></td><td>6.2%</td><td>30.3%</td></tr>
+<tr><td><code>Math.sin</code> and <code>Math.cos</code> (fdlibm: <code>rem_pio2</code>, <code>k_sin</code>, <code>k_cos</code>)</td><td>13.3%</td><td></td></tr>
+<tr><td>the garbage collector</td><td>3.4%</td><td></td></tr>
+</tbody>
+</table>
+
+The `$shape.find.dict.cold` and `$obj.getAt` searches and `js.arrayIterPristine` (9–10% of the frame before) are gone from it, and the garbage collector's share fell from 5.7%. What remains is the dynamic call itself: the Euler proxy's `rq` is a parameter of `createEulerProxy`, and on the browser target a JavaScript class's instances are dynamic values wherever they are held, so `rq.set(…)` dispatches on its receiver and passes its numbers boxed to `ObservableQuat.set`, whose own parameters are untyped.
+
+`Math.sin` and `Math.cos` as host calls to the engine's own (`SCRIPTC_WASMGC_HOST_MATH=1`, with those imports kept off the page epoch for the measurement) are no faster: in a pair of profiles of the two builds, the functions that call them (`eulerXYZToQuatTuple` and the frame loop) took about 15% of the frame with the host's, against about 11% with fdlibm's routines and their callers. The default stays the in-module fdlibm, which `math=strict` requires anyway.
+
+three.js compiled in is the next section; these changes were measured on it after the class-dispatch work below.
+
 ## three.js compiled into the module
 
 ```console
@@ -133,6 +181,24 @@ Compiled in is far slower than leaving three.js on the page, and host calls are 
 </table>
 
 three.js is untyped JavaScript, so nearly every member read in it (`object.visible`, `geometry.attributes`, `material.version`) is a dynamic read. Each property name has one dispatcher that tests the receiver against every class declaring that name, one class after another: the hottest (`type`, `morphAttributes`, `attributes`, `drawRange`, `index`, `boundingSphere`, `version`, `scale`, `visible`, `layers`, `renderOrder`) hold 110 to 620 class tests each, because three.js has hundreds of classes. The work three.js does itself is small beside it: `Object3D.updateMatrixWorld` 1.8%, `Matrix4.multiplyMatrices` 1.1%, `Matrix4.compose` 0.8% and `Object3D.updateMatrix` 0.7% at 10,000 meshes, and `setProgram`, `setMaterial` and `renderObject` about 1% between them at 1,000. Dispatching those reads by the receiver's class, as the property-bag lookup now does (that change took the frame at 1,000 meshes from 468 ms to 228 ms), and typing three.js's hot internal receivers would remove most of the gap.
+
+### Class dispatch by the receiver's class
+
+Four changes to that dispatch, measured on the compiled-in lane (`receipts/three-class-dispatch.json`, `receipts/three-class-dispatch-counts.json`: 2 fresh pages per lane and mesh count, 10 untimed and 30 timed frames each, every checksum matching JavaScript's; "before" is the build from the compiler as of the section above, built and run in the same session):
+
+- Each class's arm of a member reader or writer, and of an untyped method call, is a helper of its own marked as a class arm, so a run of them dispatches through the table indexed by the receiver's class (one `call_indirect`) instead of testing every class declaring the name (`type` had 620 arms).
+- A class's arm that some subclasses override tests "this class or a descendant, and not those subclasses" on the receiver it selected; the table builder now decides those tests too, so they no longer split a dispatcher into short runs with chains between them (the property-bag lookup had 15 runs and nearly 3,000 class tests).
+- A checked cast to a class tests for an instance of that class first (one subtype test) before its arms for values boxed under an ancestor's type.
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>page JS</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>1.74 ms</td><td>1.45</td><td>69.3</td><td>16.9</td></tr>
+<tr><td>10,000</td><td>5.91 ms</td><td>1.91</td><td>62.0</td><td>19.3</td></tr>
+</tbody>
+</table>
+
+At 1,000 meshes, from the same session's A/B builds: 117 ms per frame before, 78 with the member arms as class arms, 45 with the exclusion tests decided, 32 with the cast's fast path, and 29 with the method arms. The module fell from 12.7 MB to 8.2 MB. Host calls per frame are unchanged (43,050 at 1,000 meshes, 72,742 at 10,000). The CPU profile no longer has a dominant dispatcher: the largest self time is the index reader's typed-array element path (`%dyn.class.index.get`, 5.6%), then number boxing (3.8%) and the page crossings (`wasm-to-js`, 14% inclusive).
 
 ## Library performance without changing the libraries
 

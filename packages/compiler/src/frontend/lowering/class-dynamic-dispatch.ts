@@ -3,9 +3,10 @@ import { constructedValue } from "./constructor-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { freshDeclareField } from "./lower-exprs.js";
 import { InternalCompilerError } from "../../errors.js";
-import { BOOL, DYN, F64, DYN_CLASS_PROPERTIES as PROPERTY_BAG, STRING, VOID, isClassOwnEnumerableFieldName, isDynTypedRefType, isUnitType, typeEquals, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, DYN, F64, DYN_CLASS_PROPERTIES as PROPERTY_BAG, STRING, VOID, isClassOwnEnumerableFieldName, isDynTypedRefType, isUnitType, typeEquals, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType, type IrUnionDef, type SrcLoc } from "../../ir/ir.js";
 import { streamTypedRefEligible } from "../../ir/analysis.js";
 import { varRef } from "../../ir/build.js";
+import { alwaysReturns } from "../../ir/control-flow.js";
 import { everyStmtList, transformExpr, transformStmtList } from "../../ir/traverse.js";
 import { dynUndefinedExpr, PoisonError, type Lowerer } from "./lowerer.js";
 import { erasedGenericInstance, implicitDefaultInstance, type ParamShape } from "./lower-calls.js";
@@ -845,10 +846,15 @@ export class ClassDynamicDispatch {
             let cast = this.checkedCasts.get(type.className);
             if (!cast) {
               const loc = expr.loc;
+              const check: IrExpr = { ...expr, value: varRef("value", DYN, loc) };
+              // Native dyn: an instance of the class itself or of a subclass passes the check as it stands (the
+              // arms below, one per ancestor it may be boxed under, answer the same value), so it is tested first.
+              const fast: IrStmt[] = nativeDyn() ? [{ kind: "if", cond: { kind: "libCall", fn: "dyn.classInstanceOf", args: [varRef("value", DYN, loc),
+                { kind: "strLit", value: typeKey(type), type: STRING, loc }], type: BOOL, loc }, then: [{ kind: "return", value: check, loc }], else_: null, loc }] : [];
               const fn: IrFunction = { name: `%dyn.class.cast:${type.className}`,
                 params: [{ localId: "value", name: "value", type: DYN }],
                 locals: [{ id: "value", name: "value", type: DYN, mutable: false }], returnType: type,
-                body: [{ kind: "return", value: { ...expr, value: varRef("value", DYN, loc) }, loc }], loc };
+                body: [...fast, { kind: "return", value: check, loc }], loc };
               cast = { fn, classes: new Set() };
               this.checkedCasts.set(type.className, cast);
               this.generated.add(fn);
@@ -1016,7 +1022,7 @@ export class ClassDynamicDispatch {
               const loc = expr.loc;
               const params = (write ? [0, 1] : [0]).map((i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN }));
               const instanceBag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [varRef("p.0", DYN, loc)], type: DYN, loc };
-              const bag: IrExpr = read && !["name", "length", "apply"].includes(name)
+              const bag: IrExpr = read && !["name", "length", "apply", "__proto__"].includes(name)
                 ? { kind: "call", callee: this.constructorPropertyBag(lowerer, loc).name, args: [instanceBag], type: DYN, loc }
                 : instanceBag;
               const fallback: IrExpr = read
@@ -1114,7 +1120,8 @@ export class ClassDynamicDispatch {
         const value = varRef("value", DYN, loc);
         const sourceType: IrType = { kind: "object", className: source };
         const object: IrExpr = { kind: "dynCheck", value, type: sourceType, loc };
-        cast.fn.body.unshift({ kind: "if", cond: { kind: "libCall", fn: "dyn.typedRefIs", args: [value,
+        // After the fast path (native dyn), before the final check.
+        cast.fn.body.splice(nativeDyn() ? 1 : 0, 0, { kind: "if", cond: { kind: "libCall", fn: "dyn.typedRefIs", args: [value,
           { kind: "strLit", value: typeKey(sourceType), type: STRING, loc }], type: BOOL, loc }, then: [
           { kind: "if", cond: { kind: "instanceOf", value: object, className: target, type: BOOL, loc }, then: [
             { kind: "return", value: { kind: "downcast", value: object, type: cast.fn.returnType, loc }, loc },
@@ -1185,6 +1192,13 @@ export class ClassDynamicDispatch {
           if (!fence) throw error;
           branch = [fence];
         }
+        // Native dyn: as for member reads, a class's call arm that always answers is a helper over the dispatcher's
+        // arguments and a class arm, dispatched by the receiver's class.
+        if (nativeDyn() && alwaysReturns(branch, { get: (id: string) => lowerer.unions.get(id) } as unknown as ReadonlyMap<string, IrUnionDef>)) {
+          dispatch.fn.body.unshift(this.classArmHelper(lowerer, dispatch.fn, "%dyn.class.method", info, condition, branch, false, loc));
+          changed = true;
+          continue;
+        }
         dispatch.fn.body.unshift({
           kind: "if", cond: condition, then: branch, else_: null, loc,
         });
@@ -1241,6 +1255,15 @@ export class ClassDynamicDispatch {
           const fence = lowerer.deferToRuntimeFence(before, info.decl, { kind: "statement" });
           if (!fence) throw error;
           branch = [fence];
+        }
+        // Native dyn: a class's arm that always answers is a helper of its own over the dispatcher's arguments, and its arm a
+        // class arm, so a backend dispatches the run through the table indexed by the receiver's class instead of testing every
+        // class declaring the name in turn (three.js's `type` reader had 620 arms). An arm that can fall through to the
+        // later arms and the fallback stays inline, as the chain needs it.
+        if (nativeDyn() && alwaysReturns(branch, { get: (id: string) => lowerer.unions.get(id) } as unknown as ReadonlyMap<string, IrUnionDef>)) {
+          dispatch.fn.body.unshift(this.classArmHelper(lowerer, dispatch.fn, "%dyn.class.member", info, condition, branch, dispatch.write, loc));
+          changed = true;
+          continue;
         }
         dispatch.fn.body.unshift({
           kind: "if", cond: condition, then: branch, else_: null, loc,
@@ -1813,6 +1836,22 @@ export class ClassDynamicDispatch {
       if (nearest) (nearest.descendants ??= []).push(plan.info);
     }
     return plans;
+  }
+
+  /** One class's arm of a dispatcher as a helper of its own over the dispatcher's arguments (`body` always returns), and
+   * the arm calling it, marked as a class arm: a backend dispatches a run of such arms by the receiver's class. */
+  private classArmHelper(lowerer: Lowerer, dispatcher: IrFunction, prefix: string, info: ClassInfo, condition: IrExpr, body: IrStmt[], write: boolean, loc: SrcLoc): IrStmt {
+    const params = dispatcher.params;
+    const helper: IrFunction = {
+      name: keyedHelperName(lowerer, prefix, `${dispatcher.name}|${info.def.name}`), params: [...params], returnType: dispatcher.returnType,
+      locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), body, loc,
+    };
+    this.generated.add(helper);
+    lowerer.liftedFns.push(helper);
+    const call: IrExpr = { kind: "call", callee: helper.name, args: params.map((p) => varRef(p.localId, p.type, loc)), type: helper.returnType, loc };
+    return { kind: "if", cond: condition, then: write
+      ? [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }]
+      : [{ kind: "return", value: call, loc }], else_: null, loc, classArm: { className: info.def.name, value: "p.0" } };
   }
 
   private propertyReceiver(plan: PropertyReceiver, loc: SrcLoc): { receiver: IrExpr; condition: IrExpr } {

@@ -157,8 +157,73 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
   // `const F32 = Float32Array`).
   const aliasName = Object.keys(BYTES_CTORS).find((ctor) => lowerer.isStdlibGlobal(expr.expression, ctor));
   const name = aliasName ?? (symbol && lowerer.isStdlibSymbol(symbol) ? symbol.name : undefined);
-  const elem = name !== undefined ? own(BYTES_CTORS, name) : undefined;
-  if (!elem || name === undefined) return null;
+  if (name === undefined || !own(BYTES_CTORS, name)) {
+    // A JavaScript binding initialized to the constructor and never written again (`var F32 = Float32Array`, the
+    // short aliases a minified bundle constructs through): it holds that constructor once its declaration has run,
+    // so `new F32(n)` is `new Float32Array(n)`. Read before then (hoisted `var`, or `let`/`const` in their TDZ), the
+    // binding's own read decides: a TDZ read throws as it does, and undefined is constructed as it would be (a
+    // TypeError after the arguments), so the typed construction runs only once the alias holds the constructor.
+    // Only the forms no page buffer can reach (a compiled typed array cannot view a page ArrayBuffer): no argument,
+    // a length the checker types a number, or an array literal. Any other argument keeps the page's constructor.
+    const aliasArgs = expr.arguments ?? [];
+    const lengthOnly = aliasArgs.length === 0 || aliasArgs.length === 1 && !ts.isSpreadElement(aliasArgs[0]!) &&
+      ((lowerer.typeOf(aliasArgs[0]!).flags & ts.TypeFlags.NumberLike) !== 0 || ts.isArrayLiteralExpression(aliasArgs[0]!) && !aliasArgs[0]!.elements.some(ts.isSpreadElement));
+    const alias = nativeDyn() && lengthOnly ? typedArrayAliasOf(lowerer, expr.expression) : null;
+    if (!alias) return null;
+    const built = lowerBytesNewOf(lowerer, expr, alias.ctor);
+    if (!built) return null;
+    const loc = locOf(expr);
+    const read = lowerer.coerceToExpected(lowerer.lowerExpr(expr.expression), DYN);
+    const args = (expr.arguments ?? []).map((a) => lowerer.jsvalIn(lowerer.lowerExpr(a), a));
+    const uninitialized: IrStmt = { kind: "if", cond: { kind: "dynTest", test: "undefined", value: read, type: BOOL, loc }, then: [
+      { kind: "exprStmt", expr: { kind: "jsOp", op: "construct", args: [lowerer.jsvalIn(dynUndefinedExpr(loc), expr.expression), ...args], type: JSVAL, loc }, loc },
+    ], else_: null, loc };
+    return { kind: "seqExpr", stmts: [uninitialized], result: built, type: built.type, loc };
+  }
+  return lowerBytesNewOf(lowerer, expr, name);
+}
+
+/** The typed-array constructor a JavaScript binding aliases: its one declaration is a variable initialized to the
+ * standard-library global (`var F32 = Float32Array`), and nothing in its file writes it (an assignment, an update, a
+ * destructuring or for-in/of target, another declaration). An imported binding resolves to its declaration (imports
+ * cannot be assigned). */
+function typedArrayAliasOf(lowerer: Lowerer, callee: ts.Expression): { ctor: string } | null {
+  if (!ts.isIdentifier(callee) || !isJsSourceFile(callee.getSourceFile())) return null;
+  const symbol = lowerer.resolveValueSymbol(callee);
+  const decls = symbol ? lowerer.checker.declarationsOf(symbol) : [];
+  if (!symbol || decls.length !== 1) return null;
+  const decl = decls[0]!;
+  if (!ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || !decl.initializer || !isJsSourceFile(decl.getSourceFile())) return null;
+  let init: ts.Expression = decl.initializer;
+  while (ts.isParenthesizedExpression(init)) init = init.expression;
+  const ctor = Object.keys(BYTES_CTORS).find((name) => ts.isIdentifier(init) && init.text === name && lowerer.isStdlibGlobal(init, name));
+  if (!ctor || !own(BYTES_CTORS, ctor)) return null;
+  const isTarget = (n: ts.Node): boolean => {
+    const p = n.parent;
+    if (!p) return false;
+    if (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true;
+    if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+    if ((ts.isForInStatement(p) || ts.isForOfStatement(p)) && p.initializer === n) return true;
+    // Inside a destructuring assignment's target (an array or object literal on an assignment's left).
+    for (let q: ts.Node | undefined = p; q; q = q.parent) {
+      if (ts.isBinaryExpression(q) && q.operatorToken.kind === ts.SyntaxKind.EqualsToken && (ts.isArrayLiteralExpression(q.left) || ts.isObjectLiteralExpression(q.left)) &&
+          n.pos >= q.left.pos && n.end <= q.left.end) return true;
+      if ((ts.isForInStatement(q) || ts.isForOfStatement(q)) && n.pos >= q.initializer.pos && n.end <= q.initializer.end && !ts.isVariableDeclarationList(q.initializer)) return true;
+      if (ts.isStatement(q) || ts.isFunctionLike(q)) break;
+    }
+    return false;
+  };
+  let written = false;
+  ts.walkPreorder(decl.getSourceFile(), (node) => {
+    if (written || !ts.isIdentifier(node) || node.text !== decl.name.getText() || node === decl.name) return;
+    if (lowerer.resolveValueSymbol(node) === symbol && isTarget(node)) written = true;
+  });
+  return written ? null : { ctor };
+}
+
+function lowerBytesNewOf(lowerer: Lowerer, expr: ts.NewExpression, name: string): IrExpr | null {
+  const elem = own(BYTES_CTORS, name);
+  if (!elem) return null;
   const type = bytesOf(elem);
   const loc = locOf(expr);
   const args = expr.arguments ?? [];

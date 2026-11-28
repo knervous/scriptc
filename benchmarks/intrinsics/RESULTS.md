@@ -139,3 +139,7 @@ Machine: 4 cores (Intel(R) Xeon(R) Processor @ 2.30GHz). Every lane here is the 
 - Thread lanes for the other apps. None of them splits without changing its output: xxHash32 and LZ4 over independent chunks or blocks give different hashes and streams than over the whole input, so their checksums could not match the single-threaded lanes.
 - Browsers: apart from the blur's Chromium row, every WasmGC lane ran under Node 24's V8.
 - Other machines: these are runs on one 4-core x64 Linux container, single runs except in the Threads table. Timing noise is often ±10% and sometimes much more: the blur's single `js` run took 216 ms here and its three runs 130 to 147, and particles' WasmGC lane alternates between about 120 and 200 ms across runs of one build.
+
+## The object model's shapes and the iteration check
+
+The WasmGC object model's shapes that carry accessors and attributes, and the array iteration check remembered per page epoch (`../3d/RESULTS.md`), change nothing here: every app's `baseline.ts` and `main.ts` compiled to byte-identical release modules before and after them (f16-mesh's baseline does not build in either). These apps are typed programs outside the browser target, which neither change reaches, so the timings above stand.

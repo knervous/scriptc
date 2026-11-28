@@ -169,3 +169,27 @@ Compiler bugs found and fixed on the way, each in its own commit with a browser 
 **React**, as published, runs out of the box: React and React DOM run as the page's JavaScript and only the app's components are compiled. That costs 1.0–2.7 times React's own JavaScript (create1k 1.45, replace1k 1.22, swap 1.12, clear 0.99, select 2.72), almost all of it the boundary: about 31 host calls per row. Compiling React into the module works too, but is slower (1.5–13), because React's internals compile untyped. Its TypeScript port on the stream, which compiles React's reconciler typed, is 1.0–3.1 (4.3 on cycle). Its virtual DOM makes it the slowest of the four in milliseconds.
 
 **Svelte 5** compiles from its published runtime, but stays untyped: its runtime is too large to port in a session, and its JSDoc-typed source does not compile yet. Untyped, every signal read, effect and DOM write is dynamic dispatch, and on the stream every renderer call crosses into typed code. It is the worst fit here (1.8–12 times JavaScript). The likely fix is compiler work on its JSDoc-typed source, which would type the runtime without a port.
+
+## The object model's shapes and the iteration check (A/B)
+
+The compiled object model's shapes now carry accessors and attributes, and the array iteration check is remembered per page epoch (`../3d/RESULTS.md`, where they and a third change take Babylon Lite compiled in from 3.05 to 1.71 times JavaScript at 10,000 meshes). Here the first two were checked for regressions (before the third, the union-box change), each build against the same build from the compiler before them, in one session:
+
+- **React compiled into the module** (`receipts/react-compiled-object-model.json`, 2 pages per operation): no change beyond the run-to-run spread. React's code reaches its fibers' fields through dynamic dispatch on class-less objects without accessors, and its time is that dispatch and the per-call DOM, which these changes do not touch.
+
+<table>
+<thead><tr><th>Operation</th><th>react js</th><th>before</th><th>after</th></tr></thead>
+<tbody>
+<tr><td>create1k</td><td>8.96 ms</td><td>5.91</td><td>5.94</td></tr>
+<tr><td>replace1k</td><td>17.1 ms</td><td>3.44</td><td>3.74</td></tr>
+<tr><td>update10th</td><td>1.68 ms</td><td>3.85</td><td>3.66</td></tr>
+<tr><td>select</td><td>0.877 ms</td><td>5.23</td><td>5.23</td></tr>
+<tr><td>swap</td><td>8.23 ms</td><td>4.12</td><td>4.04</td></tr>
+<tr><td>remove</td><td>0.897 ms</td><td>4.99</td><td>4.87</td></tr>
+<tr><td>create10k</td><td>183 ms</td><td>15.50</td><td>15.52</td></tr>
+<tr><td>append1k</td><td>9.06 ms</td><td>6.42</td><td>6.22</td></tr>
+<tr><td>clear</td><td>7.01 ms</td><td>1.41</td><td>1.47</td></tr>
+<tr><td>cycle</td><td>0.095 ms</td><td>8.76</td><td>7.66</td></tr>
+</tbody>
+</table>
+
+- **Solid and Svelte, published** (`receipts/object-model-quick.json`, 1 page per operation, then select, remove, clear and create1k again at 3 pages): no regression. At 3 pages the ratios before and after were solid 3.31 and 2.81 (select), 2.10 and 2.05 (remove), 1.24 and 1.18 (clear), 1.78 and 1.71 (create1k); svelte 8.81 and 7.32, 2.35 and 2.22, 2.00 and 2.09, 2.76 and 2.68.

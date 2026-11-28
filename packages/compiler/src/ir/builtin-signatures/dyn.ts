@@ -503,6 +503,8 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.typedArrayIndexSet": { argTypes: [DYN, F64, DYN], result: VOID },
 "dyn.isClassInstance": { argTypes: [DYN], result: BOOL },
 "dyn.isClassValue": { argTypes: [DYN], result: BOOL },
+// Whether a dyn value is an instance of the class a type key names, or of any subclass (one subtype test).
+"dyn.classInstanceOf": { argTypes: [DYN, STRING], result: BOOL },
 "dyn.isTypedRecord": { argTypes: [DYN], result: BOOL },
 "dyn.needsOpen": { argTypes: [DYN], result: BOOL },
 "dyn.reflectValue": { argTypes: [DYN], result: DYN },
