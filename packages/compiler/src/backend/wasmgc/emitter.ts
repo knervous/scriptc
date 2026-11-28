@@ -4216,15 +4216,34 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         types.unionArms(e.unionId).some(a => a.kind === "undefinedT")) {
       const t = temp(f64);
       return m.block(null, [m.local.set(t, expr(e.value)),
-        m.if(isUndefNaN(m.local.get(t, f64)), m.ref.null(binaryen.anyref), toDynValue(m.local.get(t, f64), { kind: "f64" }, e.loc))], binaryen.anyref);
+        m.if(isUndefNaN(m.local.get(t, f64)), m.ref.null(binaryen.anyref), boxDyn("dyn:num", m.local.get(t, f64)))], binaryen.anyref);
     }
     return toDynValue(expr(e), e.type, e.loc);
+  };
+  /** An f64 into native dyn: the reserved undefined NaN (a typed read past an array's end, a destructured element
+   * past the end) is JS's undefined, any other value its number. Constants and arithmetic results need no test:
+   * an operation's NaN is quiet, and the reserved pattern is not. */
+  const F64_QUIET_OPS = new Set([binaryen.AddFloat64, binaryen.SubFloat64, binaryen.MulFloat64, binaryen.DivFloat64,
+    binaryen.MinFloat64, binaryen.MaxFloat64, binaryen.SqrtFloat64, binaryen.FloorFloat64, binaryen.CeilFloat64,
+    binaryen.TruncFloat64, binaryen.NearestFloat64, binaryen.ConvertSInt32ToFloat64, binaryen.ConvertUInt32ToFloat64,
+    binaryen.ConvertSInt64ToFloat64, binaryen.ConvertUInt64ToFloat64, binaryen.PromoteFloat32]);
+  const f64ToDyn = (value: number): number => {
+    const id = binaryen.getExpressionId(value);
+    if (id === binaryen.ConstId || (id === binaryen.BinaryId || id === binaryen.UnaryId) &&
+        F64_QUIET_OPS.has((binaryen.getExpressionInfo(value) as binaryen.BinaryInfo).op)) return boxDyn("dyn:num", value);
+    if (!tempsAvailable()) return m.call(defineHelper("$dyn.fromF64", () => {
+      const x = () => m.local.get(0, f64);
+      m.addFunction("$dyn.fromF64", f64, binaryen.anyref, [], m.if(isUndefNaN(x()), m.ref.null(binaryen.anyref), boxDyn("dyn:num", x())));
+    }), [value], binaryen.anyref);
+    const t = temp(f64);
+    return m.block(null, [m.local.set(t, value),
+      m.if(isUndefNaN(m.local.get(t, f64)), m.ref.null(binaryen.anyref), boxDyn("dyn:num", m.local.get(t, f64)))], binaryen.anyref);
   };
   /** Box an already-emitted value of IR type `t` into the dyn encoding. */
   const toDynValue = (value: number, t: IrType, loc?: SrcLoc): number => {
     escapeType(t);
     switch (t.kind) {
-      case "f64": return boxDyn("dyn:num", value);
+      case "f64": return types.nativeDyn ? f64ToDyn(value) : boxDyn("dyn:num", value);
       case "bool": return boxDyn("dyn:bool", value);
       case "string": return boxDyn("dyn:str", value);
       case "union": return unionToDyn(t.unionId, value);
@@ -9655,6 +9674,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.or(m.i32.or(isA(pv(), "dyn:num"), isA(pv(), "dyn:str")), isA(pv(), "dyn:bool")), throwError("%TypeError", "Object prototype may only be an Object or null")),
       throwError("%TypeError", "Object.create with this compiled value as the prototype is not supported yet"),
       m.unreachable(),
+    ], A));
+  });
+  /** dyn.classPrototype(classValue, base): the class value's prototype object, created on first use (as
+   * scr_dyn_class_prototype on the LLVM lane): Object.create(base), or a plain object when base is undefined, holding a
+   * hidden `constructor`. Kept in the class value (CLASSOBJ_PROTO), so it lives exactly as long as the class. */
+  const dynClassPrototype = () => defineHelper("$dyn.classPrototype", () => {
+    const v = () => m.local.get(0, A), base = () => m.local.get(1, A), cv = () => m.local.get(2, CV()), p = () => m.local.get(3, A);
+    m.addFunction("$dyn.classPrototype", binaryen.createType([A, A]), A, [CV(), A], m.block(null, [
+      m.if(m.i32.eqz(m.ref.test(v(), nonNull(CV()))), throwError("%TypeError", "Native class prototype requires a class constructor")),
+      m.local.set(2, m.ref.cast(v(), nonNull(CV()))),
+      m.local.set(3, m.struct.get(CLASSOBJ_PROTO, cv(), A, false)),
+      m.if(m.i32.eqz(m.ref.is_null(p())), m.return(p())),
+      m.local.set(3, m.if(m.ref.is_null(base()), dobj.create(), m.call(dynObjCreate(), [base()], A))),
+      m.if(isA(p(), "dyn:obj"), m.block(null, [dobj.defineValue(asA(p(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), v()),
+        dobj.setFlags(asA(p(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))])),
+      m.struct.set(CLASSOBJ_PROTO, cv(), p()),
+      p(),
     ], A));
   });
   /** Object.getPrototypeOf: a compiled object's prototype; the default ones are the page's real prototypes. */
@@ -15794,6 +15830,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "dyn.getPrototype": if (types.nativeDyn) return m.call(dynGetPrototype(), [expr(args[0]!)], A); break;
       // A class whose base is a compiled JS function constructor (React's Component): the base's `prototype` object (what the class's
       // own prototype data inherits from), the class's static bag chained to the base's, and super(...) as the base applied to `this`.
+      // A class value's prototype object (a function-local class's, created on first use; a top-level class's is the one
+      // its class value was built with): inherits from `base` (undefined: a plain object), with a hidden `constructor`.
+      case "dyn.classPrototype": if (types.nativeDyn && types.fnBase() && types.slotsHas("classval")) return m.call(dynClassPrototype(), [expr(args[0]!), expr(args[1]!)], A); break;
       case "dyn.classBasePrototype": if (types.nativeDyn && types.fnBase()) return m.call(dynFnGet(), [expr(args[0]!), m.i32.const(dobj.atom("prototype"))], A); break;
       case "dyn.classInherit": if (types.nativeDyn && types.fnBase()) {
         const c = temp(A);

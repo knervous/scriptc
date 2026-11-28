@@ -357,10 +357,15 @@ export class ClassDynamicDispatch {
   private readonly boxed = new Set<string>();
   private readonly boxedConstructors = new Set<string>();
   private readonly dispatches = new Map<string, Dispatch>();
+  private readonly prototypeCalls = new Map<string, IrFunction>();
   private readonly properties = new Map<string, PropertyDispatch>();
   private readonly computed = new Map<string, ComputedDispatch>();
   private readonly indexed = new Map<string, IrFunction>();
   private readonly computedClassHelpers = new Map<string, IrFunction>();
+  /** Per-class helpers by their structure (parameters, result, locals and body, source locations aside): dispatchers
+   * that differ only in what the class's arm never sees (an optional read and a plain one, a dynamic key and a string
+   * one) share one helper instead of each carrying a copy. */
+  private readonly structuralHelpers = new Map<string, IrFunction>();
   private normalization: IrFunction | null = null;
   private normalizationKey = "";
   private staticPropertyBag: IrFunction | null = null;
@@ -1063,7 +1068,15 @@ export class ClassDynamicDispatch {
             return info && findStaticOn(lowerer, info, invoke.method)?.method;
           });
           if (!invoke || candidates(invoke.method).length === 0 && fieldCandidates(invoke.method).length === 0 && !staticCandidates &&
-              !(invoke.method === "toString" && lowerer.classes.has("%Error"))) return expr;
+              !(invoke.method === "toString" && lowerer.classes.has("%Error"))) {
+            // A method no class declares can still be a function assigned to a class prototype (`C.prototype.m = function`):
+            // on a class instance, read it as a property (its bag inherits the prototype data) and call it with the instance.
+            const proto = invoke && !iterator ? this.prototypeMethodCall(lowerer, invoke) : null;
+            if (!proto) return expr;
+            changed = proto.created || changed;
+            return { kind: "call", callee: proto.fn.name, args: [invoke!.recv, ...invoke!.args,
+              invoke!.calleeNameValue ?? { kind: "strLit", value: invoke!.calleeName, type: STRING, loc: expr.loc }], type: DYN, loc: expr.loc };
+          }
           const key = JSON.stringify([invoke.method, invoke.args.length, iterator?.fn, iterator?.args[1]]);
           let dispatch = this.dispatches.get(key);
           if (!dispatch) {
@@ -1195,7 +1208,7 @@ export class ClassDynamicDispatch {
         // Native dyn: as for member reads, a class's call arm that always answers is a helper over the dispatcher's
         // arguments and a class arm, dispatched by the receiver's class.
         if (nativeDyn() && alwaysReturns(branch, { get: (id: string) => lowerer.unions.get(id) } as unknown as ReadonlyMap<string, IrUnionDef>)) {
-          dispatch.fn.body.unshift(this.classArmHelper(lowerer, dispatch.fn, "%dyn.class.method", info, condition, branch, false, loc));
+          dispatch.fn.body.unshift(this.classArm(lowerer, dispatch, "%dyn.class.method", info, condition, branch, false, loc));
           changed = true;
           continue;
         }
@@ -1261,7 +1274,7 @@ export class ClassDynamicDispatch {
         // class declaring the name in turn (three.js's `type` reader had 620 arms). An arm that can fall through to the
         // later arms and the fallback stays inline, as the chain needs it.
         if (nativeDyn() && alwaysReturns(branch, { get: (id: string) => lowerer.unions.get(id) } as unknown as ReadonlyMap<string, IrUnionDef>)) {
-          dispatch.fn.body.unshift(this.classArmHelper(lowerer, dispatch.fn, "%dyn.class.member", info, condition, branch, dispatch.write, loc));
+          dispatch.fn.body.unshift(this.classArm(lowerer, dispatch, "%dyn.class.member", info, condition, branch, dispatch.write, loc));
           changed = true;
           continue;
         }
@@ -1284,9 +1297,13 @@ export class ClassDynamicDispatch {
         const existingHelper = this.computedClassHelpers.get(helperKey);
         // Every class's helper takes the dispatcher's own arguments (it casts the receiver itself), so the arms of one dispatcher share
         // a signature: a backend can reach them through a table indexed by the receiver's class (the `classArm` marker).
+        // An argument for a class helper's parameter, in the dispatcher's scope or a helper's own: a helper that takes the key
+        // only as its string (`p.key`: a string) gets the dispatcher's string form of a dynamic key.
+        const argFor = (param: { localId: string; type: IrType }): IrExpr => param.localId === "p.key" && param.type.kind === "string" && dispatch.keyLocal !== "p.key"
+          ? varRef(dispatch.keyLocal, STRING, loc) : varRef(param.localId, param.type, loc);
         const callHelper = (helper: IrFunction): IrStmt => {
           const call: IrExpr = { kind: "call", callee: helper.name,
-            args: helper.params.map((param) => varRef(param.localId, param.type, loc)), type: helper.returnType, loc };
+            args: helper.params.map(argFor), type: helper.returnType, loc };
           return { kind: "if", cond: selected.condition, then: dispatch.write && !dispatch.reflect
             ? [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }]
             : [{ kind: "return", value: call, loc }], else_: null, loc, classArm: { className: info.def.name, value: "p.0" } };
@@ -1439,25 +1456,33 @@ export class ClassDynamicDispatch {
         if (dispatch.keyLocal !== "p.key") params.push({ localId: dispatch.keyLocal, name: "key", type: STRING });
         /** The base's helper, called with this helper's own arguments (the same dispatcher's), as its answer. */
         const delegate = (helper: IrFunction): IrStmt => {
-          const call: IrExpr = { kind: "call", callee: helper.name, args: params.map((param) => varRef(param.localId, param.type, loc)), type: helper.returnType, loc };
+          const call: IrExpr = { kind: "call", callee: helper.name, args: helper.params.map(argFor), type: helper.returnType, loc };
           return dispatch.write && !dispatch.reflect ? { kind: "block", body: [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }], loc }
             : { kind: "return", value: call, loc };
         };
-        const helper: IrFunction = {
-          name: keyedHelperName(lowerer, "%dyn.class.keys", `${dispatch.fn.name}|${info.def.name}`), params, returnType: dispatch.fn.returnType,
-          locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
+        // The receiver as this class, from the dispatcher's value (the arm runs only for an instance of it).
+        let body: IrStmt[] = [{ kind: "varDecl", localId: "p.receiver", init: selected.receiver, loc }, ...branch, ...(baseHelper && [...names].some(inherited) ? [delegate(baseHelper)] : transformStmtList(dispatch.fn.body.slice(dispatch.write ? -2 : -1), { stmt: (statement) => statement,
+          expr: (expression) => expression.kind === "dynKeyGet" && expression.key.type.kind === "string"
+            ? { kind: "libCall", fn: "dyn.bagGet", args: [expression.value, expression.key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }
+            : expression.kind === "libCall" && expression.fn === "dyn.keySet"
+            ? { ...expression, fn: "dyn.bagSet", args: [...expression.args, lowerer.coerceToExpected(receiver, DYN)] }
+            : expression,
+        }))];
+        // A dynamic key's table that reads only the key's string (no symbol member compares the key itself) takes the string
+        // alone, as `p.key`: it is then the same helper as the string-keyed dispatcher's table for this class.
+        let keyParams = params;
+        if (dispatch.keyLocal !== "p.key" && !JSON.stringify(body, (k, v) => k === "loc" || k === "type" ? undefined : typeof v === "bigint" ? `${v}n` : v).includes('"localId":"p.key"')) {
+          const keyLocal = dispatch.keyLocal;
+          keyParams = params.filter((p) => p.localId !== keyLocal).map((p) => p.localId === "p.key" ? { localId: "p.key", name: "key", type: STRING } : p);
+          body = transformStmtList(body, { stmt: (statement) => statement,
+            expr: (expression) => expression.kind === "varRef" && expression.localId === keyLocal ? { ...expression, localId: "p.key" } : expression });
+        }
+        const helper = this.sharedClassHelper(lowerer, "%dyn.class.keys", `${dispatch.fn.name}|${info.def.name}`, {
+          params: keyParams, returnType: dispatch.fn.returnType,
+          locals: [...keyParams.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
             { id: "p.receiver", name: "receiver", type: receiverType, mutable: false }],
-          // The receiver as this class, from the dispatcher's value (the arm runs only for an instance of it).
-          body: [{ kind: "varDecl", localId: "p.receiver", init: selected.receiver, loc }, ...branch, ...(baseHelper && [...names].some(inherited) ? [delegate(baseHelper)] : transformStmtList(dispatch.fn.body.slice(dispatch.write ? -2 : -1), { stmt: (statement) => statement,
-            expr: (expression) => expression.kind === "dynKeyGet" && expression.key.type.kind === "string"
-              ? { kind: "libCall", fn: "dyn.bagGet", args: [expression.value, expression.key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }
-              : expression.kind === "libCall" && expression.fn === "dyn.keySet"
-              ? { ...expression, fn: "dyn.bagSet", args: [...expression.args, lowerer.coerceToExpected(receiver, DYN)] }
-              : expression,
-          }))], loc,
-        };
-        this.generated.add(helper);
-        lowerer.liftedFns.push(helper);
+          body, loc,
+        });
         this.computedClassHelpers.set(helperKey, helper);
         dispatch.fn.body.splice(dispatch.branchIndex, 0, callHelper(helper));
         changed = true;
@@ -1698,6 +1723,39 @@ export class ClassDynamicDispatch {
       ...[...this.dispatches.values()].flatMap((dispatch) => [dispatch.fn, dispatch.callback])];
   }
 
+  /** `recv.m(...args)` where no class declares m, when some class has prototype data: a class instance reads m through its
+   * property bag (which inherits the prototype data) and calls it with itself as `this`; any other receiver takes the
+   * ordinary dynamic call. Null when no class has prototype data (the call stays as it was). */
+  private prototypeMethodCall(lowerer: Lowerer, invoke: Extract<IrExpr, { kind: "dynInvoke" }>): { fn: IrFunction; created: boolean } | null {
+    if (!nativeDyn() || !this.propertyBag || invoke.method.startsWith("sym:")) return null;
+    if (![...this.boxed].some((name) => { const info = lowerer.classes.get(name); return !!info && hasClassPrototypeData(info); })) return null;
+    // One helper per method name and arity; the call site's name (for error messages) is an argument.
+    const key = JSON.stringify([invoke.method, invoke.args.length]);
+    const known = this.prototypeCalls.get(key);
+    if (known) return { fn: known, created: false };
+    const loc = invoke.loc;
+    const params = [...[invoke.recv, ...invoke.args].map((_, i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN })),
+      { localId: "p.calleeName", name: "calleeName", type: STRING }];
+    const recv = varRef("p.0", DYN, loc), args = invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), bag = varRef("bag", DYN, loc);
+    const calleeNameValue = varRef("p.calleeName", STRING, loc);
+    const fn: IrFunction = {
+      name: keyedHelperName(lowerer, "%dyn.class.protoCall", key), params, returnType: DYN,
+      locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), { id: "bag", name: "bag", type: DYN, mutable: false }],
+      body: [
+        { kind: "varDecl", localId: "bag", init: { kind: "call", callee: this.propertyBag.name, args: [recv], type: DYN, loc }, loc },
+        { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "dynScalarEq", left: bag, right: recv, identity: true, type: BOOL, loc }, type: BOOL, loc }, then: [
+          { kind: "return", value: { kind: "dynCall", callee: { kind: "libCall", fn: "dyn.bagGet", args: [bag, { kind: "strLit", value: invoke.method, type: STRING, loc }, recv], type: DYN, loc },
+            receiver: recv, calleeName: invoke.calleeName, calleeNameValue, args, type: DYN, loc }, loc },
+        ], else_: null, loc },
+        { kind: "return", value: { ...invoke, calleeNameValue, recv, args }, loc },
+      ], loc,
+    };
+    this.prototypeCalls.set(key, fn);
+    this.generated.add(fn);
+    lowerer.liftedFns.push(fn);
+    return { fn, created: true };
+  }
+
   private constructorPropertyBag(lowerer: Lowerer, loc: SrcLoc): IrFunction {
     if (!this.staticPropertyBag) {
       // Native dyn: `if (!isClassValue(value)) return value;` first, so a value that is no class (most untyped reads that
@@ -1840,14 +1898,46 @@ export class ClassDynamicDispatch {
 
   /** One class's arm of a dispatcher as a helper of its own over the dispatcher's arguments (`body` always returns), and
    * the arm calling it, marked as a class arm: a backend dispatches a run of such arms by the receiver's class. */
+  /** `helper` named `prefix.<hash of key>` and registered, or the registered helper of the same structure. */
+  private sharedClassHelper(lowerer: Lowerer, prefix: string, key: string, helper: Omit<IrFunction, "name">): IrFunction {
+    const shape = prefix + JSON.stringify([helper.params, helper.returnType, helper.locals, helper.body],
+      (k, v) => k === "loc" ? undefined : typeof v === "bigint" ? `${v}n` : v);
+    const known = this.structuralHelpers.get(shape);
+    if (known) return known;
+    const fn: IrFunction = { ...helper, name: keyedHelperName(lowerer, prefix, key) };
+    this.structuralHelpers.set(shape, fn);
+    this.generated.add(fn);
+    lowerer.liftedFns.push(fn);
+    return fn;
+  }
+
+  /** A dispatcher's arm for a class whose branch always answers. The first stays inline (a dispatcher with one class gains
+   * nothing from a helper and a table, and Babylon.js has thousands); from the second on, every arm, the first included,
+   * is a class-arm helper, so a run of them dispatches by the receiver's class. */
+  private classArm(lowerer: Lowerer, dispatch: { fn: IrFunction; arms?: number; firstArm?: { stmt: IrStmt; info: ClassInfo; condition: IrExpr; body: IrStmt[] } },
+    prefix: string, info: ClassInfo, condition: IrExpr, body: IrStmt[], write: boolean, loc: SrcLoc): IrStmt {
+    dispatch.arms = (dispatch.arms ?? 0) + 1;
+    if (dispatch.arms === 1) {
+      const stmt: IrStmt = { kind: "if", cond: condition, then: body, else_: null, loc };
+      dispatch.firstArm = { stmt, info, condition, body };
+      return stmt;
+    }
+    const first = dispatch.firstArm;
+    if (first) {
+      delete dispatch.firstArm;
+      // Found by identity; a dispatcher body rebuilt since keeps its first arm inline (still exact, outside the run).
+      const at = dispatch.fn.body.indexOf(first.stmt);
+      if (at >= 0) dispatch.fn.body[at] = this.classArmHelper(lowerer, dispatch.fn, prefix, first.info, first.condition, first.body, write, loc);
+    }
+    return this.classArmHelper(lowerer, dispatch.fn, prefix, info, condition, body, write, loc);
+  }
+
   private classArmHelper(lowerer: Lowerer, dispatcher: IrFunction, prefix: string, info: ClassInfo, condition: IrExpr, body: IrStmt[], write: boolean, loc: SrcLoc): IrStmt {
     const params = dispatcher.params;
-    const helper: IrFunction = {
-      name: keyedHelperName(lowerer, prefix, `${dispatcher.name}|${info.def.name}`), params: [...params], returnType: dispatcher.returnType,
+    const helper = this.sharedClassHelper(lowerer, prefix, `${dispatcher.name}|${info.def.name}`, {
+      params: [...params], returnType: dispatcher.returnType,
       locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), body, loc,
-    };
-    this.generated.add(helper);
-    lowerer.liftedFns.push(helper);
+    });
     const call: IrExpr = { kind: "call", callee: helper.name, args: params.map((p) => varRef(p.localId, p.type, loc)), type: helper.returnType, loc };
     return { kind: "if", cond: condition, then: write
       ? [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }]
