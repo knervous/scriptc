@@ -24,24 +24,55 @@ export interface EarlyTdz {
   lexical: Set<ts.Symbol>;
   /** Classes used before their declaration ran, with the first early reference. */
   classes: Map<ts.Symbol, { name: ts.Identifier; reference: ts.Identifier }>;
+  /** `var` bindings with an initializer read before it ran: they hold undefined there (an undefined-armed slot). */
+  vars: Set<ts.Symbol>;
 }
 
 interface Candidate {
   name: ts.Identifier;
   index: number;
   symbol: ts.Symbol;
-  kind: "lexical" | "class";
+  kind: "lexical" | "class" | "var";
   node: ts.Node;
 }
 
 export function earlyTdzBindings(lowerer: Lowerer, sourceFiles: readonly ts.SourceFile[]): EarlyTdz {
-  const out: EarlyTdz = { lexical: new Set(), classes: new Map() };
+  const out: EarlyTdz = { lexical: new Set(), classes: new Map(), vars: new Set() };
   for (const sf of sourceFiles) {
     if (sf.isDeclarationFile) continue;
     analyze(lowerer, sf, out);
   }
-  for (const cluster of importCycles(lowerer, sourceFiles)) analyzeCluster(lowerer, cluster, out);
+  const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets];
+  for (const cluster of importCycles(lowerer, sourceFiles)) {
+    // Each root (the entry, a fork or worker entry) evaluates its own module graph, entering a cycle where its depth-first walk
+    // first reaches it, so the cycle's order can differ between roots: the analysis runs once per order, and a binding early in
+    // any of them is checked.
+    const orders = new Map<string, ts.SourceFile[]>();
+    for (const root of roots) {
+      const order = evaluationOrder(lowerer, root, sourceFiles, cluster);
+      if (order !== null) orders.set(order.map((f) => f.fileName).join("\0"), order);
+    }
+    if (orders.size === 0) orders.set("", cluster);
+    for (const order of orders.values()) analyzeCluster(lowerer, order, out);
+  }
   return out;
+}
+
+/** The order in which `root`'s depth-first postorder evaluates the modules of `cluster`, or null when it does not reach them. */
+function evaluationOrder(
+  lowerer: Lowerer, root: ts.SourceFile, sourceFiles: readonly ts.SourceFile[], cluster: readonly ts.SourceFile[],
+): ts.SourceFile[] | null {
+  const members = new Set(sourceFiles);
+  const position = new Map<ts.SourceFile, number>();
+  const seen = new Set<ts.SourceFile>();
+  const visit = (sf: ts.SourceFile): void => {
+    seen.add(sf);
+    for (const { dep } of orderedImportsOf(lowerer.program, sf)) if (dep !== null && dep !== sf && members.has(dep) && !seen.has(dep)) visit(dep);
+    position.set(sf, position.size);
+  };
+  if (members.has(root)) visit(root);
+  if (!cluster.every((f) => position.has(f))) return null;
+  return [...cluster].sort((a, b) => position.get(a)! - position.get(b)!);
 }
 
 /** The ES-module import cycles (strongly connected components of two or more modules) among `sourceFiles`, each in evaluation order. */
@@ -112,7 +143,7 @@ function isDeclare(statement: ts.Statement): boolean {
 }
 
 function isInside(node: ts.Node, container: ts.Node): boolean {
-  return node.pos >= container.pos && node.end <= container.end;
+  return node.pos >= container.pos && node.end <= container.end && node.getSourceFile() === container.getSourceFile();
 }
 
 function collectDecls(
@@ -129,8 +160,8 @@ function collectDecls(
         if (!ts.isIdentifier(d.name)) continue;
         const symbol = checker.getSymbolAtLocation(d.name);
         if (symbol === undefined) continue;
-        if (lexical && d.initializer !== undefined) {
-          candidates.set(symbol, { name: d.name, index, symbol, kind: "lexical", node: d });
+        if (d.initializer !== undefined && (lexical || (flags & ts.NodeFlags.BlockScoped) === 0)) {
+          candidates.set(symbol, { name: d.name, index, symbol, kind: lexical ? "lexical" : "var", node: d });
           unitNames.add(d.name.text);
         }
         const init = d.initializer === undefined ? undefined : peel(d.initializer);
@@ -229,6 +260,7 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
         !(candidate.kind === "class" && isInside(id, candidate.node))) {
       flagged.add(symbol);
       if (candidate.kind === "lexical") out.lexical.add(symbol);
+      else if (candidate.kind === "var") out.vars.add(symbol);
       else out.classes.set(symbol, { name: candidate.name, reference: id });
     }
     const unit = unitsBySymbol.get(symbol);
@@ -279,16 +311,28 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
     if (ts.isIdentifier(node)) { note(node); return; }
     if (ts.isFunctionLike(node)) {
+      // A computed member name evaluates where its object literal or class does, not when the member runs.
+      const name = (node as { name?: ts.Node }).name;
+      if (name !== undefined && ts.isComputedPropertyName(name) && !(ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) visit(name.expression, deep);
       if (deep || ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && immediatelyRun(node))) {
         for (const p of (node as ts.FunctionLikeDeclaration).parameters ?? []) if (p.initializer !== undefined) visit(p.initializer, true);
         const body = (node as ts.FunctionLikeDeclaration).body;
         if (body !== undefined) visit(body, true);
+      } else if (!ts.isConstructorDeclaration(node) && !(ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) {
+        // A closure the running code creates (an arrow, a function expression, an object literal's method) can be stored and
+        // called later under any name: its body is reached.
+        reach(node);
       }
       return;
     }
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) { visitClass(node, deep); return; }
     if (ts.isPropertyAccessExpression(node)) {
       reachMember(node.name);
+      // A namespace import's member (`ns.x`) is the exporting module's binding.
+      if (cluster !== undefined && ts.isIdentifier(node.name) && ts.isIdentifier(node.expression)) {
+        const ns = checker.getSymbolAtLocation(node.expression);
+        if (ns !== undefined && (ns.flags & ts.SymbolFlags.Alias) !== 0 && checker.declarationsOf(ns).some((d) => ts.isNamespaceImport(d))) note(node.name);
+      }
       visit(node.expression, deep);
       return;
     }
@@ -325,4 +369,41 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     else visit(s, false);
     drain();
   });
+}
+
+/** The references to a class outside its own declaration, by file, each with the name it spells (an import can rename the class,
+ * and Node's ReferenceError names that binding). Only references can reach a class before its statement ran; the class's own
+ * body sees its inner binding. */
+export function earlyClassReferences(
+  lowerer: Lowerer, symbol: ts.Symbol, files: readonly ts.SourceFile[],
+): Map<string, { start: number; end: number; name: string }[]> {
+  const checker = lowerer.checker;
+  const declaration = checker.declarationsOf(symbol).find((d) => ts.isClassDeclaration(d));
+  const out = new Map<string, { start: number; end: number; name: string }[]>();
+  if (declaration === undefined || !ts.isClassDeclaration(declaration) || declaration.name === undefined) return out;
+  const declared = declaration.name.text;
+  for (const sf of files) {
+    if (sf.isDeclarationFile) continue;
+    // The names the class can go by in this file: its own, and those of renaming imports.
+    const names = new Set<string>([declared]);
+    for (const s of sf.statements) {
+      const bindings = ts.isImportDeclaration(s) ? s.importClause?.namedBindings : undefined;
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const e of bindings.elements) if ((e.propertyName ?? e.name).text === declared || e.propertyName?.text === "default") names.add(e.name.text);
+      }
+      if (ts.isImportDeclaration(s) && s.importClause?.name !== undefined) names.add(s.importClause.name.text);
+    }
+    if (![...names].some((n) => sf.text.includes(n))) continue;
+    const list: { start: number; end: number; name: string }[] = [];
+    ts.walkPreorder(sf, (node) => {
+      if (node === declaration || ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return "skip";
+      if (!ts.isIdentifier(node) || !names.has(node.text)) return undefined;
+      let s = checker.getSymbolAtLocation(node);
+      if (s !== undefined && (s.flags & ts.SymbolFlags.Alias) !== 0) s = checker.getAliasedSymbol(s);
+      if (s === symbol) list.push({ start: node.getStart(sf), end: node.end, name: node.text });
+      return undefined;
+    });
+    if (list.length > 0) out.set(sf.fileName, list);
+  }
+  return out;
 }

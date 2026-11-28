@@ -167,10 +167,11 @@ test.for([
   ['export { first, alias }; export function read() { return 1; }', null],
   ['type Value = typeof alias; export function read(first: number = 1) { return first; }', null],
   ['class Box { value = alias; } export function read(value = first) { return value; }', null],
-  ['const value = alias; export function read() { return value; }', "alias"],
-  ['class Box { static value = first; } export function read() { return 1; }', "first"],
-  ['class Box { [alias] = 1; } export function read() { return 1; }', "alias"],
-])("cycle binding indexes preserve initialization safety: %s", ([body, refused]) => {
+  // Top-level reads in the init window are admitted too: module-tdz.ts checks them.
+  ['const value = alias; export function read() { return value; }', null],
+  ['class Box { static value = first; } export function read() { return 1; }', null],
+  ['class Box { [alias] = 1; } export function read() { return 1; }', null],
+])("ES-module cycles are admitted whatever their bindings' uses: %s", ([body, refused]) => {
   const directory = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "scriptc-cycle-bindings-"));
   const entry = join(directory, "main.ts");
   writeFileSync(entry, 'import { read } from "./peer.ts"; export const first = 1; export const second = 2; export function run() { return read(); }');

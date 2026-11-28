@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3620 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1142 files are modified from that upstream commit and 3656 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -2584,6 +2584,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `packages/compiler/src/frontend/lowering/lower-host-modules.ts`
 - `packages/compiler/src/frontend/lowering/lower-island.test.ts`
 - `packages/compiler/src/frontend/lowering/lower-island.ts`
+- `packages/compiler/src/frontend/lowering/module-init-flags.ts`
 - `packages/compiler/src/frontend/lowering/module-tdz.ts`
 - `packages/compiler/src/frontend/lowering/reduced-returns.ts`
 - `packages/compiler/src/frontend/lowering/super-guard.test.ts`
@@ -3067,6 +3068,48 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/corpus/generator-array-drains.ts`
 - `tests/corpus/inc-dec-non-null-operand.ts`
 - `tests/corpus/map-long-string-keys.ts`
+- `tests/corpus/module-cycle-class-early/main.ts`
+- `tests/corpus/module-cycle-class-early/probe.ts`
+- `tests/corpus/module-cycle-class-early/shapes.ts`
+- `tests/corpus/module-cycle-class-extends/base.ts`
+- `tests/corpus/module-cycle-class-extends/derived.ts`
+- `tests/corpus/module-cycle-class-extends/main.ts`
+- `tests/corpus/module-cycle-computed-key/keys.ts`
+- `tests/corpus/module-cycle-computed-key/main.ts`
+- `tests/corpus/module-cycle-computed-key/table.ts`
+- `tests/corpus/module-cycle-const-enum/levels.ts`
+- `tests/corpus/module-cycle-const-enum/main.ts`
+- `tests/corpus/module-cycle-const-enum/probe.ts`
+- `tests/corpus/module-cycle-const-enum/rules.ts`
+- `tests/corpus/module-cycle-const-read-early/a.ts`
+- `tests/corpus/module-cycle-const-read-early/b.ts`
+- `tests/corpus/module-cycle-const-read-early/main.ts`
+- `tests/corpus/module-cycle-dynamic-import-tdz/a.ts`
+- `tests/corpus/module-cycle-dynamic-import-tdz/b.ts`
+- `tests/corpus/module-cycle-dynamic-import-tdz/main.ts`
+- `tests/corpus/module-cycle-hoisted-function/format.ts`
+- `tests/corpus/module-cycle-hoisted-function/main.ts`
+- `tests/corpus/module-cycle-hoisted-function/report.ts`
+- `tests/corpus/module-cycle-init-call/a.ts`
+- `tests/corpus/module-cycle-init-call/b.ts`
+- `tests/corpus/module-cycle-init-call/main.ts`
+- `tests/corpus/module-cycle-mutual-const/a.ts`
+- `tests/corpus/module-cycle-mutual-const/b.ts`
+- `tests/corpus/module-cycle-mutual-const/main.ts`
+- `tests/corpus/module-cycle-namespace/a.ts`
+- `tests/corpus/module-cycle-namespace/b.ts`
+- `tests/corpus/module-cycle-namespace/main.ts`
+- `tests/corpus/module-cycle-three/alpha.ts`
+- `tests/corpus/module-cycle-three/beta.ts`
+- `tests/corpus/module-cycle-three/gamma.ts`
+- `tests/corpus/module-cycle-three/main.ts`
+- `tests/corpus/module-cycle-two/main.ts`
+- `tests/corpus/module-cycle-two/ping.ts`
+- `tests/corpus/module-cycle-two/pong.ts`
+- `tests/corpus/module-cycle-worker/alpha.ts`
+- `tests/corpus/module-cycle-worker/beta.ts`
+- `tests/corpus/module-cycle-worker/main.ts`
+- `tests/corpus/module-cycle-worker/worker.ts`
 - `tests/corpus/nullish-element-defaults-other-type.ts`
 - `tests/corpus/object-has-own-array-indices.ts`
 - `tests/corpus/object-is-union-operands.ts`
@@ -3087,19 +3130,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/diagnostics/cjs-require-cycle/package.json`
 - `tests/diagnostics/contract-integer-kinds.ts`
 - `tests/diagnostics/contract-integer-positions.ts`
-- `tests/diagnostics/cycle-tdz-read/a.ts`
-- `tests/diagnostics/cycle-tdz-read/b.ts`
-- `tests/diagnostics/cycle-tdz-read/main.ts`
-- `tests/diagnostics/cycle-window-call/a.ts`
-- `tests/diagnostics/cycle-window-call/b.ts`
-- `tests/diagnostics/cycle-window-call/main.ts`
-- `tests/diagnostics/cycle/a.ts`
-- `tests/diagnostics/cycle/b.ts`
-- `tests/diagnostics/cycle/main.ts`
 - `tests/diagnostics/date-union-fences.ts`
-- `tests/diagnostics/dyn-import-cycle-tdz/a.ts`
-- `tests/diagnostics/dyn-import-cycle-tdz/b.ts`
-- `tests/diagnostics/dyn-import-cycle-tdz/main.ts`
 - `tests/diagnostics/ee-computed-listeners.ts`
 - `tests/diagnostics/exceptions.ts`
 - `tests/diagnostics/filter-narrow.ts`
@@ -3242,11 +3273,7 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/harness/__snapshots__/coverage-dynamic-mix-dynamic.txt`
 - `tests/harness/__snapshots__/coverage-npm-lazy-builtin.txt`
 - `tests/harness/__snapshots__/coverage-npm-lazy-traps.txt`
-- `tests/harness/__snapshots__/cycle-tdz-read/main.ts.txt`
-- `tests/harness/__snapshots__/cycle-window-call/main.ts.txt`
-- `tests/harness/__snapshots__/cycle/main.ts.txt`
 - `tests/harness/__snapshots__/date-union-fences.ts.txt`
-- `tests/harness/__snapshots__/dyn-import-cycle-tdz/main.ts.txt`
 - `tests/harness/__snapshots__/ee-computed-listeners.ts.txt`
 - `tests/harness/__snapshots__/exceptions.ts.txt`
 - `tests/harness/__snapshots__/filter-narrow.ts.txt`
@@ -3509,6 +3536,15 @@ As section 4(b) of the license requires, the files below carry changes. 1142 fil
 - `tests/wasmgc-browser/fixtures/corpus-stringify-value-name.ts`
 - `tests/wasmgc-browser/fixtures/corpus-symbol-in-key-helper.js`
 - `tests/wasmgc-browser/fixtures/corpus-symbol-in-key.ts`
+- `tests/wasmgc-browser/fixtures/cycle-class-early-lib/probe.ts`
+- `tests/wasmgc-browser/fixtures/cycle-class-early-lib/shapes.ts`
+- `tests/wasmgc-browser/fixtures/cycle-class-early-read.ts`
+- `tests/wasmgc-browser/fixtures/cycle-computed-key-lib/keys.ts`
+- `tests/wasmgc-browser/fixtures/cycle-computed-key-lib/table.ts`
+- `tests/wasmgc-browser/fixtures/cycle-computed-key.ts`
+- `tests/wasmgc-browser/fixtures/cycle-hoisted-function.ts`
+- `tests/wasmgc-browser/fixtures/cycle-hoisted-lib/format.ts`
+- `tests/wasmgc-browser/fixtures/cycle-hoisted-lib/report.ts`
 - `tests/wasmgc-browser/fixtures/cycle-init-shared-state.ts`
 - `tests/wasmgc-browser/fixtures/cycle-init-three-modules.ts`
 - `tests/wasmgc-browser/fixtures/cycle-init-two-modules.ts`

@@ -13318,6 +13318,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "bytesIntrinsic": if (e.method === "get" && provenInBounds.has(e)) return bytes.getAt(e.receiver, () => int32Bits(e.args[0]!, provenInBounds.get(e)!));
         return e.method === "setFromDyn" ? bytesSetFromDyn(e) : bytes.method(e.method, e.receiver, e.args, e.loc);
       case "intrinsic":
+        if (e.name === "module.tdzCheck") {
+          // An early module binding's initialization flag (frontend module-init-flags.ts): false is the temporal dead zone.
+          const name = e.args[1];
+          if (name?.kind !== "strLit") return unsupported("module.tdzCheck without a binding name");
+          return m.if(m.i32.eqz(expr(e.args[0]!)), throwError("%ReferenceError", `Cannot access '${name.value}' before initialization`));
+        }
         if (e.name === "promise.resolve" || e.name === "promise.reject") {
           // A fresh promise settled now; reactions still run on a later tick.
           const p = temp(types.promiseRef()), arg = e.args[0];

@@ -8006,19 +8006,7 @@
     "<repo>/tests/corpus/4060-cycle-shared-instance/inventory.ts",
     "<repo>/tests/corpus/4060-cycle-shared-instance/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4060-cycle-shared-instance/inventory.ts → <repo>/tests/corpus/4060-cycle-shared-instance/report.ts → <repo>/tests/corpus/4060-cycle-shared-instance/inventory.ts; top-level code at <repo>/tests/corpus/4060-cycle-shared-instance/inventory.ts:15 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4060-cycle-shared-instance/inventory.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4060-stack-union-reads.ts": {
    "order": [
@@ -8033,19 +8021,7 @@
     "<repo>/tests/corpus/4061-cycle-evaluation-order/north.ts",
     "<repo>/tests/corpus/4061-cycle-evaluation-order/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4061-cycle-evaluation-order/north.ts → <repo>/tests/corpus/4061-cycle-evaluation-order/east.ts → <repo>/tests/corpus/4061-cycle-evaluation-order/south.ts → <repo>/tests/corpus/4061-cycle-evaluation-order/north.ts; top-level code at <repo>/tests/corpus/4061-cycle-evaluation-order/east.ts:6 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4061-cycle-evaluation-order/north.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4061-nullable-ref-fields.ts": {
    "order": [
@@ -8059,19 +8035,7 @@
     "<repo>/tests/corpus/4062-cycle-tdz-read/limits.ts",
     "<repo>/tests/corpus/4062-cycle-tdz-read/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4062-cycle-tdz-read/limits.ts → <repo>/tests/corpus/4062-cycle-tdz-read/probe.ts → <repo>/tests/corpus/4062-cycle-tdz-read/limits.ts; top-level code at <repo>/tests/corpus/4062-cycle-tdz-read/limits.ts:3 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4062-cycle-tdz-read/limits.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4063-cycle-hoisted-calls/main.ts": {
    "order": [
@@ -8079,19 +8043,7 @@
     "<repo>/tests/corpus/4063-cycle-hoisted-calls/even.ts",
     "<repo>/tests/corpus/4063-cycle-hoisted-calls/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4063-cycle-hoisted-calls/even.ts → <repo>/tests/corpus/4063-cycle-hoisted-calls/odd.ts → <repo>/tests/corpus/4063-cycle-hoisted-calls/even.ts; top-level code at <repo>/tests/corpus/4063-cycle-hoisted-calls/even.ts:9 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4063-cycle-hoisted-calls/even.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4064-cycle-classes-after-init/main.ts": {
    "order": [
@@ -8099,19 +8051,7 @@
     "<repo>/tests/corpus/4064-cycle-classes-after-init/shelf.ts",
     "<repo>/tests/corpus/4064-cycle-classes-after-init/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4064-cycle-classes-after-init/shelf.ts → <repo>/tests/corpus/4064-cycle-classes-after-init/item.ts → <repo>/tests/corpus/4064-cycle-classes-after-init/shelf.ts; top-level code at <repo>/tests/corpus/4064-cycle-classes-after-init/shelf.ts:21 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4064-cycle-classes-after-init/shelf.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4065-cycle-init-throws/main.ts": {
    "order": [
@@ -8119,19 +8059,7 @@
     "<repo>/tests/corpus/4065-cycle-init-throws/ledger.ts",
     "<repo>/tests/corpus/4065-cycle-init-throws/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4065-cycle-init-throws/ledger.ts → <repo>/tests/corpus/4065-cycle-init-throws/rules.ts → <repo>/tests/corpus/4065-cycle-init-throws/ledger.ts; top-level code at <repo>/tests/corpus/4065-cycle-init-throws/ledger.ts:4 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4065-cycle-init-throws/ledger.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4066-cycle-top-level-tdz/main.ts": {
    "order": [
@@ -8139,19 +8067,7 @@
     "<repo>/tests/corpus/4066-cycle-top-level-tdz/frame.ts",
     "<repo>/tests/corpus/4066-cycle-top-level-tdz/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4066-cycle-top-level-tdz/frame.ts → <repo>/tests/corpus/4066-cycle-top-level-tdz/margin.ts → <repo>/tests/corpus/4066-cycle-top-level-tdz/frame.ts; the cycle-crossing binding 'width' is read at <repo>/tests/corpus/4066-cycle-top-level-tdz/margin.ts:4, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4066-cycle-top-level-tdz/frame.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4067-dynamic-import-cycle-tdz/main.ts": {
    "order": [
@@ -8659,19 +8575,7 @@
     "<repo>/tests/corpus/4592-cycle-const-from-import/pricing.ts",
     "<repo>/tests/corpus/4592-cycle-const-from-import/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4592-cycle-const-from-import/pricing.ts → <repo>/tests/corpus/4592-cycle-const-from-import/markup.ts → <repo>/tests/corpus/4592-cycle-const-from-import/stock.ts → <repo>/tests/corpus/4592-cycle-const-from-import/report.ts → <repo>/tests/corpus/4592-cycle-const-from-import/pricing.ts; top-level code at <repo>/tests/corpus/4592-cycle-const-from-import/stock.ts:4 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4592-cycle-const-from-import/pricing.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4593-weak-keys-empty-objects.ts": {
    "order": [
@@ -8815,19 +8719,7 @@
     "<repo>/tests/corpus/4621-edge-preserving-callees/items.ts",
     "<repo>/tests/corpus/4621-edge-preserving-callees/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/4621-edge-preserving-callees/items.ts → <repo>/tests/corpus/4621-edge-preserving-callees/compare.ts → <repo>/tests/corpus/4621-edge-preserving-callees/items.ts; top-level code at <repo>/tests/corpus/4621-edge-preserving-callees/items.ts:30 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/4621-edge-preserving-callees/items.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/4630-contract-int32.ts": {
    "order": [
@@ -8916,6 +8808,12 @@
   "<repo>/tests/corpus/4634-optional-element-borrowed-returns.ts": {
    "order": [
     "<repo>/tests/corpus/4634-optional-element-borrowed-returns.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4638-contract-program-lifetime-arrays.ts": {
+   "order": [
+    "<repo>/tests/corpus/4638-contract-program-lifetime-arrays.ts"
    ],
    "diags": []
   },
@@ -9057,6 +8955,42 @@
   "<repo>/tests/corpus/4728-fix-1127-number-of-dynamic-values.ts": {
    "order": [
     "<repo>/tests/corpus/4728-fix-1127-number-of-dynamic-values.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4729-intrinsics-int.ts": {
+   "order": [
+    "<repo>/packages/intrinsics/int.ts",
+    "<repo>/tests/corpus/4729-intrinsics-int.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4730-intrinsics-int-fields.ts": {
+   "order": [
+    "<repo>/packages/intrinsics/int.ts",
+    "<repo>/tests/corpus/4730-intrinsics-int-fields.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4731-intrinsics-strict-math.ts": {
+   "order": [
+    "<repo>/packages/intrinsics/math.ts",
+    "<repo>/tests/corpus/4731-intrinsics-strict-math.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4732-intrinsics-f16-layout-atomics.ts": {
+   "order": [
+    "<repo>/packages/intrinsics/f16.ts",
+    "<repo>/packages/intrinsics/layout.ts",
+    "<repo>/packages/intrinsics/atomics.ts",
+    "<repo>/tests/corpus/4732-intrinsics-f16-layout-atomics.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/4733-contract-types-both-backends.ts": {
+   "order": [
+    "<repo>/tests/corpus/4733-contract-types-both-backends.ts"
    ],
    "diags": []
   },
@@ -10013,6 +9947,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/array-default-sort-primitives.ts": {
+   "order": [
+    "<repo>/tests/corpus/array-default-sort-primitives.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/array-fill-unit-values.ts": {
    "order": [
     "<repo>/tests/corpus/array-fill-unit-values.ts"
@@ -10777,19 +10717,7 @@
     "<repo>/tests/corpus/const-enum-module-cycle/limits.ts",
     "<repo>/tests/corpus/const-enum-module-cycle/main.ts"
    ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/corpus/const-enum-module-cycle/limits.ts → <repo>/tests/corpus/const-enum-module-cycle/rules.ts → <repo>/tests/corpus/const-enum-module-cycle/limits.ts; top-level code at <repo>/tests/corpus/const-enum-module-cycle/limits.ts:3 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/corpus/const-enum-module-cycle/limits.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
+   "diags": []
   },
   "<repo>/tests/corpus/constant-callback-dispatch.ts": {
    "order": [
@@ -12215,6 +12143,110 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/module-cycle-class-early/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-class-early/probe.ts",
+    "<repo>/tests/corpus/module-cycle-class-early/shapes.ts",
+    "<repo>/tests/corpus/module-cycle-class-early/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-class-extends/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-class-extends/derived.ts",
+    "<repo>/tests/corpus/module-cycle-class-extends/base.ts",
+    "<repo>/tests/corpus/module-cycle-class-extends/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-computed-key/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-computed-key/keys.ts",
+    "<repo>/tests/corpus/module-cycle-computed-key/table.ts",
+    "<repo>/tests/corpus/module-cycle-computed-key/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-const-enum/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-const-enum/levels.ts",
+    "<repo>/tests/corpus/module-cycle-const-enum/probe.ts",
+    "<repo>/tests/corpus/module-cycle-const-enum/rules.ts",
+    "<repo>/tests/corpus/module-cycle-const-enum/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-const-read-early/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-const-read-early/b.ts",
+    "<repo>/tests/corpus/module-cycle-const-read-early/a.ts",
+    "<repo>/tests/corpus/module-cycle-const-read-early/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-dynamic-import-tdz/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-dynamic-import-tdz/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-hoisted-function/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-hoisted-function/report.ts",
+    "<repo>/tests/corpus/module-cycle-hoisted-function/format.ts",
+    "<repo>/tests/corpus/module-cycle-hoisted-function/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-init-call/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-init-call/b.ts",
+    "<repo>/tests/corpus/module-cycle-init-call/a.ts",
+    "<repo>/tests/corpus/module-cycle-init-call/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-mutual-const/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-mutual-const/b.ts",
+    "<repo>/tests/corpus/module-cycle-mutual-const/a.ts",
+    "<repo>/tests/corpus/module-cycle-mutual-const/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-namespace/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-namespace/b.ts",
+    "<repo>/tests/corpus/module-cycle-namespace/a.ts",
+    "<repo>/tests/corpus/module-cycle-namespace/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-three/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-three/gamma.ts",
+    "<repo>/tests/corpus/module-cycle-three/beta.ts",
+    "<repo>/tests/corpus/module-cycle-three/alpha.ts",
+    "<repo>/tests/corpus/module-cycle-three/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-two/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-two/pong.ts",
+    "<repo>/tests/corpus/module-cycle-two/ping.ts",
+    "<repo>/tests/corpus/module-cycle-two/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/module-cycle-worker/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/module-cycle-worker/alpha.ts",
+    "<repo>/tests/corpus/module-cycle-worker/beta.ts",
+    "<repo>/tests/corpus/module-cycle-worker/main.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/module-fallback-functions/main.js": {
    "order": [
     "<repo>/tests/corpus/module-fallback-functions/platform.js",
@@ -13133,6 +13165,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/object-is-union-operands.ts": {
+   "order": [
+    "<repo>/tests/corpus/object-is-union-operands.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/object-key-indexes.js": {
    "order": [
     "<repo>/tests/corpus/object-key-indexes.js"
@@ -14026,6 +14064,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/typed-array-to-reversed.ts": {
+   "order": [
+    "<repo>/tests/corpus/typed-array-to-reversed.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/typed-array-union-loops.ts": {
    "order": [
     "<repo>/tests/corpus/typed-array-union-loops.ts"
@@ -14448,71 +14492,149 @@
    ],
    "diags": []
   },
+  "<repo>/tests/diagnostics/contract-acyclic-positions.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-acyclic-positions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-acyclic.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-acyclic.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-dynamic-receiver.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-dynamic-receiver.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-element-reads.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-element-reads.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-import-unresolved/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-import-unresolved/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-path-alias/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-path-alias/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-push-alias.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-push-alias.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-reexport/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-reexport/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-spread-copy.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-spread-copy.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-stored-call.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-stored-call.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable-unresolved-alias/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable-unresolved-alias/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-immutable.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-immutable.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-int32-array-aliases.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-int32-array-aliases.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-int32-arrays.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-int32-arrays.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-int32-escapes.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-int32-escapes.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-int32.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-int32.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-integer-kinds.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-integer-kinds.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-integer-positions.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-integer-positions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-nothrow-handlers.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-nothrow-handlers.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-nothrow.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-nothrow.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-positions.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-positions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-program-lifetime-positions.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-program-lifetime-positions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/contract-program-lifetime.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/contract-program-lifetime.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/diagnostics/create-require.ts": {
    "order": [
     "<repo>/tests/diagnostics/create-require.ts"
    ],
    "diags": []
-  },
-  "<repo>/tests/diagnostics/cycle-tdz-read/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/cycle-tdz-read/b.ts",
-    "<repo>/tests/diagnostics/cycle-tdz-read/a.ts",
-    "<repo>/tests/diagnostics/cycle-tdz-read/main.ts"
-   ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/diagnostics/cycle-tdz-read/a.ts → <repo>/tests/diagnostics/cycle-tdz-read/b.ts → <repo>/tests/diagnostics/cycle-tdz-read/a.ts; the cycle-crossing binding 'a' is read at <repo>/tests/diagnostics/cycle-tdz-read/b.ts:2, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/diagnostics/cycle-tdz-read/a.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
-  },
-  "<repo>/tests/diagnostics/cycle-window-call/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/cycle-window-call/b.ts",
-    "<repo>/tests/diagnostics/cycle-window-call/a.ts",
-    "<repo>/tests/diagnostics/cycle-window-call/main.ts"
-   ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/diagnostics/cycle-window-call/a.ts → <repo>/tests/diagnostics/cycle-window-call/b.ts → <repo>/tests/diagnostics/cycle-window-call/a.ts; top-level code at <repo>/tests/diagnostics/cycle-window-call/a.ts:5 can run user code during the cycle's init window — only declaration-only module bodies are admitted) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/diagnostics/cycle-window-call/a.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
-  },
-  "<repo>/tests/diagnostics/cycle/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/cycle/b.ts",
-    "<repo>/tests/diagnostics/cycle/a.ts",
-    "<repo>/tests/diagnostics/cycle/main.ts"
-   ],
-   "diags": [
-    {
-     "code": "SC1016",
-     "message": "circular imports (<repo>/tests/diagnostics/cycle/a.ts → <repo>/tests/diagnostics/cycle/b.ts → <repo>/tests/diagnostics/cycle/a.ts; the cycle-crossing binding 'a' is read at <repo>/tests/diagnostics/cycle/b.ts:2, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet",
-     "loc": {
-      "file": "<repo>/tests/diagnostics/cycle/a.ts",
-      "start": 0,
-      "end": 0
-     },
-     "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
-    }
-   ]
   },
   "<repo>/tests/diagnostics/dataview.ts": {
    "order": [
@@ -14580,12 +14702,6 @@
   "<repo>/tests/diagnostics/destructuring-fences.ts": {
    "order": [
     "<repo>/tests/diagnostics/destructuring-fences.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/dyn-import-cycle-tdz/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/dyn-import-cycle-tdz/main.ts"
    ],
    "diags": []
   },
@@ -15691,6 +15807,168 @@
    ],
    "diags": []
   },
+  "<repo>/tests/fixtures/node-types/argv-env.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/argv-env.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/child-execfile.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/child-execfile.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/child-stdin-fences.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/child-stdin-fences.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/child-stdin.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/child-stdin.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/crypto-kdf.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/crypto-kdf.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/deep-equality.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/deep-equality.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/env-files.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/env-files.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/fenced.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/fenced.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/fetch-static.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/fetch-static.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/file-url-conversion.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/file-url-conversion.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/fs-links.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/fs-links.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/fs-statfs.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/fs-statfs.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/fs-timestamps.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/fs-timestamps.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/import-fences.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/import-fences.ts"
+   ],
+   "diags": [
+    {
+     "code": "SC1010",
+     "message": "the 'v8' module (it observes V8 engine internals — heap statistics and snapshots, GC and CPU profiles, serialize/deserialize — and a compiled binary embeds no V8 engine to observe) is not supported yet",
+     "loc": {
+      "file": "<repo>/tests/fixtures/node-types/import-fences.ts",
+      "start": 422,
+      "end": 461
+     },
+     "milestone": "M4",
+     "hint": "relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, module, and console modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported"
+    }
+   ]
+  },
+  "<repo>/tests/fixtures/node-types/no-error-assertions.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/no-error-assertions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/path-os.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/path-os.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/stream-capture.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/stream-capture.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/style-text.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/style-text.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/system-errors.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/system-errors.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/text-encoding.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/text-encoding.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/text-utilities.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/text-utilities.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/url-factories.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/url-factories.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/url-getters.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/url-getters.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/url-mutation.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/url-mutation.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/fixtures/node-types/util-types.ts": {
+   "order": [
+    "<repo>/tests/fixtures/node-types/util-types.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/fixtures/npm/cases/2465-getter-table/main.ts": {
    "order": [
     "<repo>/tests/fixtures/npm/cases/2465-getter-table/main.ts"
@@ -16394,366 +16672,6 @@
     "<repo>/tests/fixtures/strictness/project-paths/src/exact.ts",
     "<repo>/tests/fixtures/strictness/project-paths/src/message.ts",
     "<repo>/tests/fixtures/strictness/project-paths/main.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/argv-env.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/argv-env.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/child-execfile.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/child-execfile.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/child-stdin-fences.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/child-stdin-fences.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/child-stdin.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/child-stdin.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/crypto-kdf.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/crypto-kdf.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/deep-equality.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/deep-equality.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/env-files.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/env-files.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/fenced.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/fenced.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/fetch-static.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/fetch-static.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/file-url-conversion.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/file-url-conversion.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/fs-links.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/fs-links.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/fs-statfs.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/fs-statfs.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/fs-timestamps.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/fs-timestamps.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/import-fences.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/import-fences.ts"
-   ],
-   "diags": [
-    {
-     "code": "SC1010",
-     "message": "the 'v8' module (it observes V8 engine internals — heap statistics and snapshots, GC and CPU profiles, serialize/deserialize — and a compiled binary embeds no V8 engine to observe) is not supported yet",
-     "loc": {
-      "file": "<repo>/tests/fixtures/node-types/import-fences.ts",
-      "start": 422,
-      "end": 461
-     },
-     "milestone": "M4",
-     "hint": "relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, module, and console modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported"
-    }
-   ]
-  },
-  "<repo>/tests/fixtures/node-types/no-error-assertions.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/no-error-assertions.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/path-os.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/path-os.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/stream-capture.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/stream-capture.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/style-text.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/style-text.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/system-errors.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/system-errors.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/text-encoding.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/text-encoding.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/text-utilities.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/text-utilities.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/url-factories.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/url-factories.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/url-getters.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/url-getters.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/url-mutation.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/url-mutation.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/fixtures/node-types/util-types.ts": {
-   "order": [
-    "<repo>/tests/fixtures/node-types/util-types.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/array-default-sort-primitives.ts": {
-   "order": [
-    "<repo>/tests/corpus/array-default-sort-primitives.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/typed-array-to-reversed.ts": {
-   "order": [
-    "<repo>/tests/corpus/typed-array-to-reversed.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/object-is-union-operands.ts": {
-   "order": [
-    "<repo>/tests/corpus/object-is-union-operands.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4638-contract-program-lifetime-arrays.ts": {
-   "order": [
-    "<repo>/tests/corpus/4638-contract-program-lifetime-arrays.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4729-intrinsics-int.ts": {
-   "order": [
-    "<repo>/packages/intrinsics/int.ts",
-    "<repo>/tests/corpus/4729-intrinsics-int.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4730-intrinsics-int-fields.ts": {
-   "order": [
-    "<repo>/packages/intrinsics/int.ts",
-    "<repo>/tests/corpus/4730-intrinsics-int-fields.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4731-intrinsics-strict-math.ts": {
-   "order": [
-    "<repo>/packages/intrinsics/math.ts",
-    "<repo>/tests/corpus/4731-intrinsics-strict-math.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4732-intrinsics-f16-layout-atomics.ts": {
-   "order": [
-    "<repo>/packages/intrinsics/f16.ts",
-    "<repo>/packages/intrinsics/layout.ts",
-    "<repo>/packages/intrinsics/atomics.ts",
-    "<repo>/tests/corpus/4732-intrinsics-f16-layout-atomics.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/corpus/4733-contract-types-both-backends.ts": {
-   "order": [
-    "<repo>/tests/corpus/4733-contract-types-both-backends.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-acyclic-positions.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-acyclic-positions.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-acyclic.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-acyclic.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-dynamic-receiver.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-dynamic-receiver.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-element-reads.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-element-reads.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-import-unresolved/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-import-unresolved/main.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-path-alias/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-path-alias/main.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-push-alias.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-push-alias.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-reexport/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-reexport/main.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-spread-copy.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-spread-copy.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-stored-call.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-stored-call.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable-unresolved-alias/main.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable-unresolved-alias/main.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-immutable.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-immutable.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-int32-array-aliases.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-int32-array-aliases.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-int32-arrays.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-int32-arrays.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-int32-escapes.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-int32-escapes.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-int32.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-int32.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-integer-kinds.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-integer-kinds.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-integer-positions.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-integer-positions.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-nothrow-handlers.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-nothrow-handlers.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-nothrow.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-nothrow.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-positions.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-positions.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-program-lifetime-positions.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-program-lifetime-positions.ts"
-   ],
-   "diags": []
-  },
-  "<repo>/tests/diagnostics/contract-program-lifetime.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/contract-program-lifetime.ts"
    ],
    "diags": []
   }

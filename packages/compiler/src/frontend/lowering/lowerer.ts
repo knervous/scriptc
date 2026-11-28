@@ -29,7 +29,8 @@ import { defaultAfterUndefined, lowerStaticallyUndefinedArgument } from "./optio
 import { ClassDynamicDispatch, dispatchStateNames, trackClassFieldCreation } from "./class-dynamic-dispatch.js";
 import { DeferredModuleInitializers } from "./deferred-module-initializers.js";
 import { earlyReadVarSymbols } from "./var-hoisting.js";
-import { earlyTdzBindings, type EarlyTdz } from "./module-tdz.js";
+import { earlyClassReferences, earlyTdzBindings, type EarlyTdz } from "./module-tdz.js";
+import { classInitFlagId, initCheck, lowerEarlyBindingFlags, type ClassInitFlag } from "./module-init-flags.js";
 import { finalizeClassMethodValues } from "./class-method-values.js";
 import type { ClassSymbolKey } from "./symbol-fields.js";
 import type { HttpClientFnBinding } from "./lower-server.js";
@@ -1560,7 +1561,7 @@ export class Lowerer {
   /** The references of those vars that can run before the first store; the other reads see a stored value and take the checker's narrowed type. */
   readonly earlyReadRefs = new Set<ts.Identifier>();
   /** Module-scope let/const/class bindings code can read before their declaration ran (module-tdz.ts). */
-  earlyTdz: EarlyTdz = { lexical: new Set(), classes: new Map() };
+  earlyTdz: EarlyTdz = { lexical: new Set(), classes: new Map(), vars: new Set() };
   /** Globals whose checker-bare type was widened because an indexed read can
    * carry undefined at runtime. Identifier reads keep the union tag so
    * typeof and later boundaries observe the real value. */
@@ -3329,13 +3330,70 @@ export class Lowerer {
   }
 
   analyzeEarlyTdz(parts: FileParts[]): void {
-    if (!wasmGcLaneTarget()) return;
     this.earlyTdz = earlyTdzBindings(this, parts.map((fp) => fp.sf));
-    for (const found of this.earlyTdz.classes.values()) {
-      this.pushDiag(unsupportedDiag("SC1090", locOf(found.reference),
-        `uses of class '${found.name.text}' before its declaration runs (a ReferenceError in Node; the class registry has no checked form of that)`,
-        "declare the class above the code that can run first"));
+  }
+
+  /** Reads of the early module bindings (module-tdz.ts) that computed member names name. A key whose value the lowering takes
+   * from its type leaves no read of its own; Node evaluates it where the object literal or class is, so a key read before
+   * the binding's declaration ran throws there (module-init-flags.ts checks these reads). */
+  earlyKeyReads(names: readonly (ts.Node | undefined)[]): IrStmt[] {
+    if (this.earlyTdz.lexical.size === 0 && this.earlyTdz.classes.size === 0) return [];
+    const out: IrStmt[] = [];
+    for (const name of names) {
+      if (name === undefined || !ts.isComputedPropertyName(name)) continue;
+      ts.walkPreorder(name.expression, (node) => {
+        if (ts.isFunctionLike(node) || ts.isClassExpression(node)) return "skip";
+        if (!ts.isIdentifier(node)) return undefined;
+        let symbol = this.checker.getSymbolAtLocation(node);
+        if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = this.checker.getAliasedSymbol(symbol);
+        if (symbol === undefined) return undefined;
+        const loc = locOf(node);
+        const g = this.earlyTdz.lexical.has(symbol) ? this.globalsBySymbol.get(symbol) : undefined;
+        if (g !== undefined) out.push({ kind: "exprStmt", expr: { kind: "varRef", localId: g.id, type: g.type, loc }, loc });
+        const info = this.earlyTdz.classes.has(symbol) ? this.classBySymbol.get(symbol) : undefined;
+        if (info !== undefined) out.push(initCheck(classInitFlagId(info.def.name), node.text, loc));
+        return undefined;
+      });
     }
+    return out;
+  }
+
+  /** `x instanceof K` of a class code can use before its declaration ran: K is read after x, even where the test folds to a
+   * constant. */
+  readEarlyClassOperand(right: ts.Expression, test: IrExpr): IrExpr {
+    if (!ts.isIdentifier(right) || this.earlyTdz.classes.size === 0) return test;
+    let symbol = this.checker.getSymbolAtLocation(right);
+    if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = this.checker.getAliasedSymbol(symbol);
+    const info = symbol !== undefined && this.earlyTdz.classes.has(symbol) ? this.classBySymbol.get(symbol) : undefined;
+    if (info === undefined) return test;
+    const loc = locOf(right);
+    const t = this.declareHiddenLocal("%instanceofResult", BOOL);
+    return {
+      kind: "seqExpr",
+      stmts: [
+        { kind: "varDecl", localId: t.id, init: test, loc: test.loc },
+        initCheck(classInitFlagId(info.def.name), right.text, loc),
+      ],
+      result: { kind: "varRef", localId: t.id, type: BOOL, loc: test.loc },
+      type: BOOL, loc: test.loc,
+    };
+  }
+
+  /** The initialization flags of the classes code can use before their declaration ran (module-init-flags.ts). A class
+   * without a registered layout has no IR to check: refused. */
+  earlyClassFlags(): ClassInitFlag[] {
+    const out: ClassInitFlag[] = [];
+    for (const [symbol, found] of this.earlyTdz.classes) {
+      const info = this.classBySymbol.get(symbol);
+      if (info === undefined) {
+        this.pushDiag(unsupportedDiag("SC1090", locOf(found.reference),
+          `uses of class '${found.name.text}' before its declaration runs (a ReferenceError in Node), for a class without a checked form`,
+          "declare the class above the code that can run first"));
+        continue;
+      }
+      out.push({ flagId: classInitFlagId(info.def.name), className: info.def.name, references: earlyClassReferences(this, symbol, this.moduleOrder) });
+    }
+    return out;
   }
 
   splitFiles(): FileParts[] {
@@ -4684,7 +4742,8 @@ export class Lowerer {
       return changed;
     };
     // A `var` that code can read before its first store holds undefined there, whatever its declared type.
-    for (const symbol of earlyReadVarSymbols(this, sourceFiles, this.earlyReadRefs)) {
+    // Import-cycle members read each other's vars before their declarations ran too (module-tdz.ts).
+    for (const symbol of new Set([...earlyReadVarSymbols(this, sourceFiles, this.earlyReadRefs), ...this.earlyTdz.vars])) {
       const declaration = this.checker.valueDeclarationOf(symbol);
       let mapped: IrType | null = null;
       try { mapped = declaration && ts.isVariableDeclaration(declaration) ? this.mapTypeOf(this.typeOf(declaration.name)) : null; } catch { mapped = null; }
@@ -5148,6 +5207,12 @@ export class Lowerer {
     // slots), uniformly across params/locals/globals/fields/body types so
     // every producer and consumer agrees. Programs with no unregistered
     // reference are untouched — byte-stability holds.
+    const classFlags = this.earlyClassFlags();
+    // Every registration path of an early lexical binding's storage carries its initialization flag (module-tdz.ts).
+    for (const symbol of this.earlyTdz.lexical) {
+      const g = this.globalsBySymbol.get(symbol);
+      if (g !== undefined) g.tdzFlag = true;
+    }
     const module: IrModule | null =
       this.diags.length > 0
         ? null
@@ -5190,6 +5255,11 @@ export class Lowerer {
             } : {}),
           };
     if (module) sanitizeUnregisteredClassTypes(module, (name) => this.classes.has(name));
+    // Early classes are checked through initialization flags on both lanes; the LLVM backend checks early lexical bindings that
+    // way too, where the WasmGC emitter checks their tdzFlag itself (module-init-flags.ts).
+    if (module) {
+      lowerEarlyBindingFlags(module, new Map([...this.initNameOf].map(([sf, name]) => [sf.fileName, name])), !wasmGcLaneTarget(), classFlags);
+    }
     // Execution tiers from the final bodies (ir/tiers.ts): upstream's validator
     // holds static-tier functions to the boundary vocabulary (invariant I1).
     // A function's tier is not serialized and no backend of this fork reads it.
@@ -12460,7 +12530,9 @@ export class Lowerer {
   }
 
   lowerObjectLiteral(expr: ts.ObjectLiteralExpression, expected?: IrType & { kind: "record" }): IrExpr {
-    return lowerObjectLiteral(this, expr, expected);
+    const reads = this.earlyKeyReads(expr.properties.map((p) => p.name));
+    const lowered = lowerObjectLiteral(this, expr, expected);
+    return reads.length === 0 ? lowered : { kind: "seqExpr", stmts: reads, result: lowered, type: lowered.type, loc: lowered.loc };
   }
 
   lowerShorthandValue(prop: ts.ShorthandPropertyAssignment): IrExpr {
@@ -12601,7 +12673,7 @@ export class Lowerer {
   }
 
   lowerInstanceOf(expr: ts.BinaryExpression, loc: SrcLoc): IrExpr {
-    const lower = (): IrExpr => this.withRuntimeOptionalClassValue(expr.right, () => lowerInstanceOf(this, expr, loc));
+    const lower = (): IrExpr => this.readEarlyClassOperand(expr.right, this.withRuntimeOptionalClassValue(expr.right, () => lowerInstanceOf(this, expr, loc)));
     if (!ts.isIdentifier(expr.right) || this.mapTypeOf(this.typeOf(expr.right))?.kind !== "classval") {
       return lower();
     }

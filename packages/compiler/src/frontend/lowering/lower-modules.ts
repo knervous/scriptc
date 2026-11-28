@@ -31,6 +31,7 @@ import { isNativeBuiltinValueInitializer } from "./lower-builtin-values.js";
 import { collectNamespaceStmt, nsMemberIdentOf, nsPathPrefix, trapDeclRootOf } from "./lower-namespaces.js";
 import { collectExpandoMembers } from "./lower-expando.js";
 import { recordTextCodecClass } from "../../ir/ir.js";
+import { classInitFlagId, initCheck, setInitFlag } from "./module-init-flags.js";
 import { isUnitOnlyTsType, unitOnlyUnion } from "../type-mapper.js";
 import { checkHostModuleImport } from "./lower-host-modules.js";
 import type { ClassInfo } from "./lower-classes.js";
@@ -2444,6 +2445,21 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
           loc: loc0,
         });
       }
+      // Module-scope `var` hoisting: undefined-armed var globals hold the
+      // interned undefined from module entry (before any body statement —
+      // a function called above the declaration reads `undefined`, exactly
+      // Node); checked-dynamic var globals hold the dyn undefined the same
+      // way. After the guard: a cache-hit revisit must not reset them.
+      // Before the dependencies run: inside an import cycle, a member that
+      // evaluates earlier can read the binding while this module waits at
+      // its imports (Node's var exists from instantiation).
+      for (const g of lowerer.varGlobalEntryInits.get(sf) ?? []) {
+        if (g.type.kind !== "union" && g.type.kind !== "jsval" && g.type.kind !== "dyn") continue;
+        const wrapped = g.type.kind === "dyn" ? dynUndefinedExpr(loc0) : lowerer.unassignedSlotInit(g.type, loc0);
+        if (wrapped) {
+          header.push({ kind: "assign", localId: g.id, value: wrapped, loc: loc0 });
+        }
+      }
       for (const { stmt, dep } of orderedImportsOf(lowerer.program, sf)) {
         const npm = lowerer.npmInitActions.get(sf)?.get(stmt);
         if (npm !== undefined && npm.length > 0) {
@@ -2550,18 +2566,6 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
           loc,
         });
       }
-      // Module-scope `var` hoisting: undefined-armed var globals hold the
-      // interned undefined from module entry (before any body statement —
-      // a function called above the declaration reads `undefined`, exactly
-      // Node); checked-dynamic var globals hold the dyn undefined the same
-      // way. After the guard: a cache-hit revisit must not reset them.
-      for (const g of lowerer.varGlobalEntryInits.get(sf) ?? []) {
-        if (g.type.kind !== "union" && g.type.kind !== "jsval" && g.type.kind !== "dyn") continue;
-        const wrapped = g.type.kind === "dyn" ? dynUndefinedExpr(loc0) : lowerer.unassignedSlotInit(g.type, loc0);
-        if (wrapped) {
-          header.push({ kind: "assign", localId: g.id, value: wrapped, loc: loc0 });
-        }
-      }
       const prelude = lowerer.jsonInitActions.get(sf) ?? [];
       // Class STATIC readonly fields, static BLOCKS, and class DECORATORS
       // run at their class statement's source position (splitFiles hoisted
@@ -2589,7 +2593,37 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
         const ms = c.mixinInstance?.statics;
         if (ms && ms.sf === sf) statics.push({ pos: ms.pos, info: c });
       }
+      // A class code can use before its declaration ran (module-tdz.ts): its statement sets its initialization flag, after the
+      // static initializers. A class statement whose `extends` names such a class reads it there first.
+      const classMarks: { pos: number; stmts: IrStmt[] }[] = [];
+      for (const stmt of sf.statements) {
+        if (!ts.isClassDeclaration(stmt) || stmt.name === undefined) continue;
+        const loc = locOf(stmt);
+        const base = stmt.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+        if (base !== undefined && ts.isIdentifier(base)) {
+          let symbol = lowerer.checker.getSymbolAtLocation(base);
+          if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = lowerer.checker.getAliasedSymbol(symbol);
+          const info = symbol !== undefined && lowerer.earlyTdz.classes.has(symbol) ? lowerer.classBySymbol.get(symbol) : undefined;
+          if (info !== undefined) classMarks.push({ pos: stmt.getStart(), stmts: [initCheck(classInitFlagId(info.def.name), base.text, locOf(base))] });
+        }
+        const keys = lowerer.earlyKeyReads(stmt.members.map((m) => m.name));
+        if (keys.length > 0) classMarks.push({ pos: stmt.getStart(), stmts: keys });
+        const own = lowerer.checker.getSymbolAtLocation(stmt.name);
+        const info = own !== undefined && lowerer.earlyTdz.classes.has(own) ? lowerer.classBySymbol.get(own) : undefined;
+        if (info !== undefined) classMarks.push({ pos: stmt.getStart(), stmts: [setInitFlag(classInitFlagId(info.def.name), loc)] });
+      }
       statics.sort((a, b) => a.pos - b.pos);
+      // Each class's heritage check comes before its static initializers, and its flag after them.
+      const staticRuns: { pos: number; stmts: () => IrStmt[] }[] = [];
+      for (const st of statics) {
+        while (classMarks.length > 0 && classMarks[0]!.pos < st.pos) { const mark = classMarks.shift()!; staticRuns.push({ pos: mark.pos, stmts: () => mark.stmts }); }
+        while (classMarks.length > 0 && classMarks[0]!.pos === st.pos && classMarks[0]!.stmts[0]!.kind === "exprStmt") {
+          const mark = classMarks.shift()!;
+          staticRuns.push({ pos: mark.pos, stmts: () => mark.stmts });
+        }
+        staticRuns.push({ pos: st.pos, stmts: () => lowerer.lowerStaticFieldInits(st.info) });
+      }
+      for (const mark of classMarks) staticRuns.push({ pos: mark.pos, stmts: () => mark.stmts });
       const body = [...header, ...prelude];
       let at = 0;
       for (const stmt of stmts) {
@@ -2598,8 +2632,8 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
         // anything the statement's lowering emits. Hoisted class
         // declarations never share a kept statement's start, so `<=`
         // changes nothing for them.
-        while (at < statics.length && statics[at]!.pos <= stmt.getStart()) {
-          body.push(...lowerer.lowerStaticFieldInits(statics[at]!.info));
+        while (at < staticRuns.length && staticRuns[at]!.pos <= stmt.getStart()) {
+          body.push(...staticRuns[at]!.stmts());
           at++;
         }
         const deferred = lowerer.deferredModuleInitializers?.defer(lowerer, stmt);
@@ -2609,8 +2643,8 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
         // order for the supported whole-initializer positions.
         body.push(...lowerer.pendingClassExprInits.splice(0), ...stmtIr);
       }
-      while (at < statics.length) {
-        body.push(...lowerer.lowerStaticFieldInits(statics[at]!.info));
+      while (at < staticRuns.length) {
+        body.push(...staticRuns[at]!.stmts());
         at++;
       }
       const moduleRef = cjsModuleRef(lowerer, sf);

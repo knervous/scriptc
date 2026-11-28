@@ -1,5 +1,5 @@
-// @refuse: before its declaration runs
-// A class named by code that runs before its declaration is a ReferenceError in Node. Classes have no checked form of that: refused.
+// A class named by code that runs before its declaration is a ReferenceError in Node: the class's initialization flag checks the
+// construction, which works once the class statement ran.
 function makeWidget(): object {
   return new Widget();
 }
