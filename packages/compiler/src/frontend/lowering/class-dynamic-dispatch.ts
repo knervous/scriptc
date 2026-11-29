@@ -85,6 +85,23 @@ interface PropertyDispatch {
   recordAccess?: IrExpr;
 }
 
+/** Class accessor reads test the instance's own property bag directly (ownNonFieldProperty);
+ * SCRIPTC_NO_OWN_BAG_READS=1 turns it off (A/B). */
+const OWN_BAG_READS = process.env["SCRIPTC_NO_OWN_BAG_READS"] !== "1";
+
+/** Whether a class instance has an own property `key` that is no field of its class (a method's or an accessor's name):
+ * such a property can only live in the instance's property bag (%dynProperties), so with no bag there is none and
+ * with one the bag answers. The generic own-key test (`fallback`) tried every other kind of value first and then each
+ * class of the program in turn. `receiver` is the typed instance; classes without a bag field keep `fallback`. */
+function ownNonFieldProperty(lowerer: Lowerer, receiver: IrExpr, key: string, fallback: IrExpr, loc: SrcLoc): IrExpr {
+  const className = receiver.type.kind === "object" ? receiver.type.className : null;
+  const def = className === null ? undefined : lowerer.classes.get(className)?.def;
+  if (!OWN_BAG_READS || !def?.fields.some((f) => f.name === PROPERTY_BAG)) return fallback;
+  const bag = (): IrExpr => ({ kind: "fieldGet", obj: receiver, className: def.name, field: PROPERTY_BAG, type: DYN, loc });
+  return { kind: "ternary", cond: { kind: "dynTest", test: "undefined", value: bag(), type: BOOL, loc }, then: { kind: "boolLit", value: false, type: BOOL, loc },
+    else_: { kind: "libCall", fn: "dyn.hasOwn", args: [bag(), { kind: "strLit", value: key, type: STRING, loc }], type: BOOL, loc }, type: BOOL, loc };
+}
+
 export function classInstanceOf(lowerer: Lowerer, value: IrExpr, info: ClassInfo, loc: SrcLoc, classValue?: IrExpr): IrExpr {
   const name = `%dyn.class.${classValue ? "valueInstanceof" : "instanceof"}:${info.def.name}`;
   lowerer.shareHelper(name);
@@ -2267,7 +2284,7 @@ export class ClassDynamicDispatch {
         const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name,
           args: [lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc };
         const key: IrExpr = { kind: "strLit", value: name, type: STRING, loc };
-        return [{ kind: "if", cond: { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc },
+        return [{ kind: "if", cond: ownNonFieldProperty(lowerer, receiver, name, { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc }, loc),
           then: [{ kind: "return", value: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }, loc }], else_: null, loc },
           { kind: "return", value: boxed, loc }];
       }

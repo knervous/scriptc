@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsDocTagged, jsSpeculativeReturn, jsTypeIsDescription, surelyKindsFor } from "./js-speculative-types.js";
 import { threadsImportOf } from "../threads-import.js";
 import { keyedHelperName } from "./stable-names.js";
 import { widenReducedReturn } from "./reduced-returns.js";
@@ -343,18 +344,18 @@ export interface GenericInstance {
     const construction = executor?.parent;
     const nativeExecutor = executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) && ts.isNewExpression(construction) &&
       construction.arguments?.[0] === executor && lowerer.isStdlibGlobal(construction.expression, "Promise");
-    if (!nativeExecutor && isJsSourceFile(param.getSourceFile()) && !param.type && !param.dotDotDotToken && !ts.isSetAccessorDeclaration(param.parent) &&
-        !/@(?:param|type)\b/.test(param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
+    if (!nativeExecutor && isJsSourceFile(param.getSourceFile()) && (!param.type || jsTypeIsDescription(param)) && !param.dotDotDotToken && !ts.isSetAccessorDeclaration(param.parent) &&
+        !jsDocTagged(/@(?:param|type)\b/, param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
       return param.initializer ? { type: DYN, mode: "omittable", bodyType: DYN } : { type: DYN, mode: "required" };
     }
-    if (param.initializer && isJsSourceFile(param.getSourceFile()) && !param.type &&
-        !/@(?:param|type)\b/.test(param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
+    if (param.initializer && isJsSourceFile(param.getSourceFile()) && (!param.type || jsTypeIsDescription(param)) &&
+        !jsDocTagged(/@(?:param|type)\b/, param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
       return { type: DYN, mode: "omittable", bodyType: DYN };
     }
     // Inferred JS array patterns describe the bindings, not an exact tuple
     // contract. Consume the actual iterable, including surplus elements.
-    if (ts.isArrayBindingPattern(param.name) && isJsSourceFile(param.getSourceFile()) && !param.type &&
-        !/@(?:param|type)\b/.test(param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
+    if (ts.isArrayBindingPattern(param.name) && isJsSourceFile(param.getSourceFile()) && (!param.type || jsTypeIsDescription(param)) &&
+        !jsDocTagged(/@(?:param|type)\b/, param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
       if (param.dotDotDotToken) return { type: DYN, mode: "dynRest" };
       return param.initializer ? { type: DYN, mode: "omittable", bodyType: DYN } : { type: DYN, mode: "required" };
     }
@@ -1194,7 +1195,7 @@ export function completeFuncValueArgs(
    * whole node for lambda-likes — preserving each caller's historical loc). */
   export function hasExplicitJsDocReturn(decl: ts.SignatureDeclaration): boolean {
     const sourceFile = decl.getSourceFile();
-    return /@returns?\b/.test(sourceFile.text.slice(decl.pos, decl.getStart(sourceFile)));
+    return jsDocTagged(/@returns?\b/, sourceFile.text.slice(decl.pos, decl.getStart(sourceFile)));
   }
 
   function promiseCarriesDyn(lowerer: Lowerer, type: IrType): boolean {
@@ -1271,6 +1272,11 @@ export function completeFuncValueArgs(
       if (returnsValue) return DYN;
     }
     if (isJsSourceFile(decl.getSourceFile()) && mappedReturn?.kind === "array") return DYN;
+    // SCRIPTC_JS_SPECULATIVE_TYPES=1: a scalar return the body does not prove (js-speculative-types.ts) is dyn.
+    if (mappedReturn !== null) {
+      const speculative = jsSpeculativeReturn(surelyKindsFor(lowerer.checker), decl, mappedReturn, (id) => lowerer.unions.get(id)?.arms);
+      if (speculative !== null) return speculative;
+    }
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) && mappedReturn?.kind === "record") return DYN;
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) && mappedReturn?.kind === "date") return DYN;
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) &&
@@ -2655,6 +2661,12 @@ export function implicitMethodCallInfersReturn(lowerer: Lowerer, call: ts.CallEx
 
 /** A represented binding or direct callable result can be wider than the
  * checker's inferred shape. Preserve that boundary when specializing JS. */
+/** Whether a class name is a lowered JavaScript class. */
+function jsClassOf(lowerer: Lowerer, className: string): boolean {
+  const info = lowerer.classes.get(className);
+  return info?.decl !== undefined && info.decl !== null && isJsSourceFile(info.decl.getSourceFile());
+}
+
 function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrType | null {
   while (ts.isParenthesizedExpression(arg)) arg = arg.expression;
   if (isJsSourceFile(arg.getSourceFile()) && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) {
@@ -2735,6 +2747,14 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
         // inferred helper receives it. Re-boxing a checker-any array would
         // copy it, losing writes (and attempting to read unfilled slots).
         if (stored?.kind === "array") {
+          argTypes.set(sym, lowerer.typeOf(arg));
+          shapes.push({ type: stored, mode: "required" });
+          return;
+        }
+        // EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1): an argument held as a JavaScript class instance (a typed `const`, a
+        // typed parameter of this kind of instance, or a class method's `this`) types the parameter with its class.
+        if (stored?.kind === "object" && process.env["SCRIPTC_JS_TYPED_OBJECTS"] === "1" && browserTarget() && nativeDyn() && isJsSourceFile(arg.getSourceFile()) &&
+            jsClassOf(lowerer, stored.className)) {
           argTypes.set(sym, lowerer.typeOf(arg));
           shapes.push({ type: stored, mode: "required" });
           return;

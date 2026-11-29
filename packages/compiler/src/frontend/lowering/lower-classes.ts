@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsDescribedStorage, jsDocTagged, jsTypeIsDescription } from "./js-speculative-types.js";
 import { lowerPageWorkerNew } from "./builtins/page-workers.js";
 import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
 import { isWorkerHandleType } from "../type-mapper.js";
@@ -2092,6 +2093,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               if (base?.fields.get(fieldName)?.kind === "dyn") type = DYN;
               if (base && !fields.has(fieldName) && lowerer.dynConvertible(type)) type = DYN;
             }
+            type = jsSpeculativeFieldType(lowerer, member, type);
             const undefinedInitializer = !member.initializer ? locOf(member) : undefined;
             const previous = fields.get(fieldName);
             if (previous) {
@@ -2178,7 +2180,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           // Unannotated JavaScript callback slots retain the original
           // callable and its receiver instead of adapting its signature.
           if (isJsSourceFile(member.getSourceFile()) && !member.type &&
-              !/@type\b/.test(member.getSourceFile().text.slice(member.pos, member.getStart())) &&
+              !jsDocTagged(/@type\b/, member.getSourceFile().text.slice(member.pos, member.getStart())) &&
               (type.kind === "func" || type.kind === "record") && lowerer.dynConvertible(type)) type = DYN;
           // JS permits reads before a constructor's first assignment even
           // when its inferred field type omits undefined.
@@ -2190,6 +2192,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
             if (base?.fields.get(member.name.text)?.kind === "dyn") type = DYN;
             if (base && !fields.has(member.name.text) && lowerer.dynConvertible(type)) type = DYN;
           }
+          type = jsSpeculativeFieldType(lowerer, member, type);
           if (type.kind === "void") lowerer.badType(member.name, lowerer.typeOf(member.name));
           // Bundled JS declares fields without annotations before assigning
           // them in the constructor. Use the same native checked-dynamic
@@ -2978,6 +2981,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               // super() can invoke a subclass setter or method before its
               // constructor assignments run. These slots start undefined.
               if (base && lowerer.dynConvertible(type)) type = DYN;
+              type = jsSpeculativeFieldType(lowerer, assign, type);
               fields.set(name, type);
               fieldOrder.push({ name, type, initializer: undefined });
               continue;
@@ -7696,4 +7700,10 @@ export function staticAccessorCall(lowerer: Lowerer, declarer: ClassInfo, key: s
 function symbolDeclaresField(_lowerer: Lowerer, _node: ts.Node, symbol: ts.Symbol | undefined): boolean {
   return symbol !== undefined && _lowerer.checker.declarationsOf(symbol).some((d) => ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) ||
     ts.isPropertyAssignment(d) || ts.isParameter(d) || ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d));
+}
+
+/** SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript class field is written by any code holding the instance (an untyped
+ * receiver's `o.x = v` included), so no proof covers its writes: a scalar description is dyn storage. */
+function jsSpeculativeFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): IrType {
+  return jsTypeIsDescription(node) && jsDescribedStorage(type, (id) => lowerer.unions.get(id)?.arms) ? DYN : type;
 }

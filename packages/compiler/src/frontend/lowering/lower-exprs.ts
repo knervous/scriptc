@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsContextualDescription, jsDocTagged, jsScalarArray, jsTypeIsDescription } from "./js-speculative-types.js";
 import { threadsImportOf } from "../threads-import.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
@@ -38,7 +39,7 @@ import { fenceEnumObjectValue, lowerEnumAccess } from "./lower-enums.js";
 import { ambientNsRootOf, ambientUndefReadType, ambientUndefVarRootOf, ambientUndefinedFnSymbolOf, contextualUndefReadType, fenceEarlyAliasUse, fenceEarlyNsMemberRef, lowerNsIdentifierValue, nsMemberIdentOf, nsUndefRead, nsWritableTarget } from "./lower-namespaces.js";
 import { expandoMemberRead, expandoWritableTarget } from "./lower-expando.js";
 import { lowerSocketInstanceOf, lowerTlsRootCertificates } from "./lower-server.js";
-import { classExtraFieldsOf, findGenericMethodOn, lowerStaticFieldRead, staticFieldWriteTarget, storedClassValueType } from "./lower-classes.js";
+import { classExtraFieldsOf, findGenericMethodOn, findMethodOn, lowerStaticFieldRead, staticFieldWriteTarget, storedClassValueType } from "./lower-classes.js";
 import { hasRuntimeStatics } from "./class-runtime-statics.js";
 import { bindingNeverReassigned, funcTypeFromParamShapes, implicitMonoFile, lowerTaggedTemplate, nullishGenericBindingUnitOf, objLitGenericFnInfoOf, objLitGenericFnNodeOf, requireObjLitGenericReceiver } from "./lower-calls.js";
 import { mixinFnOfCallee } from "./lower-mixins.js";
@@ -281,11 +282,50 @@ export function lowerExpr(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     try {
       const lowered = lowerExprInner(lowerer, expr);
       if (strictFrontend().trap && (lowered.type.kind === "dyn" || lowered.type.kind === "jsval")) trapUnpinnedAny(lowerer, expr, lowered.type.kind);
-      return lowered;
+      return lowered.type.kind === "object" ? jsTypedObjectUse(lowerer, expr, lowered) : lowered;
     } finally {
       lowerExprDepth--;
     }
   }
+
+/** EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1, browser target with native dyn only): a JavaScript class instance a
+ * JavaScript binding holds typed keeps its type only where it is used as a class method uses `this`: a declared field or
+ * accessor read or written (not deleted, and a field not called), a declared method called, or the value passed on (an
+ * argument, an initializer, a return). Any other use (`in`, equality, a spread, a computed key, an object literal's
+ * value) converts it to a dynamic value there, the same object, and takes the dynamic path it took before. Other
+ * targets always type JavaScript class instances and keep their own rules (descriptor and copy refusals among them). */
+function jsTypedObjectUse(lowerer: Lowerer, expr: ts.Expression, lowered: IrExpr): IrExpr {
+  if (process.env["SCRIPTC_JS_TYPED_OBJECTS"] !== "1" || !browserTarget() || !nativeDyn() || lowered.type.kind !== "object" || !ts.isIdentifier(expr)) return lowered;
+  if (!isJsSourceFile(expr.getSourceFile())) return lowered;
+  const info = lowerer.classes.get(lowered.type.className);
+  if (!info?.decl || !isJsSourceFile(info.decl.getSourceFile())) return lowered;
+  let node: ts.Node = expr;
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node && ts.isIdentifier(parent.name)) {
+    const name = parent.name.text, outer = parent.parent;
+    if (ts.isDeleteExpression(outer)) return lowerer.coerceToExpected(lowered, DYN);
+    const called = ts.isCallExpression(outer) && outer.expression === parent;
+    if (info.fields.has(name)) return called ? lowerer.coerceToExpected(lowered, DYN) : lowered;
+    if (findMethodOn(lowerer, info, `get:${name}`) || findMethodOn(lowerer, info, `set:${name}`)) return called ? lowerer.coerceToExpected(lowered, DYN) : lowered;
+    // A method with untyped parameters is a generic method of the package build (one instance per call-site types).
+    if (called && (findMethodOn(lowerer, info, name) || findGenericMethodOn(lowerer, info, name))) return lowered;
+    return lowerer.coerceToExpected(lowered, DYN);
+  }
+  // An argument stays typed only for a callee the package's JavaScript declares (whose per-call-site instance takes it);
+  // a builtin (String, JSON.stringify, console.log) or a page function gets the dynamic value.
+  if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments?.includes(node as ts.Expression)) {
+    const callee = lowerer.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(parent.expression) ? parent.expression.name : parent.expression);
+    const target = callee && callee.flags & ts.SymbolFlags.Alias ? lowerer.checker.getAliasedSymbol(callee) : callee;
+    const declared = target ? lowerer.checker.declarationsOf(target) : [];
+    const jsCallee = declared.length > 0 && declared.every((d) => isJsSourceFile(d.getSourceFile()) && (ts.isFunctionLike(d) || ts.isClassDeclaration(d) || ts.isClassExpression(d) ||
+      (ts.isVariableDeclaration(d) && d.initializer !== undefined && (ts.isFunctionLike(d.initializer) || ts.isClassExpression(d.initializer)))));
+    return jsCallee ? lowered : lowerer.coerceToExpected(lowered, DYN);
+  }
+  if (ts.isVariableDeclaration(parent) && parent.initializer === node) return lowered;
+  if (ts.isReturnStatement(parent)) return lowered;
+  return lowerer.coerceToExpected(lowered, DYN);
+}
 
 /** The strict frontend's trap (CompileBaseOptions.strictFrontend.trap): a TypeScript expression of type `any` whose
  * lowering is a dynamic value or island handle, at the site where the `any` ENTERS (a binding, member, call result or
@@ -3150,6 +3190,22 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       lowerer.isStdlibFile(d.getSourceFile()));
   }
 
+  /** A JavaScript `++`/`--` whose dyn result the checker calls a number: it is a BigInt for a BigInt operand. */
+  export function jsIncDecOfDyn(node: ts.Node): boolean {
+    return isJsSourceFile(node.getSourceFile()) && (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken);
+  }
+
+  /** Whether the checker narrowed this identifier's type below its declared type (a guard proved a kind). */
+  function jsFlowNarrowed(lowerer: Lowerer, node: ts.Node): boolean {
+    if (!ts.isIdentifier(node)) return false;
+    const symbol = lowerer.resolveValueSymbol(node);
+    if (!symbol) return false;
+    const declared = lowerer.mapTypeOf(lowerer.checker.getTypeOfSymbol(symbol));
+    const narrowed = lowerer.mapTypeOf(lowerer.typeOf(node));
+    return declared === null || narrowed === null || !typeEquals(declared, narrowed);
+  }
+
   export function maybeNarrow(lowerer: Lowerer, expr: IrExpr, node: ts.Node): IrExpr {
     // An exposed field read observed in place (absence/type test, console output): the stored union stays.
     if (lowerer.rawExposedReads.has(expr)) return expr;
@@ -3232,7 +3288,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         })) return expr;
         if (symbol && lowerer.checker.declarationsOf(symbol).some((decl) =>
           ts.isParameter(decl) && decl.initializer && !decl.type &&
-          !/@(?:param|type)\b/.test(decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart())))) return expr;
+          !jsDocTagged(/@(?:param|type)\b/, decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart())))) return expr;
         if (symbol && lowerer.checker.declarationsOf(symbol).some((decl) => {
           if (!ts.isParameter(decl) || decl.type) return false;
           const fn = decl.parent;
@@ -3262,9 +3318,11 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         if (decls.length > 0 && lowerer.isStdlibSymbol(symbol!) && decls.every((decl) =>
             ts.isInterfaceDeclaration(decl.parent) && decl.parent.name.text === "Object")) return expr;
       }
+      // SCRIPTC_JS_SPECULATIVE_TYPES=1: in JavaScript the checker's type of a dyn read is a description unless flow
+      // analysis narrowed the binding's own type (a typeof or equality test); the consuming operation converts.
       const narrowed = lowerer.mapTypeOf(lowerer.typeOf(node));
       if (
-        narrowed &&
+        narrowed && !(jsTypeIsDescription(node) && !jsFlowNarrowed(lowerer, node)) && !jsIncDecOfDyn(node) &&
         (narrowed.kind === "f64" || narrowed.kind === "bool" || narrowed.kind === "string" || narrowed.kind === "bigint")
       ) {
         return { kind: "dynCheck", value: expr, type: narrowed, loc: expr.loc };
@@ -5222,6 +5280,11 @@ function lowerPromiseThenPresence(
         return { kind: "recordLit", fields, type: mapped, loc };
       }
     }
+    // SCRIPTC_JS_SPECULATIVE_TYPES=1: whoever holds a JavaScript array may store any value in it, so an inferred
+    // scalar element type is a description: the literal builds a generic array.
+    if (!expected && (jsTypeIsDescription(expr) || jsContextualDescription(lowerer.checker, expr)) && mapped &&
+        !expr.elements.some((el) => ts.isOmittedExpression(el)) &&
+        jsScalarArray(mapped, (id) => lowerer.unions.get(id)?.arms)) mapped = DYN;
     if (!mapped || mapped.kind !== "array") {
       // The JS declaration fallback, literal-side: an element type with no
       // static home (a string | string[] mixed command tuple, an evolving

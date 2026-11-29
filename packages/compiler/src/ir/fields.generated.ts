@@ -198,6 +198,7 @@ export function eachStringField(
     case "dynInvoke": {
       visit(node.kind, "kind");
       visit(node.method, "method");
+      if (typeof node.knownTarget === "string") visit(node.knownTarget, "knownTarget");
       visit(node.calleeName, "calleeName");
       if (typeof node.domInterface === "string") visit(node.domInterface, "domInterface");
       return;
@@ -984,6 +985,9 @@ export function walkExprFields(node: IrExpr, walker: IrFieldWalker, skipType: bo
       walker.string(node.kind);
       walkExprFields(node.recv, walker, skipType);
       walker.string(node.method);
+      if (node.knownTarget !== undefined && node.knownTarget !== null) {
+        walker.string(node.knownTarget);
+      }
       walker.string(node.calleeName);
       if (node.calleeNameValue !== undefined && node.calleeNameValue !== null) {
         walkExprFields(node.calleeNameValue, walker, skipType);
@@ -3395,7 +3399,7 @@ export type IrFieldsCurrent = [
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynFromJsval" }>, "kind" | "value" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynHasKey" }>, "kind" | "key" | "negated" | "value" | "type" | "loc">>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "dynHasKey" }>["negated"]>>,
-  Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynInvoke" }>, "kind" | "recv" | "method" | "calleeName" | "calleeNameValue" | "domInterface" | "args" | "type" | "loc">>,
+  Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynInvoke" }>, "kind" | "recv" | "method" | "knownTarget" | "calleeName" | "calleeNameValue" | "domInterface" | "args" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynIterN" }>, "kind" | "value" | "count" | "notIterableMessage" | "type" | "loc">>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "dynIterN" }>["count"]>>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynKeyGet" }>, "kind" | "key" | "optional" | "value" | "type" | "loc">>,

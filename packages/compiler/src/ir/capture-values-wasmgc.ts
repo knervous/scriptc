@@ -34,6 +34,17 @@
 import type { IrExpr, IrFunction, IrLocal, IrModule, IrStmt } from "./ir.js";
 import { everyExprChild, everyStmtChild, everyStmtList, mapExprChildren, mapStmtChildren } from "./traverse.js";
 
+/** Class-field call targets (annotateCalls); SCRIPTC_NO_FIELD_TARGETS=1 turns them off (A/B). */
+const FIELD_TARGETS = process.env["SCRIPTC_NO_FIELD_TARGETS"] !== "1";
+/** Literal method calls (annotateCalls, experiment): SCRIPTC_JS_LITERAL_METHODS=1 turns them on. */
+const LITERAL_METHODS = process.env["SCRIPTC_JS_LITERAL_METHODS"] === "1";
+
+/** A member name an engine prototype declares (`push`, `call`, `toString`, `then`, ...): a call of it keeps its
+ * dynamic invoke, whose receiver-kind arms (arrays walk at the site) the rewrite would bypass. */
+const PROTOTYPE_NAMES = new Set<string>([Object.prototype, Array.prototype, String.prototype, Function.prototype, Number.prototype,
+  Boolean.prototype, Map.prototype, Set.prototype, Promise.prototype, RegExp.prototype, Date.prototype, Error.prototype,
+  Object.getPrototypeOf(Uint8Array.prototype) as object, Symbol.prototype].flatMap((p) => Object.getOwnPropertyNames(p)));
+
 export function copyStableCaptures(mod: IrModule): IrModule {
   const flow = new CaptureFlow(mod.functions);
   let changed = false;
@@ -407,6 +418,82 @@ class CaptureFlow {
     return target;
   }
 
+  /** Direct call sites by callee, construction sites by class, and class field writes by `class.field`, over the
+   * whole module (built on first use). */
+  private siteIndex: {
+    calls: Map<string, { owner: string; args: readonly IrExpr[] }[]>;
+    news: Map<string, { owner: string; args: readonly IrExpr[] }[]>;
+    fieldWrites: Map<string, { owner: string; value: IrExpr }[]>;
+  } | null = null;
+  private readonly fieldMemo = new Map<string, string | null>();
+
+  private sitesIndex(): NonNullable<CaptureFlow["siteIndex"]> {
+    if (this.siteIndex) return this.siteIndex;
+    const calls = new Map<string, { owner: string; args: readonly IrExpr[] }[]>();
+    const news = new Map<string, { owner: string; args: readonly IrExpr[] }[]>();
+    const fieldWrites = new Map<string, { owner: string; value: IrExpr }[]>();
+    const push = <T>(map: Map<string, T[]>, key: string, value: T): void => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
+    for (const fn of this.functions.values()) {
+      const owner = fn.name;
+      everyStmtList(fn.body, {
+        expr: (e) => {
+          if (e.kind === "call") push(calls, e.callee, { owner, args: e.args });
+          else if (e.kind === "new") push(news, e.className, { owner, args: e.args });
+          else if (e.kind === "newValue" && e.callee.type.kind === "classval") push(news, e.callee.type.className, { owner, args: e.args });
+          return true;
+        },
+        stmt: (st) => {
+          if (st.kind === "fieldSet") push(fieldWrites, `${st.className}\u0000${st.field}`, { owner, value: st.value });
+          return true;
+        },
+      });
+    }
+    this.siteIndex = { calls, news, fieldWrites };
+    return this.siteIndex;
+  }
+
+  /** The closure functions `e` (in `owner`) can hold, counted per site: a closure literal, a binding that always holds
+   * one (closureTarget), or a parameter, through every direct call or construction site that passes it. A site whose
+   * value is none of these counts nothing. Only a speculation: the call it chooses is guarded. */
+  private valueTargets(owner: string, e: IrExpr, counts: Map<string, number>, depth: number): void {
+    while (e.kind === "dynFrom" || e.kind === "dynCheck") e = e.value;
+    const literal = closureLiteral(e);
+    if (literal !== null) { counts.set(literal, (counts.get(literal) ?? 0) + 1); return; }
+    if (e.kind !== "varRef" || depth > 8) return;
+    const id = e.localId.replace(/%cv\d+$/, "");
+    const fn = this.functions.get(owner);
+    if (fn === undefined) return;
+    const index = fn.params.findIndex((p) => p.localId === id);
+    if (index < 0) {
+      const target = this.closureTarget(owner, id);
+      if (target !== null) counts.set(target, (counts.get(target) ?? 0) + 1);
+      return;
+    }
+    if ((this.factsOf(fn).writes.get(id) ?? 0) !== 0) return;
+    const self = fn.params[0]?.type;
+    const ctorOf = fn.name.endsWith(".constructor") && self?.kind === "object" ? self.className : null;
+    const sites = ctorOf !== null ? this.sitesIndex().news.get(ctorOf) : this.sitesIndex().calls.get(fn.name);
+    const argIndex = ctorOf !== null ? index - 1 : index;
+    if (argIndex < 0) return;
+    for (const site of sites ?? []) {
+      const arg = site.args[argIndex];
+      if (arg !== undefined) this.valueTargets(site.owner, arg, counts, depth + 1);
+    }
+  }
+
+  /** The closure function a class field most often holds, by its writes (ignoring `undefined` initializers). */
+  private fieldTarget(className: string, field: string): string | null {
+    const key = `${className}\u0000${field}`;
+    if (this.fieldMemo.has(key)) return this.fieldMemo.get(key)!;
+    this.fieldMemo.set(key, null);
+    const counts = new Map<string, number>();
+    for (const w of this.sitesIndex().fieldWrites.get(key) ?? []) this.valueTargets(w.owner, w.value, counts, 0);
+    let best: string | null = null, bestCount = 0;
+    for (const [target, count] of counts) if (count > bestCount) { best = target; bestCount = count; }
+    this.fieldMemo.set(key, best);
+    return best;
+  }
+
   /** Marks each untyped call `f(…)` whose callee binding always holds one closure literal's function with that function
    * (`knownTarget`): the emitter calls it directly behind a check that the value is that closure. Runs on the
    * rewritten body; a read moved onto an entry or split copy (`x%cvN`) names the binding it copies. */
@@ -414,8 +501,16 @@ class CaptureFlow {
     let changed = false;
     const expr = (e: IrExpr): IrExpr => {
       const next = mapExprChildren(e, expr, single);
-      if (next.kind !== "dynCall" || next.callee.kind !== "varRef" || next.spreads?.length) return next;
-      const target = this.closureTarget(fnName, next.callee.localId.replace(/%cv\d+$/, ""));
+      if (next.kind === "dynInvoke") {
+        const literal = LITERAL_METHODS ? this.literalMethodCall(next) : null;
+        if (literal !== null) changed = true;
+        return literal ?? next;
+      }
+      if (next.kind !== "dynCall" || next.spreads?.length) return next;
+      // `this.f(…)` through a class field: the closure function the field's writes most often hold (a constructor
+      // parameter fed a closure binding, `this._onDirty = onDirty`), behind the same check.
+      const target = next.callee.kind === "varRef" ? this.closureTarget(fnName, next.callee.localId.replace(/%cv\d+$/, ""))
+        : next.callee.kind === "fieldGet" && FIELD_TARGETS ? this.fieldTarget(next.callee.className, next.callee.field) : null;
       if (target === null) return next;
       changed = true;
       return { ...next, knownTarget: target };
@@ -423,6 +518,54 @@ class CaptureFlow {
     const single = (s: IrStmt): IrStmt => mapStmtChildren(s, expr, single);
     const body = fn.body.map(single);
     return changed ? { ...fn, body } : fn;
+  }
+
+  /** The closure functions object literals (and constant-key writes) store under each member name: `{ m() {…} }`,
+   * `{ m: f }` over a closure, the defineProperty chain a literal with accessors lowers to, `o.m = () => …`. A name some
+   * write stores another value under also records "" (no single target). */
+  private literalMembers: Map<string, Set<string>> | null = null;
+  private literalMethodsOf(name: string): Set<string> | undefined {
+    if (!this.literalMembers) {
+      const members = this.literalMembers = new Map<string, Set<string>>();
+      const closureOf = (e: IrExpr | undefined): string | null => {
+        while (e?.kind === "dynFrom") e = e.value;
+        return e?.kind === "closure" ? e.fnName : null;
+      };
+      const note = (key: IrExpr | undefined, value: IrExpr | undefined): void => {
+        while (key?.kind === "dynFrom") key = key.value;
+        if (key?.kind !== "strLit") return;
+        const set = members.get(key.value) ?? new Set<string>();
+        set.add(closureOf(value) ?? "");
+        members.set(key.value, set);
+      };
+      const expr = (e: IrExpr): boolean => {
+        if (e.kind === "dynObjLit") for (const f of e.fields ?? []) note(f.key, f.value);
+        else if (e.kind === "call" && e.callee === "%dyn.class.defineProperty" && e.args.length === 3) {
+          const descriptor = e.args[2];
+          if (descriptor?.kind === "dynObjLit") for (const f of descriptor.fields ?? []) {
+            if (f.key.kind === "strLit" && f.key.value === "value") note(e.args[1], f.value);
+          }
+        } else if (e.kind === "libCall" && e.fn === "dyn.keySet" && e.args.length === 3) note(e.args[1], e.args[2]);
+        return everyExprChild(e, expr, stmt);
+      };
+      const stmt = (node: IrStmt): boolean => everyStmtChild(node, expr, stmt);
+      for (const fn of this.functions.values()) for (const s of fn.body) stmt(s);
+    }
+    return this.literalMembers.get(name);
+  }
+
+  /** `o.m(…)` on an untyped value, where every closure the program's object literals store under `m` is one function's:
+   * marked with that function (`knownTarget`), so on a compiled object receiver the emitter calls it directly behind
+   * its known-closure check instead of the uniform invoker. Any other member value (another closure, a page function)
+   * and every other receiver kind take the invoke unchanged. */
+  private literalMethodCall(e: IrExpr & { kind: "dynInvoke" }): IrExpr | null {
+    if (e.knownTarget || e.calleeNameValue || e.domInterface || PROTOTYPE_NAMES.has(e.method)) return null;
+    const targets = this.literalMethodsOf(e.method);
+    if (!targets || targets.size !== 1) return null;
+    const target = [...targets][0]!;
+    const callee = target ? this.functions.get(target) : undefined;
+    if (!callee?.captures?.length || callee.async || callee.generator || !callee.params.every((p) => p.type.kind === "dyn")) return null;
+    return { ...e, knownTarget: target };
   }
 
   rewrite(fn: IrFunction): IrFunction {

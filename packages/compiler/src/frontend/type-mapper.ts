@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsDocTagged, jsSpeculativeReturn, jsTypeIsDescription, surelyKindsFor } from "./lowering/js-speculative-types.js";
 import { keyedId, opaqueModuleId } from "./lowering/stable-names.js";
 import { browserTarget, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, runtimeModuleId, stripSourceSites, wasmGcLaneTarget } from "./browser-target.js";
 import { InternalCompilerError } from "../errors.js";
@@ -3313,8 +3314,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         ts.isIdentifier(construction.expression) && construction.expression.text === "Promise" &&
         constructorSymbol && checker.declarationsOf(constructorSymbol).some((site) => ctx.isStdlibFile(site.getSourceFile()));
       if (!nativeExecutor && decl && ts.isParameter(decl) && !decl.dotDotDotToken && !ts.isSetAccessorDeclaration(decl.parent) &&
-          isJsSourceFile(decl.getSourceFile()) && !decl.type &&
-          !/@(?:param|type)\b/.test(decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart()))) pt = DYN;
+          isJsSourceFile(decl.getSourceFile()) && (!decl.type || jsTypeIsDescription(decl)) &&
+          !jsDocTagged(/@(?:param|type)\b/, decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart()))) pt = DYN;
       if (pt) pt = jsOpenObjectType(decl, pt, ctx.shapes, ctx.unions);
       // Belt and braces for non-strict type worlds: an optional param's
       // ABI slot is always the undefined-armed union (strictNullChecks
@@ -3355,11 +3356,13 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         !ts.isBlock(sigDecl.body) && !ts.isVoidExpression(sigDecl.body)) ret = DYN;
     if (sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && ret?.kind === "array") ret = DYN;
     if (sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && !sigDecl.type &&
-        !/@returns?\b/.test(sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) && ret?.kind === "record") ret = DYN;
+        !jsDocTagged(/@returns?\b/, sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) && ret?.kind === "record") ret = DYN;
     if (sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && !sigDecl.type &&
-        !/@returns?\b/.test(sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) &&
+        !jsDocTagged(/@returns?\b/, sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) &&
         (ret?.kind === "date" || ret?.kind === "union" && ctx.unions.get(ret.unionId)?.arms.some((arm) => arm.kind === "func"))) ret = DYN;
     if (ret && sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && functionCanReturnUndefined(sigDecl)) ret = withUndefinedArm(ret, ctx.unions) ?? ret;
+    // SCRIPTC_JS_SPECULATIVE_TYPES=1: declaredReturnType's rule, so a callable value and its body agree.
+    if (ret && sigDecl && ts.isFunctionLike(sigDecl)) ret = jsSpeculativeReturn(surelyKindsFor(checker), sigDecl, ret, (id) => ctx.unions.get(id)?.arms) ?? ret;
     if (!ret) return null;
     return typedRest
       ? { kind: "func", params, ret, rest: true, restAbi: "typed" }

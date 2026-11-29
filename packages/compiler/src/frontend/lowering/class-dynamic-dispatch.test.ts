@@ -11,7 +11,8 @@ const statement = (expr: IrExpr): IrStmt => ({ kind: "exprStmt", expr, loc });
 const fn = (name: string, body: IrStmt[]): IrFunction => ({ name, params: [], returnType: VOID, locals: [], body, loc });
 function context() {
   const liftedFns: IrFunction[] = [];
-  const lowerer = { shapes: new Map(), unions: new Map(), classes: new Map(), liftedFns, diags: [], prototypeMethodAccesses: new Map(), classMethodValueSelections: new Map() } as unknown as Lowerer;
+  const lowerer = { shapes: new Map(), unions: new Map(), classes: new Map(), liftedFns, diags: [], prototypeMethodAccesses: new Map(), classMethodValueSelections: new Map(),
+    shareHelper: () => {}, findMethodOn: () => undefined, keyedNameKeys: new Map(), dynConvertible: () => true } as unknown as Lowerer;
   const boxed = fn("box", [statement({ kind: "dynFrom", value: { kind: "varRef", localId: "instance", type: { kind: "object", className: "Widget" }, loc }, type: DYN, loc })]);
   return { lowerer, liftedFns, boxed };
 }
@@ -120,7 +121,9 @@ test("known class property bags preserve one owned receiver without boxing", () 
       then: [{ kind: "fieldSet", obj: { kind: "varRef", type }, value: { kind: "dynObjLit" } }] },
     { kind: "return", value: { kind: "fieldGet", className: "Widget" } },
   ]);
-  expect(dispatch.process(lowerer, [target, ...liftedFns])).toBe(false);
+  // The generated dispatcher's checked casts are themselves dispatch sites, so the pass converges on a later round.
+  let rounds = 0;
+  while (dispatch.process(lowerer, [target, ...liftedFns])) expect(++rounds).toBeLessThan(3);
   // Prototype assignments can appear in a later reachable body. Both
   // lookup paths must then initialize the same inherited property bag.
   info.def.prototypeDataHelper = "%prototype.Widget";

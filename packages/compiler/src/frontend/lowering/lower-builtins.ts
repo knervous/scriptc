@@ -1,4 +1,5 @@
 import { widensReducedRecords } from "./reduced-returns.js";
+import { jsDocTagged } from "./js-speculative-types.js";
 import { lowerWorkerThreadsCall } from "./builtins/workers.js";
 import { keyedHelperName } from "./stable-names.js";
 import { browserTarget, hostHandlesEnabled, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
@@ -7053,7 +7054,7 @@ function lowerProcessIpcSend(lowerer: Lowerer, call: ts.CallExpression): IrExpr 
           (ts.isArrowFunction(listenerNode) || ts.isFunctionExpression(listenerNode)) &&
           listenerNode.parameters.some((param) => param.dotDotDotToken) &&
           listenerNode.parameters.every((param) => !param.type) &&
-          !/@(?:param|type)\b/.test(listenerNode.getSourceFile().text.slice(listenerNode.pos, listenerNode.getStart()))) {
+          !jsDocTagged(/@(?:param|type)\b/, listenerNode.getSourceFile().text.slice(listenerNode.pos, listenerNode.getStart()))) {
         for (const param of listenerNode.parameters) lowerer.checkedCallbackParams.add(param);
       }
       const cb = lowerer.lowerExpr(call.arguments[1]!);

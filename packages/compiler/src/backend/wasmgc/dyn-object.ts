@@ -26,6 +26,9 @@ import binaryen from "binaryen";
 import type { GcTypes } from "./types.js";
 import { IC_ASHAPE, IC_ASLOT, IC_SHAPE, IC_SLOT, IC_TEPOCH, IC_TFROM, IC_TPROTO, IC_TSLOT, IC_TTO, OBJ_PROTO, OBJ_SHAPE, OBJ_SLOTS, SHAPE_COUNT, SHAPE_DICT, SHAPE_FLAGS, SHAPE_KEYS, SHAPE_PARENT, SHAPE_SLACK, SHAPE_INDEX, SHAPE_TCOUNT, SHAPE_TKEYS, SHAPE_TSHAPES } from "./types.js";
 
+/** Inline absent-key reads (getCached; experiment): SCRIPTC_DYN_INLINE_ABSENT=1 turns them on. */
+const INLINE_ABSENT = typeof process !== "undefined" && process.env?.["SCRIPTC_DYN_INLINE_ABSENT"] === "1";
+
 export interface DynObjectContext {
   m: binaryen.Module;
   types: GcTypes;
@@ -46,6 +49,8 @@ export interface DynObjectContext {
   objectProto(atom: number): number;
   /** Whether the default Object.prototype has the atom (`in` through the default prototype). */
   objectProtoHas(atom: number): number;
+  /** Whether a constant property name is a member of the default Object.prototype (compile time). */
+  objectProtoMember(name: string): boolean;
   /** A throw expression for a write to a read-only property (strict mode). */
   readOnlyError(atom: number): number;
   /** Call an accessor's getter (A) with this = receiver (A); returns its result (A). */
@@ -1321,12 +1326,45 @@ export function dynObjects(ctx: DynObjectContext) {
     m.if(m.i32.and(m.i32.eqz(shapeGet(SHAPE_DICT, L(2, SH()), I)), m.i32.gt_s(shapeGet(SHAPE_COUNT, L(2, SH()), I), m.struct.get(IC_SLOT, L(0, nn(IC())), I, false))),
       m.struct.set(IC_SLOT, L(0, nn(IC())), m.select(m.i32.gt_s(shapeGet(SHAPE_COUNT, L(2, SH()), I), c(DICT_LIMIT)), c(DICT_LIMIT), shapeGet(SHAPE_COUNT, L(2, SH()), I))))])));
 
-  /** Cached own-property read: `o` is a non-null object expression (evaluated once by the caller). */
+  /** Cached own-property read: `o` is a non-null object expression (evaluated once by the caller). With
+   * SCRIPTC_DYN_INLINE_ABSENT=1 (experiment, off by default), a key that is no Object.prototype member and that the
+   * site's cache holds as absent from the object's shape (slot -1, as $obj.getAt records it) reads undefined at the site
+   * while the object has the default prototype, as $obj.getAt answers it. */
   const getCached = (o: () => number, name: string): number => {
     const ic = newIC(), icv = () => m.global.get(ic, nn(IC()));
+    const miss = () => m.call(getAt(), [o(), c(atom(name)), icv()], A);
     return m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_SHAPE, icv(), SH(), false)),
       slotGet(o(), m.struct.get(IC_SLOT, icv(), I, false)),
-      m.call(getAt(), [o(), c(atom(name)), icv()], A));
+      INLINE_ABSENT && !ctx.objectProtoMember(name)
+        ? m.if(m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_ASHAPE, icv(), SH(), false)),
+          m.if(m.i32.eq(m.struct.get(IC_ASLOT, icv(), I, false), c(-1)), m.ref.is_null(protoOf(o())), c(0)), c(0)), m.ref.null(A), miss())
+        : miss());
+  };
+  /** getCached whose accessor-cache hit (the site's cached own accessor slot, as $obj.getAt answers it first) is the
+   * caller's: `accessor(acc)` over the slot's accessor pair, so a known getter can be called directly. Every other case
+   * is getCached's. `o` is a non-null object expression, evaluated more than once (a local read). */
+  const getCachedWith = (o: () => number, name: string, accessor: (acc: () => number) => number): number => {
+    const ic = newIC(), icv = () => m.global.get(ic, nn(IC()));
+    const slot = () => slotGet(o(), m.struct.get(IC_ASLOT, icv(), I, false));
+    return m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_SHAPE, icv(), SH(), false)),
+      slotGet(o(), m.struct.get(IC_SLOT, icv(), I, false)),
+      m.if(m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_ASHAPE, icv(), SH(), false)),
+        m.if(m.i32.ge_s(m.struct.get(IC_ASLOT, icv(), I, false), c(0)), m.ref.test(slot(), nn(ACC())), c(0)), c(0)),
+        accessor(() => m.ref.cast(slot(), nn(ACC()))),
+        m.call(getAt(), [o(), c(atom(name)), icv()], A)));
+  };
+  /** setCached whose accessor-cache hit with a setter (as $obj.setIC answers it first) is the caller's:
+   * `accessor(acc)` over the slot's accessor pair. Every other case is setCached's. */
+  const setCachedWith = (o: () => number, name: string, v: () => number, accessor: (acc: () => number) => number): number => {
+    const ic = newIC(), icv = () => m.global.get(ic, nn(IC()));
+    const slot = () => slotGet(o(), m.struct.get(IC_ASLOT, icv(), I, false));
+    return m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_SHAPE, icv(), SH(), false)),
+      slotSet(o(), m.struct.get(IC_SLOT, icv(), I, false), v()),
+      m.if(m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_ASHAPE, icv(), SH(), false)),
+        m.if(m.i32.ge_s(m.struct.get(IC_ASLOT, icv(), I, false), c(0)),
+          m.if(m.ref.test(slot(), nn(ACC())), m.i32.eqz(m.ref.is_null(m.struct.get(1, m.ref.cast(slot(), nn(ACC())), A, false))), c(0)), c(0)), c(0)),
+        accessor(() => m.ref.cast(slot(), nn(ACC()))),
+        m.if(m.i32.eqz(m.call(setIC(), [o(), c(atom(name)), v(), icv()], I)), ctx.readOnlyError(c(atom(name))))));
   };
   /** A read inline cache whose probe and fill a caller places separately:
    * `ic()` (the cache, for `cacheHit`/`cachedSlot`) and `get(o)` (the full
@@ -1384,7 +1422,7 @@ export function dynObjects(ctx: DynObjectContext) {
   };
 
   return {
-    atom, create, literal, getCached, readCache, cacheHit, cachedSlot, setCached, finalize,
+    atom, create, literal, getCached, getCachedWith, readCache, cacheHit, cachedSlot, setCached, setCachedWith, finalize,
     /** Whether `o`'s shape is the one cache `ic` holds as lacking an own data property (ownDataAt). */
     cacheMiss: (o: number, ic: number) => m.ref.eq(shapeOf(o), m.struct.get(IC_ASHAPE, ic, SH(), false)),
     /** The slot of own data property `atom` of object `o`, or -1, filling cache `ic` both ways (see ownData). */

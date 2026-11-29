@@ -195,6 +195,64 @@ Two findings bound what is left:
 
 Without V8's wasm inlining, the profile separates what remains: number boxes and the collector are about 16% of the transform path (four boxes per `rq.set(…)`, two per `rq.version` read, one per value written), then the untyped dispatch of `rq.set`, the accessor and setter calls and `onWmDirty`'s reads and calls. These come from values the compiler cannot type: the Euler proxy's `rq`, the quaternion's fields and `set`'s parameters are all untyped, so their numbers are boxed and their calls dispatched. Typing JavaScript class instances (a captured `const rq = new ObservableQuat(…)` and the parameter it is passed to, then fields written only with numbers) is the next lever.
 
+## Tuples, field calls and getter reads in Babylon Lite, and what limits the rest
+
+Three compiler changes on the Babylon Lite transform path:
+
+- **A fresh tuple destructured at once.** Every Euler rotation write runs `const [a, b, c, d] = eulerXYZToQuatTuple(x, y, z)`. When the callee is a plain function of declarations followed by one array-literal return, the compiler evaluates its body in place and binds each element directly, so no array is built. A callee typed by its package's declarations (a number tuple) needs no guard. An untyped one is read directly only while the page's array iteration protocol is the engine's own, and otherwise builds the array and destructures it as before. Fixtures: `dyn-tuple-return-destructure`, `npm-tuple-return-destructure`, and `defect-dyn-destructure-patched-iterator` (a known defect that predates the change: destructuring after a page replaced `Array.prototype[Symbol.iterator]` reads the wrong values).
+- **Calls through a class field.** `this._onDirty()` in the observable vector and quaternion classes calls the closure the constructor stored. The call site now calls the closure the class's constructions most often pass, found by following the constructor parameter back through every construction and direct call site, behind a check that the field holds that closure. Fixture: `dyn-class-field-known-closure`.
+- **Getter reads that ask about own properties.** An untyped read of a class getter (`rq.version`) first asks whether the instance has an own property of that name. That question used the generic own-property test, which tries every other kind of value and then each class of the program in turn. A getter's name is never a field, so such a property can only live in the instance's property bag, and the bag alone now answers. Fixture: `dyn-class-own-shadow-bag`.
+
+Script time per frame as the ratio to JavaScript's median, measured on a desktop machine (Apple M2 Pro, headless Chrome 158, SwiftShader WebGL and WebGPU) rather than in the cloud containers the earlier sections used. Its run-to-run spread is about ±2% at 10,000 meshes; the containers' is about ±20%, which is too wide to resolve changes of this size. Receipts: `receipts/lite-perf-2-desktop-*.json`, 5 fresh pages per lane, 30 untimed and 60 timed frames, every checksum equal to JavaScript's. "before" is the integration build without these three changes, built and run in the same session.
+
+<table>
+<thead><tr><th>Scene</th><th>Meshes</th><th>js</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>boxes (<code>lite</code>)</td><td>1,000</td><td>0.315 ms</td><td>1.48</td><td>1.37</td></tr>
+<tr><td>boxes (<code>lite</code>)</td><td>10,000</td><td>3.52 ms</td><td>1.47</td><td>1.38</td></tr>
+<tr><td>chains of 8 (<code>lite-tree</code>)</td><td>1,000</td><td>0.435 ms</td><td>1.46</td><td>1.37</td></tr>
+<tr><td>chains of 8 (<code>lite-tree</code>)</td><td>10,000</td><td>4.89 ms</td><td>1.42</td><td>1.37</td></tr>
+<tr><td>game frame (<code>lite-game</code>)</td><td>10,000</td><td>0.210 ms</td><td>1.64</td><td>1.60</td></tr>
+</tbody>
+</table>
+
+At 10,000 meshes on `lite`, four interleaved runs measured 1.446 to 1.483 before and 1.345 to 1.391 after (medians 1.473 and 1.376, a 6.6% gain), and the two ranges do not overlap. `lite-game` at 1,000 meshes is left out: its JavaScript frame is 35 µs, and a cross-origin-isolated page's timer ticks in 5 µs steps, so that row can only say the compiled frame has about 55 µs of fixed cost. Host calls per frame are unchanged (66 for `lite`, 981 for `lite-tree`, 308 for `lite-game`).
+
+<table>
+<thead><tr><th>Module</th><th>before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td><code>lite</code></td><td>540,914 B</td><td>541,634 B (+720 B)</td></tr>
+<tr><td><code>lite-game</code></td><td>542,181 B</td><td>542,901 B (+720 B)</td></tr>
+<tr><td><code>lite-tree</code></td><td>541,609 B</td><td>542,329 B (+720 B)</td></tr>
+<tr><td><code>three</code></td><td>8,229,591 B</td><td>8,244,273 B (+14,682 B)</td></tr>
+</tbody>
+</table>
+
+three.js compiled in is unchanged in time (17.2 to 17.3 times JavaScript at 10,000 meshes on the same machine), with every checksum equal to JavaScript's.
+
+### Where the rest of the gap comes from
+
+These changes, like those of the section above, shorten generic paths by 4 to 9% each. A scratch experiment measured how far that kind of work can go. A copy of the transform chain (observable vectors and quaternions, an Euler proxy, a world-matrix state with a child cascade, and nodes built by factories) was written in several shapes, each compiled and compared with its own JavaScript in Chromium at 10,000 nodes, flat and in chains of 8:
+
+<table>
+<thead><tr><th>Shape</th><th>flat</th><th>chains of 8</th></tr></thead>
+<tbody>
+<tr><td>untyped factories returning accessor objects over closures (the library's shape)</td><td>1.29</td><td>2.28</td></tr>
+<tr><td>the same, typed only where the package's declarations type it</td><td>1.15</td><td>2.29</td></tr>
+<tr><td>the same, with JSDoc types everywhere</td><td>1.05</td><td>1.85</td></tr>
+<tr><td>the JSDoc-typed version beside 30 more classes declaring the same member names</td><td>1.22</td><td>2.02</td></tr>
+<tr><td>untyped JavaScript classes</td><td>3.09</td><td>4.90</td></tr>
+<tr><td>typed TypeScript classes</td><td>0.46</td><td>0.69</td></tr>
+</tbody>
+</table>
+
+Compiled typed code runs in about half of JavaScript's time, and 65% of what is left there is `Math.sin` and `Math.cos`. So the target is reachable in principle, but not by shortening dispatch. The difference is structural:
+
+- **Objects in JavaScript files are untyped.** Under the native object model, a compiled JavaScript class instance is a compiled struct, yet a JavaScript file's object-typed variables, parameters, captured variables and class fields are all held as dynamic values, even with JSDoc types. Only numbers, strings and booleans keep a static type. So every member access on a library object is dispatched dynamically, whatever the program knows about it. The rule dates from the engine-backed object model, where JavaScript objects were page objects. Annotating the library's hot files with JSDoc in a scratch copy gained 4 to 9% on the transform path for this reason, and rewriting its two factories as JSDoc-typed JavaScript classes made the compiled frame 45% slower (while JavaScript gained 35%).
+- **Member names shared by many classes.** An untyped access to a name that several classes declare tests the receiver against each of them before reaching a plain object.
+
+The next step is therefore typing JavaScript objects under the native model: class instances, typed arrays and closures in typed slots, with member access that keeps JavaScript's semantics, and types inferred over the whole compiled-in program. No Babylon Lite scene is at 1.0 times JavaScript yet.
+
 ## three.js compiled into the module
 
 ```console

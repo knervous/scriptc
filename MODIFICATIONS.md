@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3976 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 4070 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1199,6 +1199,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/lite-object-model.json`
 - `benchmarks/3d/receipts/lite-perf-1129-counts.json`
 - `benchmarks/3d/receipts/lite-perf-1129.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite-10k-rep1.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite-10k-rep2.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite-10k-rep3.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite-game.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite-tree.json`
+- `benchmarks/3d/receipts/lite-perf-2-desktop-lite.json`
 - `benchmarks/3d/receipts/lite-tree-gpu-direct.json`
 - `benchmarks/3d/receipts/lite-tree.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
@@ -1209,6 +1215,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/three-class-sites-slice1-uncounted.json`
 - `benchmarks/3d/receipts/three-class-sites-slice1.json`
 - `benchmarks/3d/receipts/three-compiled-counts.json`
+- `benchmarks/3d/receipts/three-compiled-lite-perf-2.json`
 - `benchmarks/3d/receipts/three-compiled.json`
 - `benchmarks/3d/receipts/three-gpu-direct-single-read.json`
 - `benchmarks/3d/receipts/three-host-reflect-apply.json`
@@ -2649,6 +2656,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/frontend/lowering/entry-format.ts`
 - `packages/compiler/src/frontend/lowering/expressions/union-field-write.ts`
 - `packages/compiler/src/frontend/lowering/interface-class-arms.ts`
+- `packages/compiler/src/frontend/lowering/js-speculative-types.test.ts`
+- `packages/compiler/src/frontend/lowering/js-speculative-types.ts`
 - `packages/compiler/src/frontend/lowering/lower-builtins.ts`
 - `packages/compiler/src/frontend/lowering/lower-containers.ts`
 - `packages/compiler/src/frontend/lowering/lower-host-modules.test.ts`
@@ -2660,6 +2669,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/frontend/lowering/reduced-returns.ts`
 - `packages/compiler/src/frontend/lowering/super-guard.test.ts`
 - `packages/compiler/src/frontend/lowering/symbol-metadata.ts`
+- `packages/compiler/src/frontend/lowering/tuple-return-inline.ts`
 - `packages/compiler/src/frontend/lowering/unimplemented-virtual.test.ts`
 - `packages/compiler/src/frontend/lowering/unimplemented-virtual.ts`
 - `packages/compiler/src/frontend/npm-fetch-analysis.test.ts`
@@ -3677,6 +3687,20 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/defect-define-property-typed-descriptor.ts`
 - `tests/wasmgc-browser/fixtures/defect-dyn-array-computed-key-helper.js`
 - `tests/wasmgc-browser/fixtures/defect-dyn-array-computed-key.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-class-field-delete-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-class-field-delete-literal-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-class-field-delete-literal.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-class-field-delete.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-destructure-patched-iterator-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-destructure-patched-iterator.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-getter-only-write-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-getter-only-write.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-inferred-return-check-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-inferred-return-check.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-invoke-order-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-invoke-order.ts`
+- `tests/wasmgc-browser/fixtures/defect-dyn-numeric-let-write-helper.js`
+- `tests/wasmgc-browser/fixtures/defect-dyn-numeric-let-write.ts`
 - `tests/wasmgc-browser/fixtures/defect-dyn-string-index-helper.js`
 - `tests/wasmgc-browser/fixtures/defect-dyn-string-index.ts`
 - `tests/wasmgc-browser/fixtures/defect-dyn-symbol-computed-key-helper.js`
@@ -3696,6 +3720,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dom-mirror-helper.js`
 - `tests/wasmgc-browser/fixtures/dom-mirror-hosthandles-refused.ts`
 - `tests/wasmgc-browser/fixtures/dom-mirror.ts`
+- `tests/wasmgc-browser/fixtures/dyn-absent-key-reads-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-absent-key-reads.ts`
 - `tests/wasmgc-browser/fixtures/dyn-arith-trees-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-arith-trees.ts`
 - `tests/wasmgc-browser/fixtures/dyn-bitwise-helper.js`
@@ -3703,12 +3729,16 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-call-spread-ts.ts`
 - `tests/wasmgc-browser/fixtures/dyn-callee-page-spread-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-callee-page-spread.ts`
+- `tests/wasmgc-browser/fixtures/dyn-captured-closure-calls-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-captured-closure-calls.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field-reject.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-declared-fields-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-declared-fields.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-deleted-field-read-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-deleted-field-read.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-field-known-closure-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-field-known-closure.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-local-mixin-top-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-local-mixin-top.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-local-proto-untyped-helper.js`
@@ -3719,6 +3749,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-class-local-values.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-own-shadow-bag-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-own-shadow-bag.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-property-plain-receiver-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-property-plain-receiver.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-prototype-call-receivers-helper.js`
@@ -3729,6 +3761,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-class-prototype-method-call.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-static-getter-inherited-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-static-getter-inherited.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-instance-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-instance-values-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-instance-values.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-instance.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-locals-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-typed-locals.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-value-prototype-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-value-prototype.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-value-set-prototype-helper.js`
@@ -3759,6 +3797,10 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-key-intern.ts`
 - `tests/wasmgc-browser/fixtures/dyn-known-closure-call-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-known-closure-call.ts`
+- `tests/wasmgc-browser/fixtures/dyn-literal-accessor-calls-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-literal-accessor-calls.ts`
+- `tests/wasmgc-browser/fixtures/dyn-literal-method-calls-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-literal-method-calls.ts`
 - `tests/wasmgc-browser/fixtures/dyn-map-trailing-holes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-math-max-undefined-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-math-max-undefined.ts`
@@ -3770,6 +3812,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-number-keys.ts`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod.ts`
+- `tests/wasmgc-browser/fixtures/dyn-numeric-let-untyped-writes-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-numeric-let-untyped-writes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-optional-number-args-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-optional-number-args.ts`
 - `tests/wasmgc-browser/fixtures/dyn-param-class-lib/entry.ts`
@@ -3801,6 +3845,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-this-reentry.ts`
 - `tests/wasmgc-browser/fixtures/dyn-toprimitive-symbol-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-toprimitive-symbol.ts`
+- `tests/wasmgc-browser/fixtures/dyn-tuple-return-destructure-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-tuple-return-destructure.ts`
 - `tests/wasmgc-browser/fixtures/dyn-typed-array-alias-buffer-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-typed-array-alias-buffer.ts`
 - `tests/wasmgc-browser/fixtures/dyn-typed-array-alias-helper.js`
@@ -4017,6 +4063,44 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-array-from-sources.ts`
 - `tests/wasmgc-browser/fixtures/js-array-prototype-alias-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-array-prototype-alias-call.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-array-element-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-array-element.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-captured-let-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-captured-let.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-field-read-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-field-read.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-increment-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-increment.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-callback-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-callback.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-element-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-element.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-field-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-field.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-let-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-let.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-param-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-param.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-return-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-jsdoc-return.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-local-let-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-local-let.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-number-array-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-number-array.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-object-field-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-object-field.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-closure-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-closure.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-default-param-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-default-param.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-field-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-field.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-let-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-let.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-module-let-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-ret-module-let.ts`
+- `tests/wasmgc-browser/fixtures/js-boundary-switch-helper.js`
+- `tests/wasmgc-browser/fixtures/js-boundary-switch.ts`
 - `tests/wasmgc-browser/fixtures/js-browser-symbols-helper.js`
 - `tests/wasmgc-browser/fixtures/js-browser-symbols.ts`
 - `tests/wasmgc-browser/fixtures/js-builtin-proto-additions-helper.js`
@@ -4471,6 +4555,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed-lib/node_modules/incnarrow/index.js`
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed-lib/node_modules/incnarrow/package.json`
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed.ts`
+- `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/index.js`
+- `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/package.json`
+- `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint.ts`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/node_modules/setteronly/index.js`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/node_modules/setteronly/package.json`
@@ -4479,6 +4568,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata-lib/node_modules/symmeta/index.js`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata-lib/node_modules/symmeta/package.json`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata.ts`
+- `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/node_modules/tuplem/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/node_modules/tuplem/index.js`
+- `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/node_modules/tuplem/package.json`
+- `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure.ts`
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store-lib/node_modules/tafield/index.js`
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store-lib/node_modules/tafield/package.json`

@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsTypeIsDescription } from "./js-speculative-types.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { constructedValue, type ConstructorReturnPlan } from "./constructor-returns.js";
 import { keyedHelperName, setStableNameFiles, setStableNameRoot, stableFileName } from "./stable-names.js";
@@ -27,6 +28,7 @@ import type { FrontendServices } from "../services.js";
 import { InternalCompilerError } from "../../errors.js";
 import { defaultAfterUndefined, lowerStaticallyUndefinedArgument } from "./optional-arguments.js";
 import { ClassDynamicDispatch, dispatchStateNames, trackClassFieldCreation } from "./class-dynamic-dispatch.js";
+import { TupleReturnInliner } from "./tuple-return-inline.js";
 import { DeferredModuleInitializers } from "./deferred-module-initializers.js";
 import { earlyReadVarSymbols } from "./var-hoisting.js";
 import { earlyClassReferences, earlyTdzBindings, type EarlyTdz } from "./module-tdz.js";
@@ -1238,6 +1240,12 @@ function byName(fns: readonly IrFunction[]): IrFunction[] {
   return [...fns].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 }
 
+/** SCRIPTC_JS_TYPED_LOCALS=1 (with SCRIPTC_JS_TYPED_OBJECTS=1): typed JS class instances also for ordinary local consts
+ * and for instances whose checker type does not map (experiment, off by default). */
+export function typedJsLocals(): boolean {
+  return process.env["SCRIPTC_JS_TYPED_OBJECTS"] === "1" && process.env["SCRIPTC_JS_TYPED_LOCALS"] === "1";
+}
+
 export class Lowerer {
   readonly frontendServices: FrontendServices | undefined;
   readonly checker: ts.TypeChecker;
@@ -1626,6 +1634,8 @@ export class Lowerer {
   runtimeOptionalBindingType(node: ts.Node): IrType | null;
   runtimeOptionalBindingType(node: ts.Node, fallback: IrType): IrType;
   runtimeOptionalBindingType(node: ts.Node, fallback?: IrType): IrType | null {
+    // A JavaScript binding the boundary rule made dyn already holds every value, the missing ones included.
+    if (fallback?.kind === "dyn" && jsTypeIsDescription(node)) return fallback;
     const patternType = this.runtimeOptionalPatternTypes.get(node);
     if (patternType) return patternType;
     const symbol = ts.isIdentifier(node) ? this.resolveValueSymbol(node) : this.checker.getSymbolAtLocation(node);
@@ -5050,6 +5060,8 @@ export class Lowerer {
       let es = 0;
       const classDispatch = new ClassDynamicDispatch();
       this.objectDispatch = classDispatch;
+      // Scalar replacement of fresh tuples destructured at once (tuple-return-inline.ts), on native dyn.
+      const tupleInliner = nativeDyn() && process.env["SCRIPTC_NO_TUPLE_INLINE"] !== "1" ? new TupleReturnInliner((u, a) => this.armTag(u, a)) : null;
       let dispatchChanged = !this.remainder;
       while (
         dispatchChanged ||
@@ -5087,6 +5099,7 @@ export class Lowerer {
             if (!(e instanceof PoisonError)) throw e;
           }
         }
+        if (tupleInliner && !this.remainder) tupleInliner.process([...functions, ...this.liftedFns, ...this.implicitFns]);
         dispatchChanged = !this.remainder && classDispatch.process(this, [
           ...functions, ...this.liftedFns, ...this.implicitFns,
         ]);
@@ -5873,6 +5886,8 @@ export class Lowerer {
     // Native dyn: a reused untyped local's number-only runs become f64
     // locals before dispatch picks number-key paths for them.
     const websDone = new WeakSet<IrFunction>();
+    // Scalar replacement of fresh tuples destructured at once (tuple-return-inline.ts), before dispatch reads the packs.
+    const tupleInliner = nativeDyn() && process.env["SCRIPTC_NO_TUPLE_INLINE"] !== "1" ? new TupleReturnInliner((u, a) => this.armTag(u, a)) : null;
     const splitWebs = (fns: IrFunction[]) => { if (nativeDyn()) for (const fn of fns) if (!websDone.has(fn)) { websDone.add(fn); splitNumericWebs(fn); } };
     // Units in declaration order and lifted/implicit functions by name, so the passes below meet functions, and the
     // classes they collect, in an order that does not depend on lowering order.
@@ -5886,6 +5901,7 @@ export class Lowerer {
       stamp("loop drainInstances");
       splitWebs(passInputs());
       stamp("loop splitWebs");
+      tupleInliner?.process(passInputs());
       const initializerChanged = this.deferredModuleInitializers.process(this, passInputs());
       stamp("loop deferredModuleInitializers");
       const dispatchChanged = classDispatch.process(this, passInputs());
@@ -6871,6 +6887,10 @@ export class Lowerer {
     // answers instead.
     const mapped = neverTaintedJsType(this, node, t) ? null : this.mapTypeOf(t);
     if (!mapped) {
+      // Typed JS class instances (experiment): a constructed instance's type comes from its value even when the
+      // checker's instance type has no static mapping (a member of an unmappable type).
+      const constructed = typedJsLocals() ? this.jsConstructedInstanceType(node) : null;
+      if (constructed) return constructed;
       const argumentsType = jsArgumentsFunctionType(this, t);
       if (argumentsType !== null) return argumentsType;
       // The checked-dynamic declaration fallback (dynFallbackType): a
@@ -6889,7 +6909,11 @@ export class Lowerer {
     }
     // Browser target: JavaScript objects keep engine identity. Only scalar
     // types stay static; objects, arrays and functions are engine values.
-    if (browserTarget() && isJsSourceFile(node.getSourceFile()) && !this.browserScalarType(mapped!)) return DYN;
+    if (browserTarget() && isJsSourceFile(node.getSourceFile()) && (mapped!.kind === "dyn" || !this.browserScalarType(mapped!))) {
+      const constructed = this.jsConstructedInstanceType(node);
+      if (constructed) return constructed;
+      if (!this.browserScalarType(mapped!)) return DYN;
+    }
     return jsOpenObjectType(node, mapped, this.shapes, this.unions);
   }
 
@@ -6961,6 +6985,71 @@ export class Lowerer {
     const allowed = kindsOf(t);
     for (const k of writes) if (k === "mixed" || k === "other" ? !allowed.has("other") : !allowed.has(k)) return false;
     return true;
+  }
+
+  /** EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1, browser target with native dyn only): the class instance type of a
+   * JavaScript `const` whose initializer constructs a lowered JavaScript class (`const rq = new ObservableQuat(…)`), where
+   * nothing can make the value anything else: the class binding is never reassigned and no constructor of its chain
+   * returns a value. A type a JSDoc annotation gives is a hint JavaScript never checks, so it is never used. Ordinary
+   * function-local `const` declarations and bindings whose checker type has no static mapping take this rule only with
+   * SCRIPTC_JS_TYPED_LOCALS=1 as well (see typedJsLocals). Null otherwise. */
+  jsConstructedInstanceType(node: ts.Node): IrType | null {
+    if (process.env["SCRIPTC_JS_TYPED_OBJECTS"] !== "1" || !browserTarget() || !nativeDyn() || !ts.isIdentifier(node)) return null;
+    const decl = node.parent;
+    if (!ts.isVariableDeclaration(decl) || decl.name !== node || !decl.initializer) return null;
+    if (!ts.isVariableDeclarationList(decl.parent) || (decl.parent.flags & ts.NodeFlags.Const) === 0) return null;
+    if (/@type\b/.test(decl.getSourceFile().text.slice(decl.parent.parent?.pos ?? decl.parent.pos, decl.getStart()))) return null;
+    let init: ts.Expression = decl.initializer;
+    while (ts.isParenthesizedExpression(init)) init = init.expression;
+    if (!ts.isNewExpression(init) || !ts.isIdentifier(init.expression)) return null;
+    const classDecl = this.stableJsClassOf(init.expression, 0);
+    if (!classDecl) return null;
+    const className = this.classNamer(classDecl);
+    return this.classes.has(className) ? { kind: "object", className } : null;
+  }
+
+  /** The JavaScript class an identifier always names: a class declaration, or a `const`/never-assigned binding of a class
+   * expression, whose constructor chain returns no value. */
+  private stableJsClassOf(id: ts.Identifier, depth: number): ts.ClassLikeDeclaration | null {
+    if (depth > 8) return null;
+    const raw = this.checker.getSymbolAtLocation(id);
+    const sym = raw && raw.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(raw) : raw;
+    const decls = sym ? this.checker.declarationsOf(sym) : [];
+    if (decls.length !== 1) return null;
+    const d = decls[0]!;
+    let cls: ts.ClassLikeDeclaration | null = null;
+    if (ts.isClassDeclaration(d)) cls = d;
+    else if (ts.isVariableDeclaration(d) && d.initializer && ts.isClassExpression(d.initializer) && ts.isIdentifier(d.name)) {
+      if (!this.neverAssigned(d.name)) return null;
+      cls = d.initializer;
+    }
+    if (!cls || !isJsSourceFile(cls.getSourceFile())) return null;
+    const ctor = cls.members.find((m) => ts.isConstructorDeclaration(m)) as ts.ConstructorDeclaration | undefined;
+    let returns = false;
+    const visit = (n: ts.Node): void => { if (returns || ts.isFunctionLike(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n)) return; if (ts.isReturnStatement(n) && n.expression) returns = true; else n.forEachChild(visit); };
+    ctor?.body?.forEachChild(visit);
+    if (returns) return null;
+    const base = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+    if (base && !(ts.isIdentifier(base) && this.stableJsClassOf(base, depth + 1))) return null;
+    return cls;
+  }
+
+  /** Whether a module or function binding is never the target of an assignment in its own file. */
+  private readonly assignedNames = new WeakMap<ts.SourceFile, Set<string>>();
+  private neverAssigned(name: ts.Identifier): boolean {
+    const sf = name.getSourceFile();
+    let set = this.assignedNames.get(sf);
+    if (!set) {
+      set = new Set<string>();
+      const visit = (n: ts.Node): void => {
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(n.left)) set!.add(n.left.text);
+        if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && ts.isIdentifier(n.operand)) set!.add(n.operand.text);
+        n.forEachChild(visit);
+      };
+      sf.forEachChild(visit);
+      this.assignedNames.set(sf, set);
+    }
+    return !set.has(name.text);
   }
 
   /** Types a browser-target JS binding keeps static: numbers, strings,

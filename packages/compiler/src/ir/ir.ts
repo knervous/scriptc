@@ -4227,7 +4227,13 @@ export type IrExpr =
    * as for dynCall.
    * `calleeName` is the source spelling for the error texts. Receiver and
    * args are borrowed; the result is owned (+1). MAY THROW. */
-  | { kind: "dynInvoke"; recv: IrExpr; method: string; calleeName: string; calleeNameValue?: IrExpr; domInterface?: string; args: IrExpr[]; type: IrType; loc: SrcLoc }
+  | {
+      kind: "dynInvoke"; recv: IrExpr; method: string;
+      /** The function the member most likely is (ir/capture-values-wasmgc.ts, an experiment): on a compiled object
+       * receiver a backend may call it directly after checking that the member is that function's closure. */
+      knownTarget?: string;
+      calleeName: string; calleeNameValue?: IrExpr; domInterface?: string; args: IrExpr[]; type: IrType; loc: SrcLoc;
+    }
   /** A dyn ARRAY built element-by-element (JS mixed-element literals —
    * `['pwd', []]` — and evolving `[]` declarations): each element is
    * already a dyn value; the result owns them. Never throws. */

@@ -5,7 +5,7 @@ import type { IrReader, IrWriter } from "./codec.js";
 
 /** A digest of the coders below: an encoding written with other coders is
  * refused instead of misread, also after a change that keeps IR_VERSION. */
-export const IR_CODEC_LAYOUT = "62535029ffc7f518";
+export const IR_CODEC_LAYOUT = "041c6e5c473b5eb2";
 
 /** Writes `mod` field by field (codec.ts describes the bytes). */
 export function encodeIrModule(w: IrWriter, mod: IrModule): void {
@@ -116,7 +116,7 @@ const KEYS88: readonly string[] = ["kind","value","preserveRefs","refOnly","adop
 const KEYS89: readonly string[] = ["kind","value","spelling","firstProp","type","loc"];
 const KEYS90: readonly string[] = ["kind","value","type","loc","liveRef","fnName","fnNameMainThreadOnly","fnLength","setterOnlyRead"];
 const KEYS91: readonly string[] = ["kind","key","negated","value","type","loc"];
-const KEYS92: readonly string[] = ["kind","recv","method","calleeName","calleeNameValue","domInterface","args","type","loc"];
+const KEYS92: readonly string[] = ["kind","recv","method","knownTarget","calleeName","calleeNameValue","domInterface","args","type","loc"];
 const KEYS93: readonly string[] = ["kind","value","count","notIterableMessage","type","loc"];
 const KEYS94: readonly string[] = ["kind","key","optional","value","type","loc"];
 const KEYS95: readonly string[] = ["kind","fields","type","loc"];
@@ -3526,6 +3526,11 @@ function encIrExpr(w: IrWriter, v: IrExpr): void {
       w.keys(Object.keys(v), KEYS92);
       encIrExpr(w, v.recv);
       w.str(v.method);
+      if (v.knownTarget === undefined) w.byte(0);
+      else {
+        w.byte(1);
+        w.str(v.knownTarget);
+      }
       w.str(v.calleeName);
       if (v.calleeNameValue === undefined) w.byte(0);
       else {
@@ -4707,13 +4712,14 @@ function decIrExpr(r: IrReader): IrExpr {
     case 31: {
       const f0 = decIrExpr(r);
       const f1 = r.str();
-      const f2 = r.str();
-      const f3 = r.tag(2, "IrFunction.body[]<arrayDelete>.arr<dynInvoke>.calleeNameValue") === 0 ? undefined : decIrExpr(r);
-      const f4 = r.tag(2, "IrFunction.body[]<arrayDelete>.arr<dynInvoke>.domInterface") === 0 ? undefined : r.str();
-      const f5 = decT81(r);
-      const f6 = decIrType(r);
-      const f7 = decSrcLoc(r);
-      const o: Extract<IrExpr, { kind: "dynInvoke" }> = { kind: "dynInvoke", recv: f0, method: f1, calleeName: f2, ...(f3 !== undefined ? { calleeNameValue: f3 } : {}), ...(f4 !== undefined ? { domInterface: f4 } : {}), args: f5, type: f6, loc: f7 };
+      const f2 = r.tag(2, "IrFunction.body[]<arrayDelete>.arr<dynInvoke>.knownTarget") === 0 ? undefined : r.str();
+      const f3 = r.str();
+      const f4 = r.tag(2, "IrFunction.body[]<arrayDelete>.arr<dynInvoke>.calleeNameValue") === 0 ? undefined : decIrExpr(r);
+      const f5 = r.tag(2, "IrFunction.body[]<arrayDelete>.arr<dynInvoke>.domInterface") === 0 ? undefined : r.str();
+      const f6 = decT81(r);
+      const f7 = decIrType(r);
+      const f8 = decSrcLoc(r);
+      const o: Extract<IrExpr, { kind: "dynInvoke" }> = { kind: "dynInvoke", recv: f0, method: f1, ...(f2 !== undefined ? { knownTarget: f2 } : {}), calleeName: f3, ...(f4 !== undefined ? { calleeNameValue: f4 } : {}), ...(f5 !== undefined ? { domInterface: f5 } : {}), args: f6, type: f7, loc: f8 };
       return o;
     }
     case 32: {

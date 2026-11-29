@@ -4946,6 +4946,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     newDynArr: (cap: number) => newDynArr(cap), dynArrPush: () => dynArrPush(), boxStr: (v: number) => boxDyn("dyn:str", v),
     objectProto: (atom: number) => types.nativeDyn ? m.call(dynObjectProto(), [atom], A) : m.block(null, [m.drop(atom), m.ref.null(A)], A),
     objectProtoHas: (atom: number) => isObjectProtoAtom(atom),
+    objectProtoMember: (name: string) => OBJECT_PROTO_MEMBERS.includes(name),
     readOnlyError: (atom: number) => m.throw("$exn", [newError("%TypeError", stringConcat(m, stringConcat(m, stringConst(m, "Cannot assign to read only property '"), dobj.name(atom)), stringConst(m, "' of object")), m.i32.const(1), stringConst(m, ""))]),
     // Accessors exist only on native dyn (defined by Object.defineProperty there).
     callGetter: (fn: number, receiver: number) => types.nativeDyn ? m.call(accessorGet(), [fn, receiver], A) : m.block(null, [m.drop(fn), m.drop(receiver), m.ref.null(A)], A),
@@ -14088,8 +14089,20 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // when the method is its closure (no uniform invoker); any other
         // method value, or receiver kind, takes the unchanged generic path.
         const plan = profile && !envOnly ? profileCallPlan(e.loc, "invoke") : null;
+        // A member the program's object literals always hold as one function's closure (dynInvoke.knownTarget): on a
+        // compiled object the site reads it through its own inline cache, as the shared helper's object arm does, and
+        // calls the function directly when the member is that function's closure; any other value or receiver takes
+        // the unchanged generic path.
+        const known = !plan && !envOnly && e.knownTarget !== undefined ? knownInvokeTarget(e.knownTarget, e.args.length) : null;
         let other: number;
-        if (plan) {
+        if (known !== null) {
+          const fv = temp(A), ob = temp(dynObj().ref);
+          other = m.if(isA(rv(), "dyn:obj"), m.block(null, [
+            m.local.set(ob, asA(rv(), "dyn:obj")),
+            m.local.set(fv, dobj.getCached(() => m.local.get(ob, dynObj().ref), e.method)),
+            known(fv, rv, argT, () => dynCallValues(m.local.get(fv, A), rv(), argv(), calleeNameValue ? () => expr(calleeNameValue) : e.calleeName)),
+          ], A), shared());
+        } else if (plan) {
           const fv = temp(A), ob = temp(dynObj().ref);
           other = m.if(isA(rv(), "dyn:obj"), m.block(null, [
             m.local.set(ob, asA(rv(), "dyn:obj")),
@@ -14385,6 +14398,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           // then the record types declaring the key); the rest is one
           // outlined helper per key, small enough for engines to inline.
           const keyText = e.key.value, v = temp(A), o = temp(dynObj().ref), hit = temp(A);
+          const literalGetter = literalAccessor("get", keyText);
           const val = () => m.local.get(v, A), H = () => m.local.get(hit, A);
           const miss = () => m.if(m.ref.test(H(), nonNull(dynNull.ref)), m.ref.eq(m.ref.cast(H(), nonNull(dynNull.ref)), m.global.get("$typed.miss", dynNull.ref)), m.i32.const(0));
           const typedOrSlow = () => m.block(null, [m.local.set(hit, m.call(typedKeyRead(keyText), [val()], A)),
@@ -14394,7 +14408,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.local.set(v, expr(e.value)),
             // Constructor structs declaring the key (none without experimentalJsConstructorStructs).
             ...(got ? ctorReadArms(keyText, val, x => m.br(got, undefined, x)) : []),
-            ifCastTo(val(), nonNull(types.dynBox("dyn:obj").ref), o, [dobj.getCached(() => m.local.get(o, dynObj().ref), keyText)],
+            ifCastTo(val(), nonNull(types.dynBox("dyn:obj").ref), o, [literalGetter !== null
+              ? dobj.getCachedWith(() => m.local.get(o, dynObj().ref), keyText, (acc) => knownAccessorCall(literalGetter, "get", acc, () => m.local.get(o, dynObj().ref), null))
+              : dobj.getCached(() => m.local.get(o, dynObj().ref), keyText)],
               keyText === "length"
                 // `arr.length`: the array arm at the site, not two calls.
                 ? m.if(isA(val(), "dyn:arr"), boxDyn("dyn:num", m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(val(), "dyn:arr"), i32, false))), typedOrSlow())
@@ -14727,8 +14743,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         }
         // `read(x, z)` where read is a `const` local holding a capturing closure (closureLocals): the closure's function
         // called directly with the closure's environment, not through its table slot, so the engine can inline it.
-        const local = !e.receiver && e.callee.kind === "varRef" && !fn.boxed.has(e.callee.localId) && !fn.cells?.has(e.callee.localId)
-          ? closureLocals(fn.ir).get(e.callee.localId) : undefined;
+        const local = !e.receiver && e.callee.kind === "varRef"
+          ? (!fn.boxed.has(e.callee.localId) && !fn.cells?.has(e.callee.localId) ? closureLocals(fn.ir).get(e.callee.localId) : undefined) ??
+            capturedClosureTarget(fn.ir, e.callee.localId)
+          : undefined;
         if (local !== undefined) {
           const c = temp(info.ref);
           return m.block(null, [m.local.set(c, expr(e.callee)),
@@ -16626,8 +16644,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // ToNumeric of a number is that number: keep its box instead of
         // unboxing and boxing again (box identity is not observable).
         const v = temp(A);
+        let general = boxDyn("dyn:num", m.call(dynToNumberHelper(NaN), [m.local.get(v, A)], f64));
+        // ToNumeric keeps a BigInt (a page value under the native model) as it is; the host converts any other page value.
+        if (browser) general = m.if(isPageValue(() => m.local.get(v, A)),
+          fromJsC([hostCall("js.toNumeric", [m.call(dynToJs(), [m.local.get(v, A)], binaryen.externref)], [binaryen.externref], binaryen.externref)], A), general);
         return m.block(null, [m.local.set(v, expr(args[0]!)),
-          m.if(isA(m.local.get(v, A), "dyn:num"), m.local.get(v, A), boxDyn("dyn:num", m.call(dynToNumberHelper(NaN), [m.local.get(v, A)], f64)))], A);
+          m.if(isA(m.local.get(v, A), "dyn:num"), m.local.get(v, A), general)], A);
       }
       case "dyn.increment": {
         const step = args[1]!.kind === "boolLit" ? m.f64.const((args[1] as IrExpr & { kind: "boolLit" }).value ? 1 : -1) : null;
@@ -16635,8 +16657,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           step ?? m.select(expr(args[1]!), m.f64.const(1), m.f64.const(-1))));
         // A number box unboxes inline; anything else takes ToNumber.
         const v = temp(A), x = m.local.set(v, expr(args[0]!));
-        const general = boxDyn("dyn:num", m.f64.add(dynNumberFast(() => m.local.get(v, A)),
+        let general = boxDyn("dyn:num", m.f64.add(dynNumberFast(() => m.local.get(v, A)),
           step ?? m.select(expr(args[1]!), m.f64.const(1), m.f64.const(-1))));
+        // A BigInt (a page value) steps by 1n on the host, as `++` does in JavaScript.
+        if (browser) general = m.if(isPageValue(() => m.local.get(v, A)),
+          fromJsC([hostCall("js.inc", [m.call(dynToJs(), [m.local.get(v, A)], binaryen.externref), step !== null ? m.i32.const((args[1] as IrExpr & { kind: "boolLit" }).value ? 1 : 0) : expr(args[1]!)],
+            [binaryen.externref, binaryen.i32], binaryen.externref)], A), general);
         // dynI31: a small integer steps as an int32 (no overflow).
         if (dynI31 && step !== null) return m.block(null, [x, m.if(m.ref.test(m.local.get(v, A), I31),
           m.call(boxI32(), [m.i32.add(i31Of(m.local.get(v, A)), m.i32.const((args[1] as IrExpr & { kind: "boolLit" }).value ? 1 : -1))], numDynType()), general)], A);
@@ -16660,9 +16686,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.call(dynProtoSet(), [m.local.get(o, A), m.local.get(v, A)], binaryen.none)]);
         const domSet = browser && types.nativeDyn ? domDirectImport("set", key.value) : null;
         const put = ctorsByKey.has(key.value) ? `ctorset${labelSeq++}` : null;
+        const literalSetter = literalAccessor("set", key.value);
         return m.block(put, [m.local.set(o, expr(args[0]!)), m.local.set(v, expr(args[2]!)), ...recv,
           ...(put ? ctorWriteArms(key.value, () => m.local.get(o, A), () => m.local.get(v, A), () => m.br(put)) : []),
-          ifCastTo(m.local.get(o, A), nonNull(types.dynBox("dyn:obj").ref), ob, [dobj.setCached(() => m.local.get(ob, dynObj().ref), key.value, m.local.get(v, A))],
+          ifCastTo(m.local.get(o, A), nonNull(types.dynBox("dyn:obj").ref), ob, [literalSetter !== null
+            ? dobj.setCachedWith(() => m.local.get(ob, dynObj().ref), key.value, () => m.local.get(v, A),
+              (acc) => knownAccessorCall(literalSetter, "set", acc, () => m.local.get(ob, dynObj().ref), () => m.local.get(v, A)))
+            : dobj.setCached(() => m.local.get(ob, dynObj().ref), key.value, m.local.get(v, A))],
             domSet === null ? m.call(dynSetKey(), [m.local.get(o, A), m.i32.const(dobj.atom(key.value)), m.local.get(v, A)], binaryen.none)
               : m.call(dynDomSet(key.value, domSet), [m.local.get(o, A), m.local.get(v, A)], binaryen.none), binaryen.none)]);
       }
@@ -16691,6 +16721,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // protocol unchanged (one host check, js.arrayIterPristine).
       case "dyn.isPristineArrayIterable": {
         if (!types.nativeDyn) return unsupported(name, loc);
+        // A fresh empty literal (tuple-return-inline.ts's guard) has no facade and no own Symbol.iterator: only the
+        // page's protocol is asked, and nothing is allocated.
+        if (args[0]!.kind === "dynArrLit" && args[0]!.elems.length === 0) return arrIterPristineFresh();
         return arrIterPristine(() => expr(args[0]!));
       }
       case "dyn.arrLen": {
@@ -19028,6 +19061,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.i32.const(0)),
       m.i32.const(0)));
   }), [v()], i32);
+  /** arrIterPristine of an array with no facade: the page's array iteration protocol is the engine's own. */
+  const arrIterPristineFresh = (): number => opts.hostHandles ? m.i32.const(1) : pageFact("$iter.pristineAt.array", () => hostCall("js.arrayIterPristine", [], [], i32));
   /** A native Map/Set not yet crossed to the page, whose page protocol is still the engine's own. */
   const collIterPristine = (v: () => number, kind: "map" | "set"): number => m.if(isColl(v(), kind),
     m.if(m.ref.is_null(m.struct.get(DYNCOLL_JS, m.ref.cast(v(), nonNull(types.dynCollectionOf(kind).ref)), binaryen.externref, false)),
@@ -21393,6 +21428,82 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         dynCallValues(m.local.get(fv, A), m.local.get(sv, A), argT.map((x) => m.local.get(x, A)), name)),
     ], A);
   };
+  /** Literal accessors (experiment, off by default; SCRIPTC_JS_LITERAL_ACCESSORS=1 turns it on): per key, the one
+   * closure function the program's object literals with accessors (their defineProperty chain) define as that key's
+   * getter or setter. A constant-key read or write whose site cache holds an own accessor slot then calls it directly
+   * when the slot's getter / setter is that function's closure (its struct type and code slot), with the object as
+   * `this`, as the accessor call through the uniform invoker would; any other accessor function takes that call. */
+  const literalAccessorsOn = typeof process !== "undefined" && process.env?.["SCRIPTC_JS_LITERAL_ACCESSORS"] === "1";
+  let literalAccessorMap: { get: Map<string, string | null>; set: Map<string, string | null> } | null = null;
+  const literalAccessor = (kind: "get" | "set", key: string): string | null => {
+    if (!literalAccessorsOn || !types.nativeDyn) return null;
+    if (!literalAccessorMap) {
+      const maps = { get: new Map<string, string | null>(), set: new Map<string, string | null>() };
+      const unwrap = (e: any): any => { while (e?.kind === "dynFrom") e = e.value; return e; };
+      for (const f of mod.functions) walkObjects(f.body, (v: any) => {
+        if (!v || typeof v !== "object" || v.kind !== "call" || v.callee !== "%dyn.class.defineProperty" || v.args?.length !== 3) return;
+        const k = unwrap(v.args[1]), d = v.args[2];
+        if (k?.kind !== "strLit" || d?.kind !== "dynObjLit") return;
+        for (const field of d.fields ?? []) {
+          const which = unwrap(field.key);
+          if (which?.kind !== "strLit" || (which.value !== "get" && which.value !== "set")) continue;
+          const value = unwrap(field.value), target: string | null = value?.kind === "closure" ? value.fnName : null;
+          const map = maps[which.value as "get" | "set"], prev = map.get(k.value);
+          map.set(k.value, prev === undefined ? target : prev === target ? prev : null);
+        }
+      });
+      literalAccessorMap = maps;
+    }
+    const target = literalAccessorMap[kind].get(key);
+    if (!target) return null;
+    const f = functions.get(target), t = closureTargets.get(target);
+    if (!f || !t || !f.captures?.length || f.async || f.generator || noSignature().has(target)) return null;
+    if (t.restAbi !== undefined || GcTypes.hiddenRest(t) || t.params.length !== (kind === "get" ? 0 : 1) || !t.params.every((p) => p.kind === "dyn")) return null;
+    if (kind === "get" && t.ret.kind !== "jsval" && !DYN_RESULT_KINDS.has(t.ret.kind)) return null;
+    return target;
+  };
+  /** An accessor pair's getter (`kind` get, `value` null) or setter run on `recv`: `target`'s function directly when the
+   * accessor function is its closure, else the uniform accessor call. A getter that is absent reads undefined; the
+   * caller has checked that a setter is present. */
+  const knownAccessorCall = (target: string, kind: "get" | "set", acc: () => number, recv: () => number, value: (() => number) | null): number => {
+    const t = closureTargets.get(target)!, info = types.closureOf(t), C = nonNull(info.ref);
+    const fv = temp(A), clo = () => m.ref.cast(m.local.get(fv, A), C);
+    const env = () => m.struct.get(CLOSURE_ENV, clo(), binaryen.structref, false);
+    const isTarget = m.if(m.ref.test(m.local.get(fv, A), C), m.i32.eq(m.struct.get(CLOSURE_CODE, clo(), i32, false), fnSlot(symbol(target), info.sig)), m.i32.const(0));
+    if (kind === "set") {
+      const callExpr = m.call(symbol(target), [env(), value!()], info.result);
+      return m.block(null, [m.local.set(fv, m.struct.get(1, acc(), A, false)),
+        m.if(isTarget, m.block(null, [m.global.set(THIS_N, recv()), info.result === binaryen.none ? callExpr : m.drop(callExpr)]),
+          m.call(accessorSet(), [m.local.get(fv, A), recv(), value!()], binaryen.none))]);
+    }
+    const callExpr = m.call(symbol(target), [env()], info.result);
+    const result = info.result === binaryen.none || t.ret.kind === "void" || t.ret.kind === "undefinedT"
+      ? m.block(null, [info.result === binaryen.none ? callExpr : m.drop(callExpr), m.ref.null(A)], A)
+      : t.ret.kind === "jsval" ? fromJsC([callExpr], A) : toDynValue(callExpr, t.ret);
+    return m.block(null, [m.local.set(fv, m.struct.get(0, acc(), A, false)),
+      m.if(m.ref.is_null(m.local.get(fv, A)), m.ref.null(A),
+        m.if(isTarget, m.block(null, [m.global.set(THIS_N, recv()), result], A), m.call(accessorGet(), [m.local.get(fv, A), recv()], A)))], A);
+  };
+  /** knownClosureCall's direct call for a method value already read into local `fv` (dynInvoke.knownTarget): when it is
+   * `target`'s closure, the function with the closure's environment, `self` as `this`, missing arguments undefined and
+   * extra ones dropped; else `generic()`. Null when the target has no such direct form. */
+  const knownInvokeTarget = (target: string, argc: number) => {
+    const f = functions.get(target), t = closureTargets.get(target);
+    if (!f || !t || !f.captures?.length || f.async || f.generator || noSignature().has(target)) return null;
+    if (t.restAbi !== undefined || GcTypes.hiddenRest(t) || !t.params.every((p) => p.kind === "dyn" || p.kind === "caught")) return null;
+    if (t.ret.kind !== "jsval" && !DYN_RESULT_KINDS.has(t.ret.kind)) return null;
+    return (fv: number, self: () => number, argT: number[], generic: () => number): number => {
+      const info = types.closureOf(t), C = nonNull(info.ref);
+      const clo = () => m.ref.cast(m.local.get(fv, A), C);
+      const operands = t.params.map((_, i) => i < argc ? m.local.get(argT[i]!, A) : m.ref.null(A));
+      const callExpr = m.call(symbol(target), [m.struct.get(CLOSURE_ENV, clo(), binaryen.structref, false), ...operands], info.result);
+      const result = info.result === binaryen.none || t.ret.kind === "void" || t.ret.kind === "undefinedT"
+        ? m.block(null, [info.result === binaryen.none ? callExpr : m.drop(callExpr), m.ref.null(A)], A)
+        : t.ret.kind === "jsval" ? fromJsC([callExpr], A) : toDynValue(callExpr, t.ret);
+      const isTarget = m.if(m.ref.test(m.local.get(fv, A), C), m.i32.eq(m.struct.get(CLOSURE_CODE, clo(), i32, false), fnSlot(symbol(target), info.sig)), m.i32.const(0));
+      return m.if(isTarget, m.block(null, [m.global.set(THIS_N, self()), result], A), generic());
+    };
+  };
   const dynCallValues = (f: number, self: number, args: number[], calleeName: string | (() => number)): number => {
     const fv = temp(A), sv = temp(A), fb = nonNull(types.fnBase()!), inv = temp(invokeRefType());
     const argTemps = args.map(() => temp(A));
@@ -21497,6 +21608,67 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     }
     closureLocalMaps.set(f, found);
     return found;
+  };
+  /** Calls through a binding a closure captured, or through a mutable or boxed local (a function declaration's hoisted
+   * binding), whose every write in the program is one closure: the closure's function, called directly with the
+   * closure's environment as closureLocals' calls are, so the engine can inline it. The binding's owner is the function
+   * that declares it; its writes are the owner's and those of every closure that captures it from there (each such
+   * closure created at one site). Anything but a plain read, a hoisted declaration without a value, and one
+   * varDecl/assign of the closure (a parameter, a second write, any other node naming the binding) keeps the call
+   * through the table slot.
+   * Experiment, off by default: SCRIPTC_CAPTURED_DIRECT_CALLS=1 turns it on. */
+  const capturedDirect = typeof process !== "undefined" && process.env?.["SCRIPTC_CAPTURED_DIRECT_CALLS"] === "1";
+  let closureCreators: Map<string, { parent: IrFunction; captures: string[] }[]> | null = null;
+  const creatorsOf = (name: string): { parent: IrFunction; captures: string[] }[] => {
+    if (!closureCreators) {
+      closureCreators = new Map();
+      for (const g of mod.functions) walkObjects(g.body, (v: any) => {
+        if (v && typeof v === "object" && v.kind === "closure" && typeof v.fnName === "string" && Array.isArray(v.captures)) {
+          const list = closureCreators!.get(v.fnName) ?? [];
+          list.push({ parent: g, captures: v.captures });
+          closureCreators!.set(v.fnName, list);
+        }
+      });
+    }
+    return closureCreators.get(name) ?? [];
+  };
+  const ownerOf = (f: IrFunction, id: string, depth = 0): IrFunction | null => {
+    if (!f.captures?.some(c => c.localId === id)) return f.locals.some(l => l.id === id) ? f : null;
+    const creators = creatorsOf(f.name);
+    if (depth > 32 || creators.length !== 1 || !creators[0]!.captures.includes(id)) return null;
+    return ownerOf(creators[0]!.parent, id, depth + 1);
+  };
+  const capturedTargetCache = new Map<IrFunction, Map<string, string | null>>();
+  const capturedClosureTarget = (f: IrFunction, id: string): string | undefined => {
+    if (!capturedDirect) return undefined;
+    const owner = ownerOf(f, id);
+    if (!owner || owner.params.some(p => p.localId === id)) return undefined;
+    let cache = capturedTargetCache.get(owner);
+    if (!cache) capturedTargetCache.set(owner, cache = new Map());
+    if (cache.has(id)) return cache.get(id) ?? undefined;
+    const local = owner.locals.find(l => l.id === id);
+    let target: string | null = null;
+    if (local?.type.kind === "func") {
+      const bodies = [owner, ...mod.functions.filter(g => g !== owner && g.captures?.some(c => c.localId === id) && ownerOf(g, id) === owner)];
+      const writes: unknown[] = [];
+      let other = false;
+      for (const g of bodies) walkObjects(g.body, (v: any) => {
+        if (!v || typeof v !== "object" || Array.isArray(v) || v.localId !== id) return;
+        if (v.kind === "varRef") return;
+        // A hoisted declaration's `varDecl … init: null` stores no value (a read before its assignment fails either way).
+        if (v.kind === "varDecl" && v.init === null && g === owner) return;
+        if ((v.kind === "assign" || v.kind === "varDecl") && g === owner) writes.push(v.kind === "assign" ? v.value : v.init);
+        else other = true;
+      });
+      const w = writes[0] as IrExpr | undefined;
+      if (!other && writes.length === 1 && w?.kind === "closure") {
+        const fnT = functions.get(w.fnName);
+        if (fnT && !fnT.async && !fnT.generator && closureTargets.has(w.fnName) && !noSignature().has(w.fnName) &&
+            (fnT.captures?.length ?? 0) > 0 && w.captures.length > 0) target = w.fnName;
+      }
+    }
+    cache.set(id, target);
+    return target ?? undefined;
   };
   const closureGlobals = (): Map<string, string> => {
     if (closureGlobalMap) return closureGlobalMap;

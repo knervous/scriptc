@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsDescribedStorage, jsDocTagged, jsSpeculativeBindingIsDyn, jsTypeIsDescription, scalarKindsOf, surelyKindsFor } from "./js-speculative-types.js";
 import { lowerConstructorReturn } from "./constructor-returns.js";
 import { browserTarget, nativeAnyEnabled, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { lowerDynObjectLiteral } from "./expressions/object-literals.js";
@@ -16,7 +17,7 @@ import { arrayValueRead, arrayValueStore, arrayValueType, unionArrayValueRead } 
 import { lowerForAwaitGenerator, lowerForOfGenerator, lowerYieldStarStatement, type GenType } from "./lower-generators.js";
 import { lowerForAwaitBuiltin } from "./lower-async-iteration.js";
 import { BOOL, BYTES_U8, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrGlobal, type IrLocal, type IrStmt, type IrType, JSVAL, NULL_T, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, isDynTypedRefType, isUnitType, shapeHasAccessorSlots, typeEquals } from "../../ir/ir.js";
-import { PoisonError, boundIdentifiersOf, dynFallbackType, dynUndefinedExpr, importCallHandleType, neverTaintedJsType, staticImportNamespaceType, stmtUsesIsland, uncheckedOverloadHandleCall } from "./lowerer.js";
+import { PoisonError, boundIdentifiersOf, dynFallbackType, dynUndefinedExpr, importCallHandleType, neverTaintedJsType, staticImportNamespaceType, stmtUsesIsland, typedJsLocals, uncheckedOverloadHandleCall } from "./lowerer.js";
 import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
 import { enforceLibBoundary, lowerSurplusCalls } from "./lib-boundary.js";
 import { cjsExportAssignmentOf, cjsExportDiscardReason, cjsExportTargetLiteral, isCjsJsFile, isEsModuleStamp, isJsSourceFile, isNodeEsmFile, locOf, requireSpecOf } from "../program.js";
@@ -42,7 +43,7 @@ import { lowerEnumDeclaration } from "./lower-enums.js";
 import { abstractPropertyDeclOf, aliasTypeofNarrows, isMatchSliceType, lowerAbsenceProbe, lowerCompoundValueToTarget, lowerElementCompound, lowerIncDec, lowerGroupsProjection, lowerMatchProp, matchResultNamedGroupsOf, refuseMatchResultWrite, runtimeOptionalGuardIds, runtimeOptionalTrueIds, symbolFieldInfo, withRuntimeOptionalNarrowed } from "./lower-exprs.js";
 import { globalSymbolKey } from "./expressions/global-symbols.js";
 import { lowerShortCircuitAssignment } from "./expressions/nullish-assignment.js";
-import { incDecOperand, lowerOptionalNumber, optionalNumberSlot } from "./lower-exprs.js";
+import { incDecOperand, jsIncDecOfDyn, lowerOptionalNumber, optionalNumberSlot } from "./lower-exprs.js";
 import { lowerEnvironmentKey, lowerNativeFunctionAssignment, pageErrorHookOf, unionMemberRead } from "./lower-exprs.js";
 import { isNativeProxyInitializer } from "./expressions/native-proxy.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
@@ -734,6 +735,7 @@ function uninitializedValue(lowerer: Lowerer, type: IrType, loc: SrcLoc): IrExpr
     // Browser target: a JS binding the checker types void (or cannot type)
     // still holds whatever the engine hands it.
     if (browserTarget() && isJsSourceFile(nameNode.getSourceFile()) && (!type || !lowerer.browserScalarType(type) || !lowerer.jsWritesAgree(nameNode, type))) return DYN;
+    if (type && jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), nameNode, type, null, (id) => lowerer.unions.get(id)?.arms)) return DYN;
     if (!type || type.kind === "void") return null;
     // A binding readable before its first store holds undefined until then.
     return lowerer.runtimeOptionalBindingType(nameNode, type);
@@ -2556,7 +2558,11 @@ export function isParseArgsDynCheckerType(lowerer: Lowerer, type: ts.Type): bool
    * when the type has no static mapping or checked JS fallback. */
   function patternBindingType(lowerer: Lowerer, name: ts.BindingName): IrType | null {
     const type = lowerer.typeOf(name);
-    return lowerer.mapTypeOf(type) ?? (isJsSourceFile(name.getSourceFile()) ? dynFallbackType(lowerer, name, type) : null);
+    const mapped = lowerer.mapTypeOf(type);
+    // SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript binding a pattern declares holds whatever the source element is
+    // (js-speculative-types.ts proves no destructured write), so a scalar description is dyn storage.
+    if (mapped && ts.isIdentifier(name) && jsTypeIsDescription(name) && scalarKindsOf(mapped, (id) => lowerer.unions.get(id)?.arms) !== null) return DYN;
+    return mapped ?? (isJsSourceFile(name.getSourceFile()) ? dynFallbackType(lowerer, name, type) : null);
   }
 
 /** The STATIC property name of a destructuring key: identifiers spell
@@ -3609,8 +3615,9 @@ function openRecordRestHelper(lowerer: Lowerer, srcType: IrType & { kind: "recor
       const primitive =
         declared &&
         (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string");
-      const value: IrExpr = primitive
-        ? { kind: "jsExit", value: read, type: declared, loc: bindLoc }
+      // SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript name's declared primitive is a description; the element is dyn.
+      const value: IrExpr = primitive && jsTypeIsDescription(name) ? lowerer.coerceToExpected(read, DYN)
+        : primitive ? { kind: "jsExit", value: read, type: declared, loc: bindLoc }
         : read;
       const symbol = lowerer.checker.getSymbolAtLocation(name);
       const g = symbol ? lowerer.globalsBySymbol.get(symbol) : undefined;
@@ -3770,8 +3777,11 @@ function openRecordRestHelper(lowerer: Lowerer, srcType: IrType & { kind: "recor
           const mapped = lowerer.mapTypeOf(lowerer.typeOf(name));
           return mapped === null || (lowerer.dynamic && jsvalFlavoredType(mapped));
         })();
-      const checkerType = dynStays ? DYN : lowerer.irTypeOf(name);
-      let type = dynStays ? DYN : lowerer.runtimeOptionalBindingType(name, checkerType) ?? checkerType;
+      // SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript name a pattern binds holds whatever the element is.
+      const described = !dynStays && jsTypeIsDescription(name) &&
+        jsDescribedStorage(lowerer.irTypeOf(name), (id) => lowerer.unions.get(id)?.arms);
+      const checkerType = dynStays || described ? DYN : lowerer.irTypeOf(name);
+      let type = dynStays || described ? DYN : lowerer.runtimeOptionalBindingType(name, checkerType) ?? checkerType;
       if (type.kind === "void") lowerer.badType(name, lowerer.typeOf(name));
       // Array destructuring positions are ordinary indexed reads. When the
       // checker was built without noUncheckedIndexedAccess it still spells
@@ -3785,7 +3795,7 @@ function openRecordRestHelper(lowerer: Lowerer, srcType: IrType & { kind: "recor
       // or its reads narrow to the checker's bare type and take the arm unchecked.
       let runtimeOptional = false;
       if (
-        !dynStays && value.type.kind === "union" &&
+        !dynStays && !described && value.type.kind === "union" &&
         lowerer.armTag(value.type.unionId, UNDEFINED_T) >= 0 &&
         (typeEquals(lowerer.stripUndefinedArm(value.type), type) ||
           (typeEquals(value.type, type) && !typeEquals(type, checkerType)))
@@ -4189,6 +4199,7 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
       if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) && raw.type.kind === "dyn" &&
           (g.type.kind === "record" || g.type.kind === "object")) g.type = DYN;
       g.type = inferredOptionalRecordType(lowerer, decl, g.type, raw.type);
+      if (jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, g.type, raw.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
       const arithmetic = raw.type.kind === "union"
         ? lowerer.unions.get(raw.type.unionId)?.arms
         : undefined;
@@ -4299,7 +4310,7 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
         isNativeBuiltinValueInitializer(lowerer, decl.initializer)) ? lowerer.lowerExprExpecting(decl.initializer, DYN) : immediatelyGuardedAbsenceProbe(lowerer, decl)
         ? (lowerAbsenceProbe(lowerer, decl.initializer) ?? lowerer.lowerExpr(decl.initializer))
         : lowerVariableInitializer(lowerer, decl.initializer,
-            decl.type && (lowerer.typeOf(decl.name).flags & ts.TypeFlags.Never) === 0
+            decl.type && !jsTypeIsDescription(decl) && (lowerer.typeOf(decl.name).flags & ts.TypeFlags.Never) === 0
               ? lowerer.mapTypeOf(lowerer.typeOf(decl.name)) ?? undefined : undefined);
     } catch (e) {
       if (e instanceof PoisonError) {
@@ -4530,6 +4541,10 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
     }
     if (!type) lowerer.badType(decl.name, lowerer.typeOf(decl.name));
     let settledType: IrType = type;
+    // SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript binding's scalar type holds only values proved of its kinds.
+    if (jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, settledType, init.type, (id) => lowerer.unions.get(id)?.arms)) settledType = DYN;
+    // `const was = n++` over a dyn binding: the old value is whatever ToNumeric gave, a BigInt included.
+    if (init.type.kind === "dyn" && settledType.kind === "f64" && decl.initializer && jsIncDecOfDyn(skipOuterParens(decl.initializer))) settledType = DYN;
     // A page ArrayBuffer bound to a local is copied in at that binding (a project decision, 2026-10-19), not held as a page
     // handle: every later use (a view, slice, byteLength) reads the one compiled buffer the views alias.
     {
@@ -4555,7 +4570,17 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
     const optionalSelfWriteType = isLet
       ? npmStaticOptionalSelfWriteType(lowerer, decl, settledType)
       : null;
-    settledType = expandsObject || preservesObjectIdentity ? DYN : lowerer.runtimeOptionalBindingType(decl.name, settledType);
+    // A binding the rules above made dynamic (a JavaScript `let` some untyped value is written to) already holds
+    // undefined: an indexed read written to it elsewhere does not promote it to `T | undefined`, whose checked writes
+    // would refuse those untyped values.
+    settledType = expandsObject || preservesObjectIdentity ? DYN
+      : settledType.kind === "dyn" ? DYN : lowerer.runtimeOptionalBindingType(decl.name, settledType);
+    // Typed JS class instances (experiment): a JS `const` bound to `new C(...)` of a stable JS class holds C's instance
+    // (Lowerer.jsConstructedInstanceType); uses that are not member accesses convert it back to dyn (jsTypedObjectUse).
+    if (!isLet && typedJsLocals()) {
+      const constructed = lowerer.jsConstructedInstanceType(decl.name);
+      if (constructed) settledType = constructed;
+    }
     if (optionalSelfWriteType !== null) settledType = optionalSelfWriteType;
     if (returnedEmptyArrayType !== null) settledType = returnedEmptyArrayType;
     // Exhaustiveness witnesses (`const unreachable: never = value`) have
@@ -4806,7 +4831,7 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
 
   export function hasJsTypeAnnotation(decl: ts.VariableDeclaration): boolean {
     const statement = decl.parent?.parent;
-    return !!statement && /@type\b/.test(decl.getSourceFile().text.slice(statement.pos, decl.getStart()));
+    return !!statement && jsDocTagged(/@type\b/, decl.getSourceFile().text.slice(statement.pos, decl.getStart()));
   }
 
 /** Inferred JS scalar initializers do not constrain later writes through
@@ -4899,6 +4924,20 @@ export function jsBindingHasOpenWrites(lowerer: Lowerer, decl: ts.VariableDeclar
     return withRuntimeOptionalNarrowed(lowerer, runtimeOptionalGuardIds(lowerer, stmt.expression, null), () => {
     const dk = disc.type.kind;
     if (dk === "dyn") return lowerDynSwitch(lowerer, stmt, disc, labels);
+    // A JavaScript case test that is an untyped value (checker `any`), or under SCRIPTC_JS_SPECULATIVE_TYPES=1 one not
+    // proved of the discriminant's kind, lowers to a dyn value: the dyn switch compares it with strict equality.
+    if ((dk === "f64" || dk === "string" || dk === "bool") && isJsSourceFile(stmt.getSourceFile())) {
+      const kind = dk === "f64" ? "number" : dk === "string" ? "string" : "boolean";
+      const proof = jsTypeIsDescription(stmt) ? surelyKindsFor(lowerer.checker) : null;
+      const open = (e: ts.Expression): boolean => {
+        if (proof === null) return (lowerer.typeOf(e).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+        const kinds = proof.exprKinds(e, new Set([kind]));
+        return !(kinds?.size === 1 && kinds.has(kind));
+      };
+      if (stmt.caseBlock.clauses.some((clause) => ts.isCaseClause(clause) && open(clause.expression))) {
+        return lowerDynSwitch(lowerer, stmt, lowerer.coerceToExpected(disc, DYN), labels);
+      }
+    }
     if (dk === "union") return lowerUnionSwitch(lowerer, stmt, disc, labels);
     if (dk !== "f64" && dk !== "string" && dk !== "bool") {
       lowerer.unsupported("SC1090", stmt.expression, "switch on non-primitive values");
@@ -9420,4 +9459,9 @@ function debugAssignTarget(lowerer: Lowerer, expr: ts.BinaryExpression): void {
     }
   }
   console.error(`ASSIGNDBG ${where} ${info}`);
+}
+
+function skipOuterParens(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
 }

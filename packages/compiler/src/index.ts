@@ -754,6 +754,7 @@ async function prepareExecutableInput(
     }
   } else await rm(`${opts.outPath}.closed.json`, { force: true });
 
+  if (outputKind === "wasmgc" && opts.emitIr && opts.outPath) await writeFile(`${opts.outPath}.ir`, serializeModule(mod, true));
   if (outputKind === "wasmgc") return emitWasmGcArtifacts(mod, opts, entryPath, sourceTexts, profileSites);
 
   if (outputKind === "llvm" || outputKind === "asm" || outputKind === "obj") {
