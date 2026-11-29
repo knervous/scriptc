@@ -1,0 +1,31 @@
+{
+  "substitutions": [
+    {
+      "package": "@babylonjs/lite",
+      "version": "~1.42.0",
+      "module": "lib/sprite/billboard-pipeline.js",
+      "export": "uploadBillboardInstances",
+      "with": "./lite-billboard.ts#uploadBillboardInstances",
+      "precision": "exact",
+      "body": "sha256:2b320994ffae437bdb5a85c2d704c0e80a52c3247592292b25d2d48d3af4b509",
+      "check": {
+        "rounds": 32,
+        "cases": [
+          { "args": [{ "queue": { "writeBuffer": "record" } },
+            { "count": "int:1,3,5", "_version": "int:7", "_capacity": "int:5", "_instanceData": "f32[80]", "_anchor": "f64[15]", "_dirtyMin": "int:0,2", "_dirtyMax": "int:3,5" },
+            { "label": "int:1" }, "int:-1,0", "num", "num", "num",
+            { "_capacity": "int:0,8", "_sortedInstanceData": "f32[128]", "_sortIndices": "f32[8]", "_sortDepths": "f32[8]" }] },
+          { "args": [{ "queue": { "writeBuffer": "record" } },
+            { "count": "int:0,2,5", "_version": "int:3", "_capacity": "int:5", "_instanceData": "f32[80]", "_anchor": "f64[15]", "_dirtyMin": "int:0,1,4", "_dirtyMax": "int:0,2,5" },
+            { "label": "int:1" }, "int:-1,1,3", "int:0", "int:0", "int:0", "null"] },
+          { "args": [{ "queue": { "writeBuffer": "record" } },
+            { "count": "int:4", "_version": "int:2", "_capacity": "int:4", "_instanceData": "f32[64]", "_anchor": "f64[12]", "_dirtyMin": "int:0", "_dirtyMax": "int:4" },
+            { "label": "int:1" }, "int:-1", "num", "int:0", "num", "null"] },
+          { "args": [{ "queue": { "writeBuffer": "record" } },
+            { "count": "int:2", "_version": "int:9", "_capacity": "int:2", "_instanceData": "f32[32]", "_anchor": "f64[6]", "_dirtyMin": "int:0", "_dirtyMax": "int:2" },
+            { "label": "int:1" }, "int:-1", "undefined", "undefined", "undefined", "undefined"] }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "uploadKernels": [
+    { "package": "@babylonjs/lite", "version": "~1.42.0", "mode": "lower" }
+  ]
+}

@@ -6,6 +6,7 @@ import { layout, RecordView } from "scriptw/layout";
 import { f16round, F16_PATH } from "scriptw/f16";
 import { AtomicInt32 } from "scriptw/atomics";
 import { f32x4 } from "scriptw/simd";
+import { kernel } from "scriptw/kernel";
 
 class Px { r: Uint8 = 0; constructor(v: number) { this.r = v & 0xff; } }
 let h: Int32 = 0;
@@ -22,3 +23,8 @@ const xs: number[] = [0, 0.5, 1];
 let acc = 0;
 for (let i = 0; i < 200; i++) acc += sin(i * 0.37);
 console.log(xs.map((x) => sin(x)).join(" "), xs.map(sin).join(" "), xs.map((x) => popcnt(x)).join(" "), acc);
+// A kernel on its CPU lane (no kernel host): the body's loop.
+const ks = new Int32Array(64);
+const k = kernel({ name: "fill" }, (i: number, io: { out: Int32Array }) => { io.out[i] = Math.imul(i, i) ^ 7; });
+k.run(ks.length, { out: ks }).then(() => console.log("kernel", k.name, ks[9], ks[63]));
+

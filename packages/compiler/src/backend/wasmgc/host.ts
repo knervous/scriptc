@@ -6,6 +6,8 @@
 import { memorySpan, moduleAddress } from "./address.js";
 import { requireThreads, threadedModule, threadMemory, type ThreadsOption } from "./threads.js";
 import { CAPABILITY_SECTION, decodeCapabilitySection, detectCapabilities, fixedMiB, missingRequirements, readCustomSections, refusalText, supportText, VARIANTS_SCHEMA, type EngineCapabilities, type ResolvedCapabilities, type VariantSet } from "./capabilities.js";
+import { KERNEL_HOST_MODULE } from "./kernel-dispatch.js";
+import { CPU_KERNEL_MODULE } from "../wgsl/kernel-host.js";
 import { DATE_HOST_MEMBERS, DATE_LOCALE_METHODS, DATE_UTC_ARITIES } from "../../ir/date-host.js";
 
 export interface WasmGcHostOptions {
@@ -381,7 +383,48 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // compiled code reading byteOffset dynamically gets the JS one: 0, or a subarray's offset.
   host["bytes.viewOffset"] = (v: object, offset: number) => { viewOffsets.set(v, offset); };
   /** A property read by compiled code (js.get): our own view's byteOffset is its JS one. */
-  const pageGet = (o: any, k: any): any => (k === "byteOffset" && viewOwners.has(o) ? viewOffsets.get(o) ?? 0 : o[K(k)]);
+  // Compiled storage's buffer as the page sees it: one byte view of the storage per compiled value, over the memory's
+  // growable buffer (a view over it stays valid when memory grows), registered so that a typed-array or DataView
+  // constructor given it views module memory at the storage's address (viewConstruct). No page ArrayBuffer can alias
+  // part of the memory, so this is the page form of a compiled ArrayBuffer (bytes.bufferToJs, typed code's
+  // `x.buffer` crossing out) and of our own view's `.buffer` read by untyped compiled code (pageGet). It pairs with the
+  // JavaScript byteOffset compiled code reads, so `writeBuffer(dst, off, x.buffer, x.byteOffset, n)` and
+  // `new U8(x.buffer, x.byteOffset, n)` address x's own bytes. The view keeps its compiled value alive.
+  const storageViews = new WeakMap<object, Uint8Array>();
+  const storageViewOf = (key: object, buffer: ArrayBuffer, start: number, bytes: number): Uint8Array => {
+    let b = storageViews.get(key);
+    if (b && b.buffer === buffer && b.byteOffset === start && b.byteLength >= bytes) return b;
+    b = new Uint8Array(buffer, start, Math.max(bytes, b && b.buffer === buffer && b.byteOffset === start ? b.byteLength : 0));
+    storageViews.set(key, b);
+    storageOwners.set(b, key);
+    return b;
+  };
+  // A page view built over compiled storage's buffer (storageConstruct) entering compiled code as this element kind:
+  // the compiled value its storage belongs to (null otherwise), and its byte offset from the storage's start, so
+  // bytes.fromJs makes a compiled view of the same bytes instead of a copy.
+  host["bytes.storageOf"] = (v: unknown, kind: number) => {
+    const at = v !== null && typeof v === "object" ? storageKept.get(v) : undefined;
+    return at && (viewKind(v) === kinds[kind]!.name || storageDataView(v, kind)) ? at.key : null;
+  };
+  host["bytes.storageOffset"] = (v: ArrayBufferView) => v.byteOffset - storageKept.get(v)!.start;
+  host["bytes.bufferToJs"] = (buffer: object, base: number, bytes: number) => {
+    const at = span(base, bytes);
+    return storageViewOf(buffer, at.buffer, at.start, bytes);
+  };
+  const ownBuffer = (v: ArrayBufferView): Uint8Array => {
+    const jsOffset = viewOffsets.get(v) ?? 0;
+    return storageViewOf(viewOwners.get(v)!, v.buffer as ArrayBuffer, v.byteOffset - jsOffset, jsOffset + v.byteLength);
+  };
+  // A view built over storage's buffer view (storageConstruct) reads the same pair: its offset from the storage's start,
+  // and that buffer view.
+  const pageGet = (o: any, k: any): any => {
+    if ((k === "byteOffset" || k === "buffer") && o !== null && typeof o === "object") {
+      if (viewOwners.has(o) && ArrayBuffer.isView(o)) return k === "byteOffset" ? viewOffsets.get(o) ?? 0 : ownBuffer(o);
+      const at = storageKept.get(o);
+      if (at) return k === "byteOffset" ? (o as ArrayBufferView).byteOffset - at.start : at.view;
+    }
+    return o[K(k)];
+  };
   host["bytes.unwrap"] = (v: unknown, kind: number) => {
     const owner = v !== null && typeof v === "object" ? viewOwners.get(v) : undefined;
     if (!owner) return null;
@@ -389,14 +432,17 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     return owner;
   };
   /** A union's typed-array arm: exactly this element kind (never a reinterpretation), from any realm. */
-  host["bytes.isKind"] = (v: unknown, kind: number) => (viewKind(v) === kinds[kind]!.name ? 1 : 0);
+  host["bytes.isKind"] = (v: unknown, kind: number) => (viewKind(v) === kinds[kind]!.name || storageDataView(v, kind) ? 1 : 0);
   // A view handed to a page position that admits only ArrayBuffer-backed views (WebIDL BufferSource without
   // [AllowShared]: Blob parts, TextDecoder.decode, a DecompressionStream write): over a shared memory the page gets a
   // copy of exactly the view's range in a buffer of its own, as the same kind of view; otherwise the view itself.
   const unsharedView = (v: unknown): unknown => (ArrayBuffer.isView(v) && isShared(v.buffer) ? copyView(v) : v);
   // An array of views (`new Blob(chunks)`): the array is the page's own (just marshaled), its shared views copied.
   host["bytes.unshared"] = (v: unknown) => (Array.isArray(v) ? v.map(unsharedView) : unsharedView(v));
+  // A DataView built over compiled storage's buffer is a u8 view there (compiled code's DataView is its bytes).
+  const storageDataView = (v: unknown, kind: number): boolean => kinds[kind] === Uint8Array && v instanceof DataView && storageKept.has(v);
   host["bytes.lengthOf"] = (v: unknown, kind: number) => {
+    if (storageDataView(v, kind)) return (v as DataView).byteLength;
     if (viewKind(v) !== kinds[kind]!.name) throw new TypeError(`expected a ${kinds[kind]!.name}, got ${v === null ? "null" : typeof v === "object" ? (v as object).constructor?.name : typeof v}`);
     return (v as { length: number }).length;
   };
@@ -2133,8 +2179,23 @@ const readsViews = (f: unknown): boolean => {
 };
 const SCRATCH_MAX = 4096;
 const scratchViews = new Map<string, ArrayBufferView>();
+/** GPUQueue.prototype.writeBuffer, whose (buffer, bufferOffset, data, dataOffset, size) reads only
+ * [dataOffset, dataOffset + size) elements of a typed-array `data`. */
+let queueWriteBuffer: unknown;
+/** A writeBuffer call over a module view: the uploaded range alone, copied (a large storage view is not copied whole). */
+const writeBufferRange = (f: unknown, args: unknown[]): unknown[] | null => {
+  queueWriteBuffer ??= (globalThis as { GPUQueue?: { prototype: { writeBuffer?: unknown } } }).GPUQueue?.prototype.writeBuffer ?? null;
+  const data = args[2] as (ArrayBufferView & { length?: number; BYTES_PER_ELEMENT?: number }) | undefined;
+  if (f !== queueWriteBuffer || !rv(data) || data instanceof DataView || args.length > 5) return null;
+  const per = data!.BYTES_PER_ELEMENT ?? 1, count = data!.byteLength / per;
+  const at = args[3] === undefined ? 0 : Number(args[3]), n = args[4] === undefined ? count - at : Number(args[4]);
+  if (!Number.isInteger(at) || !Number.isInteger(n) || at < 0 || n < 0 || at + n > count) return null;
+  return [args[0], args[1], new Uint8Array(data!.buffer, data!.byteOffset + at * per, n * per).slice(), 0, n * per];
+};
 /** Runs `run` with fixed-length copies of the module-memory views among `args`, for a callee that only reads them. */
-const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => {
+const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown, f?: unknown): unknown => {
+  const range = f === undefined ? null : writeBufferRange(f, args);
+  if (range) return run(range);
   const copied: unknown[] = [];
   for (let i = 0; i < args.length; i++) {
     const v = args[i];
@@ -2178,12 +2239,14 @@ const readCopy = (v: unknown, i: number): unknown => {
 /** viewCall for a GPU_DIRECT upload: a method that only reads its views gets the in-place read copies (readCopy). */
 const readCall = (f: any, t: unknown, args: unknown[]): unknown => {
   if (!readsViews(f)) return viewCall(f, t, args);
+  const range = writeBufferRange(f, args);
+  if (range) return reflectApply(f, t, range);
   for (let i = 0; i < args.length; i++) args[i] = readCopy(args[i], i);
   return reflectApply(f, t, args);
 };
 const viewCall = (f: any, t: unknown, args: unknown[]): unknown => {
   if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`);
-  if (readsViews(f)) return withReadCopies(args, (a) => reflectApply(f, t, a));
+  if (readsViews(f)) return withReadCopies(args, (a) => reflectApply(f, t, a), f);
   if (fixedViewCallees.has(f)) return withCopies(args, (a) => reflectApply(f, t, a));
   try { return reflectApply(f, t, args); } catch (e) {
     if (!(e instanceof TypeError) || !isNativeFunction(f)) throw e;
@@ -2192,7 +2255,50 @@ const viewCall = (f: any, t: unknown, args: unknown[]): unknown => {
     return result;
   }
 };
+/** The byte views standing for compiled storage's buffer (storageViewOf), each with the compiled value it keeps alive,
+ * and the views built over them (storageConstruct), with the same. */
+const storageOwners = new WeakMap<object, object>();
+const storageKept = new WeakMap<object, { key: object; start: number; view: Uint8Array }>();
+const TypedArrayCtor = Object.getPrototypeOf(Int8Array) as object;
+const isViewCtor = (C: unknown): boolean => C === DataView || (typeof C === "function" && Object.getPrototypeOf(C) === TypedArrayCtor);
+/** ToIndex (ECMA-262 7.1.22), with the RangeError the caller names. */
+const toIndex = (v: unknown, error: () => RangeError): number => {
+  if (v === undefined) return 0;
+  const n = Math.trunc(Number(v)) || 0;
+  if (n < 0 || n > Number.MAX_SAFE_INTEGER) throw error();
+  return n;
+};
+/** `new C(buffer, byteOffset?, length?)` over compiled storage's buffer view `b`: JavaScript's checks against the
+ * storage's bytes, V8's messages, then a view of module memory at the storage's address. */
+const storageConstruct = (C: any, args: unknown[]): unknown => {
+  const b = args[0] as Uint8Array, size = b.byteLength;
+  const outside = (o: number) => () => new RangeError(`Start offset ${o} is outside the bounds of the buffer`);
+  const offset = toIndex(args[1], outside(Number(args[1])));
+  let view: unknown;
+  if (C === DataView) {
+    if (offset > size) throw outside(offset)();
+    const length = args[2] === undefined ? size - offset : toIndex(args[2], () => new RangeError(`Invalid DataView length ${String(args[2])}`));
+    if (offset + length > size) throw new RangeError(`Invalid DataView length ${length}`);
+    view = reflectConstruct(DataView, [b.buffer, b.byteOffset + offset, length]);
+  } else {
+    const per = C.BYTES_PER_ELEMENT as number;
+    if (offset % per) throw new RangeError(`start offset of ${C.name} should be a multiple of ${per}`);
+    let length: number;
+    if (args[2] === undefined) {
+      if (size % per) throw new RangeError(`byte length of ${C.name} should be a multiple of ${per}`);
+      if (offset > size) throw outside(offset)();
+      length = (size - offset) / per;
+    } else {
+      length = toIndex(args[2], () => new RangeError(`Invalid typed array length: ${String(args[2])}`));
+      if (offset + length * per > size) throw new RangeError(`Invalid typed array length: ${length}`);
+    }
+    view = reflectConstruct(C, [b.buffer, b.byteOffset + offset, length]);
+  }
+  storageKept.set(view as object, { key: storageOwners.get(b)!, start: b.byteOffset, view: b });
+  return view;
+};
 const viewConstruct = (C: any, args: unknown[]): unknown => {
+  if (args.length > 0 && storageOwners.has(args[0] as object) && isViewCtor(C)) return storageConstruct(C, args);
   if (fixedViewCallees.has(C)) return withCopies(args, (a) => reflectConstruct(C, a));
   try { return reflectConstruct(C, args); } catch (e) {
     if (!(e instanceof TypeError) || typeof C !== "function" || !isNativeFunction(C)) throw e;
@@ -2876,6 +2982,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
   // as a trailing `target` and is settled here through the instance's jsSettleI32 / jsSettleF64 / jsSettle exports.
   let linkedInstance: { exports: Record<string, unknown> } | undefined;
   const adaptedModules = new Map<string, Record<string, unknown>>();
+  const suppliedModules = new Map<string, Record<string, unknown>>();
   for (const section of engine.Module.customSections?.(module, "scriptc.host-modules") ?? []) {
     const record = JSON.parse(new TextDecoder().decode(section)) as { namespace: string; modules: { module: string; name: string; params: string[]; result: string }[] };
     const prefix = record.namespace ? `${record.namespace}.` : "";
@@ -2905,7 +3012,12 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
       return fn;
     };
     for (const decl of record.modules) {
-      const supplied = all[decl.module];
+      // The kernel library's lane calls (kernel-dispatch.ts): without a kernel host, every kernel runs on the CPU.
+      if (decl.module === KERNEL_HOST_MODULE && all[decl.module] === undefined) all[decl.module] = CPU_KERNEL_MODULE;
+      // The object the caller supplied, not the adapted copy that replaces it below (a module may serve names it
+      // does not list as own properties, as the kernel host's dispatch.<kinds> family does).
+      const supplied = suppliedModules.get(decl.module) ?? all[decl.module];
+      if (supplied !== undefined && !suppliedModules.has(decl.module)) suppliedModules.set(decl.module, supplied);
       const impl = supplied?.[decl.name];
       if (typeof impl !== "function") throw new Error(`this module imports ${decl.module}.${decl.name}; supply a function for it in the imports under "${decl.module}"`);
       let adapted = adaptedModules.get(decl.module);
@@ -3010,6 +3122,10 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     };
     modules[ns] = { exports: view, main, stopTimers: () => state.stopTimers?.(), pendingTimers: () => { let n = 0; for (const t of state.timers?.values() ?? []) if (t.ref) n++; return n; } };
   }
+  // The kernel host (kernel-host.ts) learns the module's memory, so it can tell a shared memory's buffers apart from
+  // other bytes (a shared memory replaces its SharedArrayBuffer as it grows).
+  const kernelHost = suppliedModules.get(KERNEL_HOST_MODULE) as { attachMemory?: (m: unknown) => void } | undefined;
+  if (kernelHost && typeof kernelHost.attachMemory === "function") kernelHost.attachMemory([...states.values()].find((st) => st.memory)?.memory);
   // Discrete library compilation (WasmGcLink.sharedRuntime): every module's
   // $rt.link, in link order, before any module's main. It registers the
   // module's typed-value dispatchers with the shared runtime and checks that

@@ -479,6 +479,80 @@ Does a member read or method call in untyped code get faster if the call site te
 
 Level. Nearly every guarded call hits, but going around the dispatcher to the same arm saves under a nanosecond a call: the dispatcher's own step (its fronts, the class-index jump through the arm table) is not where member dispatch spends its time. The time is in what the arms do with the values they read and pass on. The build is off by default, and a default build is byte-identical to head. A guarded build is an experiment lane only: the profile comes from a recorded run, and a default would need a static prediction instead. A fixture built with a profile recorded from another program (`js-class-site-flip`, where every guard misses) answers as JavaScript does on every lane. `SCRIPTC_WASMGC_CLASS_SITES=all` (every eligible site guarded with its dispatcher's first two classes) passes the 347 fixtures with JavaScript helpers on the native and production lanes.
 
+### Untyped number locals and arithmetic written into elements (with the speculative JavaScript types)
+
+In untyped JavaScript without JSDoc types, a matrix product's `const a11 = ae[ 0 ]` is an untyped local, so every element read boxed its number and every `a11 * b11 + …` boxed each intermediate result and the sum, which `te[ 0 ] = …` then wrote. A number shadow (the int shadows' design with an f64) keeps such a local's number unboxed beside its dynamic value: an element read or an arithmetic tree that comes out as a number sets the number, a use as an arithmetic operand or as the value of a number-keyed element write reads it, and any other use boxes it once. A tree or such a local written to a number-keyed element is written as a number, unboxed into an array of numbers. In the compact form a tree whose leaves are locals tests them once and computes the whole tree in f64; anything that is not a number takes the generic operators, in order.
+
+It is off by default (default builds are byte-identical) and on with an experimental compile mode from separate work in progress that types JavaScript values by what the checker infers, which makes such reads untyped; the compile option `experimentalNumberShadows` turns it on alone. In the default mode three.js's hot trees are already typed (JSDoc gives its element reads a number type): turned on there, the scenes moved within their spread while the modules grew (three.js +0.5%, Babylon Lite +4.2%; `receipts/three-number-shadows.json`, `lite-number-shadows.json`).
+
+An untyped stand-in for three.js's `multiplyMatrices` (two-by-two blocks of four-element arrays, 300,000 products in Node): JavaScript 4–8 ms, compiled 100–125 ms without number shadows (44,289 B), 19–28 ms with them (46,203 B).
+
+With that mode on, interleaved, 6 pages, checksums equal (`receipts/three-speculative-shadow-forms.json`, `lite-speculative-shadow-forms.json`; the default mode's head for reference: three.js 10.65 / 32.50 ms, `three-speculative-number-shadows.json`):
+
+| speculative types on | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, no number shadows | 8,318,361 B | 17.80 ms | 85.18 ms |
+| three.js, number shadows (every node tests) | 8,481,076 B | 12.69 ms | 41.40 ms |
+| three.js, number shadows (compact) | 8,428,980 B | 12.51 ms | 40.27 ms |
+| Babylon Lite, no number shadows | 548,130 B | 0.770 ms | 8.42 ms |
+| Babylon Lite, number shadows (every node tests) | 567,889 B | 0.750 ms | 8.17 ms |
+| Babylon Lite, number shadows (compact) | 558,895 B | 0.760 ms | 7.14 ms |
+
+With number shadows on, an untyped tree with a `-`, `*` or `/` and no string operand that goes anywhere else (a field, a return value, an argument, a literal) is computed the same way and boxed once at its root; a tree with a single operator qualifies too (requiring two measured slower on three.js). Interleaved, checksums equal, from one compiler build (`receipts/three-speculative-tree-root-ops.json`, 6 pages; `lite-speculative-tree-root-ops.json`, 8 pages):
+
+| | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default mode | 8,381,930 B | 10.18 ms | 32.49 ms |
+| three.js, speculative types, number shadows | 8,444,409 B | 12.05 ms | 40.82 ms |
+| three.js, speculative types, number shadows and roots | 8,560,767 B | 10.37 ms | 34.22 ms |
+| Babylon Lite, default mode | 546,983 B | 0.730 ms | 5.115 ms |
+| Babylon Lite, speculative types, number shadows | 560,325 B | 0.815 ms | 5.378 ms |
+| Babylon Lite, speculative types, number shadows and roots | 564,510 B | 0.832 ms | 5.295 ms |
+
+### Class callbacks read only when an instance replaces them
+
+A JavaScript class's zero-argument method that untyped code may replace on an instance (three.js's `this.updateMatrix()` in `updateMatrixWorld`, once per object per frame) asked whether the instance's property bag held the name, and read the property whether or not it did, a search of the bag's keys every call. The property is now read only when the bag has it, and a name no object has ever had as a key answers without fetching the bag. Interleaved, 8 pages, checksums equal (`receipts/three-callback-probes.json`, `lite-callback-probes.json`):
+
+| | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, before | 8,381,930 B | 10.41 ms | 33.02 ms |
+| three.js, after | 8,390,211 B | 9.91 ms | 31.48 ms |
+| Babylon Lite, before | 546,983 B | 0.590 ms | 5.77 ms |
+| Babylon Lite, after | 547,147 B | 0.610 ms | 6.07 ms (within its spread across runs) |
+
+### Untyped arithmetic over BigInts
+
+Arithmetic whose operands are all untyped (`a * b`, `-a`, `a & b`) may give a BigInt where the checker says number; the slots that take such values (returns, bindings, fields, elements) now hold them as they are, and unary minus and the bitwise operators handle BigInts. Measured against the build above, interleaved, checksums equal (`receipts/three-untyped-bigint-arithmetic.json`, 8 pages; `lite-untyped-bigint-arithmetic.json`, 10 pages): three.js 10.02 → 10.09 ms at 1,000 meshes and 30.54 → 31.14 ms at 10,000; Babylon Lite 0.665 → 0.685 ms and 6.29 → 5.83 ms, both within their spread. At the head that followed (a shared negation helper, a cheaper bitwise test) three.js is 8,389,338 B (the BigInt rules 126 B of it) and Babylon Lite 551,936 B (3,498 B for the slots the proof widens, chiefly its flow-graph math and camera targets whose operands are untyped, and 681 B for the bitwise path).
+
+A JavaScript parameter the checker types as a number from its JSDoc (`@param {number} t`) is widened the same way when some call the checker resolves to its function passes it such a value; the parameter's uses (a return computed from it, a field it is stored in, a call it is forwarded to) follow. Across both scenes the rule reaches three parameters, all of `Quaternion.slerpFlat` in three.js (its offsets and `t`, which the animation interpolant and property mixer compute from untyped values); neither scene animates, so no timed code changed and there is no timing to compare. A write through a receiver the checker does not type (`o.count = a * b` with `o` untyped) is tied to no declaration, so such a write widens every JavaScript class field of its name that the checker types as a number. Babylon Lite writes 41 names this way (`x`, `y` and `z` among them) and three.js 2, but on plain objects: no class field of either scene has one of those names as a number field, and both modules are byte-identical with and without the rule.
+
+| Build | module | |
+|---|---|---|
+| three.js, before | 8,389,338 B | |
+| three.js, after | 8,389,710 B | +372 B, `Quaternion.slerpFlat` |
+| Babylon Lite, before and after | 551,936 B | byte-identical |
+
+### Plain-object sites guarded by a recorded shape (an experiment, not on by default)
+
+A quarter of three.js's untyped dispatcher calls have plain objects as receivers (its render items `{ id, object, geometry, material, groupOrder, renderOrder, z, … }`, read by the render list's sort). The class-site recording keeps each site's first plain-object receiver, and `class-sites.mjs --pgo` writes those sites as a site profile for `experimentalJsSpecialize: "profile"`, which tests the recorded layout's shape and reads the property's slot as a constant. Over one recorded page at 10,000 meshes, 74 sites (63 reads, 11 writes); inline object slots pinned at 0 so only the guards differ. Interleaved, 6 pages, checksums equal (`receipts/three-plain-sites-pgo.json`, whose `builds` name the profile):
+
+| three.js | module | 1,000 meshes | 10,000 meshes | guard hits / misses per frame |
+|---|---|---|---|---|
+| head | 8,362,427 B | 9.87 ms | 30.91 ms | — |
+| guarded | 8,368,374 B | 9.33 ms | 29.52 ms | — |
+| guarded, counted | 8,371,743 B | 9.37 ms | 30.25 ms | 166,263 / 0 at 1,000; 316,289 / 0 at 10,000 |
+
+How much of that a compiler could predict without a recording: a demand-driven query from each site's receiver back to its allocation sites (object and array literals, constructed objects, weak maps; method dispatchers read at each call site), measured over the same 74 sites and their recorded hits. One predicted layout equal to the recorded one, with no source left unknown, explains 69.0% of the hits (the render items' 25 sites, the frame counters and the info record); the recorded one among a few predicted explains 0.5%. The rest are an empty literal filled key by key (the material properties, 12.3%), whose layout depends on the order of the writes, and class instances whose layout grows after construction (6.3%). The query visits 118,000 values, under 2 s, with nothing cut by its budget.
+
+With that prediction compiled in (`experimentalStaticPlainSites`, off by default): every constant-key read or write whose receiver comes only from one object literal holding the key tests that literal's layout first, through the same guarded arms, with no recording. three.js gets 296 reads and 103 writes guarded, Babylon Lite 159 and 23. Interleaved, checksums equal (`receipts/three-static-plain-sites.json`, 8 pages; `lite-static-plain-sites.json`, 10 pages):
+
+| | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,389,338 B | 10.04 ms | 30.18 ms |
+| three.js, static guards | 8,414,773 B | 9.68 ms | 28.84 ms |
+| Babylon Lite, default | 551,936 B | 0.670 ms | 5.98 ms |
+| Babylon Lite, static guards | 561,751 B | 0.657 ms | 5.13 ms |
+
 ## Library performance without changing the libraries
 
 Four changes aimed at unmodified libraries, measured here. They are intrinsic substitutions (`--intrinsics`, with recipes in `recipes/`), exact matrix kernels (`scriptw/math3d`, on `f64x2` lanes from `scriptw/simd`), `typeof <page global>` as one host call, and WeakMap entries of compiled keys kept on the key. Figures are from `receipts/library-perf-*.json`, on a different machine from the tables above (4 × Xeon @ 2.10 GHz, headless Chromium 158.0.8127.36), so compare them with each other, not with the earlier tables. "Before" is the compiler without these changes, built on the same machine.

@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsDescribedStorage, jsDocTagged, jsSpeculativeBindingIsDyn, jsTypeIsDescription, scalarKindsOf, surelyKindsFor } from "./js-speculative-types.js";
+import { numberBindingTainted } from "./js-number-taint.js";
 import { lowerConstructorReturn } from "./constructor-returns.js";
 import { browserTarget, nativeAnyEnabled, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { lowerDynObjectLiteral } from "./expressions/object-literals.js";
@@ -4200,6 +4201,7 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
           (g.type.kind === "record" || g.type.kind === "object")) g.type = DYN;
       g.type = inferredOptionalRecordType(lowerer, decl, g.type, raw.type);
       if (jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, g.type, raw.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
+      if (ts.isIdentifier(decl.name) && !hasJsTypeAnnotation(decl) && numberBindingTainted(lowerer.checker, decl.name, g.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
       const arithmetic = raw.type.kind === "union"
         ? lowerer.unions.get(raw.type.unionId)?.arms
         : undefined;
@@ -4543,6 +4545,8 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
     let settledType: IrType = type;
     // SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript binding's scalar type holds only values proved of its kinds.
     if (jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, settledType, init.type, (id) => lowerer.unions.get(id)?.arms)) settledType = DYN;
+    // Every mode: a number binding (or an array of numbers) untyped arithmetic can fill holds what it gives (js-number-taint.ts).
+    if (ts.isIdentifier(decl.name) && !hasJsTypeAnnotation(decl) && numberBindingTainted(lowerer.checker, decl.name, settledType, (id) => lowerer.unions.get(id)?.arms)) settledType = DYN;
     // `const was = n++` over a dyn binding: the old value is whatever ToNumeric gave, a BigInt included.
     if (init.type.kind === "dyn" && settledType.kind === "f64" && decl.initializer && jsIncDecOfDyn(skipOuterParens(decl.initializer))) settledType = DYN;
     // A page ArrayBuffer bound to a local is copied in at that binding (a project decision, 2026-10-19), not held as a page

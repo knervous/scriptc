@@ -11,6 +11,7 @@ The intrinsic layer gives TypeScript programs language-level features that hold 
 | atomics | `scriptw/atomics` | `packages/intrinsics/atomics.ts` | atomic instructions | the runtime's atomics | `Atomics` |
 | simd | `scriptw/simd` | `packages/simd/simd.intrinsics.ts` | SIMD128 instructions | LLVM vector instructions on `<2 x i64>` values | the module's scalar JavaScript |
 | math3d | `scriptw/math3d` | `packages/intrinsics/math3d.ts` | the typed products as straight-line f64x2 code, the rest from the module's bodies | the same | the module's scalar JavaScript |
+| kernel | `scriptw/kernel` | `packages/intrinsics/kernel.ts` | the body compiled (the CPU lane); accepted bodies also as WGSL for a GPU lane | the module's bodies (the CPU lane) | the module's JavaScript |
 
 Results are identical across the three columns. The differential corpus programs `tests/corpus/4729` to `4732` check this on every lane: each runs under Node, as a WasmGC module and as a native binary, and must print the same bytes.
 
@@ -189,18 +190,245 @@ The library is TypeScript over the simd library. Where `v128.available()` holds 
 
 Measured on a bone-chain update (each matrix after its parent's, in place, f32 storage; `benchmarks/3d/kernels`), per product under Node 24 on a 2.30 GHz Xeon: the kernel compiled 16.8 ns; the scalar product compiled 39.4 ns, and under Node's JIT 32 ns. The bodies without the backend lowering took 80 ns (a bounds check and an f64 index conversion per vector access).
 
+## kernel: data-parallel kernels with a WGSL lane
+
+`kernel(options, (i, io) => body)` names a body that runs once per index `i` in `[0, n)`; `await k.run(n, io)` runs it. `io` is one record of bindings: 32-bit typed arrays (`Float32Array`, `Int32Array`, `Uint32Array`), layout views (classes over a `view: DataView` with constant-offset accessors, as `layoutSource` prints them) and numbers.
+
+```ts
+import { kernel } from "scriptw/kernel";
+import { VertexView } from "./vertex.gen.ts";
+
+const step = kernel({ name: "particles_step", precision: "relaxed", tolerance: { ulps: 4, abs: 0.001 } },
+  (i: number, io: { ps: VertexView }) => {
+    const vy = Math.fround(io.ps.getVy(i) + 0.05);
+    io.ps.setVy(i, vy);
+    io.ps.setY(i, io.ps.getY(i) + vy);
+  });
+await step.run(N, { ps });
+```
+
+- **The body contract.** Every lane relies on it.
+  - The body is `(i, io) => void`, a pure function of `i` and the bindings: no captured mutable state, no calls with effects.
+  - It writes only element or record `i`, and reads a binding it writes only at `i`.
+  - The indices can therefore run in any order and the bindings end the same.
+  - The body is a function literal, or the name of a module-level function (`kernel(options, step)`), so a function written to the contract becomes a kernel unchanged.
+- **Uncompiled**, `run` is the loop over the body: the body is plain JavaScript.
+- **Compiled**, the body compiles with the program. This is the CPU lane, and the reference every other lane is checked against.
+- **The GPU lane.** When the compiler's kernel analysis accepts the body, a WasmGC build also writes it as a WGSL compute entry point (below), and the run can go to WebGPU.
+- **The bindings.** They are one record, not a parameter list: the compiler instantiates `Kernel<T>` per record type, and the field names are the WGSL binding names.
+- **Options.** The compiler reads them as written, so they are literals:
+  - `name`: a plain identifier, unique in the program;
+  - `precision`: `"exact"` (the default) or `"relaxed"`;
+  - `tolerance`: `{ ulps, abs }`;
+  - `workgroupSize`: default 64;
+  - `scalars`: the GPU type of each number binding, `"i32"`, `"u32"` or `"f32"` (the default).
+- **Results.** The bindings hold the results when the promise settles. On the CPU lane the loop has run before `run` returns. On the GPU lane the writes land at settlement, so a program does not touch the bindings until it has awaited the run.
+
+### Lanes
+
+`run` asks which lane to use (`kernelLane`), whether the GPU lane can take this run (`kernelAccepts`), and then dispatches (`kernelDispatch`). These three members are lowered:
+
+- **WasmGC.** Each instantiation calls the typed host module `scriptw:kernels` (`backend/wasmgc/kernel-dispatch.ts`). The calls are `lane(name)`, `check.<kinds>(name, n, …)` and `dispatch.<kinds>(name, mode, n, …)`. Each binding goes by name: a typed array or a layout view as its view over module memory, a number as itself. `instantiateWasmGc` serves a CPU module (every kernel on the CPU) when the caller supplies none, so every compiled program runs without a GPU.
+- **Uncompiled.** `useKernelRuntime(host.runtime)` serves the same calls.
+- **Native.** The bodies compile as written, so the CPU lane runs. Not run natively here: the LLVM helper was not built for this machine.
+
+The loader is `createKernelHost({ manifest, wgsl, device, kernels, verify, poison, reportLimit })`, from `scriptw/host` (`backend/wgsl/kernel-host.ts`, no Node imports). `host.reports` keeps the latest `reportLimit` run reports (10,000 by default), so a program that runs kernels every frame does not keep one per run for its lifetime; `host.totals` counts every run by lane and every uploaded byte by path. `tuning` holds measurement knobs (the upload path, bind-group reuse, timestamp queries) for `benchmarks/intrinsics/kernel-tuning`.
+
+- `kernels`:
+  - `auto`: the GPU when WebGPU offers a device, else the CPU;
+  - `gpu`: refuse without a device;
+  - `cpu`: never touch WebGPU.
+- `host.imports` is the `scriptw:kernels` module: `instantiateWasmGc(bytes, { modules: { "scriptw:kernels": host.imports } })`.
+- A run:
+  1. Check the bindings. Every read is in range for `[0, n)`, no written binding overlaps another binding's bytes, each record view is a whole number of records, and each integer scalar holds an integer of its type. A failed check runs the CPU loop instead and records why in `host.reports`.
+  2. Copy each binding in. Bytes WebGPU takes as they are go straight to `queue.writeBuffer`, which copies at the call: a plain buffer, or a fixed memory (`views=fixed:N`). So do uploads under 64 KiB. Larger uploads from resizable module memory, which WebGPU refuses, are copied once into a mapped staging buffer from a pool, then copied on the device before the pass.
+  3. Dispatch `ceil(n / workgroupSize)` workgroups, in rows of at most 65535. A kernel's bind group is reused while its buffers are the same.
+  4. Copy the written bindings out, `mapAsync`, and copy the mapped bytes straight into the program's views.
+- `verify: true` checks each GPU run against the CPU reference:
+  - the GPU runs on the inputs as they were at the call;
+  - meanwhile the CPU loop runs on the real bindings;
+  - every written element is then compared. f32 elements pass within `tolerance.ulps` units in the last place of the larger magnitude, or within `tolerance.abs`; integer elements must be equal.
+  - The report has the largest error in ulps and absolute, the integer mismatches, and how many elements exceeded the tolerance. Differences involving NaN, infinities or subnormals are counted apart, in `special`. The CPU's results are kept.
+
+### Resident bindings
+
+A binding that feeds the next kernel, or rendering, need not come back to the CPU after every run. `resident(binding, label?)` keeps its values in a device buffer between runs. The binding is a 32-bit typed array or a layout view, as for a kernel binding.
+
+```ts
+import { kernel, resident } from "scriptw/kernel";
+
+const res = resident(ps, "particles");
+for (let f = 0; f < frames; f++) {
+  step.run(N, { ps, dt });        // the GPU lane leaves ps on the device and reads nothing back
+  shade.run(N, { ps, colors });   // the same device buffer, with no upload
+  const vb = res.buffer();        // a GPUBuffer for the render pass, or null
+  if (vb !== null) pass.setVertexBuffer(0, vb); else uploadVertices(ps);
+}
+await res.read();                 // the values return to ps here, and only here
+```
+
+- **Residency belongs to the storage, not to a kernel.** Every run that binds the same bytes uses the same device buffer, so kernels chain without copies. Two residents may not overlap, and a binding that covers part of a resident cannot go to the GPU.
+- **The copies.** A resident starts with its CPU copy current. A GPU run uploads it if the device copy is stale. A run that writes it leaves only the device copy current and reads nothing back.
+  - `await res.read()` copies the device values into the binding when only the device holds them. It is the only way they reach the CPU.
+  - `res.write()` tells the lane that the program changed the binding; it is copied to the device at once.
+  - `res.buffer()` returns the device buffer (`VERTEX | STORAGE | COPY_SRC | COPY_DST`), current when it returns.
+  - `res.copyTo(dst, dstOffset, srcOffset, byteLength)` queues a device copy into a buffer the renderer owns (`COPY_DST`). Offsets and length are multiples of 4.
+  - `await res.release()` reads back, then frees the device buffer.
+- **Every lane prints the same.** With no device (the CPU lane, a host without WebGPU) a resident is inert. `read()` and `release()` settle at once, `write()` does nothing, `buffer()` is `null` and `copyTo` returns `false`, so a program that takes those answers runs its own upload path. A run whose written bindings are all resident settles when it is submitted, because WebGPU runs the queue in order. On the CPU lane every run has finished before `run` returns. Either way, a frame loop need not await such runs.
+- **The CPU never computes on stale bytes.** A run on the CPU (a refused kernel, or a run the GPU lane's check turned down) over a binding whose current values are only on the device throws: `kernel '<name>': a binding holds its current values on the device only; read() it before a run on the CPU`. Otherwise the run's resident bindings count as changed by the CPU, and the next GPU run uploads them.
+- **What a run cannot check.** The program reading or writing a resident binding directly. Between a GPU run that writes it and `read()`, its CPU contents are unspecified; after a direct write, call `write()`. `createKernelHost({ poison: true })` fills those bytes with `0xff` (NaN as f32, -1 as an integer) while only the device holds the values, so a test shows a stale read.
+- **One device.** Buffers are shared with rendering only on the device the kernels use. `createKernelHost({ device })` takes the page's device. When the program creates its own (a renderer that starts its engine), `createKernelHost({ device: "program" })` waits until the program calls `await useKernelDevice(device)`. Until then every kernel runs on the CPU.
+- **Verify.** A verifying host runs the GPU on the resident device buffers and the CPU reference on the bindings, and compares each run with the CPU's results as they stood when it finished. A chain is therefore measured on the GPU's own values, as the GPU lane runs it.
+- **Compiled.** The members are calls into `scriptw:kernels`, as the lane calls are: `resident.<kind>`, `write.<kind>`, `read.<kind>`, `cpu.<kinds>` (asked before a CPU run while any resident exists), `release`, and, in browser builds where `unknown` holds page objects, `buffer`, `copy` and `device`. In other builds `buffer()` is `null` and `copyTo` is `false`, which is correct there, since such a build has no renderer on the device.
+- **Reports.** A run's report names its resident bindings and counts only the bytes it moved. `host.residents` lists each resident's state, uploads, readbacks and device copies.
+
+### The accepted subset
+
+The analysis (`backend/wgsl/analysis.ts`) reads the body as written. It accepts:
+
+- **Values.** Each value is i32, u32, f32 or bool:
+  - typed-array loads give their element type, and layout fields their u32, i32 or f32 type;
+  - `| 0`, `>> k`, `Math.imul` and `Math.clz32` are i32, and `>>> 0` is u32;
+  - number literals adapt to the other operand;
+  - module-level `const` number literals inline.
+- **Integer arithmetic, as JavaScript computes it.** A sum or difference of 32-bit values is exact in f64, and its truncation (`| 0`, `>>> 0`, or a store into an integer array) is the wrapping sum. So an untruncated sum may only be truncated: it cannot be compared, stored in a `let`, or used with `%`. Products go through `Math.imul`, or have a constant factor of at most 2^21. `%` takes a non-zero constant other than -1, since JavaScript's `x % 0` is NaN, which stores as 0, while WGSL's is `x`. Shift counts are masked by 31, as in JavaScript.
+- **Math.** The whitelist is `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `sign`, `fround`, `imul`, `clz32`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `tanh`, `exp`, `log`, `pow`, `atan2`, and `hypot` with two arguments.
+- **Control.** `if`/`else`, `?:`, `&&`/`||` on booleans, `return;`, `break`, `continue`, and loops `for (let k = a; k < b; k++)` whose bound is a constant or an integer scalar.
+- **Bindings.** The body uses `io.x`, a destructured `{ x }`, or `const p = io.x`.
+- **Reads affine in `i`.** An index is `c·i + d + Σ cₖ·k` with constant coefficients over `i` and loop counters with constant bounds. The manifest records each read's range, and the loader checks it per run: JavaScript reads `undefined` outside an array, and WGSL clamps.
+- **Writes to disjoint slots.** Every write is at index `i` (record `i`), and a written binding is read only at `i`. So no invocation writes or reads an element another invocation writes.
+
+Anything else keeps the kernel on the CPU, with a warning per kernel and the reason, which the manifest also records:
+
+```text
+warning SC3020: kernel 'calls_helper' stays on the CPU: the call 'helper' is not in the WGSL subset (refused.ts:15:102)
+```
+
+The other reasons have the same form, for example:
+
+- a write at another index than `i`;
+- a read of a written binding at another index;
+- an index read from storage (a gather);
+- f32 arithmetic in an exact kernel;
+- a `Float64Array` or 8- or 16-bit storage;
+- a captured `let`;
+- a loop without a constant bound used in an index;
+- an untyped bindings parameter;
+- options that are not literals.
+
+The program is correct either way.
+
+### Precision classes
+
+- **`exact`** (the default): integer and bit work only, as above. The GPU lane gives the CPU's bits; the tests require it.
+- **`relaxed`**: f32 arithmetic. This class differs from JavaScript in these ways:
+  - JavaScript computes in f64 and rounds at an f32 store or `Math.fround`, while WGSL rounds every operation to f32. A single `+`, `-` or `*` of f32 inputs matches, but chains and constants that are not f32 (`1 / 60`) differ in the low bits.
+  - WGSL's division is within 2.5 ulp, `sqrt` inherits `inverseSqrt`'s bound, and the transcendentals have larger bounds.
+  - Subnormals may flush to zero, and NaN and infinities are not guaranteed: for those inputs and results a relaxed kernel's GPU results are unspecified. A verifying run counts such differences separately (`special`), never against the tolerance.
+  - Integer values used as floats convert to f32.
+
+  A relaxed kernel states its tolerance, and a verifying run reports what it measured. A branch on a float comparison can flip under that error, and the report counts such elements rather than averaging them away.
+- Without `precision: "relaxed"`, a float kernel stays on the CPU. A `math=strict` build refuses relaxed kernels for the GPU lane, as it refuses relaxed SIMD.
+- Benchmarks and receipts label the GPU lane with its class.
+
+### The sidecars
+
+A WasmGC build of a program that imports the library writes, next to `<out>.wasm`:
+
+- **`<out>.kernels.wgsl`**: one module with every accepted kernel as an `@compute` entry point. Each kernel has its own binding numbers in group 0, so one shader module serves every pipeline with `layout: "auto"`:
+  - a uniform struct holding `n`, the row stride and the scalar bindings;
+  - then a storage binding per array or record, `read` or `read_write`.
+- **Record bindings** use a struct printed from the view class's accessors: each 32-bit field at its offset, with padding words for gaps and for the fields WGSL cannot hold (16-bit, 64-bit). Constants for the stride and each field's offset carry `const_assert`s that tie them to the struct's member sequence. WGSL has no `sizeof`, so the manifest's stride and layout hash are what the loader checks a view against.
+- **`<out>.kernels.json`**, schema `scriptw.kernels/1`. Per kernel:
+  - the entry point;
+  - its precision class, tolerance and workgroup size;
+  - the uniform's fields;
+  - per binding: kind, access, element type or struct (stride, fields, layout hash) and read ranges;
+  - its source line.
+
+  The refused kernels are listed with their reasons and positions.
+
+`compile()` returns both paths, the accepted kernel names and the refusals in `artifact.kernels`. A build without the library removes stale sidecars.
+
+### Checked
+
+- **Differential** (`tests/harness/wgsl-kernels.test.ts`, fixtures in `tests/wgsl-kernels`):
+  - exact kernels (a hash mix with a loop and an i32 scalar, a three-tap stencil, a box sum over a loop counter, `% 7` and `% -7` of INT_MIN, a body named by a module-level function), relaxed kernels (a spring over `Float32Array`s, a layout-record update mixing f32, u32 and i32 fields, reciprocals of zero and a subnormal) and seven refused kernels (among them `INT_MIN % -1`) run under Node, compiled to WasmGC with no kernel host, and on WebGPU in headless Chromium;
+  - the compiled CPU lane prints Node's bytes;
+  - exact kernels on the GPU print Node's bytes, and every verified element is equal;
+  - every verified relaxed element is within tolerance;
+  - a run that would read past its input stays on the CPU with the loader's reason;
+  - refused kernels carry their SC3020 reasons.
+- **Resident bindings** (the same harness):
+  - `resident.ts` chains two exact kernels six times on device buffers, writes a CPU change back, runs a refused kernel between GPU runs, reads plain output back and releases. Every lane prints Node's bytes, poisoned and verified too, with one upload per change and one readback per `read()`.
+  - `resident-stale.ts` shows the contract on the GPU lane: a CPU run over device-only bytes throws, and a direct read without `read()` is stale (all ones when poisoned).
+  - `resident-render.ts`, a browser build, draws frames from a resident's `buffer()` and through `copyTo` into a buffer the renderer owns, on the kernel host's device and on the program's (`useKernelDevice`). Its frame hashes equal the CPU lane's, which draws from the uploaded CPU copy, and nothing is read back until the final `read()`.
+- **The browser gate.** `tests/wasmgc-browser/fixtures/kernel-cpu-lane.ts` checks the CPU lane in the browser profiles, and `kernel-resident-cpu-lane.ts` checks inert residents there.
+- **Unit tests.** `backend/wgsl/analysis.test.ts` covers the emitted WGSL, the read ranges, the struct and each refusal.
+- **Where the GPU lane ran.** In a Linux container, Chromium 158's WebGPU adapter is Dawn's SwiftShader Vulkan, a CPU implementation. That makes it a correctness lane: its times are not GPU timings. The harness has also passed on a hardware adapter: Chromium 158 on macOS 27 with an Apple M2 Pro (Dawn on Metal, adapter `apple`, `metal-3`).
+- **Not built yet:**
+  - a build-time check that a program never reads a resident binding between a run and `read()`;
+  - gathers;
+  - atomics and reductions;
+  - sub-word storage;
+  - a threaded CPU lane;
+  - running the WGSL through the native host's wgpu.
+
 ## Substitutions
 
 An intrinsics manifest (`--intrinsics <file>`, or the `intrinsics` compile option) replaces functions of packages compiled into the module (`--compile-packages`) by kernels, without editing the packages (`packages/compiler/src/frontend/intrinsic-substitutions.ts`). The compiler carries only the mechanism. Which functions are replaced, and by what, is the project's choice, or a recipe's (`benchmarks/3d/recipes`).
 
-- **Resolution.** The package is found from the entry, and its installed version must satisfy the entry's range. The module file must define the function: a top-level function the module exports, or `Class.prototype.method` / `Class.method` of a top-level class. Parameters must be plain names, and the function may not read `arguments`, be a generator or be async.
+- **Resolution.** The package is found from the entry, and its installed version must satisfy the entry's range. The module file must define the function: a top-level function the module exports, or `Class.prototype.method` / `Class.method` of a top-level class. Parameters must be plain names, with or without a default (the parameter list stays as it is, so a default is evaluated as before), and the function may not read `arguments`, be a generator or be async.
 - **The rewrite.** One more step of the npm-static source rewrites: the function's body becomes `{ return <replacement>(this?, ...params); }`, padded to the old body's length with its line breaks kept, so offsets and lines stay. The replacement's import is appended to the module. The function keeps its identity, so imports, re-exports, method dispatch and dynamic calls reach the replacement. The replacement module is held to the package's `sideEffects` promise, so the package's barrels still prune as they do without the manifest: it is a function, and its module must evaluate nothing observable.
 - **The body hash.** sha256 over the original function's tokens without trivia. A different hash, or a version outside the range, disables the entry with a warning. A missing hash disables it and prints the value.
-- **The equivalence check.** The build imports the package module and the replacement under Node (a TypeScript replacement inside `node_modules` through its `.mjs` sibling) and runs both on generated inputs. Each case's shapes are drawn 64 times (`rounds`) with edge rates of 0, 0.1, 0.3 and 1: NaN, ±0, ±Infinity, subnormals of both widths, 2^±100, the f32 extremes, 0.1 and 1/3, among random values. A case can alias arguments (`=0`, `=this`). The result, each argument's final contents and any exception (constructor and message) must match, with identity preserved: a method that returns `this` must return the receiver. A replacement that uses the simd library runs every case twice, the second time with `v128.available()` true, so the vector algorithm is checked in the fallback's lane-exact arithmetic. A difference refuses the build (SC3010) and names the case, round, argument and element.
+- **The equivalence check.** The build imports the package module and the replacement under Node (a TypeScript replacement inside `node_modules` through its `.mjs` sibling) and runs both on generated inputs. Each case's shapes are drawn 64 times (`rounds`) with edge rates of 0, 0.1, 0.3 and 1: NaN, ±0, ±Infinity, subnormals of both widths, 2^±100, the f32 extremes, 0.1 and 1/3, among random values. A case can alias arguments (`=0`, `=this`). A `record` shape is a function that records its calls, with typed arrays and ArrayBuffers copied as they are at the call, so a case can pass an object whose methods are called (`{ "queue": { "writeBuffer": "record" } }` for a GPU device): both functions must make the same calls with the same bytes. The result, each argument's final contents and any exception (constructor and message) must match, with identity preserved: a method that returns `this` must return the receiver. A replacement that uses the simd library runs every case twice, the second time with `v128.available()` true, so the vector algorithm is checked in the fallback's lane-exact arithmetic. A difference refuses the build (SC3010) and names the case, round, argument and element.
 - **Precision.** `exact` compares with `Object.is`. `relaxed-f32` accepts `ulps` f32 ulps of the larger magnitude and is refused under `math=strict`.
 - **Receipts.** The capability record (`<out>.capabilities.json` and the module's section) lists each applied substitution with the package version, the body hash and the rounds checked, and `--explain-capabilities` prints them.
 
 The check covers the shapes the manifest names. A call outside them (a string offset, a plain array where the entry checked typed arrays) gets the replacement's parameter conversions, so a manifest names every storage kind its callers use.
+
+## Upload kernels
+
+Much of a renderer's per-frame CPU work ends in an upload: the CPU fills an array, and `queue.writeBuffer` copies it to a GPU buffer. An intrinsics manifest's `uploadKernels` entries ask the build to find such loops in a package compiled into the module, and to run them on the kernel lane, without editing the package (`packages/compiler/src/frontend/upload-kernels.ts`). Unlike a substitution, no replacement is written by hand: the compiler finds the site, proves it qualifies, and generates the kernel.
+
+```json
+{ "uploadKernels": [{ "package": "@babylonjs/lite", "version": "~1.42.0", "mode": "lower" }] }
+```
+
+- **Scope.** Each entry names a package (`--compile-packages`) and, optionally, a version range. `"program": true` scans the program's own modules. `mode` is `report` (the default) or `lower`. Lowering covers packages only: in a program's own code, write the kernel with `scriptw/kernel`.
+- **The report.** The build writes `<out>.upload-kernels.json` and puts it in the artifact (`artifact.uploadKernels`). It has one entry per `writeBuffer` site: `lowered`, `lowerable` (report mode), or `refused` with the first condition that failed. `node benchmarks/3d/upload-sites.mjs [package ...]` runs the same analysis without a build. `--explain field:version` lists every use of a field's arrays and, for each write, whether a change of the version covers it.
+
+A site qualifies when all of these hold:
+
+- **The upload** is `<device>.queue.writeBuffer(buffer, offset, a.buffer, a.byteOffset, size)`. The queue may be a `const` copy of `<device>.queue`.
+- **The producer** is the `for (let i = 0; i < n; i++)` loop right before the upload.
+  - It writes `a` at `k * i + c` for every c in [0, k) and nothing else, and `size` is n × 4k bytes.
+  - Its body is const locals, inner loops with literal bounds (unrolled, up to 64 iterations), and stores.
+  - A stored value is a copy of an input element, a literal, or a sum or difference of input elements and loop-invariant numbers.
+  - The inputs are 32-bit typed arrays or Float64Arrays. Indices must be affine in `i`: a gather is refused.
+- **The output is scratch.** `a` is either a local that does not leave the function, or a field that every function of the scanned code only allocates, writes element by element, and uploads right after a loop that writes all of it. No CPU code reads it, so a frame whose loop ran on the GPU leaves nothing stale behind.
+- **The inputs are versioned.** The function returns early when one of its parameters equals `O.v`: the library's own promise that nothing it uploads has changed. Every input must be a field of `O`.
+  - Every write to those fields anywhere in the scanned code must be in a function that also assigns `.v` on the same object. That covers element stores, `set`, `fill`, `copyWithin`, `sort`, `reverse`, and passing the array to a call that does not only read it. The assignment may be direct, through the functions it calls with the object, or, when the object is a parameter, in every caller.
+  - A function counts only when all its callers are visible: it is never passed or stored as a value, and it is not async.
+  - A `subarray` of an input counts as the input itself, and an argument a callee only reads is a read.
+  - An input array that escapes refuses the site: returned, stored elsewhere, or read by string key.
+- **The scanned code** is the named packages and the program's own modules. The program is always read for writes to those fields. Code outside them that writes a library's private arrays is outside the proof.
+
+The lowering:
+
+- **The rewrite.** It is one more step of the npm-static source rewrites, so the package on disk is unchanged and line numbers stay. The loop and its upload are wrapped in `if (!run(...)) { … }`, where `run` is a generated module beside the output (`<out>.upload-kernels/site-<n>.ts`).
+- **CPU lane.** `run` answers false on the CPU lane, so the library's own code runs there. It also answers false when the arrays are not of the kinds the build saw, and until the kernel host has taken the library's own device: `useKernelDevice` with the device of the upload, refused when the host runs on another one.
+- **GPU lane.** `run` keeps the inputs as residents of the owner object, keyed by the arrays' identity, and uploads them again only when `O.v` changes. It runs the kernel into a resident output, and `copyTo`s that output into the upload's buffer. Nothing comes back to the CPU.
+- **Precision.** A loop of copies and literals is an exact kernel. Sums go to the GPU as f32 pairs: hi = fround(x), lo = fround(x − hi) for Float64Array elements and JavaScript numbers. Each sum is computed as (Σ hi) + (Σ lo) in f32, so the kernel is relaxed (2 ulps, abs 1e-6), and refused under `math=strict`. A verifying host measures each run against the kernel's CPU body.
+
+What the scan finds in the libraries in `benchmarks/3d` (Babylon Lite 1.42.0, three.js 0.187.0, Babylon.js 9.38.0):
+
+- **Babylon Lite** has 106 `writeBuffer` sites. One qualifies: `uploadBillboardInstances`, the floating-origin re-base of billboards, the site the hand-written recipe targets.
+  - The rest mostly upload whole arrays filled elsewhere (48), sub-ranges for dirty updates (24), or arrays with no producing loop before the upload (24).
+  - The sorted-billboard path is refused for its gather through the sort's indices.
+- **three.js and Babylon.js** upload through one buffer manager each, far from the loops that fill the arrays (three.js through `BufferAttribute.needsUpdate`). Reaching those producers needs the analysis to follow attribute arrays from the frame loop to the manager. It does not do that yet.
+
+`benchmarks/3d/recipes/lite-billboard.auto.intrinsics.json` lowers the billboard site in a build of `benchmarks/3d/lite-billboard`. It is reported as its own lane (`lite-billboard.auto`), never the headline.
 
 ## Later items
 

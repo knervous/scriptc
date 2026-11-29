@@ -213,3 +213,84 @@ export function createTaskRing(options?: TaskRingOptions): TaskRing;
 export function runTaskConsumer(buffer: SharedArrayBuffer, byteOffset: number, layout: TaskRingLayout, run: TaskRunner): void;
 /** Bytes a ring of `layout` needs. */
 export function taskRingBytes(layout?: TaskRingLayout): number;
+
+/** The kernel manifest a build writes next to the module (`<out>.kernels.json`, schema `scriptw.kernels/1`). */
+export interface KernelManifest { schema: "scriptw.kernels/1"; wgsl: string; kernels: unknown[]; refused: { name: string; code: string; reason: string; file: string; line: number; column: number }[] }
+
+/** One kernel run as the host saw it. Verified runs carry the error against the CPU reference. */
+export interface KernelRunReport {
+  kernel: string;
+  lane: "cpu" | "gpu" | "verify";
+  n: number;
+  precision: "exact" | "relaxed";
+  reason?: string;
+  gpuMs?: number;
+  /** Bytes uploaded (a resident only when its device copy was stale) and read back. */
+  bytesIn?: number;
+  bytesOut?: number;
+  /** The bindings served from residents. */
+  resident?: string[];
+  maxUlps?: number;
+  maxAbs?: number;
+  intMismatches?: number;
+  overTolerance?: number;
+  compared?: number;
+  /** f32 differences involving NaN, an infinity or a subnormal, which the relaxed class leaves unspecified. */
+  special?: { nan: number; inf: number; subnormal: number };
+}
+
+/** A resident binding as the host holds it: whose copy is current, and what moved. */
+export interface KernelResidentReport {
+  id: number;
+  label: string;
+  bytes: number;
+  /** `cpu`: the CPU copy is current; `both`; `gpu`: only the device's is; `released`. */
+  state: "cpu" | "both" | "gpu" | "released";
+  uploads: number;
+  bytesUp: number;
+  readbacks: number;
+  bytesDown: number;
+  copies: number;
+  bytesCopied: number;
+}
+
+/** Every reported run, however many `reports` still holds. */
+export interface KernelTotals {
+  /** Reported runs by lane (`cpu`: runs a GPU-lane kernel left on the CPU, with a reason). */
+  runs: { cpu: number; gpu: number; verify: number };
+  /** Bytes uploaded by path over every GPU run, and bytes uploaded and read back. */
+  uploads: { direct: number; staged: number; mapped: number };
+  bytesIn: number;
+  bytesOut: number;
+}
+
+/** A kernel host: pass `imports` as `modules: { "scriptw:kernels": host.imports }` to {@link instantiateWasmGc}, or
+ * `runtime` to the kernel library's `useKernelRuntime` in an uncompiled program. */
+export interface KernelHost {
+  /** "gpu" once the host has a device. */
+  readonly lane: "gpu" | "cpu";
+  /** The device the kernels run on: share it with rendering to draw from residents' buffers. */
+  readonly device: unknown;
+  readonly adapter: { vendor?: string; architecture?: string; description?: string } | null;
+  /** The latest run reports (`reportLimit`, 10,000 by default), oldest first. */
+  readonly reports: KernelRunReport[];
+  readonly totals: KernelTotals;
+  readonly residents: KernelResidentReport[];
+  /** Device validation errors noticed after the fact (a copy into a buffer of another device, ...). */
+  readonly errors: string[];
+  readonly imports: Record<string, (...args: any[]) => any>;
+  readonly runtime: Record<string, (...args: any[]) => any>;
+  /** Kernels with no GPU lane, and why. */
+  readonly unavailable: Map<string, string>;
+  /** Settles when the kernels are ready on the current device. */
+  ready(): Promise<void>;
+  destroy(): void;
+}
+
+/** A host for a build's kernels. `kernels`: `auto` (the GPU when WebGPU offers a device, else the CPU), `gpu`
+ * (refuse without one) or `cpu`. `device`: a GPUDevice to run on, or `"program"` to wait for the program's own
+ * (`useKernelDevice`), so its rendering shares the kernels' buffers. `verify`: check every GPU run against the CPU
+ * reference and report the error. `poison`: fill a resident's CPU bytes with 0xff while only the device holds its
+ * values, so a program that reads them without `read()` shows it (for tests). `reportLimit`: how many run reports
+ * `reports` keeps (the latest; `totals` counts every run). */
+export function createKernelHost(options: { manifest: KernelManifest; wgsl: string; device?: unknown; kernels?: "auto" | "gpu" | "cpu"; verify?: boolean; poison?: boolean; reportLimit?: number }): Promise<KernelHost>;

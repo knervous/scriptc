@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 4070 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 4176 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1170,6 +1170,9 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/core/modules.ts`
 - `benchmarks/3d/kernels/mat4.ts`
 - `benchmarks/3d/kernels/run.mjs`
+- `benchmarks/3d/lite-billboard/app.ts`
+- `benchmarks/3d/lite-billboard/entry.ts`
+- `benchmarks/3d/lite-billboard/modules.ts`
 - `benchmarks/3d/lite-game/app.ts`
 - `benchmarks/3d/lite-game/entry.ts`
 - `benchmarks/3d/lite-game/modules.ts`
@@ -1191,10 +1194,13 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/library-perf-counts.json`
 - `benchmarks/3d/receipts/library-perf-lite-10k.json`
 - `benchmarks/3d/receipts/library-perf-scenes.json`
+- `benchmarks/3d/receipts/lite-callback-probes.json`
 - `benchmarks/3d/receipts/lite-compiled-counts.json`
 - `benchmarks/3d/receipts/lite-compiled.json`
 - `benchmarks/3d/receipts/lite-game-gpu-direct.json`
 - `benchmarks/3d/receipts/lite-gpu-direct.json`
+- `benchmarks/3d/receipts/lite-number-shadows-merge.json`
+- `benchmarks/3d/receipts/lite-number-shadows.json`
 - `benchmarks/3d/receipts/lite-object-model-counts.json`
 - `benchmarks/3d/receipts/lite-object-model.json`
 - `benchmarks/3d/receipts/lite-perf-1129-counts.json`
@@ -1205,10 +1211,16 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/lite-perf-2-desktop-lite-game.json`
 - `benchmarks/3d/receipts/lite-perf-2-desktop-lite-tree.json`
 - `benchmarks/3d/receipts/lite-perf-2-desktop-lite.json`
+- `benchmarks/3d/receipts/lite-speculative-shadow-forms.json`
+- `benchmarks/3d/receipts/lite-speculative-tree-root-ops.json`
+- `benchmarks/3d/receipts/lite-speculative-tree-roots.json`
+- `benchmarks/3d/receipts/lite-static-plain-sites.json`
 - `benchmarks/3d/receipts/lite-tree-gpu-direct.json`
 - `benchmarks/3d/receipts/lite-tree.json`
+- `benchmarks/3d/receipts/lite-untyped-bigint-arithmetic.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
+- `benchmarks/3d/receipts/three-callback-probes.json`
 - `benchmarks/3d/receipts/three-class-dispatch-counts.json`
 - `benchmarks/3d/receipts/three-class-dispatch.json`
 - `benchmarks/3d/receipts/three-class-sites-slice1-builds.json`
@@ -1219,6 +1231,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/three-compiled.json`
 - `benchmarks/3d/receipts/three-gpu-direct-single-read.json`
 - `benchmarks/3d/receipts/three-host-reflect-apply.json`
+- `benchmarks/3d/receipts/three-number-shadows-merge.json`
+- `benchmarks/3d/receipts/three-number-shadows.json`
 - `benchmarks/3d/receipts/three-perf-1129-arith-game.json`
 - `benchmarks/3d/receipts/three-perf-1129-arith-lite.json`
 - `benchmarks/3d/receipts/three-perf-1129-arith.json`
@@ -1234,6 +1248,16 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/three-perf-1129-nums.json`
 - `benchmarks/3d/receipts/three-perf-1129-union.json`
 - `benchmarks/3d/receipts/three-perf-1129.json`
+- `benchmarks/3d/receipts/three-plain-sites-pgo.json`
+- `benchmarks/3d/receipts/three-speculative-number-shadows.json`
+- `benchmarks/3d/receipts/three-speculative-shadow-forms.json`
+- `benchmarks/3d/receipts/three-speculative-tree-root-ops.json`
+- `benchmarks/3d/receipts/three-speculative-tree-roots.json`
+- `benchmarks/3d/receipts/three-static-plain-sites.json`
+- `benchmarks/3d/receipts/three-untyped-bigint-arithmetic.json`
+- `benchmarks/3d/recipes/lite-billboard.auto.intrinsics.json`
+- `benchmarks/3d/recipes/lite-billboard.intrinsics.json`
+- `benchmarks/3d/recipes/lite-billboard.ts`
 - `benchmarks/3d/recipes/lite.intrinsics.json`
 - `benchmarks/3d/recipes/three-math.ts`
 - `benchmarks/3d/recipes/three.intrinsics.json`
@@ -1242,6 +1266,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/three/entry.ts`
 - `benchmarks/3d/three/modules.ts`
 - `benchmarks/3d/tsconfig.json`
+- `benchmarks/3d/upload-sites.mjs`
 - `benchmarks/frameworks/.gitignore`
 - `benchmarks/frameworks/README.md`
 - `benchmarks/frameworks/RESULTS.md`
@@ -1324,11 +1349,17 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/intrinsics/hash/shared.ts`
 - `benchmarks/intrinsics/hash/threaded.mjs`
 - `benchmarks/intrinsics/hash/workers.ts`
+- `benchmarks/intrinsics/kernel-tuning/io-host.mjs`
+- `benchmarks/intrinsics/kernel-tuning/io.d.ts`
+- `benchmarks/intrinsics/kernel-tuning/run.mjs`
+- `benchmarks/intrinsics/kernel-tuning/tune.ts`
 - `benchmarks/intrinsics/lz4/baseline.ts`
 - `benchmarks/intrinsics/lz4/main.ts`
 - `benchmarks/intrinsics/package.json`
 - `benchmarks/intrinsics/particles/baseline.ts`
 - `benchmarks/intrinsics/particles/gen.mjs`
+- `benchmarks/intrinsics/particles/kernel.ts`
+- `benchmarks/intrinsics/particles/lanes.mjs`
 - `benchmarks/intrinsics/particles/main.ts`
 - `benchmarks/intrinsics/particles/shared.ts`
 - `benchmarks/intrinsics/particles/step.ts`
@@ -2618,16 +2649,19 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/jsbridge.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.test.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.ts`
+- `packages/compiler/src/backend/wasmgc/kernel-dispatch.ts`
 - `packages/compiler/src/backend/wasmgc/loop-i32.test.ts`
 - `packages/compiler/src/backend/wasmgc/loop-i32.ts`
 - `packages/compiler/src/backend/wasmgc/loop-simd.ts`
 - `packages/compiler/src/backend/wasmgc/map-fusion.ts`
 - `packages/compiler/src/backend/wasmgc/math3d.ts`
+- `packages/compiler/src/backend/wasmgc/num-shadow.ts`
 - `packages/compiler/src/backend/wasmgc/optional-number.ts`
 - `packages/compiler/src/backend/wasmgc/scope-env.ts`
 - `packages/compiler/src/backend/wasmgc/simd.ts`
 - `packages/compiler/src/backend/wasmgc/site-profile.ts`
 - `packages/compiler/src/backend/wasmgc/source-map.test.ts`
+- `packages/compiler/src/backend/wasmgc/static-plain-sites.ts`
 - `packages/compiler/src/backend/wasmgc/strip-source-sites.test.ts`
 - `packages/compiler/src/backend/wasmgc/task-ring.ts`
 - `packages/compiler/src/backend/wasmgc/thread-build.test.ts`
@@ -2638,6 +2672,10 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/threads.ts`
 - `packages/compiler/src/backend/wasmgc/types.ts`
 - `packages/compiler/src/backend/wasmgc/wasm-opt-staged.test.ts`
+- `packages/compiler/src/backend/wgsl/analysis.test.ts`
+- `packages/compiler/src/backend/wgsl/analysis.ts`
+- `packages/compiler/src/backend/wgsl/emit.ts`
+- `packages/compiler/src/backend/wgsl/kernel-host.ts`
 - `packages/compiler/src/builtins/table.test.ts`
 - `packages/compiler/src/builtins/table.ts`
 - `packages/compiler/src/frontend/browser-target.ts`
@@ -2656,6 +2694,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/frontend/lowering/entry-format.ts`
 - `packages/compiler/src/frontend/lowering/expressions/union-field-write.ts`
 - `packages/compiler/src/frontend/lowering/interface-class-arms.ts`
+- `packages/compiler/src/frontend/lowering/js-number-taint.ts`
 - `packages/compiler/src/frontend/lowering/js-speculative-types.test.ts`
 - `packages/compiler/src/frontend/lowering/js-speculative-types.ts`
 - `packages/compiler/src/frontend/lowering/lower-builtins.ts`
@@ -2681,6 +2720,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/frontend/npm-static-forwarding-imports.ts`
 - `packages/compiler/src/frontend/page-worker-pieces.test.ts`
 - `packages/compiler/src/frontend/page-worker-pieces.ts`
+- `packages/compiler/src/frontend/upload-kernels.test.ts`
+- `packages/compiler/src/frontend/upload-kernels.ts`
 - `packages/compiler/src/ir/builtin-signatures/host.ts`
 - `packages/compiler/src/ir/builtin-signatures/island.ts`
 - `packages/compiler/src/ir/capture-values-wasmgc.test.ts`
@@ -2708,6 +2749,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/ir/typed-array-bounds.ts`
 - `packages/compiler/src/ir/union-arm-loops-wasmgc.test.ts`
 - `packages/compiler/src/ir/union-arm-loops-wasmgc.ts`
+- `packages/compiler/src/ir/value-sources.test.ts`
+- `packages/compiler/src/ir/value-sources.ts`
 - `packages/compiler/src/link/build.ts`
 - `packages/compiler/src/link/link.test.ts`
 - `packages/compiler/src/link/link.ts`
@@ -2779,6 +2822,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/intrinsics/f16.engine.mjs`
 - `packages/intrinsics/f16.ts`
 - `packages/intrinsics/int.ts`
+- `packages/intrinsics/kernel.ts`
 - `packages/intrinsics/layout.ts`
 - `packages/intrinsics/math.ts`
 - `packages/intrinsics/math3d.ts`
@@ -3408,6 +3452,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/harness/wasmgc-threads-cli.test.ts`
 - `tests/harness/wasmgc-threads.test.ts`
 - `tests/harness/web-globals.test.ts`
+- `tests/harness/wgsl-kernels.test.ts`
 - `tests/library-mode/thread-views/lib.ts`
 - `tests/library-mode/thread-views/probe.c`
 - `tests/library-mode/thread-views/profile_t.json`
@@ -4063,6 +4108,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-array-from-sources.ts`
 - `tests/wasmgc-browser/fixtures/js-array-prototype-alias-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-array-prototype-alias-call.ts`
+- `tests/wasmgc-browser/fixtures/js-bigint-jsdoc-number-parameter-helper.js`
+- `tests/wasmgc-browser/fixtures/js-bigint-jsdoc-number-parameter.ts`
+- `tests/wasmgc-browser/fixtures/js-bigint-number-element-field-helper.js`
+- `tests/wasmgc-browser/fixtures/js-bigint-number-element-field.ts`
+- `tests/wasmgc-browser/fixtures/js-bigint-number-field-other-receiver-helper.js`
+- `tests/wasmgc-browser/fixtures/js-bigint-number-field-other-receiver.ts`
 - `tests/wasmgc-browser/fixtures/js-boundary-array-element-helper.js`
 - `tests/wasmgc-browser/fixtures/js-boundary-array-element.ts`
 - `tests/wasmgc-browser/fixtures/js-boundary-captured-let-helper.js`
@@ -4115,8 +4166,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-calls-typed-reducer.ts`
 - `tests/wasmgc-browser/fixtures/js-chained-member-assign-helper.js`
 - `tests/wasmgc-browser/fixtures/js-chained-member-assign.ts`
+- `tests/wasmgc-browser/fixtures/js-class-absent-bag-reads-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-absent-bag-reads.ts`
 - `tests/wasmgc-browser/fixtures/js-class-absent-names-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-absent-names.ts`
+- `tests/wasmgc-browser/fixtures/js-class-callback-probes-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-callback-probes.ts`
 - `tests/wasmgc-browser/fixtures/js-class-constructed-fields-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-constructed-fields.ts`
 - `tests/wasmgc-browser/fixtures/js-class-defined-props-helper.js`
@@ -4253,6 +4308,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-number-array-views.ts`
 - `tests/wasmgc-browser/fixtures/js-number-or-undefined-reads-helper.js`
 - `tests/wasmgc-browser/fixtures/js-number-or-undefined-reads.ts`
+- `tests/wasmgc-browser/fixtures/js-number-shadow-locals-full.ts`
+- `tests/wasmgc-browser/fixtures/js-number-shadow-locals-helper.js`
+- `tests/wasmgc-browser/fixtures/js-number-shadow-locals.ts`
+- `tests/wasmgc-browser/fixtures/js-number-tree-roots-helper.js`
+- `tests/wasmgc-browser/fixtures/js-number-tree-roots.ts`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys-helper.js`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-page-delete-helper.js`
@@ -4279,6 +4339,10 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-reassigned-var.ts`
 - `tests/wasmgc-browser/fixtures/js-spread-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-spread-call.ts`
+- `tests/wasmgc-browser/fixtures/js-static-plain-sites-helper.js`
+- `tests/wasmgc-browser/fixtures/js-static-plain-sites-misses-helper.js`
+- `tests/wasmgc-browser/fixtures/js-static-plain-sites-misses.ts`
+- `tests/wasmgc-browser/fixtures/js-static-plain-sites.ts`
 - `tests/wasmgc-browser/fixtures/js-string-computed-constructor-helper.js`
 - `tests/wasmgc-browser/fixtures/js-string-computed-constructor.ts`
 - `tests/wasmgc-browser/fixtures/js-string-computed-key-helper.js`
@@ -4297,6 +4361,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-typed-function-slot.ts`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function-helper.js`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function.ts`
+- `tests/wasmgc-browser/fixtures/js-untyped-bigint-arithmetic-helper.js`
+- `tests/wasmgc-browser/fixtures/js-untyped-bigint-arithmetic.ts`
 - `tests/wasmgc-browser/fixtures/js-weak-ref-registry-helper.js`
 - `tests/wasmgc-browser/fixtures/js-weak-ref-registry.ts`
 - `tests/wasmgc-browser/fixtures/json-number-in-module.ts`
@@ -4309,16 +4375,24 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/json-typed-dyn-values.ts`
 - `tests/wasmgc-browser/fixtures/json-typed-undeclared-keys.ts`
 - `tests/wasmgc-browser/fixtures/json-typed-undeclared-surfaces.ts`
+- `tests/wasmgc-browser/fixtures/kernel-cpu-lane.ts`
+- `tests/wasmgc-browser/fixtures/kernel-resident-cpu-lane.ts`
 - `tests/wasmgc-browser/fixtures/keyed-read-generic-chain.ts`
 - `tests/wasmgc-browser/fixtures/keyed-write-generic-union-arms.ts`
+- `tests/wasmgc-browser/fixtures/known-any-cast-number-array-string-write-helper.js`
+- `tests/wasmgc-browser/fixtures/known-any-cast-number-array-string-write.ts`
 - `tests/wasmgc-browser/fixtures/known-array-named-computed-helper.js`
 - `tests/wasmgc-browser/fixtures/known-array-named-computed.ts`
+- `tests/wasmgc-browser/fixtures/known-bigint-number-slot-residuals-helper.js`
+- `tests/wasmgc-browser/fixtures/known-bigint-number-slot-residuals.ts`
 - `tests/wasmgc-browser/fixtures/known-builtin-name-not-function-helper.js`
 - `tests/wasmgc-browser/fixtures/known-builtin-name-not-function.ts`
 - `tests/wasmgc-browser/fixtures/known-class-number-field-delete-read-helper.js`
 - `tests/wasmgc-browser/fixtures/known-class-number-field-delete-read.ts`
 - `tests/wasmgc-browser/fixtures/known-class-this-read-after-delete-helper.js`
 - `tests/wasmgc-browser/fixtures/known-class-this-read-after-delete.ts`
+- `tests/wasmgc-browser/fixtures/known-dyn-class-prototype-method-ts-any-helper.js`
+- `tests/wasmgc-browser/fixtures/known-dyn-class-prototype-method-ts-any.ts`
 - `tests/wasmgc-browser/fixtures/known-readonly-defined-write-helper.js`
 - `tests/wasmgc-browser/fixtures/known-readonly-defined-write.ts`
 - `tests/wasmgc-browser/fixtures/let-init-postinc-loop.ts`
@@ -5005,6 +5079,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/then-namespace-destructure.ts`
 - `tests/wasmgc-browser/fixtures/this-reentry.ts`
 - `tests/wasmgc-browser/fixtures/timer-clear-optional.ts`
+- `tests/wasmgc-browser/fixtures/tla-int32-contract.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-arguments-callback-helper.js`
 - `tests/wasmgc-browser/fixtures/ts-any-arguments-callback.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-array-pattern-helper.js`
@@ -5050,6 +5125,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/type-only-record-lib/type-only-node.ts`
 - `tests/wasmgc-browser/fixtures/type-only-record-lib/type-only-vec.ts`
 - `tests/wasmgc-browser/fixtures/type-only-record.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-alias-view-compiled.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-alias-view-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-alias-view-lib/node_modules/aliasview/index.js`
+- `tests/wasmgc-browser/fixtures/typed-array-alias-view-lib/node_modules/aliasview/package.json`
+- `tests/wasmgc-browser/fixtures/typed-array-alias-view-page.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-bounds-versions.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-buffer-value.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-element-keys.ts`
@@ -5060,6 +5140,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/typed-array-into-js.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-loop-lanes.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-loop-nan-bits.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-page-buffer-typed.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped-helper.js`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-set-runtime-optional.ts`
@@ -5068,6 +5149,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/typed-array-union-entry-versions.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-union-refs.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-view-dead-write.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-view-npm-writes-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-view-npm-writes-lib/node_modules/viewfill/index.js`
+- `tests/wasmgc-browser/fixtures/typed-array-view-npm-writes-lib/node_modules/viewfill/package.json`
+- `tests/wasmgc-browser/fixtures/typed-array-view-npm-writes.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-view-over-buffer-writes.ts`
 - `tests/wasmgc-browser/fixtures/typed-buffer-into-any.ts`
 - `tests/wasmgc-browser/fixtures/typed-index-int-terms.ts`
 - `tests/wasmgc-browser/fixtures/typed-key-many-shapes.ts`
@@ -5222,6 +5308,26 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-threads/sum.ts`
 - `tests/wasmgc-threads/web/index.html`
 - `tests/wasmgc-threads/web/page.mjs`
+- `tests/wgsl-kernels/billboard-rebase.ts`
+- `tests/wgsl-kernels/cell.gen.ts`
+- `tests/wgsl-kernels/chromium.mjs`
+- `tests/wgsl-kernels/exact.ts`
+- `tests/wgsl-kernels/gen-cell.mjs`
+- `tests/wgsl-kernels/package.json`
+- `tests/wgsl-kernels/refused.ts`
+- `tests/wgsl-kernels/relaxed.ts`
+- `tests/wgsl-kernels/render-host.mjs`
+- `tests/wgsl-kernels/render.d.ts`
+- `tests/wgsl-kernels/resident-render.ts`
+- `tests/wgsl-kernels/resident-stale.ts`
+- `tests/wgsl-kernels/resident.ts`
+- `tests/wgsl-kernels/upload-cloud-cpu.ts`
+- `tests/wgsl-kernels/upload-cloud-gpu.ts`
+- `tests/wgsl-kernels/upload-host.mjs`
+- `tests/wgsl-kernels/upload-lib/index.d.ts`
+- `tests/wgsl-kernels/upload-lib/index.js`
+- `tests/wgsl-kernels/upload-lib/package.json`
+- `tests/wgsl-kernels/upload.d.ts`
 - `vendor/binaryen-133/binaryen-version_133/wasm-opt.js`
 - `vendor/binaryen-133/binaryen-version_133/wasm-opt.wasm`
 - `vendor/binaryen-133/fetch-wasm-merge.sh`

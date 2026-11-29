@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsDocTagged, jsSpeculativeReturn, jsTypeIsDescription, surelyKindsFor } from "./js-speculative-types.js";
+import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { threadsImportOf } from "../threads-import.js";
 import { keyedHelperName } from "./stable-names.js";
 import { widenReducedReturn } from "./reduced-returns.js";
@@ -351,6 +352,12 @@ export interface GenericInstance {
     if (param.initializer && isJsSourceFile(param.getSourceFile()) && (!param.type || jsTypeIsDescription(param)) &&
         !jsDocTagged(/@(?:param|type)\b/, param.getSourceFile().text.slice(param.parent?.pos ?? param.pos, param.getStart()))) {
       return { type: DYN, mode: "omittable", bodyType: DYN };
+    }
+    // Every mode: a JSDoc number parameter some JavaScript call passes a value untyped arithmetic produced, which may be
+    // a BigInt, holds what it is given (js-number-taint.ts; the callable value's type takes the same rule).
+    // (A JavaScript parameter's `type` is its JSDoc type, reparsed.)
+    if (isJsSourceFile(param.getSourceFile()) && !param.dotDotDotToken && numberTaintFor(lowerer.checker).paramMaybe(param)) {
+      return param.initializer ? { type: DYN, mode: "omittable", bodyType: DYN } : { type: DYN, mode: "required" };
     }
     // Inferred JS array patterns describe the bindings, not an exact tuple
     // contract. Consume the actual iterable, including surplus elements.
@@ -1281,25 +1288,10 @@ export function completeFuncValueArgs(
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) && mappedReturn?.kind === "date") return DYN;
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) &&
         mappedReturn?.kind === "union" && lowerer.unions.get(mappedReturn.unionId)?.arms.some((arm) => arm.kind === "func")) return DYN;
-    // JS inference assigns Number to arithmetic over any, although the
-    // runtime operands can both be BigInts. Preserve that native result.
-    if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasExplicitJsDocReturn(decl) &&
-        mappedReturn?.kind === "f64") {
-      let numericAnyReturn = false;
-      const numeric = new Set([ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
-        ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken]);
-      const check = (node: ts.Node): void => {
-        if (node !== decl && ts.isFunctionLike(node)) return;
-        const value = ts.isReturnStatement(node) ? node.expression
-          : node === decl && ts.isArrowFunction(decl) && !ts.isBlock(decl.body) ? decl.body : undefined;
-        if (value && ts.isBinaryExpression(value) && numeric.has(value.operatorToken.kind) &&
-            [value.left, value.right].some((operand) =>
-              (lowerer.typeOf(operand).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0)) numericAnyReturn = true;
-        node.forEachChild(check);
-      };
-      check(decl);
-      if (numericAnyReturn) return DYN;
-    }
+    // JS inference assigns Number to arithmetic over any, although the runtime operands can both be BigInts: a return
+    // that untyped arithmetic can fill keeps its value (js-number-taint.ts).
+    if (isJsSourceFile(decl.getSourceFile()) && mappedReturn !== null && hasNumberArm(mappedReturn, (id) => lowerer.unions.get(id)?.arms) &&
+        numberTaintFor(lowerer.checker).returnsMaybe(decl)) return DYN;
     if (
       isJsSourceFile(decl.getSourceFile()) &&
       !hasExplicitJsDocReturn(decl) &&

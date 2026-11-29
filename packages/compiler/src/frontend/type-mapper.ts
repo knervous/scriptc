@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsDocTagged, jsSpeculativeReturn, jsTypeIsDescription, surelyKindsFor } from "./lowering/js-speculative-types.js";
+import { hasNumberArm, numberTaintFor } from "./lowering/js-number-taint.js";
 import { keyedId, opaqueModuleId } from "./lowering/stable-names.js";
 import { browserTarget, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, runtimeModuleId, stripSourceSites, wasmGcLaneTarget } from "./browser-target.js";
 import { InternalCompilerError } from "../errors.js";
@@ -3316,6 +3317,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       if (!nativeExecutor && decl && ts.isParameter(decl) && !decl.dotDotDotToken && !ts.isSetAccessorDeclaration(decl.parent) &&
           isJsSourceFile(decl.getSourceFile()) && (!decl.type || jsTypeIsDescription(decl)) &&
           !jsDocTagged(/@(?:param|type)\b/, decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart()))) pt = DYN;
+      // declaredParamType's rule: a JSDoc number parameter some JavaScript call passes a maybe-BigInt is dyn (js-number-taint.ts).
+      if (pt && decl && ts.isParameter(decl) && !decl.dotDotDotToken && isJsSourceFile(decl.getSourceFile()) && numberTaintFor(checker).paramMaybe(decl)) pt = DYN;
       if (pt) pt = jsOpenObjectType(decl, pt, ctx.shapes, ctx.unions);
       // Belt and braces for non-strict type worlds: an optional param's
       // ABI slot is always the undefined-armed union (strictNullChecks
@@ -3363,6 +3366,9 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (ret && sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && functionCanReturnUndefined(sigDecl)) ret = withUndefinedArm(ret, ctx.unions) ?? ret;
     // SCRIPTC_JS_SPECULATIVE_TYPES=1: declaredReturnType's rule, so a callable value and its body agree.
     if (ret && sigDecl && ts.isFunctionLike(sigDecl)) ret = jsSpeculativeReturn(surelyKindsFor(checker), sigDecl, ret, (id) => ctx.unions.get(id)?.arms) ?? ret;
+    // declaredReturnType's rule for a return untyped arithmetic can fill (a BigInt may arrive; js-number-taint.ts).
+    if (ret && sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && hasNumberArm(ret, (id) => ctx.unions.get(id)?.arms) &&
+        numberTaintFor(checker).returnsMaybe(sigDecl)) ret = DYN;
     if (!ret) return null;
     return typedRest
       ? { kind: "func", params, ret, rest: true, restAbi: "typed" }

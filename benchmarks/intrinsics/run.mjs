@@ -133,8 +133,17 @@ for (const app of apps.length ? apps : APPS) {
   const extra = path.join(dir, "lanes.mjs");
   if (fs.existsSync(extra)) Object.assign(lanes, await (await import(pathToFileURL(extra).href)).default({ repo, dir, noNative }));
   const ref = split(lanes["js"].stdout).results;
-  const receipt = { app, timeKey, node: process.version, platform: `${process.platform}-${process.arch}`, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, date: new Date().toISOString(), results: ref, lanes: {} };
+  const receipt = { app, node: process.version, platform: `${process.platform}-${process.arch}`, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, date: new Date().toISOString(), results: ref, lanes: {} };
   for (const [name, lane] of Object.entries(lanes)) {
+    // A lane reported separately (the GPU kernel lanes, particles/lanes.mjs): its own section of the receipt, with
+    // whatever the lane measured, never in the comparison with the CPU lanes.
+    if (lane.separate) {
+      receipt.separate ??= {};
+      if (lane.error) { receipt.separate[name] = { error: lane.error }; continue; }
+      const { results, times } = split(lane.stdout);
+      receipt.separate[name] = { match: JSON.stringify(results) === JSON.stringify(ref), results, times, bytes: lane.bytes, sidecars: lane.sidecars, gpu: lane.gpu, note: lane.note };
+      continue;
+    }
     if (lane.error) { receipt.lanes[name] = { error: lane.error }; continue; }
     const { results, times } = split(lane.stdout);
     receipt.lanes[name] = {
@@ -149,6 +158,8 @@ for (const app of apps.length ? apps : APPS) {
   receipts.push(receipt);
   fs.rmSync(work, { recursive: true, force: true });
   const line = Object.entries(receipt.lanes).map(([n, l]) => l.error ? `${n}: ERROR` : `${n} ${l.times.time ?? "?"}ms${l.match ? "" : " MISMATCH"}`).join(" | ");
+  const gpuLine = Object.entries(receipt.separate ?? {}).map(([n, l]) => l.error ? `${n}: ERROR` : `${n} ${l.times.time ?? "?"}ms (${l.gpu?.precision ?? "?"}${l.gpu?.maxUlps !== undefined ? `, max ${l.gpu.maxUlps.toFixed(0)} ulp / ${l.gpu.maxAbs.toExponential(2)} abs, ${l.gpu.overTolerance} over tolerance` : ""})`).join(" | ");
   console.log(`${app}: ${line}`);
+  if (gpuLine) console.log(`${app} (separate lanes): ${gpuLine}`);
 }
 void instantiateWasmGc; void format;

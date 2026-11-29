@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsTypeIsDescription } from "./js-speculative-types.js";
+import { numberTaintFor, numberTaintScan } from "./js-number-taint.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { constructedValue, type ConstructorReturnPlan } from "./constructor-returns.js";
 import { keyedHelperName, setStableNameFiles, setStableNameRoot, stableFileName } from "./stable-names.js";
@@ -2465,6 +2466,8 @@ export class Lowerer {
     this.externalTypeSpecifiersByFile = mode.externalTypeSpecifiersByFile ??
       directExternalTypeSpecifiersByFile(this.externalTypes);
     this.checker = program.getTypeChecker();
+    numberTaintFor(this.checker).setProgram(this.program);
+    numberTaintScan(this.program, this.checker);
     this.typeCtx = {
       checker: this.checker,
       shapes: this.shapes,
@@ -6943,6 +6946,8 @@ export class Lowerer {
     if (!table) {
       table = new Map();
       const classify = (e: ts.Expression): string => {
+        // A number untyped arithmetic produced may be a BigInt (js-number-taint.ts).
+        if (numberTaintFor(this.checker).maybe(e)) return "other";
         const ty = this.checker.getTypeAtLocation(e);
         const f = ty.flags;
         if (f & (ts.TypeFlags.NumberLike)) return "number";

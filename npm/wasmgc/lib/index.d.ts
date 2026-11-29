@@ -121,6 +121,8 @@ export type CompileResult =
       substitutions: AppliedSubstitution[];
       /** Manifest entries left out (a changed function, a version outside the range, a package not compiled in). */
       substitutionWarnings: string[];
+      /** The kernel lane (scriptw/kernel): the WGSL sidecars written next to the module, the kernels they hold, and each kernel that stays on the CPU, with the reason (code SC3020). Present when the program imports the library. */
+      kernels?: { wgsl: string; manifest: string; accepted: string[]; refused: { code: string; kernel: string; message: string; file: string; line: number; column: number }[] };
     }
   | { ok: false; diagnostics: Diagnostic[] };
 

@@ -2,7 +2,7 @@
 // (npm/wasmgc/lib/compile.mjs: what `scriptw build --browser --release` passes).
 //
 //   node benchmarks/3d/build-wasm.mjs <three|lite|lite-tree|lite-mat|core> [out.wasm] [--compile-packages <list> [--no-native-any]]
-//     [--intrinsics <manifest>] [--dev | --fenced]
+//     [--intrinsics <manifest>] [--options <json>] [--dev | --fenced]
 //
 // Without --compile-packages the library stays npm JavaScript, which the page hands to the loader (`modules`); with it,
 // the named packages are compiled into the module, and the app's `any` values are compiled values as the package does it
@@ -21,7 +21,9 @@ const lib = argv[0];
 const flag = (name) => { const i = argv.indexOf(name); return i < 0 ? undefined : argv[i + 1]; };
 const out = path.resolve(argv[1] && !argv[1].startsWith("--") ? argv[1] : path.join(here, "out", `${lib}.wasm`));
 const compilePackages = flag("--compile-packages")?.split(",");
-const { compile } = await import(path.join(root, "packages/compiler/dist/index.js"));
+// SCRIPTC_COMPILER_DIST: another build of the compiler than packages/compiler/dist (a snapshot for an A/B that runs while
+// the tree changes).
+const { compile } = await import(path.resolve(process.env.SCRIPTC_COMPILER_DIST ?? path.join(root, "packages/compiler/dist"), "index.js"));
 const t0 = Date.now();
 fs.mkdirSync(path.dirname(out), { recursive: true });
 const r = await compile(path.join(here, lib, "entry.ts"), {
@@ -30,6 +32,8 @@ const r = await compile(path.join(here, lib, "entry.ts"), {
   ...(compilePackages ? { npmStatic: compilePackages } : {}),
   ...(compilePackages && !argv.includes("--no-native-any") ? { experimentalTsNativeAny: true } : {}),
   ...(flag("--intrinsics") ? { intrinsics: path.resolve(flag("--intrinsics")) } : {}),
+  // --options '<json>': further compile options for an experiment (experimentalJsSpecialize, experimentalDynInlineSlots, …).
+  ...(flag("--options") ? JSON.parse(flag("--options")) : {}),
   // (not a package option: the page calls these two)
   wasmLink: { exports: ["setup", "frame", ...(fs.readFileSync(path.join(here, lib, "entry.ts"), "utf8").includes("export function ready") ? ["ready"] : [])] },
 });

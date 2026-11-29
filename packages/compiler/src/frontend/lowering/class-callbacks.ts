@@ -64,24 +64,21 @@ export function classCallbackValue(lowerer: Lowerer, receiver: IrExpr, name: str
 }
 
 export function classCallbackCall(lowerer: Lowerer, receiver: IrExpr, name: string, args: IrExpr[], fallback: IrExpr, loc: SrcLoc, calleeName = name): IrExpr {
-  const bag = lowerer.declareHiddenLocal("%callbackBag", DYN);
-  const present = lowerer.declareHiddenLocal("%callbackPresent", BOOL);
   const callback = lowerer.declareHiddenLocal("%callback", DYN);
-  const value = varRef(bag.id, DYN, loc);
   const key: IrExpr = { kind: "strLit", value: name, type: STRING, loc };
   const call: IrExpr = { kind: "dynCall", callee: varRef(callback.id, DYN, loc), receiver: lowerer.coerceToExpected(receiver, DYN),
     calleeName, args, type: DYN, loc };
-  const result: IrExpr = lowerer.prototypeMethodAccesses.has(name) ? call
-    : { kind: "ternary", cond: varRef(present.id, BOOL, loc), then: call,
+  const read = (): IrStmt => ({ kind: "varDecl", localId: callback.id, init: { kind: "dynKeyGet", value: callbackBag(lowerer, receiver, loc, name), key, type: DYN, loc }, loc });
+  if (lowerer.prototypeMethodAccesses.has(name)) {
+    const answer = fallback.type.kind === "void" ? call : lowerer.coerceToExpected(call, fallback.type);
+    return { kind: "seqExpr", stmts: [read()], result: answer, type: answer.type, loc };
+  }
+  // Whether the instance's bag holds the name; only then is the property read (the bag is the same object both times,
+  // created on first use), so the common answer, no, reads nothing more. A backend may answer the test without the bag.
+  const present: IrExpr = { kind: "libCall", fn: "dyn.hasKey", args: [callbackBag(lowerer, receiver, loc, name), key], type: BOOL, loc };
+  const result: IrExpr = { kind: "ternary", cond: present, then: { kind: "seqExpr", stmts: [read()], result: call, type: DYN, loc },
     else_: fallback.type.kind === "void"
       ? { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: fallback, loc }], result: dynUndefinedExpr(loc), type: DYN, loc }
       : lowerer.coerceToExpected(fallback, DYN), type: DYN, loc };
-  const answer = fallback.type.kind === "void" ? result : lowerer.coerceToExpected(result, fallback.type);
-  return { kind: "seqExpr", stmts: [
-    { kind: "varDecl", localId: bag.id, init: callbackBag(lowerer, receiver, loc, name), loc },
-    { kind: "varDecl", localId: present.id, init: lowerer.prototypeMethodAccesses.has(name)
-      ? { kind: "boolLit", value: true, type: BOOL, loc }
-      : { kind: "libCall", fn: "dyn.hasKey", args: [value, key], type: BOOL, loc }, loc },
-    { kind: "varDecl", localId: callback.id, init: { kind: "dynKeyGet", value, key, type: DYN, loc }, loc },
-  ], result: answer, type: answer.type, loc };
+  return fallback.type.kind === "void" ? result : lowerer.coerceToExpected(result, fallback.type);
 }

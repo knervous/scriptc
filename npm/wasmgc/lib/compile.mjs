@@ -71,6 +71,8 @@ export async function compile(entry, options = {}) {
     explainCapabilities: a.explainCapabilities ?? [],
     substitutions: a.substitutions?.applied ?? [],
     substitutionWarnings: a.substitutions?.warnings ?? [],
+    // The kernel lane (scriptw/kernel): the WGSL sidecars, and each kernel that stays on the CPU with its reason.
+    ...(a.kernels ? { kernels: a.kernels } : {}),
   };
 }
 

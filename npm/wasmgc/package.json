@@ -59,6 +59,11 @@
       "types": "./intrinsics/math3d.d.ts",
       "default": "./intrinsics/math3d.mjs"
     },
+    "./kernel": {
+      "wasmgc": "./intrinsics/kernel.ts",
+      "types": "./intrinsics/kernel.d.ts",
+      "default": "./intrinsics/kernel.mjs"
+    },
     "./package.json": "./package.json"
   },
   "bin": {

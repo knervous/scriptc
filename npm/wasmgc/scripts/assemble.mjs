@@ -134,7 +134,7 @@ fs.mkdirSync(stagedIntrinsics, { recursive: true });
 const intrinsicSources = {
   int: "packages/intrinsics/int.ts", math: "packages/intrinsics/math.ts", layout: "packages/intrinsics/layout.ts",
   f16: "packages/intrinsics/f16.ts", atomics: "packages/intrinsics/atomics.ts", simd: "packages/simd/simd.intrinsics.ts",
-  math3d: "packages/intrinsics/math3d.ts",
+  math3d: "packages/intrinsics/math3d.ts", kernel: "packages/intrinsics/kernel.ts",
 };
 // Relative imports between the libraries name the .ts sources; the JavaScript and the declarations name theirs.
 const relink = (text, ext) => text.replace(/(from\s+["']\.\/[a-z0-9-]+)\.ts(["'])/g, `$1${ext}$2`);

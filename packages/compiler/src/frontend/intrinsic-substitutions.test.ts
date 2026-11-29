@@ -19,6 +19,11 @@ export function mulInto(out, o, x, xo, y, yo) {
     out[o + c + 3] = x3 * y0 + x7 * y1 + x11 * y2 + x15 * y3;
   }
 }
+export function upload(sink, data, count, scale = 2) {
+  for (let i = 0; i < count; i++) data[i] = data[i] * scale;
+  sink.queue.writeBuffer(sink, 0, data.buffer, data.byteOffset, count * 4);
+  return count;
+}
 export class Box {
   constructor() { this.v = [0, 0, 0]; }
   scaleBy(s) { const v = this.v; v[0] *= s; v[1] *= s; v[2] *= s; return this; }
@@ -48,6 +53,10 @@ writeFileSync(join(dir, "lazy.mjs"), `export function mul(out, o, x, xo, y, yo) 
   for (let c = 0; c < 16; c += 4) for (let r = 0; r < 4; r++)
     out[o + c + r] = a[r] * y[yo + c] + a[4 + r] * y[yo + c + 1] + a[8 + r] * y[yo + c + 2] + a[12 + r] * y[yo + c + 3];
 }\n`);
+// upload: a parameter with a default, and a call into an object the check records.
+writeFileSync(join(dir, "upload.mjs"), "export function upload(sink, data, count, scale = 2) { for (let i = 0; i < count; i++) data[i] *= scale; sink.queue.writeBuffer(sink, 0, data.buffer, data.byteOffset, count * 4); return count; }\n");
+writeFileSync(join(dir, "upload-skips.mjs"), "export function upload(sink, data, count, scale = 2) { for (let i = 0; i < count; i++) data[i] *= scale; return count; }\n");
+writeFileSync(join(dir, "upload-late.mjs"), "export function upload(sink, data, count, scale = 2) { sink.queue.writeBuffer(sink, 0, data.buffer, data.byteOffset, count * 4); for (let i = 0; i < count; i++) data[i] *= scale; return count; }\n");
 writeFileSync(join(dir, "box.mjs"), "export function scaleBy(self, s) { const v = self.v; v[0] *= s; v[1] *= s; v[2] *= s; return self; }\n");
 writeFileSync(join(dir, "box-wrong.mjs"), "export function scaleBy(self, s) { const v = self.v; v[0] *= s; v[1] *= s; v[2] *= s; return v; }\n");
 
@@ -134,6 +143,26 @@ describe("the plan", () => {
     expect(notCompiled.warnings[0]).toMatch(/not compiled into the module/);
     const unpinned = await plan({ substitutions: [entry({ body: undefined })] });
     expect(unpinned.warnings[0]).toContain(`"body": "${hash}"`);
+  });
+  test("a parameter with a default substitutes, and recorded calls must match, bytes as they were at the call", async () => {
+    const uploadHash = bodyHashOf("a.js", LIB, "upload")!;
+    const up = (w: string) => entry({ export: "upload", body: uploadHash, with: w, check: { rounds: 16, cases: [
+      { args: [{ queue: { writeBuffer: "record" } }, "f32[8]", "int:0,3,8", "num"] },
+      { args: [{ queue: { writeBuffer: "record" } }, "f32[8]", "int:5", "undefined"] }] } });
+    const ok = await plan({ substitutions: [up("./upload.mjs#upload")] });
+    expect(ok.errors).toEqual([]);
+    // Two cases, 16 rounds each, on the scalar and the SIMD fallback path (the check runs both whenever the
+    // compiler's simd library is loadable).
+    expect(ok.active[0]!.checked).toBe(64);
+    setIntrinsicSubstitutions(ok.active);
+    try {
+      // The parameter list, default included, is kept; the body forwards the parameters.
+      expect(substituteSource(join(pkg, "index.js"), LIB)).toContain("export function upload(sink, data, count, scale = 2) { return __scriptw_subst_0(sink, data, count, scale); }");
+    } finally { setIntrinsicSubstitutions([]); }
+    const skips = await plan({ substitutions: [up("./upload-skips.mjs#upload")] });
+    expect(skips.errors[0]?.message).toMatch(/argument 0\[queue\]\[writeBuffer\]: called 1 times by the original, 0 by the substitute/);
+    const late = await plan({ substitutions: [up("./upload-late.mjs#upload")] });
+    expect(late.errors[0]?.message).toMatch(/argument 0\[queue\]\[writeBuffer\] call 0\[2\]\[\d+\]: original/);
   });
   test("malformed entries are refused", async () => {
     const p = await plan({ substitutions: [entry({ module: "missing.js" }), entry({ export: "nope" }), entry({ precision: "relaxed-f32" }), entry({ check: undefined })] });

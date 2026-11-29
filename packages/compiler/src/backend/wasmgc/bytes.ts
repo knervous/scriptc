@@ -953,6 +953,17 @@ export function bytesRuntime(ctx: BytesContext) {
     });
     return m.call(name, [v], E);
   };
+  /** A compiled ArrayBuffer (its storage's whole-buffer value) as the page's byte view of that storage
+   * (bytes.bufferToJs): a typed-array or DataView constructor given it views the storage itself. */
+  const bufferToJs = (v: number): number => {
+    memory();
+    const name = "$bytes.storageToJs", E = binaryen.externref;
+    defineHelper(name, () => {
+      const b = () => m.local.get(0, B());
+      m.addFunction(name, B(), E, [], m.call(ctx.host("bytes.bufferToJs", [E, i32, i32], E), [ctx.externConvertAny(b()), base(b()), len(b())], E));
+    });
+    return m.call(name, [v], E);
+  };
   /** A JS value to compiled bytes: our own view unwraps to its array; a JS
    * typed array of the same kind is copied into fresh owned storage (an
    * explicit data crossing); anything else is a TypeError (host-side). */
@@ -966,9 +977,17 @@ export function bytesRuntime(ctx: BytesContext) {
         m.local.set(1, ctx.anyConvertExtern(m.call(ctx.host("bytes.unwrap", [E, i32], E), [x(), m.i32.const(kindIndex(elem))], E))),
         m.if(m.ref.test(a(), nn), m.ref.cast(a(), nn), m.block(null, [
           m.local.set(3, m.call(ctx.host("bytes.lengthOf", [E, i32], i32), [x(), m.i32.const(kindIndex(elem))], i32)),
-          m.local.set(2, newOwned(n(), elem)),
-          m.call(ctx.host("bytes.copyIn", [E, i32, i32], binaryen.none), [x(), base(out()), m.i32.const(SHIFT[elem])], binaryen.none),
-          out()], B())),
+          // A page view built over compiled storage's buffer (`new U8(x.buffer, off, n)` through the page's
+          // constructor): a compiled view of the same bytes, so writes through either are the storage's.
+          m.local.set(1, ctx.anyConvertExtern(m.call(ctx.host("bytes.storageOf", [E, i32], E), [x(), m.i32.const(kindIndex(elem))], E))),
+          m.if(m.ref.test(a(), nn), m.block(null, [
+            m.local.set(2, m.ref.cast(a(), nn)),
+            m.struct.new([m.i32.add(bufBase(out()), m.call(ctx.host("bytes.storageOffset", [E], i32), [x()], i32)), n(), ownerOf(out()), cap(out()),
+              m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))], B()),
+          m.block(null, [
+            m.local.set(2, newOwned(n(), elem)),
+            m.call(ctx.host("bytes.copyIn", [E, i32, i32], binaryen.none), [x(), base(out()), m.i32.const(SHIFT[elem])], binaryen.none),
+            out()], B()))], B())),
       ], B()));
     });
     return m.call(name, [v], B());
@@ -1088,7 +1107,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const newOwnedOf = (count: number, elem: IrBytesElem): number => { memory(); return newOwned(count, elem); };
   const storeNumber = (elem: IrBytesElem, b: number, i: number, v: () => number): number => store(elem, addr(elem, b, i), v);
   const loadNumber = (elem: IrBytesElem, b: number, i: number): number => load(elem, addr(elem, b, i));
-  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, int32Get, set, method, print, vectorAddress, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
+  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, int32Get, set, method, print, vectorAddress, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, bufferToJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
 }
 
 /** The host's view of element kinds, by the index print.bytes passes. */

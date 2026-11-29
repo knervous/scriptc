@@ -9,7 +9,7 @@ import type { IrExpr, IrIntrinsicModule, IrModule } from "./ir.js";
  * module naming another library or a newer version still compiles, from its
  * own bodies. */
 export const INTRINSIC_LIBRARIES: Readonly<Record<string, number>> = {
-  int: 1, math: 1, layout: 1, f16: 1, atomics: 1, simd: 1, math3d: 1,
+  int: 1, math: 1, layout: 1, f16: 1, atomics: 1, simd: 1, math3d: 1, kernel: 1,
 };
 
 const PRAGMA = /@scriptc-intrinsics\s+([a-z][a-z0-9-]*)\/(\d+)\b/;

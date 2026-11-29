@@ -19,3 +19,5 @@ export {
   RING_STOPPED,
   RING_BAD_PUBLISH,
 } from "../packages/compiler/dist/backend/wasmgc/host.js";
+// The kernel lane (scriptw/kernel): serves a build's .kernels.wgsl and .kernels.json on a WebGPU device.
+export { createKernelHost } from "../packages/compiler/dist/backend/wgsl/kernel-host.js";

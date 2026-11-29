@@ -15,6 +15,7 @@
       "default": "./f16.engine.mjs"
     },
     "./atomics": "./atomics.ts",
-    "./math3d": "./math3d.ts"
+    "./math3d": "./math3d.ts",
+    "./kernel": "./kernel.ts"
   }
 }

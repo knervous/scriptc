@@ -109,6 +109,14 @@ export interface CompileBaseOptions {
    * guards each hot site's usual classes with the unchanged call behind, "all" guards every eligible site with its
    * dispatcher's first two classes. Writes <outPath>.class-sites.json naming the mode and profile. */
   experimentalClassSites?: string;
+  /** Number shadows for untyped locals and number sinks for untyped element writes (browser native WasmGC): "compact"
+   * (a tree over local leaves tests them once) or "full" (every node tests its operands). Off by default; also on with
+   * SCRIPTC_JS_SPECULATIVE_TYPES=1 (compact, or SCRIPTC_WASMGC_NUM_SHADOWS=full), off with SCRIPTC_WASMGC_NO_NUM_SHADOWS=1. */
+  experimentalNumberShadows?: "compact" | "full";
+  /** EXPERIMENT (browser native WasmGC, without a site profile; or SCRIPTC_JS_STATIC_PLAIN_SITES=1): plain-object property
+   * sites whose receiver the program shows comes from exactly one object literal test that literal's layout first
+   * (static-plain-sites.ts), as a site profile's recorded layouts do. */
+  experimentalStaticPlainSites?: boolean;
   /** "profile" mode with a counted profile (one recorded with its guard counts):
    * guard only the hottest sites that together take this fraction (0 < c <= 1)
    * of the counted guard hits, of each counted operation kind's when the
@@ -421,6 +429,10 @@ export type CompileArtifact =
       explainCapabilities?: string[];
       /** The intrinsics manifest's outcome: what was substituted, and the entries left out with why. */
       substitutions?: { applied: import("./backend/wasmgc/capabilities.js").AppliedSubstitution[]; warnings: string[] };
+      /** The kernel lane's sidecars and the kernels that stay on the CPU (backend/wgsl). */
+      kernels?: import("./backend/wgsl/emit.js").KernelBuildReport;
+      /** Upload kernels (frontend/upload-kernels.ts): each `queue.writeBuffer` site scanned, lowered or why not. */
+      uploadKernels?: import("./frontend/upload-kernels.js").UploadKernelsReport;
     }
   | { kind: "llvm"; path: string }
   | { kind: "asm"; path: string }

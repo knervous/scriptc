@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsContextualDescription, jsDocTagged, jsScalarArray, jsTypeIsDescription } from "./js-speculative-types.js";
+import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { threadsImportOf } from "../threads-import.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
@@ -3289,6 +3290,9 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         if (symbol && lowerer.checker.declarationsOf(symbol).some((decl) =>
           ts.isParameter(decl) && decl.initializer && !decl.type &&
           !jsDocTagged(/@(?:param|type)\b/, decl.getSourceFile().text.slice(decl.parent?.pos ?? decl.pos, decl.getStart())))) return expr;
+        // A JSDoc number parameter a call passes a maybe-BigInt was widened to dyn (paramShape): the read stays dyn.
+        if (symbol && lowerer.checker.declarationsOf(symbol).some((decl) =>
+          ts.isParameter(decl) && !decl.dotDotDotToken && numberTaintFor(lowerer.checker).paramMaybe(decl))) return expr;
         if (symbol && lowerer.checker.declarationsOf(symbol).some((decl) => {
           if (!ts.isParameter(decl) || decl.type) return false;
           const fn = decl.parent;
@@ -5285,6 +5289,9 @@ function lowerPromiseThenPresence(
     if (!expected && (jsTypeIsDescription(expr) || jsContextualDescription(lowerer.checker, expr)) && mapped &&
         !expr.elements.some((el) => ts.isOmittedExpression(el)) &&
         jsScalarArray(mapped, (id) => lowerer.unions.get(id)?.arms)) mapped = DYN;
+    // Every mode: an element untyped arithmetic produced may be a BigInt the checker calls a number (js-number-taint.ts).
+    if (!expected && isJsSourceFile(expr.getSourceFile()) && mapped?.kind === "array" && hasNumberArm(mapped.elem, (id) => lowerer.unions.get(id)?.arms) &&
+        !expr.elements.some((el) => ts.isOmittedExpression(el)) && numberTaintFor(lowerer.checker).elementsMaybe(expr)) mapped = DYN;
     if (!mapped || mapped.kind !== "array") {
       // The JS declaration fallback, literal-side: an element type with no
       // static home (a string | string[] mixed command tuple, an evolving
@@ -8114,6 +8121,25 @@ function dateTimeValue(e: IrExpr): IrExpr {
   return { kind: "libCall", fn: "date.getTime", args: [e], type: F64, loc: e.loc };
 }
 
+/** `%dyn.negate(v)`: JavaScript's unary minus of an untyped value (ToNumeric, then the BigInt's or the number's
+ * negation), one shared helper. */
+function dynNegateHelper(lowerer: Lowerer, loc: SrcLoc): string {
+  const name = "%dyn.negate";
+  lowerer.shareHelper(name);
+  if (!lowerer.liftedFns.some((f) => f.name === name)) {
+    const n = varRef("n", DYN, loc);
+    lowerer.liftedFns.push({ name, params: [{ localId: "p.0", name: "value", type: DYN }], returnType: DYN,
+      locals: [{ id: "p.0", name: "value", type: DYN, mutable: false }, { id: "n", name: "n", type: DYN, mutable: false }], loc,
+      body: [
+        { kind: "varDecl", localId: "n", init: { kind: "libCall", fn: "dyn.toNumeric", args: [varRef("p.0", DYN, loc)], type: DYN, loc }, loc },
+        { kind: "return", value: { kind: "ternary", cond: { kind: "dynTest", test: "bigint", value: n, type: BOOL, loc },
+          then: lowerer.coerceToExpected({ kind: "libCall", fn: "bigint.neg", args: [{ kind: "dynCheck", value: n, type: BIGINT_T, loc }], type: BIGINT_T, loc }, DYN),
+          else_: lowerer.coerceToExpected({ kind: "unary", op: "-", operand: { kind: "dynCheck", value: n, type: F64, loc }, type: F64, loc }, DYN), type: DYN, loc }, loc },
+      ] });
+  }
+  return name;
+}
+
 export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpression): IrExpr {
     const loc = locOf(expr);
     switch (expr.operator) {
@@ -8126,6 +8152,10 @@ export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpressio
         if (raw.type.kind === "bigint") {
           return { kind: "libCall", fn: "bigint.neg", args: [raw], type: BIGINT_T, loc };
         }
+        // A JavaScript operand the checker does not type as a number may be a BigInt: ToNumeric, then the BigInt's
+        // negation or the number's (a dyn result). Where the checker has a number type, the number path below.
+        if (raw.type.kind === "dyn" && isJsSourceFile(expr.getSourceFile()) && (lowerer.typeOf(expr.operand).flags & ts.TypeFlags.NumberLike) === 0)
+          return { kind: "call", callee: dynNegateHelper(lowerer, loc), args: [raw], type: DYN, loc };
         // A dynamic operand takes ToNumeric first (objects run valueOf, null
         // is 0, strings parse), as JS binary arithmetic does.
         const operand = raw.type.kind === "dyn" && (isJsSourceFile(expr.getSourceFile()) || nativeAnyEnabled())

@@ -1,0 +1,50 @@
+{
+ "date": "2026-11-29T17:30:50.067Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 8,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three",
+  "three.probe",
+  "three.taint"
+ ],
+ "counts": {
+  "1000": {
+   "three": {
+    "median": 0.9499999955296516,
+    "p95": 1.5599999949336052,
+    "checksum": 982
+   },
+   "three.probe": {
+    "median": 10.02250000089407,
+    "p95": 17.015000000596046,
+    "checksum": 982
+   },
+   "three.taint": {
+    "median": 10.090000003576279,
+    "p95": 17.140000000596046,
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "three": {
+    "median": 5.41499999910593,
+    "p95": 6.280000001192093,
+    "checksum": 1791
+   },
+   "three.probe": {
+    "median": 30.53500000014901,
+    "p95": 36.355000004172325,
+    "checksum": 1791
+   },
+   "three.taint": {
+    "median": 31.14250000193715,
+    "p95": 41.66499999910593,
+    "checksum": 1791
+   }
+  }
+ },
+ "errors": []
+}

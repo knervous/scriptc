@@ -1,0 +1,67 @@
+{
+ "date": "2026-11-29T17:55:14.965Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 10,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite",
+  "lite.default",
+  "lite.static"
+ ],
+ "counts": {
+  "1000": {
+   "lite": {
+    "median": 0.5099999979138374,
+    "p95": 0.9350000023841858,
+    "checksum": 982
+   },
+   "lite.default": {
+    "median": 0.6700000017881393,
+    "p95": 1.0249999985098839,
+    "checksum": 982
+   },
+   "lite.static": {
+    "median": 0.6574999988079071,
+    "p95": 0.9049999937415123,
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "lite": {
+    "median": 4.33500000089407,
+    "p95": 7,
+    "checksum": 10098
+   },
+   "lite.default": {
+    "median": 5.975000001490116,
+    "p95": 9.524999998509884,
+    "checksum": 10098
+   },
+   "lite.static": {
+    "median": 5.125,
+    "p95": 9.519999995827675,
+    "checksum": 10098
+   }
+  }
+ },
+ "builds": {
+  "lite.static": {
+   "module": "lite-m8-static.wasm",
+   "bytes": 561751,
+   "siteProfile": {
+    "profile": "<static plain-object sites>",
+    "sha256": "9e41c383dd434ad51e2712aee24162b27ab94d5b656f1f2cc9d3fe4fad2174c7",
+    "counters": false,
+    "guarded": {
+     "call": 0,
+     "read": 159,
+     "write": 23,
+     "invoke": 0
+    }
+   }
+  }
+ },
+ "errors": []
+}

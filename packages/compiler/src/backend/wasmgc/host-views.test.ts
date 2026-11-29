@@ -48,3 +48,67 @@ test("a platform constructor that refuses resizable views constructs from a copy
   expect(Array.from(made.data)).toEqual([5, 6, 7]);
   expect(isResizable(made.data.buffer)).toBe(false);
 });
+
+// Compiled storage's buffer, as untyped compiled code reads it (`x.buffer`, `x.byteOffset`), and the views a
+// typed-array or DataView constructor builds over it (`new U8(x.buffer, x.byteOffset, n)` through the page's
+// constructor): the pair addresses x's own bytes, and the views alias them.
+const F32 = 7, U8 = 0;
+const v8Error = (f: () => unknown): string => { try { f(); return "no error"; } catch (e) { return `${(e as Error).name}: ${(e as Error).message}`; } };
+const hostError = (f: () => unknown): string => v8Error(f);
+
+test("a compiled array's buffer and byteOffset address its own bytes, a subarray's too", () => {
+  const owner = {};
+  const v = host["bytes.toJs"]!(owner, F32, 4096, 8) as Float32Array;
+  v.set([1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5]);
+  const buffer = host["js.get"]!(v, "buffer") as Uint8Array, offset = host["js.get"]!(v, "byteOffset") as number;
+  expect([offset, buffer.byteLength]).toEqual([0, 32]);
+  expect(Array.from(new Float32Array(buffer.slice(offset, offset + 32).buffer))).toEqual([1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5]);
+  expect(host["js.get"]!(v, "buffer")).toBe(buffer);
+  const sub = host["bytes.toJs"]!({}, F32, 4096 + 8, 4) as Float32Array;
+  host["bytes.viewOffset"]!(sub, 8);
+  const sb = host["js.get"]!(sub, "buffer") as Uint8Array, so = host["js.get"]!(sub, "byteOffset") as number;
+  expect(so).toBe(8);
+  expect(Array.from(new Float32Array(sb.slice(so, so + 16).buffer))).toEqual([3.5, 4.5, 5.5, 6.5]);
+});
+
+test("a constructor given that buffer views the same bytes, with V8's range errors", () => {
+  const v = host["bytes.toJs"]!({}, F32, 8192, 4) as Float32Array;
+  v.set([10, 20, 30, 40]);
+  const buffer = host["js.get"]!(v, "buffer");
+  const f32 = host["js.construct"]!(Float32Array, [buffer, 4, 2]) as Float32Array;
+  expect(Array.from(f32)).toEqual([20, 30]);
+  f32[0] = 25;
+  expect(v[1]).toBe(25);
+  // The view reads the same pair: its offset from the storage's start, and the storage's buffer.
+  expect([host["js.get"]!(f32, "byteOffset"), host["js.get"]!(f32, "buffer")]).toEqual([4, buffer]);
+  expect((host["js.construct"]!(Uint32Array, [buffer]) as Uint32Array).length).toBe(4);
+  const dv = host["js.construct"]!(DataView, [buffer, 8]) as DataView;
+  dv.setFloat32(0, 33, true);
+  expect([dv.byteLength, v[2]]).toEqual([8, 33]);
+  const same = new ArrayBuffer(16);
+  for (const args of [[2], [0, 5], [20], [-1], [1.5, 1]] as unknown[][])
+    expect(hostError(() => host["js.construct"]!(Float32Array, [buffer, ...args]))).toBe(v8Error(() => Reflect.construct(Float32Array, [same, ...args])));
+  for (const args of [[20], [0, 99], [8, 9]] as unknown[][])
+    expect(hostError(() => host["js.construct"]!(DataView, [buffer, ...args]))).toBe(v8Error(() => Reflect.construct(DataView, [same, ...args])));
+});
+
+test("a view built over that buffer re-enters compiled code as a view of the same storage", () => {
+  const key = {};
+  const v = host["bytes.toJs"]!(key, F32, 12288, 4) as Float32Array;
+  const buffer = host["js.get"]!(v, "buffer");
+  const f32 = host["js.construct"]!(Float32Array, [buffer, 8, 2]);
+  expect([host["bytes.storageOf"]!(f32, F32), host["bytes.storageOf"]!(f32, U8), host["bytes.storageOffset"]!(f32)]).toEqual([key, null, 8]);
+  // compiled code's DataView is its bytes: a DataView over storage enters as a u8 view.
+  const dv = host["js.construct"]!(DataView, [buffer, 4, 4]);
+  expect([host["bytes.isKind"]!(dv, U8), host["bytes.lengthOf"]!(dv, U8), host["bytes.storageOf"]!(dv, U8), host["bytes.storageOffset"]!(dv)]).toEqual([1, 4, key, 4]);
+  expect([host["bytes.isKind"]!(new DataView(new ArrayBuffer(4)), U8), host["bytes.storageOf"]!(new Float32Array(2), F32)]).toEqual([0, null]);
+});
+
+test("the views stay valid when memory grows", () => {
+  const v = host["bytes.toJs"]!({}, F32, 16384, 2) as Float32Array;
+  const view = host["js.construct"]!(Float32Array, [host["js.get"]!(v, "buffer")]) as Float32Array;
+  (resizable as ArrayBuffer & { resize(n: number): void }).resize(65536 * 2);
+  view[1] = 7;
+  expect([view.length, v[1]]).toEqual([2, 7]);
+});
+

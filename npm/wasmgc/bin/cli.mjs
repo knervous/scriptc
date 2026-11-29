@@ -153,6 +153,7 @@ async function build(source, outPath) {
     process.exit(1);
   }
   for (const w of r.substitutionWarnings ?? []) console.error(`scriptw: warning: ${w}`);
+  for (const k of r.kernels?.refused ?? []) console.error(`warning ${k.code}: ${k.message} (${k.file}:${k.line}:${k.column})`);
   if (explainCapabilities) for (const line of r.explainCapabilities) console.error(`scriptw: capabilities: ${line}`);
   return r;
 }
@@ -316,6 +317,7 @@ if (nativeTarget !== null) {
   const target = path.resolve(out ?? entry.replace(/\.(m|c)?[jt]sx?$/, "") + ".wasm");
   const built = await build(entry, target);
   for (const v of built.variants) console.error(`scriptw: wrote ${shownPath(v.wasmPath)}`);
+  if (built.kernels) for (const f of [built.kernels.wgsl, built.kernels.manifest]) console.error(`scriptw: wrote ${shownPath(f)}`);
 } else if (entry.endsWith(".wasm")) {
   await run(entry);
 } else {

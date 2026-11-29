@@ -57,6 +57,21 @@ if (threaded.length) {
   }
   lines.push("");
 }
+// The GPU kernel lanes (particles/lanes.mjs), a separate table: a different precision class, and on a machine without
+// a GPU a CPU Vulkan adapter, so never a column of the table above.
+const gpuApps = receipts.filter((r) => r.separate);
+if (gpuApps.length) {
+  lines.push("", "## GPU kernel lane (separate)", "");
+  lines.push("The kernel version of the app (`kernel.ts`, scriptw/kernel) built once to WasmGC with its WGSL sidecars and run in headless Chromium on WebGPU. These lanes are labelled with their precision class and are not comparable with the table above: `relaxed` is f32 arithmetic with WGSL's rounding, so the GPU lane's checksums differ from the CPU's by construction, and the verify lane (which keeps the CPU reference's results) records the error. Times are the program's own (each frame's upload, dispatch and readback included). On a machine without a GPU the adapter is a CPU Vulkan implementation, so its times are not GPU timings.", "");
+  lines.push("| App | Lane | Class | Time (ms) | Runs | GPU submit→map (ms, total) | Max error | Over tolerance | Lines match CPU | Module | Sidecars (wgsl / json) | Adapter |", "|---|---|---|---|---|---|---|---|---|---|---|---|");
+  for (const r of gpuApps) for (const [name, l] of Object.entries(r.separate)) {
+    if (l.error) { lines.push(`| ${r.app} | ${name} | | n/a: ${l.error.slice(0, 80)} | | | | | | | | |`); continue; }
+    const g = l.gpu ?? {};
+    const err = g.maxUlps !== undefined ? `${g.maxUlps.toFixed(0)} ulp, ${g.maxAbs.toExponential(2)} abs (tolerance ${g.tolerance.ulps} ulp or ${g.tolerance.abs})` : "not measured";
+    lines.push(`| ${r.app} | ${name} | ${g.precision} | ${fmt(l.times.time)} | ${g.runs}${g.cpuRuns ? ` (+${g.cpuRuns} cpu)` : ""} | ${g.gpuMsTotal} | ${err} | ${g.overTolerance ?? ""}${g.compared ? ` of ${g.compared}` : ""} | ${l.match ? "✓" : "✗ (expected: relaxed)"} | ${l.bytes} B | ${l.sidecars.wgsl} / ${l.sidecars.json} B | ${g.adapter ? `${g.adapter.vendor} ${g.adapter.architecture}` : "?"}, Chromium ${g.chromium} |`);
+  }
+  lines.push("");
+}
 lines.push("", "## Per kernel", "");
 for (const r of receipts) {
   const keys = Object.keys(r.lanes["js"]?.times ?? {}).filter((k) => k !== "time");

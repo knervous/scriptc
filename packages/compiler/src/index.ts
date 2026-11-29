@@ -1,4 +1,9 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { staticPlainSiteProfile } from "./backend/wasmgc/static-plain-sites.js";
+import { bindKernelHostCalls } from "./backend/wasmgc/kernel-dispatch.js";
+import { analyzeKernels } from "./backend/wgsl/analysis.js";
+import { intrinsicModule } from "./ir/intrinsic-libraries.js";
+import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
 import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
 import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
@@ -15,7 +20,7 @@ import { compilePackedLibrary } from "./backend/library-pack.js";
 import { InternalCompilerError } from "./errors.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { clearCcCaches, configuredTargetPlatform, type NativeArtifactDependency } from "./backend/native-toolchain.js";
 import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache } from "./backend/build-cache.js";
 import {
@@ -64,7 +69,8 @@ import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
-import { planSubstitutions, setIntrinsicSubstitutions } from "./frontend/intrinsic-substitutions.js";
+import { kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
+import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
 import { emitWasmGcModule, WASMGC_HOST_ABI, WasmGcUnsupportedError, type WasmGcEmitResult, type WasmGcLink } from "./backend/wasmgc/emitter.js";
 import { serializeModule } from "./ir/serialize.js";
 import { validateModule } from "./ir/validate.js";
@@ -422,6 +428,21 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
       warnings: plan.warnings,
     };
   }
+  // Upload kernels (frontend/upload-kernels.ts): the manifest's packages, or the program, scanned for loops that only
+  // feed a GPU upload; in "lower" mode the qualifying ones are rewritten to run on the kernel lane.
+  resetUploadKernels();
+  const uploadEntries = opts.intrinsics !== undefined ? readIntrinsicsManifest(opts.intrinsics)?.uploadKernels : undefined;
+  if (uploadEntries?.length) {
+    const where = typeof opts.intrinsics === "string" ? opts.intrinsics : entryPath;
+    const kernelLibrary = kernelLibraryFile(entryPath);
+    if (opts.outputKind !== "wasmgc" || !opts.outPath)
+      return { ok: false, diagnostics: [intrinsicsDiag("intrinsics: uploadKernels needs a WasmGC build with an output path (the generated kernel modules go beside it)", where)], sourceTexts: new Map() };
+    if (!kernelLibrary) return { ok: false, diagnostics: [intrinsicsDiag("intrinsics: uploadKernels cannot find the kernel library (scriptw/kernel)", where)], sourceTexts: new Map() };
+    const caps = opts.capabilities;
+    const strictMath = typeof caps === "string" ? /(^|,)math=strict(,|$)/.test(caps) : caps?.math === "strict";
+    const r = planUploadKernels(uploadEntries, { entryPath, compiled: opts.npmStatic === "auto" ? [] : [...opts.npmStatic ?? []], outPath: opts.outPath, kernelLibrary, versionSatisfies, strictMath });
+    if (r.errors.length) return { ok: false, diagnostics: r.errors.map((m) => intrinsicsDiag(`intrinsics: ${m}`, where)), sourceTexts: new Map() };
+  }
   setBatchRoots(process.env.SCRIPTC_SHARE_TS7_HOST === "1" ? (opts as { batchRoots?: readonly string[] }).batchRoots ?? null : null);
   if (browser) opts = { ...opts, dynamic: true };
   const frontendInputs = new FrontendInputTracker();
@@ -742,6 +763,13 @@ async function prepareExecutableInput(
       if (!(err instanceof SiteProfileError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
     }
+  }
+
+  // Experiment: plain-object sites guarded by a layout predicted from the program (static-plain-sites.ts), without a run.
+  if (!profileSites && outputKind === "wasmgc" && opts.browser && opts.dynModel === "native" &&
+      (opts.experimentalStaticPlainSites === true || process.env["SCRIPTC_JS_STATIC_PLAIN_SITES"] === "1")) {
+    const onDisk = (file: string): string | undefined => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+    profileSites = staticPlainSiteProfile(mod, file => sourceTexts.get(file) ?? onDisk(file), resolve(entryPath))?.profile;
   }
 
   if (opts.experimentalJsSpecialize === "closed") {
@@ -1823,6 +1851,8 @@ async function compileLibraryTracked(
  * compat variant when a declared target needs one and the program uses the feature that differs. */
 async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
   profileSites: SiteProfileIndex | undefined): Promise<CompileRequestResult> {
+  // The kernel library's lane calls become calls into the scriptw:kernels host module (kernel-dispatch.ts).
+  mod = bindKernelHostCalls(mod);
   const parsedCaps = typeof opts.capabilities === "object" ? { request: opts.capabilities, errors: [] as string[] } : parseCapabilities(opts.capabilities);
   const parsedTargets = parseTargets(opts.targets ?? DEFAULT_TARGETS);
   const optionErrors = [...parsedCaps.errors, ...parsedTargets.errors];
@@ -1846,11 +1876,31 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     const set: VariantSet = { schema: VARIANTS_SCHEMA, variants: variants.map(v => ({ file: basename(v.path), key: v.key, requires: v.requires })) };
     await writeFile(variantsPath, JSON.stringify(set, null, 2) + "\n");
   } else await rm(variantsPath, { force: true });
+  const kernels = await writeKernelSidecars(mod, opts.outPath, sourceTexts, entryPath, first.artifact.capabilities!.key);
+  const uploadKernels = uploadKernelsReport();
+  const uploadReportPath = opts.outPath.replace(/\.wasm$/, "") + ".upload-kernels.json";
+  if (uploadKernels) await writeFile(uploadReportPath, JSON.stringify(uploadKernels, null, 2) + "\n");
+  else await rm(uploadReportPath, { force: true });
   const threadLink = (opts as { wasmLink?: WasmGcLink }).wasmLink;
   const explain = threadLink?.memory?.shared
     ? [...plan.explain, `threads: the module imports its memory as a shared ${threadLink.memory.module}.${threadLink.memory.name}; each thread's instance exports ${threadLink.exports?.length ? threadLink.exports.join(", ") : "no calls (the entry exports no plain functions)"}`]
     : plan.explain;
-  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: explain, ...(substitutionReport ? { substitutions: substitutionReport } : {}) } };
+  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: explain, ...(substitutionReport ? { substitutions: substitutionReport } : {}), ...(kernels ? { kernels } : {}), ...(uploadKernels ? { uploadKernels } : {}) } };
+}
+
+/** The kernel lane's sidecars (backend/wgsl): `<stem>.kernels.wgsl` and `<stem>.kernels.json` next to the module, when
+ * the program uses the kernel library; stale ones are removed otherwise. */
+async function writeKernelSidecars(mod: IrModule, outPath: string, sourceTexts: Map<string, string>, entryPath: string, capabilityKey: string): Promise<KernelBuildReport | undefined> {
+  const stem = outPath.replace(/\.wasm$/, "");
+  const wgslPath = `${stem}.kernels.wgsl`, manifestPath = `${stem}.kernels.json`;
+  if (!intrinsicModule(mod, "kernel")) { await rm(wgslPath, { force: true }); await rm(manifestPath, { force: true }); return undefined; }
+  const analysis = analyzeKernels(sourceTexts, { strictMath: /;math=strict/.test(capabilityKey) });
+  const base = dirname(resolve(entryPath));
+  const { wgsl, manifest } = emitKernelSidecars(analysis, basename(wgslPath), (file) => relative(base, file).split(sep).join("/"));
+  await writeFile(wgslPath, wgsl);
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  return { wgsl: wgslPath, manifest: manifestPath, accepted: manifest.kernels.map((k) => k.name),
+    refused: manifest.refused.map((r) => ({ code: r.code, kernel: r.name, message: `kernel '${r.name}' stays on the CPU: ${r.reason}`, file: r.file, line: r.line, column: r.column })) };
 }
 
 /** The fences of a module (the release gate's list). */
@@ -1879,7 +1929,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -1922,6 +1972,24 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       functions: Object.fromEntries(mod.functions.filter(f => f.name.startsWith("%") && f.loc?.file).map(f => [f.name, f.loc])) }, null, 2) + "\n");
     else await rm(`${opts.outPath}.specialization.json`, { force: true });
     // The class-site experiment: which mode and profile built this module, and what it guarded (receipts cite it).
+    // A recording build's site table also gets the sha256 of each source text its sites name, as the compiler read it
+    // (an npm package's text can differ from its file), so a site profile made from it matches those spans.
+    const classSitesMode = classSitesOption(opts, entryPath) ?? process.env["SCRIPTC_WASMGC_CLASS_SITES"];
+    const classSitesRecord = classSitesMode?.startsWith("record:") ? classSitesMode.slice("record:".length) : undefined;
+    if (emitted.classSites?.mode === "record" && classSitesRecord) {
+      try {
+        const table = JSON.parse(readFileSync(classSitesRecord, "utf8")) as { keys: string[]; files?: Record<string, string> };
+        if (!table.files) {
+          table.files = {};
+          for (const key of table.keys) {
+            const file = /^[^|]*\|(.*):-?\d+--?\d+$/.exec(key)?.[1];
+            const text = file === undefined || table.files[file] !== undefined ? undefined : sourceTexts.get(file) ?? (() => { try { return readFileSync(file, "utf8"); } catch { return undefined; } })();
+            if (file !== undefined && text !== undefined) table.files[file] = createHash("sha256").update(text).digest("hex");
+          }
+          await writeFile(classSitesRecord, JSON.stringify(table) + "\n");
+        }
+      } catch { /* the table belongs to the emitter; without it there is nothing to add */ }
+    }
     if (emitted.classSites) {
       const profile = emitted.classSites.mode === "profile" ? (classSitesOption(opts, entryPath) ?? process.env["SCRIPTC_WASMGC_CLASS_SITES"]) : undefined;
       await writeFile(`${opts.outPath}.class-sites.json`, JSON.stringify({ schema: "scriptw-class-sites-build/1", ...emitted.classSites,

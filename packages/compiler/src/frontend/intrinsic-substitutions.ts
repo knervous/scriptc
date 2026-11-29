@@ -23,6 +23,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type ts from "typescript5";
+import { isUploadKernelModule, uploadKernelSource, type UploadKernelsEntry } from "./upload-kernels.js";
 
 const require = createRequire(import.meta.url);
 let tsModule: typeof ts | undefined;
@@ -32,7 +33,9 @@ const typescript = (): typeof ts => tsModule ??= require("typescript5") as typeo
 
 /** An argument shape for the equivalence check: `num`, `int:<n>,<n>…`, `<kinds>[<length>]` with kinds among f32, f64
  * and arr joined by `|` (one is chosen per round), `=<k>` or `=this` (the same object as argument k or the receiver),
- * or an object whose fields are shapes. */
+ * `record` (a function that records each call: its arguments, a typed array or ArrayBuffer copied as it is at the
+ * call; two runs must make the same calls), or an object whose fields are shapes (`{ "queue": { "writeBuffer":
+ * "record" } }` for an object whose method is called). */
 export type ArgSpec = string | { [field: string]: ArgSpec };
 export interface CheckCase { this?: ArgSpec; args: ArgSpec[] }
 export interface SubstitutionEntry {
@@ -54,7 +57,11 @@ export interface SubstitutionEntry {
   body?: string;
   check?: { cases: CheckCase[]; rounds?: number };
 }
-export interface IntrinsicsManifest { substitutions: SubstitutionEntry[] }
+export interface IntrinsicsManifest {
+  substitutions?: SubstitutionEntry[];
+  /** Upload kernels (upload-kernels.ts): the packages, or the program, whose upload loops the build finds and lowers. */
+  uploadKernels?: UploadKernelsEntry[];
+}
 
 /** A substitution the build applies. */
 export interface ActiveSubstitution {
@@ -100,6 +107,8 @@ export function setIntrinsicSubstitutions(active: readonly ActiveSubstitution[])
 export function intrinsicSubstitutions(): readonly ActiveSubstitution[] { return current; }
 /** Whether `file` is the replacement module of an active substitution (a package file's import of it resolves). */
 export function isSubstitutionReplacement(file: string): boolean {
+  // A generated upload-kernel module stands where a replacement does: a package file imports it (upload-kernels.ts).
+  if (isUploadKernelModule(file)) return true;
   if (current.length === 0) return false;
   const f = norm(file);
   return current.some(s => s.replacementFile === f);
@@ -111,6 +120,8 @@ export function hasIntrinsicSubstitutions(): boolean { return current.length > 0
  * Offsets before and inside the function are kept (the new body is padded to the old one's length and keeps its line
  * breaks); the replacement's import goes at the end of the module. */
 export function substituteSource(path: string, text: string): string {
+  // Upload kernels first: their offsets are the file's own, and the substitutions below re-parse what they get.
+  text = uploadKernelSource(path, text);
   if (current.length === 0) return text;
   let file: string;
   try { file = norm(realpathSync(path)); } catch { file = norm(path); }
@@ -180,7 +191,8 @@ function unsupportedShape(fn: FunctionLike): string | null {
   if (fn.asteriskToken) return "a generator cannot be substituted";
   if (fn.modifiers?.some(m => m.kind === t.SyntaxKind.AsyncKeyword)) return "an async function cannot be substituted";
   for (const p of fn.parameters)
-    if (!t.isIdentifier(p.name) || p.initializer || p.dotDotDotToken) return "every parameter must be a plain name (no defaults, rest or destructuring)";
+    // A default stays where it is: the rewrite keeps the parameter list and forwards the parameters' values.
+    if (!t.isIdentifier(p.name) || p.dotDotDotToken) return "every parameter must be a plain name, with or without a default (no rest or destructuring)";
   let usesArguments = false;
   const visit = (n: ts.Node): void => {
     if (usesArguments) return;
@@ -285,6 +297,18 @@ function resolveReplacement(spec: string, baseDir: string): { file: string; inst
   return null;
 }
 
+/** The kernel library's file as a build reads it (`scriptw/kernel`): through the installed package's `wasmgc`
+ * condition, else this compiler's own copy. */
+export function kernelLibraryFile(entryPath: string): string | null {
+  return resolveReplacement("scriptw/kernel", dirname(resolve(entryPath)))?.file ?? ownIntrinsic("kernel");
+}
+
+/** Reads a manifest given as a path or an object (null when it cannot be read: planSubstitutions reports that). */
+export function readIntrinsicsManifest(manifest: string | IntrinsicsManifest): IntrinsicsManifest | null {
+  if (typeof manifest !== "string") return manifest;
+  try { return JSON.parse(readFileSync(resolve(manifest), "utf8")) as IntrinsicsManifest; } catch { return null; }
+}
+
 /* ── the plan ── */
 
 /** Reads the manifest (a path or an object), resolves every entry against the program's installed packages, checks
@@ -303,11 +327,11 @@ export async function planSubstitutions(manifest: string | IntrinsicsManifest, e
       return plan;
     }
   } else { data = manifest; baseDir = dirname(resolve(entryPath)); where = "the intrinsics option"; }
-  if (!data || !Array.isArray(data.substitutions)) {
-    plan.errors.push({ message: `intrinsics: ${where} has no "substitutions" array` });
+  if (!data || (!Array.isArray(data.substitutions) && !Array.isArray(data.uploadKernels))) {
+    plan.errors.push({ message: `intrinsics: ${where} has neither a "substitutions" nor an "uploadKernels" array` });
     return plan;
   }
-  for (const [index, e] of data.substitutions.entries()) {
+  for (const [index, e] of (data.substitutions ?? []).entries()) {
     const target = e.export ?? e.member;
     const label = `substitutions[${index}] (${e.package} ${e.module} ${target ?? "?"})`;
     const refuse = (message: string, hint?: string) => plan.errors.push({ message: `intrinsics ${label}: ${message}`, hint: hint ?? `manifest: ${where}` });
@@ -409,6 +433,18 @@ function rng(seed: number): () => number {
 
 type Inputs = { self: unknown; args: unknown[] };
 
+/** The `record` shape: a function keeping a copy of each call's arguments. */
+const RECORDED = Symbol("recorded calls");
+type Recorder = ((...a: unknown[]) => void) & { [RECORDED]: unknown[][] };
+function recorder(): Recorder {
+  const calls: unknown[][] = [];
+  const snapshot = (v: unknown): unknown => (v instanceof ArrayBuffer ? new Uint8Array(v.slice(0)) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) : v);
+  const f = ((...a: unknown[]) => { calls.push(a.map(snapshot)); }) as Recorder;
+  f[RECORDED] = calls;
+  return f;
+}
+const isRecorder = (v: unknown): v is Recorder => typeof v === "function" && RECORDED in v;
+
 function generate(c: CheckCase, seed: number, edgeRate: number): Inputs {
   const r = rng(seed);
   const num = (): number => {
@@ -425,6 +461,7 @@ function generate(c: CheckCase, seed: number, edgeRate: number): Inputs {
       return o;
     }
     if (spec === "num") return num();
+    if (spec === "record") return recorder();
     if (spec === "undefined") return undefined;
     if (spec === "null") return null;
     if (spec === "=this") return refs.self;
@@ -458,6 +495,12 @@ function difference(a: Inputs & { out: Outcome }, b: Inputs & { out: Outcome }, 
   const seenA = new Map<unknown, unknown>();
   const walk = (x: unknown, y: unknown, path: string): string | null => {
     if (typeof x === "number" && typeof y === "number") return same(x, y) ? null : `${path}: original ${Object.is(x, -0) ? "-0" : x}, substitute ${Object.is(y, -0) ? "-0" : y}`;
+    if (isRecorder(x) && isRecorder(y)) {
+      const cx = x[RECORDED], cy = y[RECORDED];
+      if (cx.length !== cy.length) return `${path}: called ${cx.length} times by the original, ${cy.length} by the substitute`;
+      for (let k = 0; k < cx.length; k++) { const d = walk(cx[k], cy[k], `${path} call ${k}`); if (d) return d; }
+      return null;
+    }
     if (x === null || y === null || typeof x !== "object" || typeof y !== "object") return Object.is(x, y) ? null : `${path}: original ${String(x)}, substitute ${String(y)}`;
     if (seenA.has(x)) return seenA.get(x) === y ? null : `${path}: the objects differ in identity`;
     seenA.set(x, y);

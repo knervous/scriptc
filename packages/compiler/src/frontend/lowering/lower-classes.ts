@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsDescribedStorage, jsDocTagged, jsTypeIsDescription } from "./js-speculative-types.js";
+import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { lowerPageWorkerNew } from "./builtins/page-workers.js";
 import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
 import { isWorkerHandleType } from "../type-mapper.js";
@@ -7705,5 +7706,15 @@ function symbolDeclaresField(_lowerer: Lowerer, _node: ts.Node, symbol: ts.Symbo
 /** SCRIPTC_JS_SPECULATIVE_TYPES=1: a JavaScript class field is written by any code holding the instance (an untyped
  * receiver's `o.x = v` included), so no proof covers its writes: a scalar description is dyn storage. */
 function jsSpeculativeFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): IrType {
-  return jsTypeIsDescription(node) && jsDescribedStorage(type, (id) => lowerer.unions.get(id)?.arms) ? DYN : type;
+  if (jsTypeIsDescription(node) && jsDescribedStorage(type, (id) => lowerer.unions.get(id)?.arms)) return DYN;
+  // Every mode: a number field some JavaScript write fills from untyped arithmetic, which may be a BigInt (js-number-taint.ts).
+  if (isJsSourceFile(node.getSourceFile()) && hasNumberArm(type, (id) => lowerer.unions.get(id)?.arms)) {
+    const sym = lowerer.checker.getSymbolAtLocation(ts.isPropertyDeclaration(node) ? node.name : node);
+    if (sym && numberTaintFor(lowerer.checker).propertyMaybe(sym)) return DYN;
+    // A write through an untyped receiver (`o.count = a * b`) is tied to no declaration: the field's name decides.
+    const name = ts.isPropertyDeclaration(node) ? (ts.isIdentifier(node.name) || ts.isPrivateIdentifier(node.name) ? node.name.text : undefined)
+      : ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : undefined;
+    if (name !== undefined && !name.startsWith("#") && numberTaintFor(lowerer.checker).untypedWriteMaybe(name, node)) return DYN;
+  }
+  return type;
 }
