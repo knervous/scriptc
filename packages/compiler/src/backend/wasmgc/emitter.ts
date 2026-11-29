@@ -46,6 +46,8 @@ import { serializeModule } from "../../ir/serialize.js";
 import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, DYN_CLASS_PROPERTIES, accessorSlotProp, shapeHasAccessorSlots, canDynCheckTo, RUNTIME_ERROR_CLASSES, isUnitType, typeEquals, typeKey as irTypeKey, type IrBytesElem, type IrExpr, type IrFunction, type IrModule, type IrRecordField, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { bytesRuntime } from "./bytes.js";
 import { findSimdModule, simdLowering } from "./simd.js";
+import { vectorizeLoop } from "./loop-simd.js";
+import { f16PackLowering } from "./f16-pack.js";
 import { math3dLowering } from "./math3d.js";
 import { INT_LOWERED, f16Lowering, intLowering, mathLowering } from "./intrinsics.js";
 import { intrinsicModule, loweredIntrinsicCall } from "../../ir/intrinsic-libraries.js";
@@ -878,6 +880,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const f16Lib = intrinsicModule(mod, "f16");
   const math3dLib = intrinsicModule(mod, "math3d");
   if (simdLib) types.simdV128 = simdLib.v128Class;
+  /** Typed-array loops may run SIMD128 steps (loop-simd.ts), except where stored NaNs are canonicalised (math=strict or the
+   * math library), which the vector stores do not do. */
+  const vectorLoops = (opts.capabilityMode ?? BASELINE_MODE).math !== "strict" && intrinsicModule(mod, "math") === null;
   // Fixed-width integer fields (contracts/check.ts): every class of the family stores the field as i32 (packed for
   // 8- and 16-bit types). Int32 fields come from int32Fields, the narrower and unsigned ones from narrowFields.
   {
@@ -13316,6 +13321,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (simd?.isIntrinsic(e.callee)) return simd.call(e.callee, e.args, e.loc);
         if (intOps?.lowers(e.callee, e.args)) return intOps.call(e.callee, e.args, e.loc);
         if (mathOps?.lowers(e.callee, e.args)) return mathOps.call(e.callee, e.args);
+        if (f16Pack?.lowers(e)) return f16Pack.call(e, () => expr(e));
         if (f16Ops?.lowers(e.callee, e.args)) return f16Ops.call(e.callee, e.args);
         if (math3dOps?.lowers(e.callee, e.args)) return math3dOps.call(e.callee, e.args);
         // `a.localeCompare(b)` asks the host, as the dyn path does: the page's ICU collation (the JS build's order), the
@@ -16837,8 +16843,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     dynToNumber: (v: number) => m.call(dynToNumberHelper(NaN), [v], f64),
     dynIsUndefined: (v: number) => types.engineDyn ? hostCall("js.is.undefined", [v], [binaryen.externref], i32) : m.ref.is_null(v),
   });
-  const mathOps = mathLib ? mathLowering(mathLib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported,
+  const mathOps = mathLib ? mathLowering(mathLib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported, temp,
     routine: (name: string) => fdlibmFor({ m, defineHelper, program: (fdlibmProgram ??= parseFdlibm(FDLIBM_SOURCE)) }).routine(name) }) : null;
+  const f16Pack = f16Lib ? f16PackLowering(f16Lib, { m, temp, expr: (e: IrExpr) => expr(e), bytesRef: () => types.bytesRef(), bytesBase: bytes.baseOf, bytesLen: bytes.lenOf, memory: bytes.memory }) : null;
   const f16Ops = f16Lib ? f16Lowering(f16Lib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported }) : null;
   const intOps = intLib ? intLowering(intLib, { m, expr: (e: IrExpr) => expr(e), toInt32, hostCall, unsupported }) : null;
   const math3dOps = math3dLib && simdLib ? math3dLowering(math3dLib, { m, temp: (t: number) => temp(t), vectorAddress: bytes.vectorAddress }) : null;
@@ -22392,7 +22399,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           const box = types.boxOf(fn.boxed.get(id)!), slot = fn.locals.get(id)!;
           return m.local.set(slot, m.struct.new([m.struct.get(0, m.local.get(slot, box), valueType(fn.boxed.get(id)!), false), m.struct.get(1, m.local.get(slot, box), i32, false)], heapOf(box)));
         });
-        return m.block(null, [init, ...rebox(), loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
+        // A counted typed-array loop runs its SIMD128 steps first (loop-simd.ts); this loop then runs what remains.
+        // A number local's write keeps its integer shadow (fn.ints, read by index arithmetic) in step.
+        const setNumber = (id: string, value: number): number => {
+          const shadow = fn.ints?.get(id);
+          if (shadow === undefined) return localSet(id, value);
+          const t = temp(f64);
+          return m.block(null, [m.local.set(t, value), localSet(id, m.local.get(t, f64)), m.local.set(shadow, m.i64.trunc_s_sat.f64(m.local.get(t, f64)))]);
+        };
+        const vector = perIteration.length === 0 && vectorLoops ? vectorizeLoop(s, { localSet: setNumber,
+          m, temp, localGet, toInt32, bytesRef: () => types.bytesRef(), bytesBase: bytes.baseOf, bytesLen: bytes.lenOf, memory: bytes.memory,
+        }) : null;
+        return m.block(null, [init, ...rebox(), ...(vector !== null ? [vector] : []), loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
           s.cond ? m.br(brk, m.i32.eqz(expr(s.cond))) : m.nop(),
           m.block(cont, stmts(s.body), binaryen.none),
           ...rebox(),

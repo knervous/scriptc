@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { prepareNativeSimd } from "./simd.js";
 import { arraysMayFreeze, emitFrozenRecordGuard, freezableRecordShapes } from "./frozen-records.js";
 import type { TargetCpu } from "../target-cpu.js";
 import { loopEntryInlines } from "./loop-entry-versions.js";
@@ -903,7 +904,7 @@ function prepareModule(input: IrModule, options: LlvmTargetOptions): PreparedMod
   // lowered in memory or read back from its serialized form.
   // Large literals build their rows in loops first: every later pass and
   // the emitter then see the loop, not thousands of row expressions.
-  const rolled = rollLiteralTables(unshareNodes(input));
+  const rolled = rollLiteralTables(prepareNativeSimd(unshareNodes(input)));
   // Each proof selectInt32Arrays asks for analyzes a marked module; the
   // emitter of the module it returns reuses the last one. A proof that
   // revised functions analyzed the module of the functions it ended with.
@@ -3539,6 +3540,9 @@ export class LlEmitter {
         // A SCALAR kind: the stream value IS its fd (1 = stdout, 2 =
         // stderr) — no heap, no refcount.
         return "double";
+      case "v128":
+        // The SIMD library's value (simd.ts): 128 bits in a vector register.
+        return "<2 x i64>";
       case "void":
         return "void";
       default:
@@ -5347,7 +5351,9 @@ export class LlEmitter {
                 ? `ret double ${f64Lit(0)}`
                 : t === "i1"
                   ? "ret i1 false"
-                  : "ret ptr null";
+                  : t === "ptr"
+                    ? "ret ptr null"
+                    : `ret ${t} zeroinitializer`;
     }
     // Copy the entries now: later declarations extend these lexical scopes.
     // Release order and the handler are part of the shared block's identity.

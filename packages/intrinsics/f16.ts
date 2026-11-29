@@ -29,6 +29,9 @@ function rint(v: number): number {
 
 /** The binary16 bit pattern nearest to x (ties to even); NaN gives 0x7e00. */
 export function toF16Bits(x: number): Uint16 {
+  // ToNumber first, as a Float16Array store and the compiled conversion read it: an undefined element (a read past
+  // the end of the source) is NaN, so 0x7e00.
+  x = +x;
   if (x !== x) return 0x7e00;
   WORDS[0] = x;
   const sign = (HALVES[HI]! >>> 16) & 0x8000;

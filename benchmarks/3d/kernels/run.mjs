@@ -1,7 +1,8 @@
 // Builds kernels/mat4.ts to WasmGC (the package's release options) and runs it under Node beside the JavaScript lane
-// (node kernels/mat4.ts).
+// (node kernels/mat4.ts), then as a native binary (release) when the LLVM helper and runtime pack are built
+// (AGENTS.md); --no-native skips that lane.
 //
-//   node benchmarks/3d/kernels/run.mjs
+//   node benchmarks/3d/kernels/run.mjs [--no-native]
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,4 +28,11 @@ for (const [name, extra] of lanes) {
     const p = await instantiateWasmGc(new Uint8Array(fs.readFileSync(${JSON.stringify(wasm)})));
     await p.main();`], { encoding: "utf8" });
   console.log(`wasm ${name}\n${run.stdout}${run.stderr}`);
+}
+if (!process.argv.includes("--no-native")) {
+  const exe = path.join(out, "mat4-native");
+  const built = spawnSync(process.execPath, [path.join(root, "packages/cli/dist/main.js"), "build", path.join(here, "mat4.ts"), "--optimization", "release", "-o", exe], { encoding: "utf8" });
+  if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1); }
+  const run = spawnSync(exe, [], { encoding: "utf8" });
+  console.log(`native release (${fs.statSync(exe).size} bytes)\n${run.stdout}${run.stderr}`);
 }

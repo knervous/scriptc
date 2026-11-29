@@ -2234,6 +2234,10 @@ export function walkTypeFields(node: IrType, walker: IrFieldWalker, skipType: bo
       walker.string(node.kind);
       return;
     }
+    case "v128": {
+      walker.string(node.kind);
+      return;
+    }
     case "void": {
       walker.string(node.kind);
       return;
@@ -3610,6 +3614,7 @@ export type IrFieldsCurrent = [
   Unread<FieldsNotRead<Extract<IrType, { kind: "undefinedT" }>, "kind">>,
   Unread<FieldsNotRead<Extract<IrType, { kind: "union" }>, "kind" | "unionId">>,
   Unread<FieldsNotRead<Extract<IrType, { kind: "url" }>, "kind">>,
+  Unread<FieldsNotRead<Extract<IrType, { kind: "v128" }>, "kind">>,
   Unread<FieldsNotRead<Extract<IrType, { kind: "void" }>, "kind">>,
   Unread<FieldsNotRead<Extract<IrType, { kind: "watchEvents" }>, "kind">>,
 ];

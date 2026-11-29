@@ -805,6 +805,8 @@ export function formatIrType(t: IrType, shapes: ShapeRegistry, unions: UnionRegi
         return append("Writable");
       case "procStream":
         return append("WriteStream");
+      case "v128":
+        return append("v128");
       case "dir":
         return append("Dir");
       // Upstream's NaN-boxed dynamic-tier word: never produced by this frontend.

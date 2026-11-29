@@ -1,0 +1,11 @@
+{
+  "name": "@scriptc/simd",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The SIMD intrinsic library: a TypeScript module with an exact plain-JavaScript fallback that the compiler lowers to vector instructions",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./simd.intrinsics.ts"
+  }
+}

@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3841 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3861 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1341,6 +1341,9 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/react-dom/run.mjs`
 - `benchmarks/react-dom/wasm/entry.ts`
 - `benchmarks/react-dom/wasm/tsconfig.json`
+- `benchmarks/typed-loops/.gitignore`
+- `benchmarks/typed-loops/loops.ts`
+- `benchmarks/typed-loops/run.mjs`
 - `docs/capabilities.md`
 - `docs/intrinsics.md`
 - `docs/public/Geist-Regular.ttf`
@@ -2531,7 +2534,9 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/llvm/jsword-encoding.ts`
 - `packages/compiler/src/backend/llvm/jsword.ts`
 - `packages/compiler/src/backend/llvm/lib-native-dyn.ts`
+- `packages/compiler/src/backend/llvm/math3d.ts`
 - `packages/compiler/src/backend/llvm/native-spans.ts`
+- `packages/compiler/src/backend/llvm/simd.ts`
 - `packages/compiler/src/backend/scriptw-packages.ts`
 - `packages/compiler/src/backend/wasmgc/address.test.ts`
 - `packages/compiler/src/backend/wasmgc/address.ts`
@@ -2553,6 +2558,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/dyn-object.ts`
 - `packages/compiler/src/backend/wasmgc/emitter.test.ts`
 - `packages/compiler/src/backend/wasmgc/emitter.ts`
+- `packages/compiler/src/backend/wasmgc/f16-pack.ts`
 - `packages/compiler/src/backend/wasmgc/fdlibm-source.ts`
 - `packages/compiler/src/backend/wasmgc/fdlibm.test.ts`
 - `packages/compiler/src/backend/wasmgc/fdlibm.ts`
@@ -2567,6 +2573,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/jsbridge.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.test.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.ts`
+- `packages/compiler/src/backend/wasmgc/loop-simd.ts`
 - `packages/compiler/src/backend/wasmgc/map-fusion.ts`
 - `packages/compiler/src/backend/wasmgc/math3d.ts`
 - `packages/compiler/src/backend/wasmgc/optional-number.ts`
@@ -2678,6 +2685,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/test/fixtures/wasmgc-plain/typed-values-into-any.ts`
 - `packages/compiler/test/native-entry-thread-locals.test.ts`
 - `packages/compiler/test/native-entry-workers.test.ts`
+- `packages/compiler/test/native-simd.test.ts`
 - `packages/compiler/test/npm-fetch-analysis.test.ts`
 - `packages/compiler/test/npm-fetch-cases.ts`
 - `packages/compiler/test/npm-static-defined-branches.test.ts`
@@ -3011,6 +3019,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/runtime/vendor/curl/include/curl/typecheck-gcc.h`
 - `packages/runtime/vendor/curl/include/curl/urlapi.h`
 - `packages/runtime/vendor/curl/include/curl/websockets.h`
+- `packages/simd/package.json`
 - `packages/simd/simd.intrinsics.ts`
 - `scripts/gen-intrinsics-math.mjs`
 - `scripts/modifications-upstream.tsv`
@@ -3086,6 +3095,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/corpus/4736-functions-mapped-and-stored.ts`
 - `tests/corpus/760-any-arithmetic.ts`
 - `tests/corpus/763-any-flow.ts`
+- `tests/corpus/8360-simd-f64x2-native.ts`
+- `tests/corpus/8361-math3d-kernels-native.ts`
+- `tests/corpus/8362-simd-lanes-and-bounds.ts`
+- `tests/corpus/8363-typed-array-loop-lanes.ts`
+- `tests/corpus/8364-typed-array-loop-nan-bits.ts`
+- `tests/corpus/8365-f16-pack-lanes.ts`
 - `tests/corpus/968-jsval-lift.ts`
 - `tests/corpus/array-default-sort-primitives.ts`
 - `tests/corpus/array-with-unit-values.ts`
@@ -3532,6 +3547,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/collection-optional-receiver.ts`
 - `tests/wasmgc-browser/fixtures/collection-site-reruns-in-loop.ts`
 - `tests/wasmgc-browser/fixtures/computed-key-plain-object.ts`
+- `tests/wasmgc-browser/fixtures/const-global-expressions.ts`
 - `tests/wasmgc-browser/fixtures/corpus-accessor-spread-helper.js`
 - `tests/wasmgc-browser/fixtures/corpus-accessor-spread.ts`
 - `tests/wasmgc-browser/fixtures/corpus-buffer-identity-helper.js`
@@ -3759,6 +3775,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/esm-alias-reexport.ts`
 - `tests/wasmgc-browser/fixtures/f042-neighbor-direct.ts`
 - `tests/wasmgc-browser/fixtures/f042-union-array-callback.ts`
+- `tests/wasmgc-browser/fixtures/f16-pack-lanes.ts`
+- `tests/wasmgc-browser/fixtures/f32-copy-signalling-nan.ts`
 - `tests/wasmgc-browser/fixtures/fastpath-bits-helper.js`
 - `tests/wasmgc-browser/fixtures/fc-props-callable.ts`
 - `tests/wasmgc-browser/fixtures/fence-async-generator-local-helper.js`
@@ -4839,6 +4857,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/typed-array-from-untyped.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-into-js-helper.js`
 - `tests/wasmgc-browser/fixtures/typed-array-into-js.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-loop-lanes.ts`
+- `tests/wasmgc-browser/fixtures/typed-array-loop-nan-bits.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped-helper.js`
 - `tests/wasmgc-browser/fixtures/typed-array-pop-untyped.ts`
 - `tests/wasmgc-browser/fixtures/typed-array-set-runtime-optional.ts`

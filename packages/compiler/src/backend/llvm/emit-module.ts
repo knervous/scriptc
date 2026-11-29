@@ -1558,7 +1558,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   if (ffiCallbacks.globals.length > 0) out.push(``);
   for (const g of globals) {
     const ty = emitter.llType(g.type);
-    const zero = ty === "double" ? f64Lit(0) : ty === "ptr" ? "null" : "false";
+    const zero = ty === "double" ? f64Lit(0) : ty === "ptr" ? "null" : ty === "i1" ? "false" : "zeroinitializer";
     const debug = emitter.debug?.global(g);
     out.push(
       `@${mangleGlobal(g.id)} = internal ${tl}global ${ty} ${zero}${debug ? `, !dbg ${debug}` : ""} ; ${g.name}`,
@@ -2806,7 +2806,7 @@ export function emitLibDefs(
   // the executable main, %main itself, and the escaped-exception check.
   const zeroStores = globals.map((g) => {
     const ty = emitter.llType(g.type);
-    const zero = ty === "double" ? f64Lit(0) : ty === "ptr" ? "null" : "false";
+    const zero = ty === "double" ? f64Lit(0) : ty === "ptr" ? "null" : ty === "i1" ? "false" : "zeroinitializer";
     return `  store ${ty} ${zero}, ptr @${mangleGlobal(g.id)} ; ${g.name}`;
   });
   out.push(

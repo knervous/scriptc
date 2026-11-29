@@ -228,6 +228,7 @@ export function everyTypeChild(node: IrType, visit: (node: IrType) => boolean): 
     case "childStream":
     case "childWriter":
     case "procStream":
+    case "v128":
     case "fsWatcher":
     case "watchEvents":
     case "statWatcher":

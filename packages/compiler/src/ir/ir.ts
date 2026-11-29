@@ -306,6 +306,12 @@ export type IrType =
    * SCR_BOX_F64. Truthiness is object-true (Node's streams are objects).
    * The lowered surface is write(string); everything else fences. */
   | { kind: "procStream" }
+  /** A 128-bit SIMD value (the simd intrinsics library's `v128`) on the
+   * native backend only: the LLVM backend's pre-pass (backend/llvm/simd.ts)
+   * rewrites the library's class type to this kind. A SCALAR kind held as
+   * `<2 x i64>`: no heap, no refcount, no identity; only locals, globals,
+   * parameters, returns and the library's lowered calls carry it. */
+  | { kind: "v128" }
   /** An fs.FSWatcher handle (scr_watch.c — linked only when the IR uses
    * fs.watch). Heap, refcounted, MUTABLE like child: the event loop's
    * watch hook drains the unit's kqueue (EVFILT_VNODE) and fires its
@@ -586,6 +592,7 @@ export const RUNTIME_RC_STEMS: Record<IrType["kind"], string> = {
   childStream: "scr_child_stream",
   childWriter: "scr_child_writer",
   procStream: "",
+  v128: "",
   fsWatcher: "scr_watcher",
   watchEvents: "scr_watch_events",
   statWatcher: "scr_stat_watcher",
@@ -1107,6 +1114,8 @@ export function typeKey(t: IrType): string {
       return `promise<${typeKey(t.inner)}>`;
     case "generator":
       return `${t.async ? "async-generator" : "generator"}<${typeKey(t.yieldT)},${typeKey(t.retT)},${typeKey(t.nextT)}>`;
+    case "v128":
+      return "v128";
     default: {
       const _exhaustive: never = t as Exclude<typeof t, HandleType>;
       void _exhaustive;
@@ -5294,6 +5303,7 @@ function isJsonSafeAt(
     case "promise":
     case "generator":
     case "moduleNs":
+    case "v128":
     case "void":
       return false;
     // Record fields drop undefined. Stringification also represents it in

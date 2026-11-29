@@ -605,8 +605,14 @@ export function bytesRuntime(ctx: BytesContext) {
   const int32Get = (recv: IrExpr, index: () => number): number | null => {
     const elem = elemOf(recv.type);
     if (elem === "f32" || elem === "f64") return null;
-    const r = ctx.expr(recv);
-    return m.call(int32Getter(elem), [r, index()], i32);
+    // Inline at the site, as `get`: the helper call was a tenth of an integer kernel's time (a sieve's word reads).
+    if (BYTES_GET_CALL) return m.call(int32Getter(elem), [ctx.expr(recv), index()], i32);
+    const b = ctx.temp(B()), i = ctx.temp(i32);
+    const at = addr(elem, m.local.get(b, B()), m.local.get(i, i32));
+    const value = elem === "u8" || elem === "u8c" ? m.i32.load8_u(0, 1, at) : elem === "i8" ? m.i32.load8_s(0, 1, at)
+      : elem === "u16" ? m.i32.load16_u(0, 2, at) : elem === "i16" ? m.i32.load16_s(0, 2, at) : m.i32.load(0, 4, at);
+    return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, index()),
+      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), m.i32.const(0), value)], i32);
   };
   // Inline at the site: the helper's bounds check, load and canonicalization
   // exceed wasm-opt's flexible inline size, and the call dominated numeric
@@ -1068,7 +1074,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const newOwnedOf = (count: number, elem: IrBytesElem): number => { memory(); return newOwned(count, elem); };
   const storeNumber = (elem: IrBytesElem, b: number, i: number, v: () => number): number => store(elem, addr(elem, b, i), v);
   const loadNumber = (elem: IrBytesElem, b: number, i: number): number => load(elem, addr(elem, b, i));
-  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, int32Get, set, method, print, vectorAddress, view, freshBuffer, B, toJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
+  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, int32Get, set, method, print, vectorAddress, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
 }
 
 /** The host's view of element kinds, by the index print.bytes passes. */

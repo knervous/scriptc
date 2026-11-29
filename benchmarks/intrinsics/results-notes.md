@@ -51,3 +51,59 @@
 ## The object model's shapes and the iteration check
 
 The WasmGC object model's shapes that carry accessors and attributes, and the array iteration check remembered per page epoch (`../3d/RESULTS.md`), change nothing here: every app's `baseline.ts` and `main.ts` compiled to byte-identical release modules before and after them (f16-mesh's baseline does not build in either). These apps are typed programs outside the browser target, which neither change reaches, so the timings above stand.
+
+## Native SIMD: scriptw/simd and scriptw/math3d
+
+The LLVM backend now lowers the simd library (a `v128` is a `<2 x i64>` register value, `v128.available()` is true natively) and math3d's typed matrix products (straight-line f64x2 code, one bounds check per operand). This is the opt-in intrinsics lane: it changes nothing for a program that does not import these libraries, and the nine apps above import neither (checked for `hash` and `physics`: identical LLVM IR before and after). Before is the compiler without this change, where native code compiled the simd library's bodies and the kernels took their scalar paths; after is this change, built on the same machine (4 × Intel Xeon @ 2.10 GHz, LLVM 22.1.8). `benchmarks/3d/kernels/mat4.ts`, release build, ns per 4×4 product over 4,096 products, best of 100 rounds, best of five runs. "scalar" is the product written as plain TypeScript in that file; "kernel" is `mat4MulInto` (`mat4MulElements` for plain arrays). Every lane printed the same checksum, and the chains are identical bit for bit.
+
+<table>
+<thead><tr><th>Product</th><th>native scalar</th><th>native kernel, before</th><th>native kernel, after</th><th>Binary size, before → after</th></tr></thead>
+<tbody>
+<tr><td>f32 chain (<code>mat4MulInto</code>)</td><td>27.6</td><td>66.2</td><td>36.7</td><td rowspan="3">412,592 → 423,232 bytes (+2.6%)</td></tr>
+<tr><td>f64 chain (<code>mat4MulInto</code>)</td><td>28.8</td><td>63.3</td><td>28.8</td></tr>
+<tr><td>plain arrays (<code>mat4MulElements</code>)</td><td>27.4</td><td>27.5</td><td>27.4</td></tr>
+</tbody>
+</table>
+
+Before, the kernel was slower than the plain scalar code natively: it took its scalar body through the `Mat4Storage` union. After, the f64 kernel is level with the scalar code LLVM already vectorizes, and the f32 kernel is still about a third slower than it (the dispatch's storage and offset checks; the scalar file's function takes one storage kind). The plain-array form has no vector path on either backend. Reproduce with `node benchmarks/3d/kernels/run.mjs`, whose native lane builds `mat4.ts` with `--optimization release`.
+
+## WasmGC: SIMD128 for plain typed-array loops
+
+This is not an intrinsic library: the WasmGC backend now runs counted typed-array loops in SIMD128 lanes when the result is exactly the scalar loop's (`backend/wasmgc/loop-simd.ts`, docs/intrinsics.md). `benchmarks/typed-loops/loops.ts` (no library imports), 65,536 elements, 20 calls per round, best of 40 rounds, ms; `node benchmarks/typed-loops/run.mjs` (after) and `node benchmarks/typed-loops/run.mjs <checkout of the compiler before this change>` (before), on the machine of the section above. Both lanes print the same results as `js`.
+
+<table>
+<thead><tr><th>Kernel</th><th>js</th><th>WasmGC before</th><th>WasmGC after</th></tr></thead>
+<tbody>
+<tr><td>axpy f64 (<code>d[i] = a * x[i] + y[i]</code>)</td><td>1.86</td><td>2.65</td><td>0.87</td></tr>
+<tr><td>clamp f64 (<code>Math.min(Math.max(s[i], lo), hi)</code>)</td><td>3.00</td><td>3.27</td><td>2.09</td></tr>
+<tr><td>scale f32 (<code>s[i] * k + 0.5</code>, rounded once at the store)</td><td>1.68</td><td>1.73</td><td>1.07</td></tr>
+<tr><td>fill f64</td><td>1.15</td><td>0.91</td><td>0.53</td></tr>
+<tr><td>copy f32</td><td>1.39</td><td>1.06</td><td>0.61</td></tr>
+<tr><td>mix i32 (<code>Math.imul</code>, shifts, xor)</td><td>2.28</td><td>2.46</td><td>0.44</td></tr>
+<tr><td>sum i32 (<code>(s + a[i]) | 0</code>)</td><td>5.81</td><td>0.94</td><td>0.26</td></tr>
+<tr><td>xor i32</td><td>1.15</td><td>0.95</td><td>0.26</td></tr>
+<tr><td>min/max f64 (two <code>Math.min</code>/<code>Math.max</code> reductions)</td><td>2.61</td><td>3.92</td><td>4.25</td></tr>
+<tr><td>ordered sum f64 (<code>s += a[i]</code>, kept scalar)</td><td>1.15</td><td>1.29</td><td>1.30</td></tr>
+<tr><td><strong>Module size</strong></td><td></td><td colspan="2">9,746 → 11,281 bytes (+1,535 for nine vectorized loops)</td></tr>
+</tbody>
+</table>
+
+The float min/max reduction gains nothing: V8 lowers `f64x2.min` and `f64x2.max` on x64 to a sequence that fixes up NaN and -0, which costs about what the two scalar `f64.min` operations it replaces do. A float sum stays scalar by design (its order is part of the result). None of the nine apps above has a loop of these shapes (their loops index bytes, use the counter as a value, or index other than `[i]`), so their WasmGC release modules are byte-identical before and after (the 17 `main.ts` and `baseline.ts` modules that build; `f16-mesh/baseline.ts` does not build to WasmGC before or after).
+
+## WasmGC lanes after the f16, constant and inlining changes
+
+The `wasmgc` lane (each app's `main.ts`, release) before and after this round, on an idle 4 × Intel Xeon @ 2.10 GHz, Node v24.22.3, best of three runs, ms; ratio to the `js` lane (`baseline.ts`) measured in the same session. Before is the compiler without these changes, after is the commit that adds this section. Every lane printed the same results as `js`.
+
+<table>
+<thead><tr><th>App</th><th>js</th><th>wasmgc before</th><th>wasmgc after</th><th>Module size, before → after</th></tr></thead>
+<tbody>
+<tr><td>hash</td><td>142</td><td>215 (1.51×)</td><td>185 (1.30×)</td><td>6,724 → 6,347</td></tr>
+<tr><td>qoi</td><td>40.6</td><td>117 (2.88×)</td><td>114–124 (2.8–3.1×)</td><td>13,339 → 13,489</td></tr>
+<tr><td>bitset</td><td>132</td><td>277 (2.10×)</td><td>261–265 (2.0×)</td><td>2,709 → 2,835</td></tr>
+<tr><td>physics</td><td>93.8</td><td>190 (2.03×)</td><td>192 (2.05×)</td><td>20,635 → 20,770</td></tr>
+<tr><td>particles</td><td>64.2</td><td>148 (2.30×)</td><td>136 (2.11×)</td><td>4,333 → 4,328</td></tr>
+<tr><td>f16-mesh</td><td>36.7</td><td>224 (6.1×)</td><td>22.1 (0.60×)</td><td>8,993 → 11,521</td></tr>
+</tbody>
+</table>
+
+The changes: `packF16`/`unpackF16` as SIMD128 loops (f16-mesh); module constants written as literal expressions (`0x9e3779b1 | 0`) read as their value (hash: the xxh32 loop had 17 checked f64-to-i32 conversions of them); integer typed-array element reads inlined at the site (bitset); the math library's NaN canonicalisation inline (physics: neutral). qoi varies by about 5% between runs, which covers its difference. Profiles (Node `--cpu-prof` on named builds) put most of the remaining gap in integer locals kept as f64 because a counter's bound or step is not a proven int32 (bitset's `q += p` sieve, qoi's `p++` and `i += 4`), so each use pays a checked conversion; and in typed-array reads inside such loops, which keep their out-of-range arm.

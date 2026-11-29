@@ -215,6 +215,8 @@ importers:
 
   packages/runtime-win32-x64-msvc: {}
 
+  packages/simd: {}
+
   packages/threads: {}
 
   packages/types: {}

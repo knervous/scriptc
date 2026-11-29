@@ -1,6 +1,8 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Focused LLVM expression emission extracted from emitter.ts. */
 import { emitIntIntrinsic } from "./intrinsics.js";
+import { emitSimdCall } from "./simd.js";
+import { emitMath3dCall } from "./math3d.js";
 import { arrayClassDescriptor } from "./classes.js";
 import { InternalCompilerError } from "../../errors.js";
 import { newValueMayThrow } from "../../ir/analysis.js";
@@ -111,6 +113,11 @@ export function emitCallExpr(
   const B = host.B;
   switch (e.kind) {
     case "call": {
+      // The SIMD library (simd.ts): vector instructions; its bodies are never compiled.
+      const simd = emitSimdCall(host, e);
+      if (simd) return simd;
+      const product = emitMath3dCall(host, e, () => host.emitExpr(e));
+      if (product) return product;
       // The int intrinsic library (intrinsics.ts): LLVM integer intrinsics instead of the module's bodies.
       if (!awaitEntry && !resultSlot && !stackResult) {
         const lowered = emitIntIntrinsic(host, e);

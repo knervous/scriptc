@@ -195,7 +195,7 @@ export function intLowering(lib: IrIntrinsicModule, ctx: IntrinsicContext) {
 
 /* math: the exported functions call the in-module fdlibm routines (fdlibm.ts), which are built from the source the
  * library was generated from, and give the canonical NaN for a NaN result; the word primitives are bit operations. */
-export function mathLowering(lib: IrIntrinsicModule, ctx: IntrinsicContext & { routine(name: string): string }) {
+export function mathLowering(lib: IrIntrinsicModule, ctx: IntrinsicContext & { routine(name: string): string; temp(type: number): number }) {
   const { m } = ctx;
   const member = (callee: string): string | null => {
     if (!isIntrinsicMember(lib, callee)) return null;
@@ -214,16 +214,13 @@ export function mathLowering(lib: IrIntrinsicModule, ctx: IntrinsicContext & { r
       case "__lo": return m.f64.convert_s.i32(m.i32.wrap(m.i64.reinterpret(a[0]!)));
       case "__mk": return m.f64.reinterpret(m.i64.or(m.i64.shl(m.i64.extend_u(ctx.toInt32(a[0]!)), k32()), m.i64.extend_u(ctx.toInt32(a[1]!))));
     }
-    const canonical = `$math.canonical`;
-    if (!canonicalDefined.has(m)) {
-      canonicalDefined.add(m);
-      m.addFunction(canonical, f64, f64, [], m.select(m.f64.ne(m.local.get(0, f64), m.local.get(0, f64)), m.f64.const(NaN), m.local.get(0, f64)));
-    }
-    return m.call(canonical, [m.call(ctx.routine(name), a, f64)], f64);
+    // The canonical NaN for a NaN result, inline: as a call it was a third of the calls in a physics step.
+    const t = ctx.temp(f64);
+    return m.block(null, [m.local.set(t, m.call(ctx.routine(name), a, f64)),
+      m.select(m.f64.ne(m.local.get(t, f64), m.local.get(t, f64)), m.f64.const(NaN), m.local.get(t, f64))], f64);
   };
   return { lowers, call };
 }
-const canonicalDefined = new WeakSet<binaryen.Module>();
 
 /* f16: toF16Bits and fromF16Bits on the double's bits (i64.reinterpret), the algorithm of the runtime's
  * scr_f16_from_f64 / scr_f16_to_f64: round to nearest even straight from the double, NaN as 0x7e00 (and read back as

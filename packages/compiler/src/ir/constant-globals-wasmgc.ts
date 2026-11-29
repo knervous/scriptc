@@ -90,9 +90,9 @@ export function freezeInitOnlyGlobals(mod: IrModule): IrModule {
  *
  * A module-level binding is a global the module initializer stores once; every other function loads it, which hides
  * the value from switch dispatch, integer ranges and Binaryen's and V8's constant folding. When the global is
- * immutable, has exactly one write in the program and that write stores a number or boolean literal, every read sees
- * that literal: reads that could run before the store carry a TDZ sentinel or flag, and those globals are left alone.
- * The store stays, so namespace views and debuggers still find the value. Library builds keep their globals. */
+ * immutable, has exactly one write in the program and that write stores a number or boolean literal (or a numeric
+ * expression of literals, evaluated here), every read sees that literal: reads that could run before the store carry a
+ * TDZ sentinel or flag, and those globals are left alone. The store stays, so namespace views and debuggers still find the value. Library builds keep their globals. */
 export function foldConstantGlobals(mod: IrModule): IrModule {
   if (mod.lib || !mod.globals?.length) return mod;
   const candidates = new Set<string>();
@@ -109,7 +109,8 @@ export function foldConstantGlobals(mod: IrModule): IrModule {
       writes.set(id, (writes.get(id) ?? 0) + 1);
       const n = node as { kind: string; value?: IrExpr; init?: IrExpr | null };
       const value = n.kind === "assign" ? n.value : n.kind === "varDecl" ? n.init : null;
-      if (value && (value.kind === "numLit" || value.kind === "boolLit")) values.set(id, value);
+      const literal = value ? constantLiteral(value) : null;
+      if (literal) values.set(id, literal);
       else values.delete(id);
     },
     (id, fn) => {
@@ -139,6 +140,42 @@ export function foldConstantGlobals(mod: IrModule): IrModule {
     return { ...fn, body: transformStmtList(fn.body, transform) };
   });
   return changed ? { ...mod, functions } : mod;
+}
+
+/** The literal a number or boolean expression of literals evaluates to (`0x9e3779b1 | 0`, `-1 >>> 0`, `1 << 20`), or
+ * null. The compiler evaluates it with JavaScript's own operators on the same numbers, so the literal is exactly the
+ * value the module initializer computes (a NaN result is not folded: its bits are the engine's). */
+function constantLiteral(e: IrExpr): Literal | null {
+  if (e.kind === "numLit" || e.kind === "boolLit") return e;
+  // A NaN keeps its expression: the bits a folded NaN stores are the engine's to choose (tests/strict-nan pins them).
+  const n = constantNumber(e);
+  return n === null || n !== n ? null : ({ kind: "numLit", value: n, type: e.type, loc: e.loc } as Literal);
+}
+function constantNumber(e: IrExpr, depth = 0): number | null {
+  if (depth > 16 || e.type.kind !== "f64") return null;
+  if (e.kind === "numLit") return e.value;
+  if (e.kind === "unary") {
+    const x = constantNumber(e.operand, depth + 1);
+    if (x === null) return null;
+    return e.op === "-" ? -x : e.op === "~" ? ~x : null;
+  }
+  if (e.kind !== "bin") return null;
+  const a = constantNumber(e.left, depth + 1), b = constantNumber(e.right, depth + 1);
+  if (a === null || b === null) return null;
+  switch (e.op) {
+    case "+": return a + b;
+    case "-": return a - b;
+    case "*": return a * b;
+    case "/": return a / b;
+    case "%": return a % b;
+    case "|": return a | b;
+    case "&": return a & b;
+    case "^": return a ^ b;
+    case "<<": return a << b;
+    case ">>": return a >> b;
+    case ">>>": return a >>> b;
+    default: return null;
+  }
 }
 
 /** `if (loaded) return; loaded = true; ...`: a synchronous module initializer that runs its body at most once, whose

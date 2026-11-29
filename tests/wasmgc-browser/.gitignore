@@ -1,2 +1,3 @@
 .out/
+# Gate receipts (gate.mjs) are local to the machine that ran them.
 reports/
