@@ -3,6 +3,7 @@
 // wrong output. Once a fence fires, catches rethrow it.
 export function run() {
   const out = ["start"];
-  try { class Local { m() { return 1; } } out.push(typeof Local); } catch (e) { out.push("caught " + e.name); }
+  async function* local() { yield 1; }
+  try { out.push(typeof local()); } catch (e) { out.push("caught " + e.name); }
   return out.join(" ");
 }

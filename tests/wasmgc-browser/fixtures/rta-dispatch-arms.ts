@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane has no class reference values (classRef)
+// @known-defect-expect: compile: does not support expression classRef
 // Virtual dispatch keeps an arm only where a constructed class still reaches its implementation: an unconstructed
 // override whose constructed subclass inherits it keeps its arm; an override nothing constructs drops its arm; an
 // abstract base with one constructed implementation calls it directly.

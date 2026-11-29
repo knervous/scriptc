@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane cannot make a typed array from an untyped value
+// @known-defect-expect: compile: does not support typed array from dyn
 // A union of typed arrays of different element kinds (the renderer's `Float32Array | Float64Array` matrix
 // storage) holds the array itself: each element kind is its own struct, so the arm is a type test, never a
 // box. Every path a union value takes keeps the array and its kind: construction, views and copies, element

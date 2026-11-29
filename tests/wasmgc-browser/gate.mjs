@@ -59,6 +59,9 @@
 //       (fnprobe.mjs counts entries). An output-only comparison passes even
 //       when an emitted fast path is never taken; this does not. Lanes as for
 //       @known-defect; without a lane list it applies in every lane.
+//   // @needs-jsdom: <reason>   the fixture runs on a real DOM (the prelude's auditRealDom, jsdom from
+//       ../react-probe/profile-deps beside the checkout); where jsdom does not resolve there, every lane skips
+//       it (counted and listed as skipped), so a checkout without it is not a failure.
 // Exit status is nonzero on any failure. Each run writes an immutable receipt
 // named by compiler revision under reports/. Built binaries are named by lane
 // (.out/<fixture>.<lane>.<mode>.wasm) so concurrent lanes never share a file.
@@ -108,6 +111,7 @@
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compilerProvenance, staleDist } from "../provenance.mjs";
@@ -246,6 +250,12 @@ const run = (args, env, cwd) => {
   return { stdout: r.stdout, outcome, error, stderr: firstErr };
 };
 
+/** Whether jsdom resolves where the prelude's auditRealDom loads it from (react-probe/profile-deps beside the checkout). */
+let jsdomResolved;
+const jsdomResolves = () => jsdomResolved ??= (() => {
+  try { createRequire(path.resolve(here, "../../../react-probe/profile-deps/package.json")).resolve("jsdom"); return true; } catch { return false; }
+})();
+
 /** One fixture, every requested mode. */
 async function check(compile, name) {
   const acc0 = { ...acc };
@@ -255,6 +265,8 @@ async function check(compile, name) {
   // lacks; the engine lane skips it (counted and listed, never silently).
   const nativeOnly = /^\/\/ @native-only: (.+)$/m.exec(src)?.[1]?.trim();
   if (nativeOnly && dynModel !== "native") return { name, input: sha(src), skipped: nativeOnly, ok: true, builds: [] };
+  const needsJsdom = /^\/\/ @needs-jsdom: (.+)$/m.exec(src)?.[1]?.trim();
+  if (needsJsdom && !jsdomResolves()) return { name, input: sha(src), skipped: `needs-jsdom: ${needsJsdom} (jsdom does not resolve from ../react-probe/profile-deps)`, ok: true, builds: [] };
   // The native-host simulation lane runs hostHandles fixtures only; one that needs a real page says why.
   if (nativeSim) {
     // (A fixture named on the command line runs even without the hostHandles option, to check a family by hand.)
@@ -377,7 +389,7 @@ async function fastPathHits(wasm, specs, cwd) {
 
 const line = (item) => {
   const b = item.builds.find((x) => !x.ok), o = item.oracle;
-  if (item.skipped) return `skip ${item.name}  (${/^(native-any-only|native-sim|plain-native-only)/.test(item.skipped) ? "" : "native-only: "}${item.skipped})`;
+  if (item.skipped) return `skip ${item.name}  (${/^(native-any-only|native-sim|plain-native-only|needs-jsdom)/.test(item.skipped) ? "" : "native-only: "}${item.skipped})`;
   if (item.knownDefect && item.ok) return `xfail ${item.name}  (known defect: ${item.knownDefect})`;
   return `${item.ok ? "ok  " : "FAIL"} ${item.name}${b ? `  [${b.mode}] ${b.why ?? b.diagnostics?.[0] ?? `got ${JSON.stringify(b.stdout)} ${b.outcome}${b.error ? ` (${b.error})` : ""} want ${JSON.stringify(o?.stdout)} ${o?.outcome}${o?.error ? ` (${o.error})` : ""}`}` : ""}`;
 };

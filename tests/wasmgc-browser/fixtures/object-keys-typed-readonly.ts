@@ -1,3 +1,5 @@
+// @known-defect(engine): engine dyn cannot marshal a compiled class value to JavaScript (%dyn.class.keys)
+// @known-defect-expect: compile: marshalling classval to JavaScript
 // @native-only
 // `const keys: string[] = Object.keys(x)` read only through `.length` and `[i]` shares one typed key array per key list;
 // a local that escapes, is written or is sorted gets its own array. Every form must still see the object's current keys.

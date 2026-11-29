@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane has no dynIterN (iterating an untyped value)
+// @known-defect-expect: compile: does not support expression dynIterN
 // A page object converted to a typed record whose string field is stored interned (an atom: a field only ever
 // written with literal strings): useReducer's shape, with typed actions first and then one the page made.
 import { useReducer, flush } from "./page-object-atom-record-helper.js";

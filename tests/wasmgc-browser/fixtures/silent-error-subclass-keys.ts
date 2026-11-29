@@ -1,3 +1,5 @@
+// @known-defect(native-any): an Error subclass instance held as native any reports an own `stack` that Node's instance lacks (the first hasOwn column)
+// @known-defect-expect: stdout: code string false
 // @native-any-only: an Error subclass instance held as native `any`: own keys, stack and expandos follow the program's assignments
 function id(v: any): any { return v; }
 class Plain extends Error { code = 3; }

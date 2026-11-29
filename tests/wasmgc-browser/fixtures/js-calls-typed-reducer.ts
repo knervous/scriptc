@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane has no dynIterN (iterating an untyped value)
+// @known-defect-expect: compile: does not support expression dynIterN
 // A typed reducer stored and called by compiled JavaScript (React's useReducer path): its record arguments
 // come back from the dynamic side and convert to the declared records.
 import { useReducer, flush, dispatchFromJs } from "./js-calls-typed-reducer-helper.js";

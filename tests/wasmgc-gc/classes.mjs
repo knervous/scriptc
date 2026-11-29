@@ -1,6 +1,6 @@
 // classes.mjs <census.json...> : allocation per op by object class (escape/lifetime classification of
 // sites). The census is wgc-agent-out/w6-gc/tools/allocrun2.sh output (allocprobe2 build, ALLOC_WINDOWS).
-// Type ids ($535 dyn:obj, $536 anyref array, ...) are those of the base graph build at 07db187d.
+// Type ids ($535 dyn:obj, $536 anyref array, ...) are those of the base graph build the census was taken from.
 import fs from 'node:fs';
 const T = { '$536': 'anyarr', '$535': 'dyn:obj', '$523': 'dyn:arr', '$544': 'dyn:str box', '$541': 'dyn:num box', '$400': 'cell{any,i32}', '$512': 'shape', '$513': 'i32 array' };
 // CLOSURE_TYPES: a JSON list of the build's closure struct types ("$N", subtypes of $0 in its .wat).

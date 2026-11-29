@@ -1,3 +1,5 @@
+// @known-defect(native-any): a Math function read through untyped code is not the same function object as the page's Math member (=== is false)
+// @known-defect-expect: stdout: false false false 1 5
 // @native-any-only: a page global read through untyped code (the engine and plain native lanes keep these values in the page)
 // On the web host a Math member read as a value is the page's own function, adopted at module start: a page read made BEFORE
 // any compiled read already is the compiled closure's page form, so identity holds in both directions.

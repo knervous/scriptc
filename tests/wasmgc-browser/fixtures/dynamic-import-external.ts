@@ -3,8 +3,9 @@
 // @expect: before
 // @expect: rejected true
 // import(pkg) of a module outside the program answers a page promise of its namespace (host island.importDyn),
-// lazily (game-manager.ts getInitializedHavok `import("@babylonjs/havok")`).
+// lazily, as an app loads an optional engine on first use.
 console.log("before");
+// @ts-ignore: the package may not be installed; the page rejects the import either way
 import("binaryen").then(
   () => console.log("loaded"),
   (e: unknown) => console.log("rejected", String(e).startsWith("TypeError")),

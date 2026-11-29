@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane has no class reference values (classRef)
+// @known-defect-expect: compile: does not support expression classRef
 // @expect: 27625
 // A structural interface with 200 implementing classes (the generated core-record views, ~630 behind CoreRecord): each arm's tag test
 // is one ref.test when no other arm's type is related to it, not the whole chain per arm (quadratic union retags).

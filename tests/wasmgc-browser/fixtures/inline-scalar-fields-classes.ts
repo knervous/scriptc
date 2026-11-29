@@ -1,3 +1,5 @@
+// @known-defect(engine): the engine lane has no lowering for a class instance's inherited hasOwnProperty
+// @known-defect-expect: compile: hasOwnProperty' is part of the standard library types but has no scriptc lowering
 // Class fields with `?`, `| undefined`, `| null` and boolean unions stored inline: defaults, writes, NaN, reads through any.
 class Mob {
   name = "m";

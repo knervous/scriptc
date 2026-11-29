@@ -1,3 +1,4 @@
+// @needs-jsdom: runs on a real DOM through the prelude's auditRealDom
 // @native-only: experimentalDomMirror is a native-model compile option
 // @options: {"experimentalDomMirror": true}
 // @hits(native,native-any): ^\$dom\.isExpando$

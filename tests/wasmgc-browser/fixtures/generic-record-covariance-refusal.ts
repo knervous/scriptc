@@ -1,6 +1,6 @@
 // A generic record instantiation (here with a class view) flowing into a wider instantiation of the same generic through a union parameter:
 // TS accepts it by covariance; the record layouts differ in member types. It was refused at compile time (never a runtime trap); since
-// function adapters convert a dynamic parameter by dynCheck as coerceToExpected does (6dff96d75), `snapshot`'s `unknown` view converts to
+// function adapters convert a dynamic parameter by dynCheck as coerceToExpected does, `snapshot`'s `unknown` view converts to
 // the StoreView it holds by a checked cast (a mismatch is a catchable TypeError, not a trap), and the program runs as Node runs it.
 interface ViewOf<V, T = unknown> { readonly schemaId: number; view(bytes: number[]): V | null; snapshot(view: V): T }
 interface CodecOf<T> { readonly schemaId: number; encode(value: T): number[] }
