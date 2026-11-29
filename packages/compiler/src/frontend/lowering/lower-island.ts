@@ -3504,7 +3504,41 @@ export function lowerStaticReadableStreamReaderCall(
     // Static numeric Math calls precede the island path. The scalar methods
     // use their declared arity; min/max and hypot accept their variadic forms.
     const staticMath = isMath ? own(STATIC_MATH_FNS, name) : undefined;
+    // An untyped argument converts by ToNumber (undefined is NaN, null and false 0, a string its number, an
+    // object its valueOf), never by the checked number cast, as Math's functions do: every argument evaluates
+    // first, then each converts in order.
+    const numberArgs = (): { stmts: IrStmt[]; args: IrExpr[] } => {
+      const untyped = call.arguments.map((a) => {
+        const k = lowerer.mapTypeOf(lowerer.typeOf(a))?.kind;
+        return k === "dyn" || k === "jsval";
+      });
+      if (!untyped.some(Boolean)) return { stmts: [], args: call.arguments.map((a) => lowerer.lowerExprExpecting(a, F64)) };
+      const stmts: IrStmt[] = [];
+      const held = call.arguments.map((a, i) => {
+        const v = untyped[i] ? lowerer.lowerExpr(a) : lowerer.lowerExprExpecting(a, F64);
+        const local = lowerer.declareHiddenLocal("%mathArg", v.type);
+        stmts.push({ kind: "varDecl", localId: local.id, init: v, loc: v.loc });
+        return { local, type: v.type };
+      });
+      const args = held.map(({ local, type }, i): IrExpr => {
+        const ref: IrExpr = { kind: "varRef", localId: local.id, type, loc };
+        return untyped[i] ? { kind: "libCall", fn: "dyn.toNumberCoerce", args: [lowerer.coerceInto(call.arguments[i]!, ref, DYN)], type: F64, loc }
+          : lowerer.coerceInto(call.arguments[i]!, ref, F64);
+      });
+      // The conversions run in order after every argument: each into its own local.
+      const converted = args.map((arg) => {
+        const local = lowerer.declareHiddenLocal("%mathNum", F64);
+        stmts.push({ kind: "varDecl", localId: local.id, init: arg, loc });
+        return { kind: "varRef", localId: local.id, type: F64, loc } as IrExpr;
+      });
+      return { stmts, args: converted };
+    };
+    const withStmts = (stmts: IrStmt[], result: IrExpr): IrExpr => stmts.length ? { kind: "seqExpr", stmts, result, type: F64, loc } : result;
     if (staticMath && name === "hypot") {
+      if (call.arguments.every((a) => !ts.isSpreadElement(a))) {
+        const { stmts, args } = numberArgs();
+        return withStmts(stmts, { kind: "libCall", fn: staticMath.fn, args: [{ kind: "arrayLit", elems: args, type: arrayOf(F64), loc }], type: F64, loc });
+      }
       const elems = call.arguments.map((a) => ts.isSpreadElement(a)
         ? lowerer.lowerExprExpecting(a.expression, arrayOf(F64))
         : lowerer.lowerExprExpecting(a, F64));
@@ -3529,16 +3563,16 @@ export function lowerStaticReadableStreamReaderCall(
         if (call.arguments.length === 0) {
           return { kind: "numLit", value: name === "max" ? -Infinity : Infinity, type: F64, loc };
         }
-        const args = call.arguments.map((a) => lowerer.lowerExprExpecting(a, F64));
+        const { stmts, args } = numberArgs();
         let acc = args[0]!;
         for (let i = 1; i < args.length; i++) {
           acc = { kind: "libCall", fn: staticMath.fn, args: [acc, args[i]!], type: F64, loc };
         }
-        return acc;
+        return withStmts(stmts, acc);
       }
       if (call.arguments.length === staticMath.arity) {
-        const args = call.arguments.map((a) => lowerer.lowerExprExpecting(a, F64));
-        return { kind: "libCall", fn: staticMath.fn, args, type: F64, loc };
+        const { stmts, args } = numberArgs();
+        return withStmts(stmts, { kind: "libCall", fn: staticMath.fn, args, type: F64, loc });
       }
     }
     // `Math.max(...xs)` / `Math.min(...xs)` over a number[]: a STATIC

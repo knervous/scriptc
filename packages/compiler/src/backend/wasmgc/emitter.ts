@@ -58,7 +58,7 @@ import { domDirectImport } from "./host.js";
 import { pageCodeFree, PN_EXT, PN_TYPE, PN_FLAGS, PN_EPOCH, PN_PARENT, PN_FIRST, PN_LAST, PN_NEXT, PN_PREV, PN_DOC, PN_DOC_EPOCH, PN_DOC_ID, PN_PROPS, PN_NPROPS, PNF_INERT, PNF_SUBTREE_INERT, PNF_KNOWN_CHILDREN, PNF_KNOWN_PARENT, UNSAFE_TAGS } from "./dom-mirror.js";
 import { dynEngine, DYN_THIS } from "./dyn-engine.js";
 import { EXECUTED_SPECIALIZABLE, type ProfileSite, type SiteProfileIndex } from "./site-profile.js";
-import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, CLASSOBJ_CAPS, FN_CLASS } from "./types.js";
+import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, DYN_ARR_NUMS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, CLASSOBJ_CAPS, FN_CLASS } from "./types.js";
 import { findConstructorStructs, isInt32, keySetDispatcherKey, type CtorPut, type CtorFieldKind } from "./ctor-structs.js";
 import { computeIntShadows } from "./int-shadow.js";
 import { opaqueModuleId } from "../../frontend/lowering/stable-names.js";
@@ -4495,7 +4495,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   }) : defineHelper("$dyn.toString", () => {
     const v = () => m.local.get(0, binaryen.anyref), out = () => m.local.get(1, binaryen.externref), i = () => m.local.get(2, i32), e = () => m.local.get(3, binaryen.anyref);
     const arr = types.dynBox("dyn:arr"), bool = types.dynBox("dyn:bool"), str = types.dynBox("dyn:str");
-    const items = () => m.struct.get(0, m.ref.cast(v(), nonNull(arr.ref)), types.anyArray(), false), len = () => m.struct.get(1, m.ref.cast(v(), nonNull(arr.ref)), i32, false);
+    const items = () => dynArrItems(m.ref.cast(v(), nonNull(arr.ref))), len = () => m.struct.get(1, m.ref.cast(v(), nonNull(arr.ref)), i32, false);
     m.addFunction("$dyn.toString", binaryen.anyref, binaryen.externref, [binaryen.externref, i32, binaryen.anyref], m.block(null, [
       m.if(m.ref.is_null(v()), m.return(stringConst(m, "undefined"))),
       m.if(m.ref.test(v(), nonNull(str.ref)), m.return(m.struct.get(0, m.ref.cast(v(), nonNull(str.ref)), binaryen.externref, false))),
@@ -4787,7 +4787,39 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         clsSet("%Error", "%cause", m.ref.cast(err(), nonNull(types.classOf("%Error").ref)), causeBox(m.call(dynGetAtom(), [o(), atom()], A))),
         clsSet("%Error", "%causeEnumerable", m.ref.cast(err(), nonNull(types.classOf("%Error").ref)), m.i32.const(0))]))));
   });
-  const newDynArr = (cap: number) => m.struct.new([m.array.new_default(heapOf(types.anyArray()), cap), m.i32.const(0), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref)], dynArr().heap);
+  /* ── number arrays ──────────────────────────────────────────────────────
+   * A compiled dyn array may hold its elements as unboxed numbers (`nums`, DYN_ARR_NUMS: a literal of numbers,
+   * `this.elements = [ 1, 0, 0, 0, ... ]`). Then `items` is unused, and the length counts `nums`. The element fast
+   * paths (number-keyed reads and in-range or appending number writes at their sites) use `nums` in place; every other
+   * access to the elements goes through dynArrItems, which first moves them into boxed `items` for good ($arr.unpack),
+   * so each existing path sees the array it always did. */
+  const dynArrNums = (a: number): number => m.struct.get(DYN_ARR_NUMS, a, types.f64Array(), false);
+  const arrUnpack = (): string => defineOwn("$arr.unpack", [dynArr().ref], types.anyArray(), () => {
+    const ns = temp(types.f64Array()), it = temp(types.anyArray()), i = temp(i32), n = temp(i32), done = "unpacked", next = "unpack";
+    const A0 = () => m.local.get(0, dynArr().ref), NS = () => m.ref.as_non_null(m.local.get(ns, types.f64Array())), I = () => m.local.get(i, i32);
+    return m.block(null, [
+      m.local.set(ns, dynArrNums(A0())),
+      m.if(m.ref.is_null(m.local.get(ns, types.f64Array())), m.return(m.struct.get(DYN_ARR_ITEMS, A0(), types.anyArray(), false))),
+      m.local.set(n, m.struct.get(DYN_ARR_LEN, A0(), i32, false)),
+      m.local.set(it, m.array.new_default(heapOf(types.anyArray()), m.array.len(NS()))),
+      m.local.set(i, m.i32.const(0)),
+      m.block(done, [m.loop(next, m.block(null, [
+        m.br(done, m.i32.ge_u(I(), m.local.get(n, i32))),
+        m.array.set(m.local.get(it, types.anyArray()), I(), boxDyn("dyn:num", m.array.get(NS(), I(), f64, false))),
+        m.local.set(i, m.i32.add(I(), m.i32.const(1))),
+        m.br(next)]))]),
+      m.struct.set(DYN_ARR_ITEMS, A0(), m.local.get(it, types.anyArray())),
+      m.struct.set(DYN_ARR_NUMS, A0(), m.ref.null(types.f64Array())),
+      m.local.get(it, types.anyArray())], types.anyArray());
+  });
+  const arrItemsHelper = (): string => fastHelper("$arr.items", [dynArr().ref], types.anyArray(), [], () =>
+    m.if(m.ref.is_null(dynArrNums(m.local.get(0, dynArr().ref))), m.struct.get(DYN_ARR_ITEMS, m.local.get(0, dynArr().ref), types.anyArray(), false),
+      m.call(arrUnpack(), [m.local.get(0, dynArr().ref)], types.anyArray())));
+  /** A dyn array's boxed elements (`items`), moving unboxed numbers there first. Takes struct.get's operands. */
+  const dynArrItems = (a: number, ..._rest: unknown[]): number => m.call(arrItemsHelper(), [a], types.anyArray());
+  /** Replaces a dyn array's boxed elements (the array then holds no unboxed numbers). `a` is read twice. */
+  const dynArrSetItems = (a: () => number, items: number): number => m.block(null, [m.struct.set(DYN_ARR_ITEMS, a(), items), m.struct.set(DYN_ARR_NUMS, a(), m.ref.null(types.f64Array()))]);
+  const newDynArr = (cap: number) => m.struct.new([m.array.new_default(heapOf(types.anyArray()), cap), m.i32.const(0), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref), m.ref.null(types.f64Array())], dynArr().heap);
   const newDynObj = () => dobj.create();
   /** An array pattern's value at position i of a pristine compiled array
    * (dyn.arrayPatternElement): the element below the length, else undefined. */
@@ -4795,16 +4827,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const a = () => m.local.get(0, dynArr().ref), i = () => m.local.get(1, i32);
     m.addFunction("$dyn.arr.patternAt", binaryen.createType([dynArr().ref, i32]), A, [],
       m.if(m.i32.lt_u(i(), m.struct.get(DYN_ARR_LEN, a(), i32, false)),
-        readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), i(), A, false)), m.ref.null(A)));
+        readItem(m.array.get(dynArrItems(a(), types.anyArray(), false), i(), A, false)), m.ref.null(A)));
   });
   const dynArrPush = () => defineHelper("$dyn.arr.push", () => {
     const a = () => m.local.get(0, dynArr().ref), v = () => m.local.get(1, A), grown = () => m.local.get(2, types.anyArray());
-    const items = () => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
+    const items = () => dynArrItems(a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     m.addFunction("$dyn.arr.push", binaryen.createType([dynArr().ref, A]), binaryen.none, [types.anyArray()], m.block(null, [
       m.if(m.i32.ge_s(len(), m.array.len(items())), m.block(null, [
         m.local.set(2, m.array.new_default(heapOf(types.anyArray()), m.i32.add(m.i32.shl(len(), m.i32.const(1)), m.i32.const(4)))),
         m.array.copy(grown(), m.i32.const(0), items(), m.i32.const(0), len()),
-        m.struct.set(DYN_ARR_ITEMS, a(), grown())])),
+        dynArrSetItems(a, grown())])),
       m.array.set(items(), len(), v()),
       m.struct.set(DYN_ARR_LEN, a(), m.i32.add(len(), m.i32.const(1))),
     ]));
@@ -4829,7 +4861,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynArrLevel = () => defineHelper("$dyn.arr.level", () => {
     arrMarks();
     const acc = types.dynBox("dyn:acc"), a = () => m.local.get(0, dynArr().ref), x = () => m.local.get(1, A);
-    const items = () => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
+    const items = () => dynArrItems(a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     m.addFunction("$dyn.arr.level", dynArr().ref, i32, [A], m.block(null, [
       m.if(m.i32.ge_u(len(), m.array.len(items())), m.return(m.i32.const(0))),
       m.local.set(1, m.array.get(items(), len(), A, false)),
@@ -4846,12 +4878,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynArrIntegrity = () => defineHelper("$dyn.arr.integrity", () => {
     arrMarks();
     const acc = types.dynBox("dyn:acc"), a = () => m.local.get(0, dynArr().ref), level = () => m.local.get(1, i32), grown = () => m.local.get(2, types.anyArray());
-    const items = () => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
+    const items = () => dynArrItems(a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     m.addFunction("$dyn.arr.integrity", binaryen.createType([dynArr().ref, i32]), binaryen.none, [types.anyArray()], m.block(null, [
       m.if(m.i32.ge_u(len(), m.array.len(items())), m.block(null, [
         m.local.set(2, m.array.new_default(heapOf(types.anyArray()), m.i32.add(len(), m.i32.const(1)))),
         m.array.copy(grown(), m.i32.const(0), items(), m.i32.const(0), len()),
-        m.struct.set(DYN_ARR_ITEMS, a(), grown())])),
+        dynArrSetItems(a, grown())])),
       // Never lower an array's level (freeze after seal upgrades; seal after freeze keeps frozen).
       m.if(m.i32.lt_u(m.call(dynArrLevel(), [a()], i32), level()), m.array.set(items(), len(),
         m.if(m.i32.eq(level(), m.i32.const(2)), m.global.get("$arr.freezeMark", nonNull(acc.ref)), m.global.get("$arr.sealMark", nonNull(acc.ref))))),
@@ -5015,7 +5047,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Native dyn arrays: element write (growing; skipped slots read as undefined) and length write. */
   const dynArrSet = () => defineHelper("$dyn.arr.set", () => {
     const a = () => m.local.get(0, dynArr().ref), i = () => m.local.get(1, i32), v = () => m.local.get(2, A), grown = () => m.local.get(3, types.anyArray());
-    const items = () => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
+    const items = () => dynArrItems(a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     m.addFunction("$dyn.arr.set", binaryen.createType([dynArr().ref, i32, A]), binaryen.none, [types.anyArray(), i32], m.block(null, [
       // A frozen array takes no write; a sealed one no new index.
       ...(types.nativeDyn ? [
@@ -5028,7 +5060,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.ge_u(i(), m.array.len(items())), m.block(null, [
         m.local.set(3, m.array.new_default(heapOf(types.anyArray()), m.i32.add(m.i32.add(i(), m.i32.shr_u(i(), m.i32.const(1))), m.i32.const(4)))),
         m.array.copy(grown(), m.i32.const(0), items(), m.i32.const(0), len()),
-        m.struct.set(DYN_ARR_ITEMS, a(), grown())])),
+        dynArrSetItems(a, grown())])),
       // Slots skipped by a write past the end are holes.
       ...(types.nativeDyn ? [m.if(m.i32.gt_u(i(), len()), m.block(null, [
         m.local.set(4, len()),
@@ -5045,13 +5077,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynArrCtor = () => defineHelper("$dyn.arr.ctor", () => {
     const v = () => m.local.get(0, A), n = () => m.local.get(1, f64), len = () => m.local.get(2, i32);
     m.addFunction("$dyn.arr.ctor", A, dynArr().ref, [f64, i32], m.block(null, [
-      m.if(m.i32.eqz(isA(v(), "dyn:num")), m.return(m.struct.new([m.array.new_fixed(heapOf(types.anyArray()), [v()]), m.i32.const(1), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref)], dynArr().heap))),
+      m.if(m.i32.eqz(isA(v(), "dyn:num")), m.return(m.struct.new([m.array.new_fixed(heapOf(types.anyArray()), [v()]), m.i32.const(1), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref), m.ref.null(types.f64Array())], dynArr().heap))),
       m.local.set(1, numOf(v())),
       m.if(m.i32.eqz(m.i32.and(m.f64.eq(n(), m.f64.trunc(n())), m.i32.and(m.f64.ge(n(), m.f64.const(0)), m.f64.lt(n(), m.f64.const(4294967296))))),
         throwError("%RangeError", "Invalid array length")),
       m.if(m.f64.ge(n(), m.f64.const(2147483648)), throwError("%RangeError", "array lengths of 2^31 or more are not supported")),
       m.local.set(2, m.i32.trunc_s_sat.f64(n())),
-      m.struct.new([m.array.new(heapOf(types.anyArray()), len(), hole()), len(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref)], dynArr().heap),
+      m.struct.new([m.array.new(heapOf(types.anyArray()), len(), hole()), len(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref), m.ref.null(types.f64Array())], dynArr().heap),
     ], dynArr().ref));
   });
   /** `Array.from({ length }, mapper?, receiver?)`: the mapper is checked
@@ -5068,17 +5100,17 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.f64.gt(n(), m.f64.const(4294967295)), throwError("%RangeError", "Invalid array length")),
       m.if(m.f64.ge(n(), m.f64.const(2147483648)), throwError("%RangeError", "array lengths of 2^31 or more are not supported")),
       m.local.set(4, m.i32.trunc_s_sat.f64(n())),
-      m.local.set(5, m.struct.new([m.array.new_default(heapOf(types.anyArray()), count()), count(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref)], dynArr().heap)),
+      m.local.set(5, m.struct.new([m.array.new_default(heapOf(types.anyArray()), count()), count(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref), m.ref.null(types.f64Array())], dynArr().heap)),
       m.if(m.i32.eqz(m.ref.is_null(fn())), m.block("from.done", [m.loop("from.next", m.block(null, [
         m.br("from.done", m.i32.ge_s(i(), count())),
-        m.array.set(m.struct.get(DYN_ARR_ITEMS, out(), types.anyArray(), false), i(), call3(fn(), self(), 2, m.ref.null(A), boxDyn("dyn:num", m.f64.convert_s.i32(i())), m.ref.null(A))),
+        m.array.set(dynArrItems(out(), types.anyArray(), false), i(), call3(fn(), self(), 2, m.ref.null(A), boxDyn("dyn:num", m.f64.convert_s.i32(i())), m.ref.null(A))),
         m.local.set(6, m.i32.add(i(), m.i32.const(1))), m.br("from.next")]))])),
       out(),
     ], dynArr().ref));
   });
   const dynArrSetLength = () => defineHelper("$dyn.arr.setLength", () => {
     const a = () => m.local.get(0, dynArr().ref), n = () => m.local.get(1, i32), j = () => m.local.get(2, i32);
-    const items = () => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
+    const items = () => dynArrItems(a(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     m.addFunction("$dyn.arr.setLength", binaryen.createType([dynArr().ref, i32]), binaryen.none, [i32], m.block(null, [
       ...(types.nativeDyn ? [m.if(m.i32.ne(n(), len()), arrGuard(a, 1, "Cannot change the length of a sealed or frozen array"))] : []),
       m.if(m.i32.gt_s(n(), len()), m.block(null, [m.call(dynArrSet(), [a(), m.i32.sub(n(), m.i32.const(1)), types.nativeDyn ? hole() : m.ref.null(A)], binaryen.none), m.return()])),
@@ -5283,7 +5315,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.return(m.i32.const(1))),
         m.local.set(2, dobj.index(a())),
         m.return(m.if(m.i32.lt_u(idx(), m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)),
-          m.i32.eqz(isHole(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), idx(), A, false))), m.call(dynArrHasNamed(), [v(), a()], i32)))])),
+          m.i32.eqz(isHole(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), idx(), A, false))), m.call(dynArrHasNamed(), [v(), a()], i32)))])),
       nullishThrow(v, "in", a),
       // A compiled Error: its own stack / message / name (prototype members), an own cause, then Object.prototype's.
       ...(errorsOn() ? [m.if(m.ref.test(v(), nonNull(types.classOf("%Error").ref)), m.return(m.if(m.i32.eq(a(), m.i32.const(dobj.atom("cause"))), m.i32.eqz(m.ref.is_null(errCause(v()))),
@@ -5325,7 +5357,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         ...(types.nativeDyn ? [m.if(m.i32.lt_u(idx(), m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)),
           arrGuard(() => asA(v(), "dyn:arr"), 1, "Cannot delete property of a sealed or frozen array"))] : []),
         m.if(m.i32.lt_u(idx(), m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)),
-          m.array.set(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), idx(), types.nativeDyn ? hole() : m.ref.null(A)))])),
+          m.array.set(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), idx(), types.nativeDyn ? hole() : m.ref.null(A)))])),
       ...(types.nativeDyn ? [m.if(typedIs(v()), throwError("%TypeError", "deleting a field of a typed record is not supported"))] : []),
       ...(types.nativeDyn && types.matchArr() ? [m.if(matchHas(v, a), throwError("%TypeError", "deleting a typed match result's index, input or groups is not supported yet"))] : []),
       // A crossed Map/Set deletes in its page collection (before crossing it has no own properties).
@@ -5436,7 +5468,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const v = () => m.local.get(0, A), out = () => m.local.get(1, dynArr().ref), j = () => m.local.get(2, i32), n = () => m.local.get(3, i32);
     const indices = (len: number, tag: string) => m.block(null, [m.local.set(3, len),
       m.block(`idone.${tag}`, [m.loop(`inext.${tag}`, m.block(null, [m.br(`idone.${tag}`, m.i32.ge_s(j(), n())),
-        m.if(tag === "arr" ? m.i32.eqz(isHole(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), j(), A, false))) : m.i32.const(1),
+        m.if(tag === "arr" ? m.i32.eqz(isHole(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), j(), A, false))) : m.i32.const(1),
           m.call(dynArrPush(), [out(), boxDyn("dyn:str", hostCall("num.toString", [m.f64.convert_s.i32(j())], [f64], ST))], binaryen.none)),
         m.local.set(2, m.i32.add(j(), m.i32.const(1))), m.br(`inext.${tag}`)]))])]);
     m.addFunction("$dyn.keys", A, A, [dynArr().ref, i32, i32], m.block(null, [
@@ -5494,7 +5526,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.if(isA(v(), "dyn:arr"), opts.hostHandles ? m.i32.const(1) : m.ref.is_null(m.struct.get(DYN_ARR_JS, asA(v(), "dyn:arr"), E_, false)), m.i32.const(0)), m.block(null, [
         m.local.set(3, m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)), m.local.set(1, newDynArr(m.i32.add(n(), m.i32.const(1)))),
         m.block("ok.done", [m.loop("ok.next", m.block(null, [m.br("ok.done", m.i32.ge_s(j(), n())),
-          m.if(m.i32.eqz(isHole(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), j(), A, false))),
+          m.if(m.i32.eqz(isHole(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), j(), A, false))),
             m.call(dynArrPush(), [out(), index()], binaryen.none)),
           m.local.set(2, m.i32.add(j(), m.i32.const(1))), m.br("ok.next")]))]),
         m.call(dynArrPush(), [out(), boxDyn("dyn:str", stringConst(m, "length"))], binaryen.none),
@@ -5509,7 +5541,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Object.values (entries = 0) / Object.entries (1): the enumerable own string keys' values, read in key order. */
   const dynObjValues = (entries: boolean) => defineHelper(entries ? "$dyn.entries" : "$dyn.values", () => {
     const v = () => m.local.get(0, A), keys = () => m.local.get(1, dynArr().ref), out = () => m.local.get(2, dynArr().ref), j = () => m.local.get(3, i32);
-    const key = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, keys(), types.anyArray(), false), j(), A, false), val = () => m.local.get(4, A), pair = () => m.local.get(5, dynArr().ref);
+    const key = () => m.array.get(dynArrItems(keys(), types.anyArray(), false), j(), A, false), val = () => m.local.get(4, A), pair = () => m.local.get(5, dynArr().ref);
     const name = entries ? "$dyn.entries" : "$dyn.values";
     m.addFunction(name, A, A, [dynArr().ref, dynArr().ref, i32, A, dynArr().ref, i32], m.block(null, [
       nullishThrow(v, "convert"),
@@ -5590,7 +5622,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const v = () => m.local.get(0, A), src = () => m.local.get(1, dynArr().ref), dst = () => m.local.get(2, dynArr().ref);
     const i = () => m.local.get(3, i32), n = () => m.local.get(4, i32), out = () => m.local.get(5, A), keys = () => m.local.get(6, dynArr().ref);
     const key = () => m.local.get(7, A), val = () => m.local.get(8, A);
-    const items = (a: () => number) => m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false);
+    const items = (a: () => number) => dynArrItems(a(), types.anyArray(), false);
     const len = (a: () => number) => m.struct.get(DYN_ARR_LEN, a(), i32, false);
     const at = (a: () => number, j: () => number) => m.array.get(items(a), j(), A, false);
     const again = (x: number) => m.call("$dyn.sclone", [x, src(), dst()], A);
@@ -5662,7 +5694,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Object.defineProperties(o, props): every descriptor is read first (props' enumerable own keys), then defined in order. */
   const dynDefineProps = () => defineHelper("$dyn.defineProps", () => {
     const o = () => m.local.get(0, A), p = () => m.local.get(1, A), keys = () => m.local.get(2, dynArr().ref), descs = () => m.local.get(3, dynArr().ref), j = () => m.local.get(4, i32);
-    const at = (a: () => number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), j(), A, false);
+    const at = (a: () => number) => m.array.get(dynArrItems(a(), types.anyArray(), false), j(), A, false);
     m.addFunction("$dyn.defineProps", binaryen.createType([A, A]), A, [dynArr().ref, dynArr().ref, i32], m.block(null, [
       m.if(m.i32.eqz(m.i32.or(isNativeObject(o), isPageValue(o))), throwError("%TypeError", "Object.defineProperties called on non-object")),
       m.if(isPageValue(o), m.return(m.block(null, [m.drop(hostCall("js.objOp2", [stringConst(m, "defineProperties"), m.call(dynToJs(), [o()], E_), m.call(dynToJs(), [p()], E_)], [E_, E_, E_], E_)), o()], A))),
@@ -5682,7 +5714,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Object.getOwnPropertyDescriptors: a native object (or function bag) natively; anything else through its page form. */
   const dynOwnDescriptors = () => defineHelper("$dyn.ownDescriptors", () => {
     const v = () => m.local.get(0, A), src = () => m.local.get(1, A), keys = () => m.local.get(2, dynArr().ref), out = () => m.local.get(3, dynObj().ref), j = () => m.local.get(4, i32);
-    const atom = () => keyAtomOf(m.array.get(m.struct.get(DYN_ARR_ITEMS, keys(), types.anyArray(), false), j(), A, false));
+    const atom = () => keyAtomOf(m.array.get(dynArrItems(keys(), types.anyArray(), false), j(), A, false));
     m.addFunction("$dyn.ownDescriptors", A, A, [A, dynArr().ref, dynObj().ref, i32], m.block(null, [
       nullishThrow(v, "convert"),
       m.if(m.if(isA(v(), "dyn:obj"), m.ref.is_null(m.struct.get(OBJ_JS, asA(v(), "dyn:obj"), E_, false)), m.i32.const(0)), m.local.set(1, v())),
@@ -5876,7 +5908,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const v = () => m.local.get(0, A), out = () => m.local.get(1, dynArr().ref), p = () => m.local.get(2, A), seen = () => m.local.get(3, dynArr().ref);
     const ks = () => m.local.get(4, dynArr().ref), i = () => m.local.get(5, i32), j = () => m.local.get(6, i32), hit = () => m.local.get(7, i32);
     const len = (a: () => number) => m.struct.get(DYN_ARR_LEN, a(), i32, false);
-    const at = (a: () => number, x: () => number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), x(), A, false);
+    const at = (a: () => number, x: () => number) => m.array.get(dynArrItems(a(), types.anyArray(), false), x(), A, false);
     const pushAll = (dst: () => number, src: () => number, label: string) => m.block(null, [m.local.set(5, m.i32.const(0)),
       m.block(`${label}.done`, [m.loop(`${label}.next`, m.block(null, [m.br(`${label}.done`, m.i32.ge_s(i(), len(src))),
         m.call(dynArrPush(), [dst(), at(src, i)], binaryen.none), m.local.set(5, m.i32.add(i(), m.i32.const(1))), m.br(`${label}.next`)]))])]);
@@ -6063,7 +6095,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.return(boxDyn("dyn:num", m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false))))),
         m.local.set(2, dobj.index(a())),
         m.if(m.i32.lt_u(idx(), m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)),
-          m.return(readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), idx(), A, false)))),
+          m.return(readItem(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), idx(), A, false)))),
         // Any other key: an own named property, else inherited.
         m.return(m.if(m.i32.eq(idx(), m.i32.const(-1)), m.call(dynArrNamed(), [v(), a()], A), m.ref.null(A)))])),
       m.if(m.i32.and(isA(v(), "dyn:str"), m.i32.eq(a(), m.i32.const(dobj.atom("length")))),
@@ -6123,7 +6155,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const nparams = t.params.length + (hidden ? 1 : 0);
       const b = withOwnLocals(1 + nparams, () => {
         const env = () => m.ref.cast(m.local.get(0, binaryen.structref), nonNull(dynArr().ref));
-        const fnv = m.array.get(m.struct.get(DYN_ARR_ITEMS, env(), types.anyArray(), false), m.i32.const(0), A, false);
+        const fnv = m.array.get(dynArrItems(env(), types.anyArray(), false), m.i32.const(0), A, false);
         // A typed-rest signature (`...codes: number[]`) ends in the rest array: its items are the
         // call's trailing arguments, never one array argument.
         const typedRest = t.rest === true && t.restAbi === "typed" && t.params.length > 0 && t.params[t.params.length - 1]!.kind === "array";
@@ -6359,7 +6391,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // "length", a canonical index in range (the atom's index value), or undefined.
     const arrayKey = m.if(isLength(), boxDyn("dyn:num", m.f64.convert_s.i32(len())), m.block(null, [
       m.local.set(idx, dobj.index(atom())),
-      m.if(m.i32.lt_u(m.local.get(idx, i32), len()), readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), m.local.get(idx, i32), A, false)),
+      m.if(m.i32.lt_u(m.local.get(idx, i32), len()), readItem(m.array.get(dynArrItems(arr(), types.anyArray(), false), m.local.get(idx, i32), A, false)),
         m.if(m.i32.eq(m.local.get(idx, i32), m.i32.const(-1)), m.call(dynArrNamed(), [val(), atom()], A), m.ref.null(A)))], A));
     // Compiled values with no own property here (strings, numbers, booleans) read an inherited member.
     const page = () => browser ? m.if(compiledRef(val()), m.call(dynInherited(), [val(), atom()], A),
@@ -7264,6 +7296,30 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, m.ref.as_non_null(Bv()), i32, false))),
         boxDyn("dyn:num", bytes.loadNumber(elem, m.ref.as_non_null(Bv()), I())), m.ref.null(A))], A);
   };
+  /** The number-keyed element read of a compiled dyn array `arr` (non-null) at index `K` (f64), as the index reader's
+   * first arm answers it, branching to `done` with the element; falls through (no value) when `K` is no index below the
+   * length. Unboxed numbers box (the reserved undefined NaN is an undefined element); a boxed element is itself, a hole
+   * undefined. `i` is an i32 scratch local. */
+  const dynArrIndexRead = (arr: () => number, K: () => number, i: number, done: string): number => {
+    const I = () => m.local.get(i, i32), ns = temp(types.f64Array()), x = temp(A), X = () => m.local.get(x, A);
+    return m.block(null, [
+      m.local.set(i, m.i32.trunc_s_sat.f64(K())),
+      m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))), m.block(null, [
+        m.local.set(ns, dynArrNums(arr())),
+        m.if(m.i32.eqz(m.ref.is_null(m.local.get(ns, types.f64Array()))), m.block(null, [...fastHit("index.get.array"),
+          m.br(done, undefined, f64ToDyn(m.array.get(m.ref.as_non_null(m.local.get(ns, types.f64Array())), I(), f64, false)))])),
+        m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
+        ...fastHit("index.get.array"),
+        m.br(done, undefined, m.select(isHole(X()), m.ref.null(A), X()))]))]);
+  };
+  /** `$dyn.index.near.<reader>(v, k)`: the array arm (dynArrIndexRead) out of line, then the index reader. */
+  const indexNearHelper = (callee: string): string => defineOwn(`$dyn.index.near.${symbol(callee)}`, [A, f64], A, () => {
+    const i = temp(i32), done = "near";
+    const V = () => m.local.get(0, A), K = () => m.local.get(1, f64);
+    return m.block(done, [
+      m.if(isA(V(), "dyn:arr"), dynArrIndexRead(() => asA(V(), "dyn:arr"), K, i, done)),
+      m.call(symbol(callee), [V(), K()], A)], A);
+  });
   const indexGetAtSite = (e: IrExpr & { kind: "call" }): number | null => {
     if (!types.nativeDyn || (e.callee !== "%dyn.class.index.get" && e.callee !== "%dyn.class.index.getOptional") || e.args.length !== 2 || e.args[1]!.type.kind !== "f64") return null;
     { const typed = typedReceiver(e.args[0]!); if (typed) return typedIndexGet(typed, e.args[1]!); }
@@ -7272,31 +7328,51 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (!inLoopBody() && !fn.ir.name.startsWith("%dyn.class.computed.")) {
       // Straight-line code (three.js's `const a11 = ae[ 0 ], a12 = ae[ 4 ], ...`): the same arm, out of line in a helper
       // small enough for the engine to inline, so each site costs one call instead of the dispatcher's.
-      const name = defineOwn(`$dyn.index.near.${symbol(e.callee)}`, [A, f64], A, () => {
-        const i = temp(i32), x = temp(A), done = "near";
-        const V = () => m.local.get(0, A), K = () => m.local.get(1, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A), arr = () => asA(V(), "dyn:arr");
-        return m.block(done, [
-          m.if(isA(V(), "dyn:arr"), m.block(null, [
-            m.local.set(i, m.i32.trunc_s_sat.f64(K())),
-            m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))), m.block(null, [
-              m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
-              ...fastHit("index.get.array"),
-              m.br(done, undefined, m.select(isHole(X()), m.ref.null(A), X()))]))])),
-          m.call(symbol(e.callee), [V(), K()], A)], A);
-      });
-      return m.call(name, [expr(e.args[0]!), expr(e.args[1]!)], A);
+      return m.call(indexNearHelper(e.callee), [expr(e.args[0]!), expr(e.args[1]!)], A);
     }
-    const v = temp(A), k = temp(f64), i = temp(i32), x = temp(A), done = `idx${labelSeq++}`;
-    const V = () => m.local.get(v, A), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A), arr = () => asA(V(), "dyn:arr");
+    const v = temp(A), k = temp(f64), i = temp(i32), done = `idx${labelSeq++}`;
+    const V = () => m.local.get(v, A), K = () => m.local.get(k, f64);
     return m.block(done, [
       m.local.set(v, expr(e.args[0]!)), m.local.set(k, expr(e.args[1]!)),
-      m.if(isA(V(), "dyn:arr"), m.block(null, [
-        m.local.set(i, m.i32.trunc_s_sat.f64(K())),
-        m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))), m.block(null, [
-          m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
-          ...fastHit("index.get.array"),
-          m.br(done, undefined, m.select(isHole(X()), m.ref.null(A), X()))]))])),
+      m.if(isA(V(), "dyn:arr"), dynArrIndexRead(() => asA(V(), "dyn:arr"), K, i, done)),
       m.call(symbol(e.callee), [V(), K()], A)], A);
+  };
+  /** `%dyn.class.index.get(v, n)` checked as `number` or `number | undefined` and read as its number (`f64`, the
+   * reserved undefined NaN for undefined): a compiled dyn array's element at an index below its length is its number
+   * without a box, as the index reader and the checker answer it. Unboxed numbers are themselves; a boxed number its
+   * value; for `number | undefined` an undefined element or a hole the undefined number. Anything else is the checker's
+   * (`check`, on the element, or on the index reader's answer for every other receiver and key), which accepts or
+   * throws exactly as before. `narrow` turns the checker's value into the f64. */
+  const indexReadAsNumber = (read: IrExpr, check: (v: number) => number, orUndefined: boolean, where: number, key: string): number | null => {
+    if (!types.nativeDyn || read.kind !== "call" || (read.callee !== "%dyn.class.index.get" && read.callee !== "%dyn.class.index.getOptional") ||
+      read.args.length !== 2 || read.args[1]!.type.kind !== "f64" || typedReceiver(read.args[0]!)) return null;
+    const callee = read.callee;
+    const name = defineOwn(`$dyn.index.num.${orUndefined ? "u" : "n"}.${symbol(callee)}.${key}`, [A, f64, ST], f64, () => {
+      const i = temp(i32), x = temp(A), ns = temp(types.f64Array()), y = temp(f64), done = "num";
+      const V = () => m.local.get(0, A), K = () => m.local.get(1, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A), arr = () => asA(V(), "dyn:arr");
+      const box = nonNull(types.dynBox("dyn:num").ref);
+      const general = () => m.block(null, [
+        ...(orUndefined ? [m.if(m.ref.is_null(X()), m.br(done, undefined, undefNaN()))] : []),
+        m.if(m.ref.test(X(), box), m.br(done, undefined, m.struct.get(0, m.ref.cast(X(), box), f64, false))),
+        m.br(done, undefined, check(X()))]);
+      return m.block(done, [
+        m.if(isA(V(), "dyn:arr"), m.block(null, [
+          m.local.set(i, m.i32.trunc_s_sat.f64(K())),
+          m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))), m.block(null, [
+            m.local.set(ns, dynArrNums(arr())),
+            m.if(m.i32.eqz(m.ref.is_null(m.local.get(ns, types.f64Array()))), m.block(null, [
+              m.local.set(y, m.array.get(m.ref.as_non_null(m.local.get(ns, types.f64Array())), I(), f64, false)),
+              // An undefined element: undefined for `number | undefined`; the checker's for `number`.
+              orUndefined ? m.br(done, undefined, m.local.get(y, f64))
+                : m.if(m.i32.eqz(isUndefNaN(m.local.get(y, f64))), m.br(done, undefined, m.local.get(y, f64)), m.block(null, [m.local.set(x, m.ref.null(A)), general()]))])),
+            m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
+            m.if(isHole(X()), m.local.set(x, m.ref.null(A))),
+            general()]))])),
+        m.local.set(x, m.call(symbol(callee), [V(), K()], A)),
+        general(),
+        m.unreachable()], f64);
+    });
+    return m.call(name, [expr(read.args[0]!), expr(read.args[1]!), where], f64);
   };
   /** `%dyn.class.index.set(v, n, x)` (`v[n] = x` for a number n, native dyn) at its site: a compiled
    * dyn array, while no array was ever sealed or frozen ($arr.anyFrozen), with an integer index below
@@ -7325,18 +7401,50 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       }
     }
     arrMarks();
-    const v = temp(A), k = temp(f64), i = temp(i32), x = temp(A), done = `idxw${labelSeq++}`;
-    const V = () => m.local.get(v, A), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32), arr = () => asA(V(), "dyn:arr");
+    // A number value (`te[ 0 ] = a11 * b11 + ...`) is computed as an f64 and boxed only where an element needs a box: an
+    // array of unboxed numbers stores it as it is (the reserved undefined NaN being an undefined element, as its box
+    // would be). Outside loops the write is out of line (one helper per value kind), as reads are.
+    const value = e.args[2]!, rawNumber = value.kind === "dynFrom" && value.value.type.kind === "f64" ? value.value : null;
+    if (!inLoopBody()) {
+      const name = rawNumber
+        ? defineOwn(`$dyn.index.setNum.near.${symbol(e.callee)}`, [A, f64, f64], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), 2, -1))
+        : defineOwn(`$dyn.index.set.near.${symbol(e.callee)}`, [A, f64, A], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), -1, 2));
+      return m.call(name, [expr(e.args[0]!), expr(e.args[1]!), expr(rawNumber ?? value)], binaryen.none);
+    }
+    const v = temp(A), k = temp(f64), y = rawNumber ? temp(f64) : -1, x = temp(A);
+    return m.block(null, [
+      m.local.set(v, expr(e.args[0]!)), m.local.set(k, expr(e.args[1]!)), rawNumber ? m.local.set(y, expr(rawNumber)) : m.local.set(x, expr(value)),
+      indexSetBody(e.callee, () => m.local.get(v, A), () => m.local.get(k, f64), y, rawNumber ? -1 : x)]);
+  };
+  /** The write `v[k] = value` of indexSetAtSite with the receiver and key read by `V` and `K`, and the value in local
+   * `yLocal` (an f64, boxed only where needed) or `xLocal` (a dyn value). */
+  const indexSetBody = (callee: string, V: () => number, K: () => number, yLocal: number, xLocal: number): number => {
+    const raw = yLocal >= 0, i = temp(i32), x = xLocal >= 0 ? xLocal : temp(A), y = raw ? yLocal : temp(f64), done = `idxw${labelSeq++}`;
+    const I = () => m.local.get(i, i32), X = () => m.local.get(x, A), Y = () => m.local.get(y, f64), arr = () => asA(V(), "dyn:arr");
     const len = () => m.struct.get(DYN_ARR_LEN, arr(), i32, false), items = () => m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false);
+    const ns = temp(types.f64Array()), NS = () => m.ref.as_non_null(m.local.get(ns, types.f64Array()));
+    const box = nonNull(types.dynBox("dyn:num").ref);
+    const boxed = () => raw ? [m.local.set(x, f64ToDyn(Y()))] : [];
+    // A boxed number stored unboxed: its value, the reserved undefined NaN read back as an ordinary NaN.
+    const numberOf = () => raw ? Y() : m.block(null, [m.local.set(y, m.struct.get(0, m.ref.cast(X(), box), f64, false)),
+      m.select(isUndefNaN(Y()), m.f64.const(NaN), Y())], f64);
     return m.block(done, [
-      m.local.set(v, expr(e.args[0]!)), m.local.set(k, expr(e.args[1]!)), m.local.set(x, expr(e.args[2]!)),
       m.if(m.i32.and(isA(V(), "dyn:arr"), m.i32.eqz(m.global.get("$arr.anyFrozen", i32))), m.block(null, [
         m.local.set(i, m.i32.trunc_s_sat.f64(K())),
         m.if(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.block(null, [
-          m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(items(), I(), m.local.get(x, A)), ...fastHit("index.set.array"), m.br(done)])),
-          m.if(m.i32.and(m.i32.eq(I(), len()), m.i32.lt_u(I(), m.array.len(items()))), m.block(null, [
-            m.array.set(items(), I(), m.local.get(x, A)), m.struct.set(DYN_ARR_LEN, arr(), m.i32.add(I(), m.i32.const(1))), ...fastHit("index.set.append"), m.br(done)]))]))])),
-      m.call(symbol(e.callee), [V(), K(), m.local.get(x, A)], binaryen.none)]);
+          m.local.set(ns, dynArrNums(arr())),
+          m.if(m.ref.is_null(m.local.get(ns, types.f64Array())),
+            m.block(null, [
+              ...boxed(),
+              m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(items(), I(), X()), ...fastHit("index.set.array"), m.br(done)])),
+              m.if(m.i32.and(m.i32.eq(I(), len()), m.i32.lt_u(I(), m.array.len(items()))), m.block(null, [
+                m.array.set(items(), I(), X()), m.struct.set(DYN_ARR_LEN, arr(), m.i32.add(I(), m.i32.const(1))), ...fastHit("index.set.append"), m.br(done)]))]),
+            m.if(raw ? m.i32.const(1) : m.ref.test(X(), box), m.block(null, [
+              m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(NS(), I(), numberOf()), m.br(done)])),
+              m.if(m.i32.and(m.i32.eq(I(), len()), m.i32.lt_u(I(), m.array.len(NS()))), m.block(null, [
+                m.array.set(NS(), I(), numberOf()), m.struct.set(DYN_ARR_LEN, arr(), m.i32.add(I(), m.i32.const(1))), m.br(done)]))])))]))])),
+      ...boxed(),
+      m.call(symbol(callee), [V(), K(), X()], binaryen.none)]);
   };
   /* ── receiver slot caches ──────────────────────────────────────────────
    * A profiled own-slot access on a receiver held in a plain local tests
@@ -8909,11 +9017,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...(dynI31 ? [m.if(m.i32.and(isA(v(), "dyn:arr"), m.ref.test(k(), I31)), m.block(null, [
         m.local.set(3, i31Of(k())),
         m.if(m.i32.lt_u(ix(), m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)),
-          m.return(readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), ix(), A, false))))]))] : []),
+          m.return(readItem(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), ix(), A, false))))]))] : []),
       m.if(m.i32.and(isA(v(), "dyn:arr"), isA(k(), "dyn:num")), m.block(null, [
         m.local.set(2, numOf(k())),
         m.if(m.i32.and(m.f64.ge(n(), m.f64.const(0)), m.f64.lt(n(), m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false)))),
-          m.if(m.f64.eq(m.f64.floor(n()), n()), m.return(readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(v(), "dyn:arr"), types.anyArray(), false), m.i32.trunc_s_sat.f64(n()), A, false)))))])),
+          m.if(m.f64.eq(m.f64.floor(n()), n()), m.return(readItem(m.array.get(dynArrItems(asA(v(), "dyn:arr"), types.anyArray(), false), m.i32.trunc_s_sat.f64(n()), A, false)))))])),
       ...(types.nativeDyn ? [m.if(m.i32.and(isA(k(), "dyn:num"), tarrIs(v())), m.block(null, [
         m.local.set(2, numOf(k())),
         m.if(m.i32.and(m.f64.ge(n(), m.f64.const(0)), m.f64.eq(m.f64.floor(n()), n())), m.return(m.call("$tarr.get", [v(), m.i32.trunc_s_sat.f64(n())], A)))]))] : []),
@@ -8922,7 +9030,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   });
   /* ── native dyn arrays: Array.prototype methods (N3) ────────────────── */
   const DA = () => dynArr().ref, DAN = () => nonNull(dynArr().ref);
-  const arrItems = (a: number) => m.struct.get(DYN_ARR_ITEMS, a, types.anyArray(), false);
+  const arrItems = (a: number) => dynArrItems(a, types.anyArray(), false);
   const arrLen = (a: number) => m.struct.get(DYN_ARR_LEN, a, i32, false);
   /** f(this, a0, a1, a2) for any callable dyn value, argc arguments. */
   const dynCall3 = () => defineHelper("$dyn.call3", () => {
@@ -8968,7 +9076,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const a = () => m.local.get(0, DA()), from = () => m.local.get(1, i32), to = () => m.local.get(2, i32), out = () => m.local.get(3, DA()), n = () => m.local.get(4, i32);
     m.addFunction("$arr.slice", binaryen.createType([DA(), i32, i32]), DA(), [DA(), i32], m.block(null, [
       m.local.set(4, m.select(m.i32.gt_s(to(), from()), m.i32.sub(to(), from()), m.i32.const(0))),
-      m.local.set(3, m.struct.new([m.array.new_default(heapOf(types.anyArray()), m.i32.add(n(), m.i32.const(1))), n(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref)], dynArr().heap)),
+      m.local.set(3, m.struct.new([m.array.new_default(heapOf(types.anyArray()), m.i32.add(n(), m.i32.const(1))), n(), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref), m.ref.null(types.f64Array())], dynArr().heap)),
       m.if(m.i32.gt_s(n(), m.i32.const(0)), m.array.copy(arrItems(out()), m.i32.const(0), arrItems(a()), from(), n())),
       out(),
     ], DA()));
@@ -8987,7 +9095,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.gt_s(k(), m.i32.const(0)), m.array.copy(next(), start(), arrItems(ins()), m.i32.const(0), k())),
       m.local.set(8, m.i32.sub(m.i32.sub(len(), start()), del())),
       m.if(m.i32.gt_s(j(), m.i32.const(0)), m.array.copy(next(), m.i32.add(start(), k()), arrItems(a()), m.i32.add(start(), del()), j())),
-      m.struct.set(DYN_ARR_ITEMS, a(), next()),
+      dynArrSetItems(a, next()),
       m.struct.set(DYN_ARR_LEN, a(), m.i32.add(m.i32.sub(len(), del()), k())),
       removed(),
     ], DA()));
@@ -9138,7 +9246,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * a hole left inside the typed array's length is refused. */
   const tarrSort = () => defineHelper("$tarr.sort", () => {
     const a = () => m.local.get(0, A), cmp = () => m.local.get(1, A), snap = () => m.local.get(2, dynArr().ref), i = () => m.local.get(3, i32);
-    const item = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, snap(), types.anyArray(), false), i(), A, false);
+    const item = () => m.array.get(dynArrItems(snap(), types.anyArray(), false), i(), A, false);
     m.addFunction("$tarr.sort", binaryen.createType([A, A]), A, [dynArr().ref, i32], m.block(null, [
       m.local.set(2, m.ref.cast(m.call("$tarr.snapshot", [a()], A), nonNull(dynArr().ref))),
       m.drop(arrayMethodCall("sort", snap, [cmp()]) ?? m.unreachable()),
@@ -9234,7 +9342,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // hole skipped before it) appends in place; after a skipped hole $dyn.arr.set fills the gap.
         case "map": init = [m.local.set(5, newDynArr(m.i32.add(n(), m.i32.const(1))))];
           step = m.block(null, [m.local.set(9, value()), m.if(m.i32.eq(i(), m.struct.get(DYN_ARR_LEN, out(), i32, false)),
-            m.block(null, [m.array.set(m.struct.get(DYN_ARR_ITEMS, out(), types.anyArray(), false), i(), m.local.get(9, A)), m.struct.set(DYN_ARR_LEN, out(), m.i32.add(i(), m.i32.const(1)))]),
+            m.block(null, [m.array.set(dynArrItems(out(), types.anyArray(), false), i(), m.local.get(9, A)), m.struct.set(DYN_ARR_LEN, out(), m.i32.add(i(), m.i32.const(1)))]),
             m.call(dynArrSet(), [out(), i(), m.local.get(9, A)], binaryen.none))]);
           done = m.block(null, [m.call(dynArrSetLength(), [out(), n()], binaryen.none), out()], DA()); break;
         case "filter": init = [m.local.set(5, newDynArr(m.i32.const(4)))]; step = m.if(test(), m.call(dynArrPush(), [out(), item()], binaryen.none)); done = out(); break;
@@ -9361,7 +9469,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.local.set(6, hi()), m.br("l.next")]))]),
         m.local.set(12, src()), m.local.set(3, dst()), m.local.set(4, t()),
         m.local.set(5, m.i32.shl(width(), m.i32.const(1))), m.br("w.next")]))]),
-      m.struct.set(DYN_ARR_ITEMS, a(), src()),
+      dynArrSetItems(a, src()),
       a(),
     ], DA()));
   });
@@ -9800,7 +9908,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynArrAppendNamed = () => defineHelper("$dyn.arrAppendNamed", () => {
     const out = () => m.local.get(0, dynArr().ref), v = () => m.local.get(1, A), all = () => m.local.get(2, i32), p = () => m.local.get(3, dynObj().ref);
     const ks = () => m.local.get(4, dynArr().ref), j = () => m.local.get(5, i32);
-    const items = () => m.struct.get(DYN_ARR_ITEMS, ks(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, ks(), i32, false);
+    const items = () => dynArrItems(ks(), types.anyArray(), false), len = () => m.struct.get(DYN_ARR_LEN, ks(), i32, false);
     m.addFunction("$dyn.arrAppendNamed", binaryen.createType([dynArr().ref, A, i32]), binaryen.none, [dynObj().ref, dynArr().ref, i32], m.block(null, [
       m.local.set(3, m.struct.get(DYN_ARR_PROPS, asA(v(), "dyn:arr"), dynObj().ref, false)),
       m.if(m.ref.is_null(p()), m.return()),
@@ -9880,7 +9988,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynApplyArr = () => defineHelper("$dyn.applyArr", () => {
     const fb = nonNull(types.fnBase()!), f = () => m.local.get(0, A), self = () => m.local.get(1, A), arr = () => m.local.get(2, dynArr().ref);
     const n = () => m.local.get(3, i32), rest = () => m.local.get(4, dynArr().ref), j = () => m.local.get(5, i32), jsArgs = () => m.local.get(6, binaryen.externref);
-    const item = (i: number) => m.if(m.i32.lt_s(m.i32.const(i), n()), m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), m.i32.const(i), A, false), m.ref.null(A));
+    const item = (i: number) => m.if(m.i32.lt_s(m.i32.const(i), n()), m.array.get(dynArrItems(arr(), types.anyArray(), false), m.i32.const(i), A, false), m.ref.null(A));
     const inv = () => m.struct.get(CLOSURE_INVOKE, fnCast(f()), invokeRefType(), false);
     m.addFunction("$dyn.applyArr", binaryen.createType([A, A, dynArr().ref]), A, [i32, dynArr().ref, i32, binaryen.externref], m.block(null, [
       m.local.set(3, m.if(m.ref.is_null(arr()), m.i32.const(0), m.struct.get(DYN_ARR_LEN, arr(), i32, false))),
@@ -9889,13 +9997,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.if(m.i32.gt_s(n(), m.i32.const(4)), m.block(null, [
           m.local.set(4, newDynArr(m.i32.sub(n(), m.i32.const(4)))), m.local.set(5, m.i32.const(4)),
           m.block("aa.done", [m.loop("aa.next", m.block(null, [m.br("aa.done", m.i32.ge_s(j(), n())),
-            m.call(dynArrPush(), [rest(), m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), j(), A, false)], binaryen.none),
+            m.call(dynArrPush(), [rest(), m.array.get(dynArrItems(arr(), types.anyArray(), false), j(), A, false)], binaryen.none),
             m.local.set(5, m.i32.add(j(), m.i32.const(1))), m.br("aa.next")]))])])),
         m.return(callInvoke(inv(), [fnCast(f()), self(), n(), item(0), item(1), item(2), item(3), rest()]))])),
       m.if(m.i32.or(m.ref.is_null(f()), compiledRef(f())), throwError("%TypeError", "value is not a function")),
       m.local.set(6, hostCall("js.arrLit.0", [], [], binaryen.externref)), m.local.set(5, m.i32.const(0)),
       m.block("ah.done", [m.loop("ah.next", m.block(null, [m.br("ah.done", m.i32.ge_s(j(), n())),
-        hostCall("js.push", [jsArgs(), m.call(dynToJs(), [readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), j(), A, false))], binaryen.externref)], [binaryen.externref, binaryen.externref], binaryen.none),
+        hostCall("js.push", [jsArgs(), m.call(dynToJs(), [readItem(m.array.get(dynArrItems(arr(), types.anyArray(), false), j(), A, false))], binaryen.externref)], [binaryen.externref, binaryen.externref], binaryen.none),
         m.local.set(5, m.i32.add(j(), m.i32.const(1))), m.br("ah.next")]))]),
       fromJsC([hostCall("js.apply", [pageExt(f()), m.call(dynToJs(), [self()], binaryen.externref), jsArgs()], [binaryen.externref, binaryen.externref, binaryen.externref], binaryen.externref)], A),
     ], A));
@@ -10015,7 +10123,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.return(m.call(dynConstruct(), [m.local.get(9, A), args()], A)))] : []),
       m.local.set(5, hostCall("js.arrLit.0", [], [], E)), m.local.set(6, m.i32.const(0)),
       m.block("ct.done", [m.loop("ct.next", m.block(null, [m.br("ct.done", m.i32.ge_s(j(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))),
-        hostCall("js.push", [jsArgs(), m.call(dynToJs(), [readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), j(), A, false))], E)], [E, E], binaryen.none),
+        hostCall("js.push", [jsArgs(), m.call(dynToJs(), [readItem(m.array.get(dynArrItems(arr(), types.anyArray(), false), j(), A, false))], E)], [E, E], binaryen.none),
         m.local.set(6, m.i32.add(j(), m.i32.const(1))), m.br("ct.next")]))]),
       fromJsC([hostCall("js.construct", [pageExt(f()), jsArgs()], [E, E], E)], A),
     ], A));
@@ -10103,9 +10211,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(11, pageKeys(fac(), 2, () => hostCall("js.objOp1", [stringConst(m, "getOwnPropertySymbols"), fac()], [E, E], E))),
         m.local.set(8, m.i32.const(0)),
         m.block("as.sdone", [m.loop("as.snext", m.block(null, [m.br("as.sdone", m.i32.ge_s(j(), m.struct.get(DYN_ARR_LEN, symList(), i32, false))),
-          m.local.set(10, m.call(dynToJs(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, symList(), types.anyArray(), false), j(), A, false)], E)),
+          m.local.set(10, m.call(dynToJs(), [m.array.get(dynArrItems(symList(), types.anyArray(), false), j(), A, false)], E)),
           m.if(hostCall("js.isEnumerable", [fac(), sk()], [E, E], i32),
-            m.call(dynSetComputed(), [t(), m.array.get(m.struct.get(DYN_ARR_ITEMS, symList(), types.anyArray(), false), j(), A, false), fromJsC([hostCall("js.get", [fac(), sk()], [E, E], E)], A)], binaryen.none)),
+            m.call(dynSetComputed(), [t(), m.array.get(dynArrItems(symList(), types.anyArray(), false), j(), A, false), fromJsC([hostCall("js.get", [fac(), sk()], [E, E], E)], A)], binaryen.none)),
           m.local.set(8, m.i32.add(j(), m.i32.const(1))), m.br("as.snext")]))])]))] : null;
     const facadeSymbols = facadeSymbolsCursor ?? (browser && types.nativeDyn ? [m.local.set(6, m.struct.get(OBJ_JS, so(), E, false)),
       m.if(m.i32.eqz(m.ref.is_null(fac())), m.block(null, [
@@ -10121,7 +10229,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       nullishThrow(t, "convert"),
       m.block("as.done", [m.loop("as.next", m.block(null, [
         m.br("as.done", m.i32.ge_s(i(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))),
-        m.local.set(3, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), i(), A, false)),
+        m.local.set(3, m.array.get(dynArrItems(arr(), types.anyArray(), false), i(), A, false)),
         // A typed array (a match result included) is read as its snapshot.
         ...(types.nativeDyn ? [m.if(tarrIs(src()), m.local.set(3, m.call("$tarr.snapshot", [src()], A)))] : []),
         m.if(m.i32.and(m.i32.eqz(m.ref.is_null(src())), m.i32.eqz(compiledRef(src()))),
@@ -10143,7 +10251,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Copy a compiled class instance's own enumerable properties onto a native dyn target. */
   const dynAssignClass = () => defineHelper("$dyn.assignClass", () => {
     const t = () => m.local.get(0, A), src = () => m.local.get(1, A), keys = () => m.local.get(2, dynArr().ref), i = () => m.local.get(3, i32);
-    const key = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, keys(), types.anyArray(), false), i(), A, false);
+    const key = () => m.array.get(dynArrItems(keys(), types.anyArray(), false), i(), A, false);
     m.addFunction("$dyn.assignClass", binaryen.createType([A, A]), binaryen.none, [dynArr().ref, i32], m.block(null, [
       m.local.set(2, m.ref.cast(m.call(classKeys(), [src()], A), nonNull(dynArr().ref))),
       m.block("ac.done", [m.loop("ac.next", m.block(null, [
@@ -10155,7 +10263,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Copy a dyn array's own enumerable properties (indices, then named: a match result's index, input, groups) onto a target. */
   const dynAssignArray = () => defineHelper("$dyn.assignArray", () => {
     const t = () => m.local.get(0, A), src = () => m.local.get(1, A), keys = () => m.local.get(2, dynArr().ref), i = () => m.local.get(3, i32);
-    const key = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, keys(), types.anyArray(), false), i(), A, false);
+    const key = () => m.array.get(dynArrItems(keys(), types.anyArray(), false), i(), A, false);
     m.addFunction("$dyn.assignArray", binaryen.createType([A, A]), binaryen.none, [dynArr().ref, i32], m.block(null, [
       m.local.set(2, m.ref.cast(m.call(dynKeysOf(), [src()], A), nonNull(dynArr().ref))),
       m.block("aa.done", [m.loop("aa.next", m.block(null, [
@@ -10171,7 +10279,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...(shared ? [] : [m.if(m.call("$typed.assignInto", [src(), t()], i32), m.return())]),
       m.local.set(2, m.ref.cast(m.call("$typed.keys", [src()], A), nonNull(dynArr().ref))),
       m.block("at.done", [m.loop("at.next", m.block(null, [m.br("at.done", m.i32.ge_s(i(), m.struct.get(DYN_ARR_LEN, ks(), i32, false))),
-        m.local.set(4, dobj.intern(m.struct.get(0, m.ref.cast(m.array.get(m.struct.get(DYN_ARR_ITEMS, ks(), types.anyArray(), false), i(), A, false), nonNull(types.dynBox("dyn:str").ref)), ST, false))),
+        m.local.set(4, dobj.intern(m.struct.get(0, m.ref.cast(m.array.get(dynArrItems(ks(), types.anyArray(), false), i(), A, false), nonNull(types.dynBox("dyn:str").ref)), ST, false))),
         m.call(dynSetKey(), [t(), k(), m.call("$typed.get", [src(), k()], A)], binaryen.none),
         m.local.set(3, m.i32.add(i(), m.i32.const(1))), m.br("at.next")]))]),
     ]));
@@ -10186,7 +10294,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(2, pageKeys(src(), 0, () => hostCall("js.keys", [src()], [E], E))),
         m.local.set(4, m.struct.get(DYN_ARR_LEN, list(), i32, false)),
         m.block("ah2.done", [m.loop("ah2.next", m.block(null, [m.br("ah2.done", m.i32.ge_s(i(), n())),
-          m.local.set(5, m.call(dynToJs(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false), i(), A, false)], E)),
+          m.local.set(5, m.call(dynToJs(), [m.array.get(dynArrItems(list(), types.anyArray(), false), i(), A, false)], E)),
           m.call(dynSetKey(), [t(), dobj.intern(k()), fromJsC([hostCall("js.get", [src(), keyFormStr(k())], [E, E], E)], A)], binaryen.none),
           m.local.set(3, m.i32.add(i(), m.i32.const(1))), m.br("ah2.next")]))]),
       ]));
@@ -10213,7 +10321,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // array's integrity level (a sealed element is not configurable, a frozen
     // one not writable either; length is never configurable).
     const arr = () => asA(o(), "dyn:arr"), lvl = () => m.local.get(4, i32), at = () => m.local.get(5, i32);
-    const item = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), at(), A, false);
+    const item = () => m.array.get(dynArrItems(arr(), types.anyArray(), false), at(), A, false);
     const bool = (v: number) => boxDyn("dyn:bool", v);
     const nativeArr = types.nativeDyn ? [m.if(isA(o(), "dyn:arr"), m.block(null, [
       m.local.set(4, arrLevelOf(arr())),
@@ -11132,7 +11240,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(1, m.ref.cast(m.call(dynKeysOf(), [own()], A), nonNull(dynArr().ref))),
       m.local.set(2, hostCall("js.arrLit.0", [], [], E)),
       m.block("fk.done", [m.loop("fk.next", m.block(null, [m.br("fk.done", m.i32.ge_s(m.local.get(3, i32), m.struct.get(DYN_ARR_LEN, m.local.get(1, dynArr().ref), i32, false))),
-        hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
+        hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(dynArrItems(m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
         m.local.set(3, m.i32.add(m.local.get(3, i32), m.i32.const(1))), m.br("fk.next")]))]),
       m.local.get(2, E)], E));
     // Every own key (hidden ones too) for Reflect.ownKeys / getOwnPropertyNames.
@@ -11141,7 +11249,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(1, m.ref.cast(m.if(isA(m.local.get(4, A), "dyn:obj"), dobj.ownKeysAll(asA(m.local.get(4, A), "dyn:obj")), m.call(dynKeysOf(), [m.local.get(4, A)], A)), nonNull(dynArr().ref))),
       m.local.set(2, hostCall("js.arrLit.0", [], [], E)),
       m.block("fo.done", [m.loop("fo.next", m.block(null, [m.br("fo.done", m.i32.ge_s(m.local.get(3, i32), m.struct.get(DYN_ARR_LEN, m.local.get(1, dynArr().ref), i32, false))),
-        hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
+        hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(dynArrItems(m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
         m.local.set(3, m.i32.add(m.local.get(3, i32), m.i32.const(1))), m.br("fo.next")]))]),
       m.local.get(2, E)], E));
     // A compiled object's own symbol keys, as reserved names (host.ts turns them into symbols).
@@ -11151,7 +11259,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(isA(m.local.get(4, A), "dyn:obj"), m.block(null, [
         m.local.set(1, m.ref.cast(dobj.ownSymbols(asA(m.local.get(4, A), "dyn:obj")), nonNull(dynArr().ref))),
         m.block("fs.done", [m.loop("fs.next", m.block(null, [m.br("fs.done", m.i32.ge_s(m.local.get(3, i32), m.struct.get(DYN_ARR_LEN, m.local.get(1, dynArr().ref), i32, false))),
-          hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
+          hostCall("js.push", [m.local.get(2, E), m.call(dynToJs(), [m.array.get(dynArrItems(m.local.get(1, dynArr().ref), types.anyArray(), false), m.local.get(3, i32), A, false)], E)], [E, E], binaryen.none),
           m.local.set(3, m.i32.add(m.local.get(3, i32), m.i32.const(1))), m.br("fs.next")]))])])),
       m.local.get(2, E)], E));
     // A data value in a compiled object's own slot, replacing an accessor there
@@ -11410,7 +11518,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...(fb ? [m.if(fnTest(v()), m.local.set(1, m.ref.cast(dobj.ownSymbols(m.call(dynFnProps(), [v()], dynObj().ref)), nonNull(dynArr().ref))))] : []),
       m.if(m.ref.is_null(names()), m.return(out())),
       m.block("fs.done", [m.loop("fs.next", m.block(null, [m.br("fs.done", m.i32.ge_s(j(), m.struct.get(DYN_ARR_LEN, names(), i32, false))),
-        m.call(dynArrPush(), [out(), fromJsC([hostCall("js.symbolOf", [m.struct.get(0, asA(m.array.get(m.struct.get(DYN_ARR_ITEMS, names(), types.anyArray(), false), j(), A, false), "dyn:str"), E, false)], [E], E)], A)], binaryen.none),
+        m.call(dynArrPush(), [out(), fromJsC([hostCall("js.symbolOf", [m.struct.get(0, asA(m.array.get(dynArrItems(names(), types.anyArray(), false), j(), A, false), "dyn:str"), E, false)], [E], E)], A)], binaryen.none),
         m.local.set(3, m.i32.add(j(), m.i32.const(1))), m.br("fs.next")]))]),
       out()], dynArr().ref));
     return "$dyn.facadeSymbols";
@@ -11625,7 +11733,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const arr = () => asA(v(), "dyn:arr"), len = () => m.struct.get(DYN_ARR_LEN, arr(), i32, false);
         const fieldAt = (k: number, f: { type: IrType }) => m.block(null, [
           m.if(m.i32.le_s(len(), m.i32.const(k)), m.block(null, [checkFail(want(t), m.local.get(1, ST), v()), m.unreachable()])),
-          m.call(dynChecker(f.type), [m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), m.i32.const(k), A, false), pathOf(k)], valueType(f.type))], valueType(f.type));
+          m.call(dynChecker(f.type), [m.array.get(dynArrItems(arr(), types.anyArray(), false), m.i32.const(k), A, false), pathOf(k)], valueType(f.type))], valueType(f.type));
         const built = m.struct.new(withJs(info, shape.fields.map((f, k) => fieldAt(Number(f.name), f))), info.heap);
         return m.if(m.ref.test(v(), nonNull(info.ref)), m.ref.cast(v(), nonNull(info.ref)),
           m.if(isA(v(), "dyn:arr"), built, engineExit(m.call(dynToJs(), [v()], binaryen.externref), t, { file: mod.sourceFile, start: 0, end: 0 })));
@@ -11655,7 +11763,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "array": {
         const rt = arrayRuntime(t.elem), src = 2, out = 3, i = 4, el = 5;
         locals.push(dynArr().ref, rt.arr, i32, A);
-        const item = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(src, dynArr().ref), types.anyArray(), false), m.local.get(i, i32), A, false);
+        const item = () => m.array.get(dynArrItems(m.local.get(src, dynArr().ref), types.anyArray(), false), m.local.get(i, i32), A, false);
         const elemPath = () => stringConcat(m, stringConcat(m, stringConcat(m, path(), stringConst(m, "[")), hostCall("num.toString", [m.f64.convert_s.i32(m.local.get(i, i32))], [f64], ST)), stringConst(m, "]"));
         // Scalar and dyn elements check inline, so the element's path is built
         // only on failure (a string[] of N keys no longer formats N indices).
@@ -12141,7 +12249,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const jsonCircular = (): string => defineOwn("$json.circular", [dynArr().ref, dynArr().ref, i32, A], binaryen.none, () => {
     const stk = () => m.local.get(0, dynArr().ref), keys = () => m.local.get(1, dynArr().ref), from = () => m.local.get(2, i32), cur = () => m.local.get(3, A);
     const msg = temp(S), t = temp(i32);
-    const at = (arrayExpr: number, i: number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, arrayExpr, types.anyArray(), false), i, A, false);
+    const at = (arrayExpr: number, i: number) => m.array.get(dynArrItems(arrayExpr, types.anyArray(), false), i, A, false);
     const isArrayValue = (x: number) => m.i32.or(isA(x, "dyn:arr"), tarrIs(x));
     // "property 'k'" or "index n" (a key of an array)
     const hop = (parent: number, key: number) => m.if(m.i32.and(isArrayValue(parent), isA(key, "dyn:str")),
@@ -12169,7 +12277,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const L = (i: number, t: number) => m.local.get(i, t);
     const key = () => L(0, A), holder = () => L(1, A), value = () => L(2, A), st = () => L(3, dynArr().ref), indent = () => L(4, S);
     const ty = temp(S), tj = temp(A), out = temp(S), keys = temp(dynArr().ref), n = temp(i32), j = temp(i32), first = temp(i32), ind2 = temp(S), gap = temp(S), stk = temp(dynArr().ref), item = temp(S), kk = temp(A);
-    const stItem = (i: number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, st(), types.anyArray(), false), m.i32.const(i), A, false);
+    const stItem = (i: number) => m.array.get(dynArrItems(st(), types.anyArray(), false), m.i32.const(i), A, false);
     const is = (text: string) => stringEq(m, L(ty, S), stringConst(m, text));
     const typeOfValue = () => m.local.set(ty, m.call(dynTypeof(), [value()], S));
     const dynStr = (text: string) => boxDyn("dyn:str", stringConst(m, text));
@@ -12204,7 +12312,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(stk, m.ref.cast(stItem(3), nonNull(dynArr().ref))),
       m.local.set(j, m.i32.const(0)),
       m.block("cy.done", [m.loop("cy.next", m.block(null, [m.br("cy.done", m.i32.ge_s(L(j, i32), stackLen())),
-        m.if(m.call(dynStrictEq(), [m.array.get(m.struct.get(DYN_ARR_ITEMS, L(stk, dynArr().ref), types.anyArray(), false), L(j, i32), A, false), value()], i32),
+        m.if(m.call(dynStrictEq(), [m.array.get(dynArrItems(L(stk, dynArr().ref), types.anyArray(), false), L(j, i32), A, false), value()], i32),
           m.call(jsonCircular(), [L(stk, dynArr().ref), m.ref.cast(stItem(4), nonNull(dynArr().ref)), L(j, i32), key()], binaryen.none)),
         m.local.set(j, m.i32.add(L(j, i32), m.i32.const(1))), m.br("cy.next")]))]),
       m.call(dynArrPush(), [L(stk, dynArr().ref), value()], binaryen.none),
@@ -12227,7 +12335,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.block(null, [
           m.local.set(keys, m.if(m.ref.is_null(stItem(1)), m.ref.cast(m.call(dynKeysOf(), [value()], A), nonNull(dynArr().ref)), m.ref.cast(stItem(1), nonNull(dynArr().ref)))),
           m.block("ob.done", [m.loop("ob.next", m.block(null, [m.br("ob.done", m.i32.ge_s(L(j, i32), m.struct.get(DYN_ARR_LEN, L(keys, dynArr().ref), i32, false))),
-            m.local.set(kk, m.array.get(m.struct.get(DYN_ARR_ITEMS, L(keys, dynArr().ref), types.anyArray(), false), L(j, i32), A, false)),
+            m.local.set(kk, m.array.get(dynArrItems(L(keys, dynArr().ref), types.anyArray(), false), L(j, i32), A, false)),
             m.local.set(item, m.call("$json.prop", [L(kk, A), value(),
               // (a class instance's own fields come from its slots and bag: $dyn.getAtom reads no class fields)
               types.nativeDyn ? m.if(m.call(classIsBridged(), [value()], i32), m.call(classOwnGet(), [value(), keyAtomOf(L(kk, A))], A), m.call(dynGetComputed(), [value(), L(kk, A)], A)) : m.call(dynGetComputed(), [value(), L(kk, A)], A),
@@ -12249,9 +12357,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const st = temp(dynArr().ref), list = temp(dynArr().ref), i = temp(i32), j = temp(i32), s = temp(S), dup = temp(i32), res = temp(S), holder = temp(dynObj().ref), el = temp(A);
     const setSt = (idx: number, v: number) => m.call(dynArrSet(), [m.local.get(st, dynArr().ref), m.i32.const(idx), v], binaryen.none);
     const callable = m.call(dynTypeof(), [replacer()], S);
-    const stI = (idx: number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(list, dynArr().ref), types.anyArray(), false), m.i32.const(idx), A, false);
+    const stI = (idx: number) => m.array.get(dynArrItems(m.local.get(list, dynArr().ref), types.anyArray(), false), m.i32.const(idx), A, false);
     const listLen = () => m.struct.get(DYN_ARR_LEN, m.local.get(list, dynArr().ref), i32, false);
-    const listAt = (x: number) => m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(list, dynArr().ref), types.anyArray(), false), x, A, false);
+    const listAt = (x: number) => m.array.get(dynArrItems(m.local.get(list, dynArr().ref), types.anyArray(), false), x, A, false);
     const repAt = (x: number) => m.call(dynGetComputed(), [replacer(), boxDyn("dyn:num", m.f64.convert_s.i32(x))], A);
     void stI;
     return m.block(null, [
@@ -12295,7 +12403,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(6, m.struct.get(DYN_ARR_LEN, keys(), i32, false)), m.local.set(5, m.i32.const(0)),
         m.block("rv.done", [m.loop("rv.next", m.block(null, [
           m.br("rv.done", m.i32.ge_s(i(), n())),
-          m.local.set(7, readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, keys(), types.anyArray(), false), i(), A, false))),
+          m.local.set(7, readItem(m.array.get(dynArrItems(keys(), types.anyArray(), false), i(), A, false))),
           m.local.set(8, m.call("$json.revive", [val(), ck(), rev()], A)),
           m.if(m.ref.is_null(r()), m.call(dynDeleteAtom(), [val(), keyAtomOf(ck()), m.i32.const(0)], binaryen.none),
             m.call(dynSetComputed(), [val(), ck(), r()], binaryen.none)),
@@ -13915,6 +14023,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (e.type.kind === "f64" && types.nativeDyn && e.value.kind === "libCall" && e.value.fn === "dyn.bitwise" && e.value.args[2]?.kind === "strLit") {
           const r = dynBitwiseF64(e.value.args, e.value.args[2].value); if (r !== null) return r;
         }
+        // A number-keyed element read checked as a number: the element's number without a box (indexReadAsNumber).
+        if (e.type.kind === "f64" && !e.refOnly) {
+          const t = e.type;
+          const r = indexReadAsNumber(e.value, (x) => m.call(dynChecker(t), [x, m.local.get(2, ST)], f64), false,
+            stringConst(m, CHECK_LOCS && e.loc?.file ? `$ (${e.loc.file.replace(/.*node_modules\//, "")}:${e.loc.start})` : "$"), "f64");
+          if (r !== null) return r;
+        }
         // Arithmetic on numbers in a number context: the f64 operation.
         if (e.type.kind === "f64" && types.nativeDyn && e.value.kind === "libCall" && (e.value.fn === "dyn.add" || e.value.fn === "dyn.arithmetic")) {
           const r = dynArithF64(e.value, stringConst(m, CHECK_LOCS && e.loc?.file ? `$ (${e.loc.file.replace(/.*node_modules\//, "")}:${e.loc.start})` : "$"));
@@ -13923,6 +14038,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       }
         return m.call(e.refOnly ? dynRefChecker(e.type) : dynChecker(e.type), [expr(e.value), stringConst(m, CHECK_LOCS && e.loc?.file ? `$ (${e.loc.file.replace(/.*node_modules\//, "")}:${e.loc.start})` : "$")], valueType(e.type));
       case "dynArrLit": {
+        // Every element a number (`[ 1, 0, 0, 0, ... ]`): the array holds them unboxed (DYN_ARR_NUMS).
+        if (types.nativeDyn && e.elems.length > 0 && e.elems.every(el => el.kind === "dynFrom" && el.value.type.kind === "f64")) {
+          return m.struct.new([m.array.new_default(heapOf(types.anyArray()), m.i32.const(0)), m.i32.const(e.elems.length), m.ref.null(binaryen.externref), m.ref.null(dynObj().ref),
+            m.array.new_fixed(heapOf(types.f64Array()), e.elems.map(el => expr((el as IrExpr & { kind: "dynFrom" }).value)))], dynArr().heap);
+        }
         const t = temp(dynArr().ref);
         return m.block(null, [m.local.set(t, newDynArr(m.i32.const(Math.max(4, e.elems.length)))),
           ...e.elems.map(el => m.call(dynArrPush(), [m.local.get(t, dynArr().ref), expr(el)], binaryen.none)), m.local.get(t, dynArr().ref)], dynArr().ref);
@@ -14057,7 +14177,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         function arrayKey(): number {
           const length = () => boxDyn("dyn:num", m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(val(), "dyn:arr"), i32, false)));
           const item = (at: () => number) => m.if(m.i32.and(m.i32.ge_s(at(), m.i32.const(0)), m.i32.lt_s(at(), m.struct.get(DYN_ARR_LEN, asA(val(), "dyn:arr"), i32, false))),
-            readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(val(), "dyn:arr"), types.anyArray(), false), at(), A, false)), m.ref.null(A));
+            readItem(m.array.get(dynArrItems(asA(val(), "dyn:arr"), types.anyArray(), false), at(), A, false)), m.ref.null(A));
           // Constant key: "length", a canonical index, or (as before) undefined.
           if (keyText !== null) return keyText === "length" ? length()
             : /^(0|[1-9][0-9]{0,9})$/.test(keyText) && Number(keyText) < 2 ** 31 ? item(() => m.i32.const(Number(keyText))) : m.ref.null(A);
@@ -14205,6 +14325,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           if (arms.length === 2 && arms[e.tag]?.kind === "f64" && arms[1 - e.tag]!.kind === "undefinedT") {
             const check = e.value, v = temp(A), V = () => m.local.get(v, A), box = nonNull(types.dynBox("dyn:num").ref);
             const where = stringConst(m, CHECK_LOCS && check.loc?.file ? `$ (${check.loc.file.replace(/.*node_modules\//, "")}:${check.loc.start})` : "$");
+            const unionId = e.unionId, tag = e.tag;
+            const element = indexReadAsNumber(check.value, (x) => unionNarrow(unionId, tag, m.call(dynChecker(check.type), [x, m.local.get(2, ST)], valueType(check.type))),
+              true, where, `${symbol(unionId)}.${tag}`);
+            if (element !== null) return element;
             return m.block(null, [m.local.set(v, expr(check.value)),
               m.if(m.ref.is_null(V()), undefNaN(),
                 m.if(m.ref.test(V(), box), m.struct.get(0, m.ref.cast(V(), box), f64, false),
@@ -15796,7 +15920,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const g = "$once.objectCtor";
         if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
         const ctor = temp(A), props = temp(dynObj().ref), names = temp(dynArr().ref), vals = temp(dynArr().ref), i = temp(i32), key = temp(i32);
-        const item = (arr: number, k: () => number) => readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(arr, dynArr().ref), types.anyArray(), false), k(), A, false));
+        const item = (arr: number, k: () => number) => readItem(m.array.get(dynArrItems(m.local.get(arr, dynArr().ref), types.anyArray(), false), k(), A, false));
         return m.block(null, [
           m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
             m.local.set(ctor, m.call(objectCtorMake(), [], A)), m.global.set(g, m.local.get(ctor, A)),
@@ -15818,7 +15942,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const id = args[3]!.kind === "strLit" ? args[3].value : "?", g = `$once.statics.${id}`;
         if (!globals.has(g)) { m.addGlobal(g, A, true, m.ref.null(A)); globals.set(g, A); }
         const props = temp(dynObj().ref), names = temp(dynArr().ref), vals = temp(dynArr().ref), i = temp(i32), key = temp(i32), ctor = temp(A);
-        const item = (arr: number, k: () => number) => readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(arr, dynArr().ref), types.anyArray(), false), k(), A, false));
+        const item = (arr: number, k: () => number) => readItem(m.array.get(dynArrItems(m.local.get(arr, dynArr().ref), types.anyArray(), false), k(), A, false));
         return m.block(null, [
           m.if(m.ref.is_null(m.global.get(g, A)), m.block(null, [
             m.local.set(ctor, expr(args[0]!)), m.global.set(g, m.local.get(ctor, A)),
@@ -15953,7 +16077,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const a = temp(A), i = temp(i32), av = () => m.local.get(a, A), iv = () => m.local.get(i, i32);
         return m.block(null, [m.local.set(a, expr(args[0]!)), m.local.set(i, m.i32.trunc_s_sat.f64(expr(args[1]!))),
           m.if(isA(av(), "dyn:arr"), m.if(m.i32.lt_u(iv(), m.struct.get(DYN_ARR_LEN, asA(av(), "dyn:arr"), i32, false)),
-            readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(av(), "dyn:arr"), types.anyArray(), false), iv(), A, false)), m.ref.null(A)),
+            readItem(m.array.get(dynArrItems(asA(av(), "dyn:arr"), types.anyArray(), false), iv(), A, false)), m.ref.null(A)),
             m.call(dynGetAtom(), [av(), dobj.intern(hostCall("num.toString", [m.f64.convert_s.i32(iv())], [f64], S))], A))], A);
       } break;
       // Array.prototype[method].call(pack, ...) over an argument pack (a rest parameter's slice).
@@ -16258,7 +16382,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return m.call(dynArrPatternAt(), [asA(expr(args[0]!), "dyn:arr"), m.i32.trunc_s_sat.f64(expr(args[1]!))], A);
       case "dyn.arrayIndexGet":
         if (!types.nativeDyn) return unsupported(name, loc);
-        return readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, asA(expr(args[0]!), "dyn:arr"), types.anyArray(), false), m.i32.trunc_s_sat.f64(expr(args[1]!)), A, false));
+        return readItem(m.array.get(dynArrItems(asA(expr(args[0]!), "dyn:arr"), types.anyArray(), false), m.i32.trunc_s_sat.f64(expr(args[1]!)), A, false));
       case "dyn.arrayIndexSet":
         if (!types.nativeDyn) return unsupported(name, loc);
         return m.call(dynArrSet(), [asA(expr(args[0]!), "dyn:arr"), m.i32.trunc_s_sat.f64(expr(args[1]!)), expr(args[2]!)], binaryen.none);
@@ -17898,7 +18022,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(m.i32.and(m.ref.test(v(), cl), m.i32.eqz(m.ref.is_null(origin()))), origin(),
       m.if(isForward(m.struct.get(closureMeta(true), fnCast(v()), types.fnMeta()!, false)), m.block(null, [
         m.local.set(1, m.struct.get(CLOSURE_ENV, fnCast(v()), binaryen.structref, false)),
-        m.if(m.ref.test(env(), nonNull(dynArr().ref)), m.array.get(m.struct.get(DYN_ARR_ITEMS, m.ref.cast(env(), nonNull(dynArr().ref)), types.anyArray(), false), m.i32.const(0), A, false),
+        m.if(m.ref.test(env(), nonNull(dynArr().ref)), m.array.get(dynArrItems(m.ref.cast(env(), nonNull(dynArr().ref)), types.anyArray(), false), m.i32.const(0), A, false),
           fromJsC([m.struct.get(0, m.ref.cast(env(), nonNull(str.ref)), binaryen.externref, false)], A))], A), v())), v()));
   });
   /** The uniform entry of a forwarding closure: the viewed function, called with this and every argument. */
@@ -17925,13 +18049,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const uniformArg = (i: number): number => i < 4 ? m.local.get(3 + i, A)
     : m.if(m.ref.is_null(m.local.get(7, DYNARR_NULL())), m.ref.null(A),
       m.if(m.i32.lt_s(m.i32.const(i - 4), m.struct.get(DYN_ARR_LEN, m.local.get(7, DYNARR_NULL()), i32, false)),
-        m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(7, DYNARR_NULL()), types.anyArray(), false), m.i32.const(i - 4), A, false), m.ref.null(A)));
+        m.array.get(dynArrItems(m.local.get(7, DYNARR_NULL()), types.anyArray(), false), m.i32.const(i - 4), A, false), m.ref.null(A)));
   /** The arguments from index `from` of a uniform call, as a fresh dyn array. */
   const uniformRest = () => defineHelper("$dyn.uniformRest", () => {
     const from = () => m.local.get(0, i32), argc = () => m.local.get(1, i32), out = () => m.local.get(7, dynArr().ref), j = () => m.local.get(8, i32);
     const at = () => m.if(m.i32.eq(j(), m.i32.const(0)), m.local.get(2, A), m.if(m.i32.eq(j(), m.i32.const(1)), m.local.get(3, A),
       m.if(m.i32.eq(j(), m.i32.const(2)), m.local.get(4, A), m.if(m.i32.eq(j(), m.i32.const(3)), m.local.get(5, A),
-        m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(6, DYNARR_NULL()), types.anyArray(), false), m.i32.sub(j(), m.i32.const(4)), A, false)))));
+        m.array.get(dynArrItems(m.local.get(6, DYNARR_NULL()), types.anyArray(), false), m.i32.sub(j(), m.i32.const(4)), A, false)))));
     m.addFunction("$dyn.uniformRest", binaryen.createType([i32, i32, A, A, A, A, DYNARR_NULL()]), dynArr().ref, [dynArr().ref, i32], m.block(null, [
       m.local.set(7, newDynArr(m.i32.const(4))), m.local.set(8, from()),
       m.block("rest.done", [m.loop("rest.next", m.block(null, [
@@ -18197,7 +18321,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const cold = (n: number) => m.call(dynInvokeCold(name, n), [self(), ...args(n), label()], A);
       const packed = () => m.local.get(8, dynArr().ref);
       const len = () => m.struct.get(DYN_ARR_LEN, packed(), i32, false), i = () => m.local.get(9, i32), acc = () => m.local.get(10, A);
-      const item = (at: number) => readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, packed(), types.anyArray(), false), at, A, false));
+      const item = (at: number) => readItem(m.array.get(dynArrItems(packed(), types.anyArray(), false), at, A, false));
       const loop = (label2: string, body: number[], down = false) => m.block(`${label2}.done`, [m.loop(label2, m.block(null, [
         m.br(`${label2}.done`, down ? m.i32.lt_s(i(), m.i32.const(0)) : m.i32.ge_s(i(), len())), ...body,
         m.local.set(9, m.i32.add(i(), m.i32.const(down ? -1 : 1))), m.br(label2)]))]);
@@ -18367,7 +18491,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.struct.set(ITER_IDX, st(), m.i32.add(idx(), m.i32.const(1))),
       m.if(m.i32.eq(base(), m.i32.const(IT_ARR_KEYS)), m.return(iterResult(idxBox(), m.i32.const(0)))),
       m.local.set(4, m.if(isTyped(), m.call("$tarr.get", [f(ITER_SRC, A), idx()], A), m.if(m.i32.eq(kind(), m.i32.const(IT_LIKE)), m.call(dynGetComputed(), [f(ITER_SRC, A), idxBox()], A),
-        readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), idx(), A, false))))),
+        readItem(m.array.get(dynArrItems(arr(), types.anyArray(), false), idx(), A, false))))),
       m.if(m.i32.eq(base(), m.i32.const(IT_ARR_ENTRIES)), m.block(null, [
         m.local.set(5, newDynArr(m.i32.const(2))), m.call(dynArrPush(), [pair(), idxBox()], binaryen.none), m.call(dynArrPush(), [pair(), val()], binaryen.none),
         m.return(iterResult(pair(), m.i32.const(0)))])),
@@ -19098,7 +19222,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** name=value&name=value of a list. */
   const uspSerialize = (): string => defineHelper("$usp.serialize", () => {
     const list = () => m.local.get(0, dynArr().ref), i = () => m.local.get(1, i32), n = () => m.local.get(2, i32), out = () => m.local.get(3, ST);
-    const item = (k: number) => m.struct.get(0, asA(readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false), k, A, false)), "dyn:str"), ST, false);
+    const item = (k: number) => m.struct.get(0, asA(readItem(m.array.get(dynArrItems(list(), types.anyArray(), false), k, A, false)), "dyn:str"), ST, false);
     m.addFunction("$usp.serialize", dynArr().ref, ST, [i32, i32, ST], m.block(null, [
       m.local.set(1, m.i32.const(0)), m.local.set(2, m.struct.get(DYN_ARR_LEN, list(), i32, false)), m.local.set(3, stringConst(m, "")),
       m.block("uz.done", [m.loop("uz.next", m.block(null, [
@@ -19111,7 +19235,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** The index of the first pair named `name` at or after pair index `from` (a position in the item array, stride 2), or -1; with `hasValue` the value must match too. */
   const uspFind = (): string => defineHelper("$usp.find", () => {
     const list = () => m.local.get(0, dynArr().ref), name = () => m.local.get(1, ST), from = () => m.local.get(2, i32), val = () => m.local.get(3, A), i = () => m.local.get(4, i32), n = () => m.local.get(5, i32);
-    const str = (k: number) => m.struct.get(0, asA(readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false), k, A, false)), "dyn:str"), ST, false);
+    const str = (k: number) => m.struct.get(0, asA(readItem(m.array.get(dynArrItems(list(), types.anyArray(), false), k, A, false)), "dyn:str"), ST, false);
     m.addFunction("$usp.find", binaryen.createType([dynArr().ref, ST, i32, A]), i32, [i32, i32], m.block(null, [
       m.local.set(4, from()), m.local.set(5, m.struct.get(DYN_ARR_LEN, list(), i32, false)),
       m.block("uf.done", [m.loop("uf.next", m.block(null, [
@@ -19123,7 +19247,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Removes the pair at item index `at`. */
   const uspRemove = (): string => defineHelper("$usp.remove", () => {
     const list = () => m.local.get(0, dynArr().ref), at = () => m.local.get(1, i32), i = () => m.local.get(2, i32), n = () => m.local.get(3, i32);
-    const items = () => m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false);
+    const items = () => dynArrItems(list(), types.anyArray(), false);
     m.addFunction("$usp.remove", binaryen.createType([dynArr().ref, i32]), binaryen.none, [i32, i32], m.block(null, [
       m.local.set(2, at()), m.local.set(3, m.struct.get(DYN_ARR_LEN, list(), i32, false)),
       m.block("ur.done", [m.loop("ur.next", m.block(null, [
@@ -19135,7 +19259,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** Stable sort of the pairs by name (UTF-16 code unit order). */
   const uspSort = (): string => defineHelper("$usp.sort", () => {
     const list = () => m.local.get(0, dynArr().ref), i = () => m.local.get(1, i32), j = () => m.local.get(2, i32), n = () => m.local.get(3, i32), k = () => m.local.get(4, A), v = () => m.local.get(5, A);
-    const items = () => m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false);
+    const items = () => dynArrItems(list(), types.anyArray(), false);
     const key = (x: number) => m.struct.get(0, asA(readItem(m.array.get(items(), x, A, false)), "dyn:str"), ST, false);
     m.addFunction("$usp.sort", dynArr().ref, binaryen.none, [i32, i32, i32, A, A], m.block(null, [
       m.local.set(3, m.struct.get(DYN_ARR_LEN, list(), i32, false)), m.local.set(1, m.i32.const(2)),
@@ -19160,7 +19284,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** The constructor: installs the list on `o` from the init (undefined: empty; a string: parsed; a URLSearchParams: copied; an iterable of pairs; a record). */
   const uspInit = (): string => defineHelper("$usp.init", () => {
     const o = () => m.local.get(0, dynObj().ref), init = () => m.local.get(1, A), list = () => m.local.get(2, dynArr().ref), src = () => m.local.get(3, A), i = () => m.local.get(4, i32), n = () => m.local.get(5, i32), e = () => m.local.get(6, A), pair = () => m.local.get(7, A);
-    const items = (l: () => number) => m.struct.get(DYN_ARR_ITEMS, l(), types.anyArray(), false), len = (l: () => number) => m.struct.get(DYN_ARR_LEN, l(), i32, false);
+    const items = (l: () => number) => dynArrItems(l(), types.anyArray(), false), len = (l: () => number) => m.struct.get(DYN_ARR_LEN, l(), i32, false);
     const at = (l: () => number, k: number) => readItem(m.array.get(items(l), k, A, false));
     const text = (x: number) => m.call(dynToString(), [x], ST);
     const ownList = (): number => dobj.get(asA(init(), "dyn:obj"), m.i32.const(dobj.atom(USP_KEY)));
@@ -19201,13 +19325,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.addGlobal(g, A, true, m.ref.null(A));
       const p = () => m.local.get(0, dynObj().ref), recv = () => m.local.get(1, A), st = () => m.local.get(8, dynArr().ref), list = () => m.local.get(9, dynArr().ref), idx = () => m.local.get(10, i32), kind = () => m.local.get(11, i32);
       const slot = () => dobj.get(asA(recv(), "dyn:obj"), m.i32.const(dobj.atom(USPI_KEY)));
-      const item = (l: () => number, k: number) => readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, l(), types.anyArray(), false), k, A, false));
+      const item = (l: () => number, k: number) => readItem(m.array.get(dynArrItems(l(), types.anyArray(), false), k, A, false));
       const next = iterBuiltin("$usp.iter.next", 0, "next", [dynArr().ref, dynArr().ref, i32, i32, dynArr().ref], () => m.block(null, [
         m.if(m.i32.or(m.i32.eqz(isA(recv(), "dyn:obj")), m.i32.eqz(m.ref.test(slot(), nonNull(dynArr().ref)))), incompatible("URLSearchParams Iterator", recv)),
         m.local.set(8, m.ref.cast(slot(), nonNull(dynArr().ref))), m.local.set(9, m.ref.cast(item(st, m.i32.const(0)), nonNull(dynArr().ref))),
         m.local.set(10, m.i32.trunc_s_sat.f64(numOf(item(st, m.i32.const(1))))), m.local.set(11, m.i32.trunc_s_sat.f64(numOf(item(st, m.i32.const(2))))),
         m.if(m.i32.ge_s(idx(), m.struct.get(DYN_ARR_LEN, list(), i32, false)), m.return(iterResult(m.ref.null(A), m.i32.const(1)))),
-        m.array.set(m.struct.get(DYN_ARR_ITEMS, st(), types.anyArray(), false), m.i32.const(1), boxDyn("dyn:num", m.f64.convert_s.i32(m.i32.add(idx(), m.i32.const(2))))),
+        m.array.set(dynArrItems(st(), types.anyArray(), false), m.i32.const(1), boxDyn("dyn:num", m.f64.convert_s.i32(m.i32.add(idx(), m.i32.const(2))))),
         iterResult(m.if(m.i32.eqz(kind()), item(list, idx()), m.if(m.i32.eq(kind(), m.i32.const(1)), item(list, m.i32.add(idx(), m.i32.const(1))), m.block(null, [
           m.local.set(12, newDynArr(m.i32.const(2))), m.call(dynArrPush(), [m.local.get(12, dynArr().ref), item(list, idx())], binaryen.none),
           m.call(dynArrPush(), [m.local.get(12, dynArr().ref), item(list, m.i32.add(idx(), m.i32.const(1)))], binaryen.none), m.local.get(12, dynArr().ref)], A))), m.i32.const(0))], A));
@@ -19239,7 +19363,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const p = () => m.local.get(0, dynObj().ref), self = () => m.local.get(1, A), a0 = () => m.local.get(3, A), a1 = () => m.local.get(4, A), L = () => m.local.get(8, dynArr().ref), idx = () => m.local.get(9, i32);
       const name = () => m.call(dynToString(), [a0()], ST), str = (x: number) => boxDyn("dyn:str", x);
       const method = (nameS: string, length: number, body: () => number): [string, number] => [nameS, iterBuiltin(`$usp.m.${nameS}`, length, nameS, [dynArr().ref, i32, dynArr().ref, A], () => m.block(null, [m.local.set(8, uspList(self)), body()], A))];
-      const itemAt = (k: number) => readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, L(), types.anyArray(), false), k, A, false));
+      const itemAt = (k: number) => readItem(m.array.get(dynArrItems(L(), types.anyArray(), false), k, A, false));
       const hasValue = () => m.if(m.i32.ge_s(m.local.get(2, i32), m.i32.const(2)), a1(), m.ref.null(A));
       const snapshot = (mode: number) => m.call(uspIterMake(), [L(), m.i32.const(mode === 2 ? 2 : mode === 0 ? 0 : 1)], A);
       const entries = method("entries", 0, () => snapshot(2));
@@ -19255,7 +19379,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         method("append", 2, () => m.block(null, [uspPair(m.local.get(8, dynArr().ref), name(), m.call(dynToString(), [a1()], ST)), m.ref.null(A)], A)),
         method("set", 2, () => m.block(null, [m.local.set(9, m.call(uspFind(), [L(), name(), m.i32.const(0), m.ref.null(A)], i32)),
           m.if(m.i32.lt_s(idx(), m.i32.const(0)), uspPair(L(), name(), m.call(dynToString(), [a1()], ST)), m.block(null, [
-            m.array.set(m.struct.get(DYN_ARR_ITEMS, L(), types.anyArray(), false), m.i32.add(idx(), m.i32.const(1)), str(m.call(dynToString(), [a1()], ST))),
+            m.array.set(dynArrItems(L(), types.anyArray(), false), m.i32.add(idx(), m.i32.const(1)), str(m.call(dynToString(), [a1()], ST))),
             m.local.set(11, str(name())), m.local.set(9, m.i32.add(idx(), m.i32.const(2))),
             m.block("st.done", [m.loop("st.next", m.block(null, [
               m.local.set(9, m.call(uspFind(), [L(), name(), idx(), m.ref.null(A)], i32)), m.br("st.done", m.i32.lt_s(idx(), m.i32.const(0))),
@@ -19312,7 +19436,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.local.set(1, dobj.create()), m.local.set(2, m.call(dynIterToArray(), [src()], A)), m.local.set(3, m.i32.const(0)),
       m.block("fe.done", [m.loop("fe.next", m.block(null, [
         m.br("fe.done", m.i32.ge_s(i(), m.struct.get(DYN_ARR_LEN, list(), i32, false))),
-        m.local.set(4, readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, list(), types.anyArray(), false), i(), A, false))),
+        m.local.set(4, readItem(m.array.get(dynArrItems(list(), types.anyArray(), false), i(), A, false))),
         m.if(m.i32.eqz(isNativeObject(e)), m.if(m.i32.eqz(isPageValue(e)), throwError("%TypeError", "Iterator value is not an entry object"))),
         m.call(dynSetComputed(), [out(), m.call(dynGetComputed(), [e(), zero()], A), m.call(dynGetComputed(), [e(), one()], A)], binaryen.none),
         m.local.set(3, m.i32.add(i(), m.i32.const(1))), m.br("fe.next")]))]),
@@ -19777,7 +19901,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const e = temp(A), el = () => m.local.get(e, A), page = temp(dynArr().ref), P = () => m.local.get(page, dynArr().ref);
     const it = temp(A), nx = temp(A), r = temp(A);
     const arr = () => asA(src(), "dyn:arr"), at = (a: () => number, j: number) => m.if(m.i32.gt_u(m.struct.get(DYN_ARR_LEN, a(), i32, false), m.i32.const(j)),
-      readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, a(), types.anyArray(), false), m.i32.const(j), A, false)), m.ref.null(A));
+      readItem(m.array.get(dynArrItems(a(), types.anyArray(), false), m.i32.const(j), A, false)), m.ref.null(A));
     const put = (k: number, v: number | null) => m.call(rt.insert, [C(), k, kind === "map" ? v! : m.i32.const(0)], binaryen.none);
     const loop = (label: string, len: () => number, body: number[]) => m.block(`${label}.done`, [m.loop(label, m.block(null, [
       m.br(`${label}.done`, m.i32.ge_s(I(), len())), ...body, m.local.set(i, m.i32.add(I(), m.i32.const(1))), m.br(label)]))]);
@@ -19789,7 +19913,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.block("page", [
         m.if(isA(src(), "dyn:arr"), m.block(null, [
           loop("items", () => m.struct.get(DYN_ARR_LEN, arr(), i32, false), [
-            m.local.set(e, readItem(m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false))),
+            m.local.set(e, readItem(m.array.get(dynArrItems(arr(), types.anyArray(), false), I(), A, false))),
             ...(kind === "map" ? [m.br("page", m.i32.eqz(isA(el(), "dyn:arr"))), put(at(elOf(el), 0), at(elOf(el), 1))] : [put(el(), null)]),
           ]),
           m.return(C())])),
@@ -19828,8 +19952,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(page, m.call(dynFromPageArray(), [hostCall("js.collectionItems", [m.i32.const(kind === "set" ? 1 : 0), m.call(dynToJs(), [src()], binaryen.externref)],
           [i32, binaryen.externref], binaryen.externref)], dynArr().ref)),
         loop("flat", () => m.struct.get(DYN_ARR_LEN, P(), i32, false), [
-          m.local.set(e, m.array.get(m.struct.get(DYN_ARR_ITEMS, P(), types.anyArray(), false), I(), A, false)),
-          ...(kind === "map" ? [m.local.set(i, m.i32.add(I(), m.i32.const(1))), put(el(), m.array.get(m.struct.get(DYN_ARR_ITEMS, P(), types.anyArray(), false), I(), A, false))] : [put(el(), null)]),
+          m.local.set(e, m.array.get(dynArrItems(P(), types.anyArray(), false), I(), A, false)),
+          ...(kind === "map" ? [m.local.set(i, m.i32.add(I(), m.i32.const(1))), put(el(), m.array.get(dynArrItems(P(), types.anyArray(), false), I(), A, false))] : [put(el(), null)]),
         ])]),
       C(),
     ], A);
@@ -22100,7 +22224,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const carries = !boxed && !fn.ir.async && !fn.ir.generator && !fn.i32?.has(id) && !fn.f32?.has(id) && !fn.ints?.has(id) && fn.locals.has(id);
     const strBox = carries ? fn.strBoxes?.get(id) ?? temp(str.ref) : undefined;
     if (strBox !== undefined) (fn.strBoxes ??= new Map()).set(id, strBox);
-    const item = () => m.array.get(m.struct.get(DYN_ARR_ITEMS, m.local.get(arr, dynArr().ref), types.anyArray(), false), m.local.get(i, i32), A, false);
+    const item = () => m.array.get(dynArrItems(m.local.get(arr, dynArr().ref), types.anyArray(), false), m.local.get(i, i32), A, false);
     // forInKeys answers string boxes; anything else fails the string check as the typed copy would.
     const fromArr = () => m.if(m.ref.test(item(), nonNull(str.ref)), m.ref.cast(item(), nonNull(str.ref)),
       m.struct.new([m.call(dynChecker({ kind: "string" }), [item(), stringConst(m, "$[]")], binaryen.externref), m.i32.const(0)], str.heap));

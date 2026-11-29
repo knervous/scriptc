@@ -75,7 +75,7 @@ export const ITER_SRC = 0, ITER_IDX = 1, ITER_KIND = 2, ITER_NODE = 3, ITER_PAGE
 export const ITERLOG_MODE = 0, ITERLOG_LIVE = 1, ITERLOG_NEXT = 2;
 export interface MapInfo { ref: number; heap: number; keys: number; vals: number; key: number; val: number; i8s: number; i32s: number }
 export const DYN_BOXES = ["dyn:num", "dyn:bool", "dyn:str", "dyn:null", "dyn:arr", "dyn:obj", "dyn:shape", "dyn:shapes", "dyn:ic", "dyn:hole", "dyn:acc"] as const;
-export const DYN_ARR_ITEMS = 0, DYN_ARR_LEN = 1, DYN_ARR_JS = 2, DYN_ARR_PROPS = 3;
+export const DYN_ARR_ITEMS = 0, DYN_ARR_LEN = 1, DYN_ARR_JS = 2, DYN_ARR_PROPS = 3, DYN_ARR_NUMS = 4;
 /* Shaped dynamic objects (dyn-object.ts): {shape, slots, proto}. A shape is
  * the ordered atom list plus transitions; dictionary shapes are unshared and
  * mutated in place. An inline cache is {shape, slot}. */
@@ -494,7 +494,10 @@ export class GcTypes {
     const jsCache = { type: binaryen.externref, packedType: binaryen.notPacked, mutable: true };
     // `props`: the array's own named properties (a dyn:obj, created on first use): RegExpBuiltinExec's
     // index / input / groups, and any `arr.key = x` store.
-    this.slot("dyn:arr", (b, i) => b.setStructType(i, [own(b, "anyarr"), count, jsCache, own(b, "dyn:obj")]));
+    // `nums`: when non-null, the array's elements are these numbers, unboxed (a literal of numbers); `items` is then
+    // unused until the first access that needs boxed elements moves them there and clears `nums` ($arr.items).
+    this.slot("f64s", (b, i) => b.setArrayType(i, binaryen.f64, binaryen.notPacked, true));
+    this.slot("dyn:arr", (b, i) => b.setStructType(i, [own(b, "anyarr"), count, jsCache, own(b, "dyn:obj"), own(b, "f64s")]));
     this.slot("i8s", (b, i) => b.setArrayType(i, binaryen.i32, binaryen.i8, true));
     this.slot("i32s", (b, i) => b.setArrayType(i, binaryen.i32, binaryen.notPacked, true));
     this.slot("dyn:shape", (b, i) => b.setStructType(i, [
@@ -1404,6 +1407,7 @@ export class GcTypes {
   }
   /** Nullable array types backing dynamic arrays (anyref) and object keys (externref). */
   anyArray(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("anyarr")!]!, true); }
+  f64Array(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("f64s")!]!, true); }
   strArray(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("strarr")!]!, true); }
   numBoxArray(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("numboxes")!]!, true); }
   strBoxArray(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("strboxes")!]!, true); }

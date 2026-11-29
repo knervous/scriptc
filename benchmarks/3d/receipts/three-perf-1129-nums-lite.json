@@ -1,0 +1,83 @@
+{
+ "date": "2026-11-29T04:06:33.359Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 3,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite",
+  "lite-game",
+  "lite.union",
+  "lite.nums",
+  "lite-game.union",
+  "lite-game.nums"
+ ],
+ "counts": {
+  "1000": {
+   "lite": {
+    "median": 0.5175000000745058,
+    "p95": 0.7549999989569187,
+    "checksum": 982
+   },
+   "lite-game": {
+    "median": 0.07499999925494194,
+    "p95": 0.16499999910593033,
+    "checksum": 1002.5
+   },
+   "lite.union": {
+    "median": 0.7449999991804361,
+    "p95": 1.055000001564622,
+    "checksum": 982
+   },
+   "lite.nums": {
+    "median": 0.7575000002980232,
+    "p95": 1.150000000372529,
+    "checksum": 982
+   },
+   "lite-game.union": {
+    "median": 0.1725000012665987,
+    "p95": 0.5500000007450581,
+    "checksum": 1002.5
+   },
+   "lite-game.nums": {
+    "median": 0.17999999970197678,
+    "p95": 0.5700000002980232,
+    "checksum": 1002.5
+   }
+  },
+  "10000": {
+   "lite": {
+    "median": 4.28999999910593,
+    "p95": 5.105000000447035,
+    "checksum": 10098
+   },
+   "lite-game": {
+    "median": 0.9350000005215406,
+    "p95": 1.1900000013411045,
+    "checksum": 10002.5
+   },
+   "lite.union": {
+    "median": 6.919999999925494,
+    "p95": 10.209999999031425,
+    "checksum": 10098
+   },
+   "lite.nums": {
+    "median": 6.162499999627471,
+    "p95": 9.059999998658895,
+    "checksum": 10098
+   },
+   "lite-game.union": {
+    "median": 1.3349999990314245,
+    "p95": 1.7349999994039536,
+    "checksum": 10002.5
+   },
+   "lite-game.nums": {
+    "median": 1.224999999627471,
+    "p95": 1.4700000006705523,
+    "checksum": 10002.5
+   }
+  }
+ },
+ "errors": []
+}

@@ -1,5 +1,3 @@
-// @known-defect(native,native-any): Math.max or Math.min over an untyped value that is undefined throws "expected number" instead of answering NaN (ToNumber of undefined)
-// @known-defect-expect: stdout: throw expected number
 // An untyped element read past the end is undefined, and Math.max and Math.min convert it with ToNumber: NaN.
 import { largest, smallest } from "./dyn-math-max-undefined-helper.js";
 const t = (f: () => unknown) => { try { return String(f()); } catch (e: any) { return "throw " + e.message; } };

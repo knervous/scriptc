@@ -292,7 +292,7 @@ From the same session's A/B builds at 10,000 meshes: 108.9 ms before, 102.7 with
 three.js's matrix code reads elements of an untyped receiver's `elements` (`const a11 = ae[ 0 ]`), which the checker types `number | undefined` from the JSDoc. Each read checked the dyn value into a freshly allocated union value and read its number straight back: 32 allocations per `Matrix4.multiplyMatrices`. Now undefined is the undefined number and a boxed number its value directly, and anything else takes the union's checker as before (`receipts/three-perf-1129-union.json`, same machine and method as above; "merged" adds the Babylon Lite changes that landed in the meantime, whose own effect is in the merged column; every lane runs the current host):
 
 <table>
-<thead><tr><th>Meshes</th><th>js</th><th>before</th><th>merged</th><th>number-or-undefined reads</th></tr></thead>
+<thead><tr><th>Meshes</th><th>js</th><th>before these changes</th><th>merged</th><th>number-or-undefined reads</th></tr></thead>
 <tbody>
 <tr><td>1,000</td><td>0.94 ms</td><td>24.7 (26.3×)</td><td>19.6 (20.8×)</td><td>18.7 (19.9×)</td></tr>
 <tr><td>10,000</td><td>5.41 ms</td><td>95.6 (17.7×)</td><td>75.2 (13.9×)</td><td>67.0 (12.4×)</td></tr>
@@ -301,6 +301,24 @@ three.js's matrix code reads elements of an untyped receiver's `elements` (`cons
 </table>
 
 At 10,000 meshes the untyped member dispatch family (member readers and writers, the property-bag lookup, own-property probes, shape lookups and casts) is 33% of self time, and with untyped method calls 46%; three.js's own code is 20%, number-keyed element reads 10%, number boxing 7% and the garbage collector 6%. Babylon Lite and its game-shaped scene compiled in keep JavaScript's checksums with these changes, at the same module sizes (540,766 B and 542,033 B; `receipts/three-perf-1129-lite-check.json`).
+
+### Array literals of numbers, unboxed
+
+three.js's matrices keep their elements in plain arrays made from literals (`this.elements = [ 1, 0, 0, 0, ... ]`). A compiled dyn array held every element as a boxed number, so each write (`te[ 0 ] = a11 * b11 + ...`) allocated a box. A literal of numbers in untyped code now starts with its elements unboxed: number-keyed reads, reads checked as a number, and in-range or appending writes of numbers use them in place, and any other access first moves them into boxed elements for good, so every other array path is unchanged. Outside loops the write is one helper per value kind instead of inline code at each site, which is why the module shrank. Same session, 3 fresh pages, 30 + 60 frames, checksums equal to JavaScript's (`receipts/three-perf-1129-nums.json`, `receipts/three-perf-1129-nums-lite.json`):
+
+<table>
+<thead><tr><th>Lane</th><th>Meshes</th><th>js</th><th>before</th><th>unboxed literals</th><th>module before → after</th></tr></thead>
+<tbody>
+<tr><td>three.js compiled in</td><td>1,000</td><td>0.93 ms</td><td>18.9 (20.3×)</td><td>17.7 (19.0×)</td><td rowspan="2">8,229,591 → 8,147,715 B</td></tr>
+<tr><td>three.js compiled in</td><td>10,000</td><td>5.27 ms</td><td>69.2 (13.1×)</td><td>57.8 (11.0×)</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>1,000</td><td>0.52 ms</td><td>0.75 (1.44×)</td><td>0.76 (1.46×)</td><td rowspan="2">540,766 → 527,628 B</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>10,000</td><td>4.29 ms</td><td>6.92 (1.61×)</td><td>6.16 (1.44×)</td></tr>
+<tr><td>Babylon Lite game scene</td><td>1,000</td><td>0.08 ms</td><td>0.17 (2.30×)</td><td>0.18 (2.40×)</td><td rowspan="2">542,033 → 528,918 B</td></tr>
+<tr><td>Babylon Lite game scene</td><td>10,000</td><td>0.94 ms</td><td>1.34 (1.43×)</td><td>1.23 (1.31×)</td></tr>
+</tbody>
+</table>
+
+Tried and dropped: reading an element straight to its number where it is an operand of untyped arithmetic (`e[ 3 ] * x` with `x` untyped) measured no faster and added 13 KB.
 
 ## Library performance without changing the libraries
 
