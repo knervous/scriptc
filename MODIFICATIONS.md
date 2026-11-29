@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3817 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3830 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1203,6 +1203,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/three-class-dispatch.json`
 - `benchmarks/3d/receipts/three-compiled-counts.json`
 - `benchmarks/3d/receipts/three-compiled.json`
+- `benchmarks/3d/receipts/three-perf-1129-host-after.json`
+- `benchmarks/3d/receipts/three-perf-1129-host-before.json`
+- `benchmarks/3d/receipts/three-perf-1129-lite-check.json`
+- `benchmarks/3d/receipts/three-perf-1129-union.json`
+- `benchmarks/3d/receipts/three-perf-1129.json`
 - `benchmarks/3d/recipes/lite.intrinsics.json`
 - `benchmarks/3d/recipes/three-math.ts`
 - `benchmarks/3d/recipes/three.intrinsics.json`
@@ -3662,6 +3667,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-entries-tuple-cast.ts`
 - `tests/wasmgc-browser/fixtures/dyn-i31-numbers-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-i31-numbers.ts`
+- `tests/wasmgc-browser/fixtures/dyn-index-read-straight-line-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-index-read-straight-line.ts`
 - `tests/wasmgc-browser/fixtures/dyn-int-shadow-arith-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-int-shadow-arith.ts`
 - `tests/wasmgc-browser/fixtures/dyn-invoke-receivers-helper.js`
@@ -3674,6 +3681,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-known-closure-call-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-known-closure-call.ts`
 - `tests/wasmgc-browser/fixtures/dyn-map-trailing-holes.ts`
+- `tests/wasmgc-browser/fixtures/dyn-math-max-undefined-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-math-max-undefined.ts`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod.ts`
 - `tests/wasmgc-browser/fixtures/dyn-optional-number-args-helper.js`
@@ -3924,6 +3933,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-calls-typed-reducer.ts`
 - `tests/wasmgc-browser/fixtures/js-chained-member-assign-helper.js`
 - `tests/wasmgc-browser/fixtures/js-chained-member-assign.ts`
+- `tests/wasmgc-browser/fixtures/js-class-constructed-fields-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-constructed-fields.ts`
 - `tests/wasmgc-browser/fixtures/js-class-instance-delete-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-instance-delete.ts`
 - `tests/wasmgc-browser/fixtures/js-closure-array-arity-helper.js`
@@ -4031,6 +4042,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-never-return.ts`
 - `tests/wasmgc-browser/fixtures/js-new-page-global-helper.js`
 - `tests/wasmgc-browser/fixtures/js-new-page-global.ts`
+- `tests/wasmgc-browser/fixtures/js-number-or-undefined-reads-helper.js`
+- `tests/wasmgc-browser/fixtures/js-number-or-undefined-reads.ts`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys-helper.js`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-page-delete-helper.js`

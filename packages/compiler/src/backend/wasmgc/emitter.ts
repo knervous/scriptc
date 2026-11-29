@@ -7269,7 +7269,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     { const typed = typedReceiver(e.args[0]!); if (typed) return typedIndexGet(typed, e.args[1]!); }
     // Per-iteration code, and the computed-key dispatchers (one per key
     // kind, shared by every \`x[k]\` with a dyn k): their number arm.
-    if (!inLoopBody() && !fn.ir.name.startsWith("%dyn.class.computed.")) return null;
+    if (!inLoopBody() && !fn.ir.name.startsWith("%dyn.class.computed.")) {
+      // Straight-line code (three.js's `const a11 = ae[ 0 ], a12 = ae[ 4 ], ...`): the same arm, out of line in a helper
+      // small enough for the engine to inline, so each site costs one call instead of the dispatcher's.
+      const name = defineOwn(`$dyn.index.near.${symbol(e.callee)}`, [A, f64], A, () => {
+        const i = temp(i32), x = temp(A), done = "near";
+        const V = () => m.local.get(0, A), K = () => m.local.get(1, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A), arr = () => asA(V(), "dyn:arr");
+        return m.block(done, [
+          m.if(isA(V(), "dyn:arr"), m.block(null, [
+            m.local.set(i, m.i32.trunc_s_sat.f64(K())),
+            m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(DYN_ARR_LEN, arr(), i32, false))), m.block(null, [
+              m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
+              ...fastHit("index.get.array"),
+              m.br(done, undefined, m.select(isHole(X()), m.ref.null(A), X()))]))])),
+          m.call(symbol(e.callee), [V(), K()], A)], A);
+      });
+      return m.call(name, [expr(e.args[0]!), expr(e.args[1]!)], A);
+    }
     const v = temp(A), k = temp(f64), i = temp(i32), x = temp(A), done = `idx${labelSeq++}`;
     const V = () => m.local.get(v, A), K = () => m.local.get(k, f64), I = () => m.local.get(i, i32), X = () => m.local.get(x, A), arr = () => asA(V(), "dyn:arr");
     return m.block(done, [
@@ -14179,6 +14195,22 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // JS's undefined narrowed to the number arm (optional-number.ts writes it): the f64 form of undefined itself.
       case "unionNarrow": {
         if (e.type.kind === "f64" && e.value.kind === "unionWrap" && e.value.value.kind === "unitLit" && e.value.value.unit === "undefined") return undefNaN();
+        // `number | undefined` checked from a dyn value and read as its number (`const a11 = ae[ 0 ]` in untyped code,
+        // whose JS reads undefined past the end): undefined is the undefined number and a boxed number its value, as the
+        // union's checker and the narrowing answer, without making the union value in between. Anything else takes the
+        // checker, which accepts or throws exactly as before.
+        if (types.nativeDyn && e.value.kind === "dynCheck" && !e.value.refOnly && e.value.type.kind === "union" && e.value.type.unionId === e.unionId &&
+          noCopyChecks.get(e.value) === undefined) {
+          const arms = types.unionArms(e.unionId);
+          if (arms.length === 2 && arms[e.tag]?.kind === "f64" && arms[1 - e.tag]!.kind === "undefinedT") {
+            const check = e.value, v = temp(A), V = () => m.local.get(v, A), box = nonNull(types.dynBox("dyn:num").ref);
+            const where = stringConst(m, CHECK_LOCS && check.loc?.file ? `$ (${check.loc.file.replace(/.*node_modules\//, "")}:${check.loc.start})` : "$");
+            return m.block(null, [m.local.set(v, expr(check.value)),
+              m.if(m.ref.is_null(V()), undefNaN(),
+                m.if(m.ref.test(V(), box), m.struct.get(0, m.ref.cast(V(), box), f64, false),
+                  unionNarrow(e.unionId, e.tag, m.call(dynChecker(check.type), [V(), where], valueType(check.type)))))], f64);
+          }
+        }
         const read = inlineReadOf(e.value);
         if (read && read.s.unionId === e.unionId && e.tag === read.s.scalarTag) return inlineNarrow(read.s, read.raw());
         return unionNarrow(e.unionId, e.tag, expr(e.value));

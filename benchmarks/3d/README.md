@@ -8,7 +8,7 @@ A CPU-side benchmark of three 3D libraries from npm, unmodified: three.js (`thre
 - `run.mjs`: the runner (`page/` is the page). `--count` counts host calls per frame instead of timing.
 - `lite-game/`: a Babylon Lite scene shaped like a game frame: a camera that moves every frame, one box in ten animated with mixed position, rotation and scaling writes, one in five parented. `lite-tree/`: the boxes in parented chains of 8.
 - `lite-mat/`: a Babylon Lite app whose frame is `n` calls of the library's public `multiplyMat4` (each allocates its result through the library's own allocator), with one camera in the scene: what an app pays to call the library's matrix math.
-- `profile.mjs`: a CPU profile of one lane's timed frames, the top functions by self and inclusive time (`--callees <function>` splits one function's time by what it calls). A WasmGC build keeps its function names with `SCRIPTC_WASMGC_NAMED=1`.
+- `profile.mjs`: a CPU profile of one lane's timed frames, the top functions by self and inclusive time (`--callees <function>` splits one function's time by what it calls, `--callers <function>` its self time by who calls it). A WasmGC build keeps its function names with `SCRIPTC_WASMGC_NAMED=1`.
 
 ```console
 $ (cd benchmarks/3d && npm install)

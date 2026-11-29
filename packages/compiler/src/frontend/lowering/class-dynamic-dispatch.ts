@@ -176,6 +176,101 @@ export function classForInHasKey(lowerer: Lowerer, value: IrExpr, key: IrExpr, l
   return { kind: "call", callee: name, args: [value, key], type: BOOL, loc };
 }
 
+const literalInit = (e: ts.Expression | undefined): boolean => e === undefined || ts.isNumericLiteral(e) || ts.isStringLiteral(e) ||
+  e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword ||
+  ts.isIdentifier(e) && e.text === "undefined" || ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand);
+/** Whether `node` mentions `this` (or `arguments`, `eval`, `super`) outside a nested non-arrow function or class. */
+const mentionsThis = (node: ts.Node): boolean => {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword || ts.isIdentifier(n) && (n.text === "arguments" || n.text === "eval")) { found = true; return; }
+    if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessor(n) || ts.isSetAccessor(n)) return;
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+};
+type ConstructedFields = { fields: Map<string, string>; tight: boolean };
+const definedAtConstruction = new WeakMap<Lowerer, Map<string, ConstructedFields | null>>();
+/** The JavaScript class whose construction defines `field` on every instance of `className`, kept as an own property
+ * until a delete runs, or null.
+ *
+ * A class contributes the fields it declares in its body when every instance field it declares has no initializer or a
+ * literal one, and the fields its constructor assigns (`this.x = x`) in the run of statements that opens the constructor
+ * body (after a derived class's leading `super(...)`), while nothing there can reach the instance other than those
+ * assignments: no other mention of `this` in the statements, the parameters or the `super` arguments, apart from
+ * `Object.defineProperty(this, ...)` and `Object.defineProperties(this, ...)` with plain descriptor literals, and no
+ * assignment a setter takes. A derived class contributes only when every ancestor's construction is tight (its whole
+ * constructor is such a run), since otherwise an ancestor could hand the instance to code before the derived class's
+ * fields exist. Construction then defines the fields before any of the program's code can see the instance: outside the
+ * defining constructor, a write can only create the property after a delete removed it, and a read finds it present
+ * unless a delete has run ($dyn.bagDeleted). */
+export function rootDefinedField(lowerer: Lowerer, className: string, field: string): string | null {
+  if (!wasmGcLaneTarget() || !nativeDyn()) return null;
+  let cache = definedAtConstruction.get(lowerer);
+  if (!cache) definedAtConstruction.set(lowerer, cache = new Map());
+  const plainDescriptors = (args: readonly ts.Expression[]): boolean => args.every((x) => !mentionsThis(x) && (!ts.isObjectLiteralExpression(x) ||
+    x.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && (!ts.isObjectLiteralExpression(p.initializer) ||
+      p.initializer.properties.every((q) => ts.isPropertyAssignment(q) && !ts.isComputedPropertyName(q.name))))));
+  const globalObject = (e: ts.Expression): boolean => {
+    if (!ts.isIdentifier(e) || e.text !== "Object") return false;
+    const symbol = lowerer.checker.getSymbolAtLocation(e);
+    const decls = symbol ? lowerer.checker.declarationsOf(symbol) ?? [] : [];
+    return decls.length > 0 && decls.every((d) => lowerer.isStdlibFile(d.getSourceFile()));
+  };
+  const compute = (info: ClassInfo): ConstructedFields | null => {
+    if (cache.has(info.def.name)) return cache.get(info.def.name)!;
+    cache.set(info.def.name, null);
+    if (!info.decl || !isJsSourceFile(info.decl.getSourceFile())) return null;
+    const base = info.base ? compute(info.base) : null;
+    if (info.base && !base) return null;
+    const fields = new Map(base?.fields ?? []);
+    const result: ConstructedFields = { fields, tight: false };
+    cache.set(info.def.name, result);
+    if (base && !base.tight) return result;
+    const declared = info.decl.members.filter((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) &&
+      !ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.DeclareKeyword));
+    if (!declared.every((m) => ts.isIdentifier(m.name) && literalInit(m.initializer))) return result;
+    const own = declared.map((m) => (m.name as ts.Identifier).text);
+    const ctor = info.decl.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && m.body !== undefined);
+    let tight = true;
+    if (ctor) {
+      if (ctor.parameters.some(mentionsThis)) return result;
+      const statements = [...ctor.body!.statements];
+      if (info.base) {
+        const first = statements.shift();
+        if (!first || !ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression) || first.expression.expression.kind !== ts.SyntaxKind.SuperKeyword ||
+          first.expression.arguments.some(mentionsThis)) return result;
+      }
+      for (const st of statements) {
+        if (ts.isFunctionDeclaration(st)) continue;
+        if (ts.isVariableStatement(st) && !mentionsThis(st)) continue;
+        if (ts.isExpressionStatement(st)) {
+          const e = st.expression;
+          if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(e.left) &&
+            e.left.expression.kind === ts.SyntaxKind.ThisKeyword && ts.isIdentifier(e.left.name) && !mentionsThis(e.right) &&
+            !findMethodOn(lowerer, info, `set:${e.left.name.text}`) && !findMethodOn(lowerer, info, `get:${e.left.name.text}`)) {
+            own.push(e.left.name.text);
+            continue;
+          }
+          if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && globalObject(e.expression.expression) &&
+            (e.expression.name.text === "defineProperty" || e.expression.name.text === "defineProperties") &&
+            e.arguments.length >= 2 && e.arguments[0]!.kind === ts.SyntaxKind.ThisKeyword && plainDescriptors(e.arguments.slice(1))) continue;
+          if (!mentionsThis(e)) continue;
+        }
+        tight = false;
+        break;
+      }
+    }
+    for (const name of own) if (!fields.has(name)) fields.set(name, info.def.name);
+    result.tight = tight;
+    return result;
+  };
+  const info = lowerer.classes.get(className);
+  return info ? compute(info)?.fields.get(field) ?? null : null;
+}
+
 /** Record field creation after the dispatch worklist closes, including writes
  * in generated member tables. Native values stay in their slots; the bag
  * owns only their property presence, attributes, and insertion position. */
@@ -192,33 +287,9 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
   const tracked = (className: string, field: string): boolean =>
     !!lowerer.classes.get(className)?.def.tracksOwnFields && (isClassOwnEnumerableFieldName(field) ||
       symbolMemberKey(lowerer, lowerer.classes.get(className)!, field, loc) !== null);
-  // A field the root JavaScript class of `className` declares in its body (`_x;`, `_version = 0`), when every instance
-  // field that class declares has no initializer or a literal one: construction defines all of them before any of the
-  // program's code can run on the instance, so outside that class's constructor (which holds the definitions) a write
-  // can only create the property after a delete removed it. The WasmGC lane then asks for the bag only once a delete
-  // has run ($dyn.bagDeleted); presence is still exact.
-  const literalInit = (e: ts.Expression | undefined): boolean => e === undefined || ts.isNumericLiteral(e) || ts.isStringLiteral(e) ||
-    e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword ||
-    ts.isIdentifier(e) && e.text === "undefined" || ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand);
-  const definedAtConstruction = new Map<string, Set<string> | null>();
-  const rootFields = (className: string): { root: string; fields: Set<string> } | null => {
-    let root = lowerer.classes.get(className) ?? null;
-    while (root?.base) root = root.base;
-    if (!root?.decl || !isJsSourceFile(root.decl.getSourceFile())) return null;
-    let fields = definedAtConstruction.get(root.def.name);
-    if (fields === undefined) {
-      const declared = root.decl.members.filter((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) &&
-        !ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.DeclareKeyword));
-      fields = declared.every((m) => ts.isIdentifier(m.name) && literalInit(m.initializer))
-        ? new Set(declared.map((m) => (m.name as ts.Identifier).text)) : null;
-      definedAtConstruction.set(root.def.name, fields);
-    }
-    return fields ? { root: root.def.name, fields } : null;
-  };
   const intact = (fnName: string, className: string, field: string): boolean => {
-    if (!wasmGcLaneTarget() || !nativeDyn()) return false;
-    const found = rootFields(className);
-    return !!found && found.fields.has(field) && fnName !== `%${found.root}.constructor`;
+    const root = rootDefinedField(lowerer, className, field);
+    return root !== null && fnName !== `%${root}.constructor`;
   };
   for (const fn of functions) {
     const instrumented = new WeakSet<object>();
@@ -2182,7 +2253,12 @@ export class ClassDynamicDispatch {
         const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [instance], type: DYN, loc };
         const symbol = symbolMemberKey(lowerer, info, name, loc);
         const key: IrExpr = symbol ?? { kind: "strLit", value: name, type: STRING, loc };
-        return [{ kind: "return", value: { kind: "ternary", cond: { kind: "libCall", fn: symbol ? "dyn.hasOwnComputed" : "dyn.hasOwn", args: [bag, key], type: BOOL, loc },
+        const probe: IrExpr = { kind: "libCall", fn: symbol ? "dyn.hasOwnComputed" : "dyn.hasOwn", args: [bag, key], type: BOOL, loc };
+        // A field every instance has from construction (rootDefinedField): present unless a delete has run.
+        const present: IrExpr = !symbol && rootDefinedField(lowerer, info.def.name, name) !== null
+          ? { kind: "ternary", cond: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc }, then: probe, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc }
+          : probe;
+        return [{ kind: "return", value: { kind: "ternary", cond: present,
           then: boxed, else_: { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, instance], type: DYN, loc }, type: DYN, loc }, loc }];
       }
       return [{ kind: "return", value: boxed, loc }];

@@ -258,6 +258,50 @@ Four changes to that dispatch, measured on the compiled-in lane (`receipts/three
 
 At 1,000 meshes, from the same session's A/B builds: 117 ms per frame before, 78 with the member arms as class arms, 45 with the exclusion tests decided, 32 with the cast's fast path, and 29 with the method arms. The module fell from 12.7 MB to 8.2 MB. Host calls per frame are unchanged (43,050 at 1,000 meshes, 72,742 at 10,000). The CPU profile no longer has a dominant dispatcher: the largest self time is the index reader's typed-array element path (`%dyn.class.index.get`, 5.6%), then number boxing (3.8%) and the page crossings (`wasm-to-js`, 14% inclusive).
 
+### Constructed fields, straight-line index reads and WebGL uploads
+
+Two compiler changes, measured on the compiled-in lane (`receipts/three-perf-1129.json`: 3 fresh pages per lane and mesh count, 30 untimed and 60 timed frames each, every checksum matching JavaScript's; "before" is the parent commit's compiler, built and run in the same session on 4 × Xeon @ 2.30 GHz, headless Chromium 158.0.8127.36):
+
+- A class arm of an untyped member read checked the instance's own-property record (`$dyn.hasOwn` on its property bag) before reading the field, because a JavaScript class's fields are own properties that a `delete` can remove. A field that construction always defines (assigned by the constructor before anything else can reach the instance, in the class or in a base class whose constructors are all like that: `Vector3`'s `x`, `y` and `z`, `Object3D`'s `matrix`, `matrixWorld`, `visible` and the rest, `Mesh`'s `geometry` and `material`) is present until a delete runs, so the arm reads it directly until then (`$dyn.bagDeleted`), and writes skip the record the same way.
+- A number-keyed read outside a loop called the general index reader; `Matrix4.multiplyMatrices` makes 32 of them. It now reads a compiled array's element through a small helper, which falls back to the reader for anything else. Inlining that arm at every site instead was 3% faster and 78 KB larger, and was dropped.
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>1.02 ms</td><td>25.7 (25.3×)</td><td>22.1 (21.8×)</td></tr>
+<tr><td>10,000</td><td>5.03 ms</td><td>99.0 (19.7×)</td><td>78.9 (15.7×)</td></tr>
+<tr><td>Module (release)</td><td></td><td>8,395,546 B</td><td>8,435,000 B</td></tr>
+</tbody>
+</table>
+
+A third change is in the page's host: a compiled typed array crosses to the page as a view over the module memory's resizable buffer, which WebGL's uniform uploads refuse, so every `gl.uniformMatrix4fv(addr, false, mat4array)` made a fixed-length copy of the view (a new buffer and array) and copied its bytes back after the call. WebGL's uniform, vertex attribute, buffer and texture uploads and GPUQueue's writes only read the bytes, so they now get a scratch copy kept per argument position, type and length (up to 4 KB), refilled at each call, and nothing is copied back. Same module, the host before and after, run back to back (`receipts/three-perf-1129-host-before.json`, `receipts/three-perf-1129-host-after.json`):
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>host before</th><th>host after</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>0.92 / 0.88 ms</td><td>22.5</td><td>21.2</td></tr>
+<tr><td>10,000</td><td>5.23 / 5.20 ms</td><td>83.7</td><td>80.4</td></tr>
+<tr><td>Module (release)</td><td></td><td>8,435,000 B</td><td>8,435,000 B</td></tr>
+</tbody>
+</table>
+
+From the same session's A/B builds at 10,000 meshes: 108.9 ms before, 102.7 with the index helper, 89.4 with constructed fields of root classes and 86.7 with those of derived classes. What remains is spread thin: the index helper (10% of self time at 10,000 meshes: three.js's matrices are plain arrays, so every element is a boxed number behind a type test), number boxing (5%) and the garbage collector (9%) that the boxes feed, and the property dispatchers' class-table calls (about a quarter of the frame across many names).
+
+### Number-or-undefined reads without a union value
+
+three.js's matrix code reads elements of an untyped receiver's `elements` (`const a11 = ae[ 0 ]`), which the checker types `number | undefined` from the JSDoc. Each read checked the dyn value into a freshly allocated union value and read its number straight back: 32 allocations per `Matrix4.multiplyMatrices`. Now undefined is the undefined number and a boxed number its value directly, and anything else takes the union's checker as before (`receipts/three-perf-1129-union.json`, same machine and method as above; "merged" adds the Babylon Lite changes that landed in the meantime, whose own effect is in the merged column; every lane runs the current host):
+
+<table>
+<thead><tr><th>Meshes</th><th>js</th><th>before</th><th>merged</th><th>number-or-undefined reads</th></tr></thead>
+<tbody>
+<tr><td>1,000</td><td>0.94 ms</td><td>24.7 (26.3×)</td><td>19.6 (20.8×)</td><td>18.7 (19.9×)</td></tr>
+<tr><td>10,000</td><td>5.41 ms</td><td>95.6 (17.7×)</td><td>75.2 (13.9×)</td><td>67.0 (12.4×)</td></tr>
+<tr><td>Module (release)</td><td></td><td>8,395,546 B</td><td>8,216,686 B</td><td>8,229,591 B</td></tr>
+</tbody>
+</table>
+
+At 10,000 meshes the untyped member dispatch family (member readers and writers, the property-bag lookup, own-property probes, shape lookups and casts) is 33% of self time, and with untyped method calls 46%; three.js's own code is 20%, number-keyed element reads 10%, number boxing 7% and the garbage collector 6%. Babylon Lite and its game-shaped scene compiled in keep JavaScript's checksums with these changes, at the same module sizes (540,766 B and 542,033 B; `receipts/three-perf-1129-lite-check.json`).
+
 ## Library performance without changing the libraries
 
 Four changes aimed at unmodified libraries, measured here. They are intrinsic substitutions (`--intrinsics`, with recipes in `recipes/`), exact matrix kernels (`scriptw/math3d`, on `f64x2` lanes from `scriptw/simd`), `typeof <page global>` as one host call, and WeakMap entries of compiled keys kept on the key. Figures are from `receipts/library-perf-*.json`, on a different machine from the tables above (4 × Xeon @ 2.10 GHz, headless Chromium 158.0.8127.36), so compare them with each other, not with the earlier tables. "Before" is the parent commit 623a5543, built on the same machine.

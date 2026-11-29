@@ -1,7 +1,7 @@
 // A CPU profile of one scene lane's timed frames in headless Chromium: the top functions by self and inclusive time.
 // Build the module with function names kept (SCRIPTC_WASMGC_NAMED=1 node benchmarks/3d/build-wasm.mjs ...) to read it.
 //
-//   node benchmarks/3d/profile.mjs (--js <file> | --wasm <file> [--modules <file>]) [--count 10000] [--frames 120] [--top 30] [--callees <function>]
+//   node benchmarks/3d/profile.mjs (--js <file> | --wasm <file> [--modules <file>]) [--count 10000] [--frames 120] [--top 30] [--callees <function>] [--callers <function>]
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -85,4 +85,18 @@ if (of) {
   });
   console.log(`\ncallees of ${of}:`);
   for (const [name, t] of [...under].sort((a, b) => b[1] - a[1]).slice(0, top)) console.log(`${pct(t)}  ${name}`);
+}
+
+// --callers <name>: who a function's self time is spent under (its direct callers, by the function's self time).
+const by = opt("callers", null);
+if (by) {
+  const over = new Map();
+  profile.samples.forEach((id, i) => {
+    const node = byId.get(id);
+    if (nameOf(node) !== by) return;
+    const up = parent.get(id), caller = up === undefined ? "(root)" : nameOf(byId.get(up));
+    over.set(caller, (over.get(caller) ?? 0) + (profile.timeDeltas[i] ?? 0));
+  });
+  console.log(`\ncallers of ${by} (its self time):`);
+  for (const [name, t] of [...over].sort((a, b) => b[1] - a[1]).slice(0, top)) console.log(`${pct(t)}  ${name}`);
 }

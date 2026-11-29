@@ -2033,8 +2033,12 @@ const withCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown
   try { return run(copied); } finally { for (const [view, copy] of copies) viewBytes(view).set(viewBytes(copy)); }
 };
 /** Platform methods known to read a byte view's bytes during the call and refuse a view over a resizable buffer (Web IDL
- * buffer sources without [AllowResizable]), matched by function identity: they take copies from the first call. */
+ * buffer sources without [AllowResizable]), matched by function identity: they take copies from the first call. They
+ * only read the bytes (WebGL's uniform, vertex attribute, buffer and texture uploads, GPUQueue's writes), so their
+ * copies are not copied back, and a small one is a scratch view kept per argument position, type and length, refilled
+ * at each call: none of them keeps the view or calls back into the program. */
 let viewReaders: Set<unknown> | undefined;
+const VIEW_READER_NAMES = /^(uniform[1-4][fiu]v|uniformMatrix[234](x[234])?fv|vertexAttrib[1-4]fv|vertexAttribI4u?iv|bufferData|bufferSubData|texImage[23]D|texSubImage[23]D|compressedTex(Sub)?Image[23]D)$/;
 const readsViews = (f: unknown): boolean => {
   if (viewReaders === undefined) {
     viewReaders = new Set();
@@ -2043,12 +2047,38 @@ const readsViews = (f: unknown): boolean => {
       const proto = g[iface]?.prototype;
       if (proto) for (const name of names) if (typeof proto[name] === "function") viewReaders.add(proto[name]);
     }
+    for (const iface of ["WebGLRenderingContext", "WebGL2RenderingContext"]) {
+      const proto = g[iface]?.prototype;
+      if (proto) for (const name of Object.getOwnPropertyNames(proto)) {
+        if (!VIEW_READER_NAMES.test(name)) continue;
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (typeof d?.value === "function") viewReaders.add(d.value);
+      }
+    }
   }
   return viewReaders.has(f);
 };
+const SCRATCH_MAX = 4096;
+const scratchViews = new Map<string, ArrayBufferView>();
+/** Runs `run` with fixed-length copies of the module-memory views among `args`, for a callee that only reads them. */
+const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => run(args.map((v, i) => {
+  if (!rv(v)) return v;
+  const view = v as ArrayBufferView;
+  if (view.byteLength > SCRATCH_MAX || view instanceof DataView) {
+    const buffer = viewBytes(view).slice().buffer;
+    return view instanceof DataView ? new DataView(buffer) : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
+  }
+  const C = view.constructor as (new (b: ArrayBuffer) => ArrayBufferView) & { name: string };
+  const key = `${i}:${C.name}:${view.byteLength}`;
+  let copy = scratchViews.get(key);
+  if (copy === undefined) scratchViews.set(key, copy = new C(new ArrayBuffer(view.byteLength)));
+  (copy as unknown as { set(a: ArrayBufferView): void }).set(view);
+  return copy;
+}));
 const viewCall = (f: any, t: unknown, args: unknown[]): unknown => {
   if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`);
-  if (fixedViewCallees.has(f) || readsViews(f)) return withCopies(args, (a) => Reflect.apply(f, t, a));
+  if (readsViews(f)) return withReadCopies(args, (a) => Reflect.apply(f, t, a));
+  if (fixedViewCallees.has(f)) return withCopies(args, (a) => Reflect.apply(f, t, a));
   try { return Reflect.apply(f, t, args); } catch (e) {
     if (!(e instanceof TypeError) || !isNativeFunction(f)) throw e;
     const result = withCopies(args, (a) => Reflect.apply(f, t, a));
