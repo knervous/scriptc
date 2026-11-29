@@ -1878,7 +1878,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -1920,6 +1920,12 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       // Lifted functions have no source name: their spans key CPU-profile frames back to source (and to profile sites' fn).
       functions: Object.fromEntries(mod.functions.filter(f => f.name.startsWith("%") && f.loc?.file).map(f => [f.name, f.loc])) }, null, 2) + "\n");
     else await rm(`${opts.outPath}.specialization.json`, { force: true });
+    // The class-site experiment: which mode and profile built this module, and what it guarded (receipts cite it).
+    if (emitted.classSites) {
+      const profile = emitted.classSites.mode === "profile" ? (classSitesOption(opts, entryPath) ?? process.env["SCRIPTC_WASMGC_CLASS_SITES"]) : undefined;
+      await writeFile(`${opts.outPath}.class-sites.json`, JSON.stringify({ schema: "scriptw-class-sites-build/1", ...emitted.classSites,
+        ...(profile ? { profile: basename(profile), profileSha256: createHash("sha256").update(readFileSync(profile)).digest("hex") } : {}) }, null, 1) + "\n");
+    } else await rm(`${opts.outPath}.class-sites.json`, { force: true });
     if (opts.release) await writeFile(`${opts.outPath}.manifest.json`, JSON.stringify(wasmGcManifest(mod, emitted, opts), null, 2) + "\n");
     return { ok: true, artifact: { kind: "wasmgc", path: opts.outPath, asyncLiveness: emitted.asyncLiveness,
       ...(emitted.capabilities ? { capabilities: emitted.capabilities } : {}), ...(emitted.capabilityUses ? { capabilityUses: emitted.capabilityUses } : {}), ...(emitted.optimizer ? { optimizer: emitted.optimizer } : {}),
@@ -1948,6 +1954,13 @@ export async function emitLinkedWasmGc(mod: IrModule, opts: CompileRequestOption
   return emitWasmGcArtifacts(mod, { ...opts, outputKind: "wasmgc" }, mod.sourceFile, new Map(), undefined);
 }
 
+/** experimentalClassSites with its paths absolute (a profile path is relative to the entry's directory). */
+function classSitesOption(opts: CompileRequestOptions, entryPath: string): string | undefined {
+  const v = opts.experimentalClassSites;
+  if (!v || v === "all") return v;
+  if (v.startsWith("record:")) return `record:${resolve(dirname(entryPath), v.slice("record:".length))}`;
+  return resolve(dirname(entryPath), v);
+}
 /** The release capability manifest: what the artifact requires and promises. */
 /** experimentalDynInlineSlots default for browser native WasmGC (unobservable;
  * GC_DISCOVERY.md, wave 9 w9-gc-floor): one allocation for objects of up to five

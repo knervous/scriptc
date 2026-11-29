@@ -18,7 +18,7 @@ import { compilationTiming } from "../../timing.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeFunctionEffects, isTotalScalarFunction, type FunctionEffects } from "../../ir/function-effects.js";
 import { dynDesc } from "../../ir/analysis.js";
@@ -58,7 +58,7 @@ import { jsBridge } from "./jsbridge.js";
 import { fdlibmFor, parseFdlibm, type FdProgram } from "./fdlibm.js";
 import { jsonDecimal } from "./json-number.js";
 import { FDLIBM_SOURCE } from "./fdlibm-source.js";
-import { domDirectImport } from "./host.js";
+import { domDirectImport, gpuDirectImport } from "./host.js";
 import { pageCodeFree, PN_EXT, PN_TYPE, PN_FLAGS, PN_EPOCH, PN_PARENT, PN_FIRST, PN_LAST, PN_NEXT, PN_PREV, PN_DOC, PN_DOC_EPOCH, PN_DOC_ID, PN_PROPS, PN_NPROPS, PNF_INERT, PNF_SUBTREE_INERT, PNF_KNOWN_CHILDREN, PNF_KNOWN_PARENT, UNSAFE_TAGS } from "./dom-mirror.js";
 import { dynEngine, DYN_THIS } from "./dyn-engine.js";
 import { EXECUTED_SPECIALIZABLE, type ProfileSite, type SiteProfileIndex } from "./site-profile.js";
@@ -136,6 +136,8 @@ export interface WasmGcEmitOptions {
   /** experimentalJsSpecialize "profile": the sha-checked V8 site profile.
    * Matched sites get guarded arms ahead of their unchanged generic path. */
   profileSites?: SiteProfileIndex;
+  /** The class-site experiment (CompileBaseOptions.experimentalClassSites, paths absolute); else SCRIPTC_WASMGC_CLASS_SITES. */
+  classSites?: string;
   /** Profile mode: skip sites whose enclosing function V8 invoked fewer times. */
   profileMinInvocations?: number;
   /** Profile mode, a separate diagnostic build: count each guarded site's
@@ -230,6 +232,8 @@ export interface WasmGcEmitResult {
   specializations: { kind: "native-object-property"; property: string; helper: string; loc?: SrcLoc }[];
   /** Profile mode: what each matched site became, and the totals. */
   profileReport?: ProfileReport;
+  /** The class-site experiment's sites (recorded, or guarded and why others were not). */
+  classSites?: { mode: string; recorded?: number; stats?: Record<string, number> };
   /** Shared runtime: this module's compile-time atoms in id order (an owner's link manifest). */
   atoms?: string[];
   /** jsFences: every JavaScript-source site this backend could not compile,
@@ -241,6 +245,8 @@ export interface WasmGcEmitResult {
  * (the innermost expression, a statement, or the whole function). */
 export interface WasmGcFence { fn: string; scope: "expression" | "statement" | "function"; construct: string; loc?: SrcLoc }
 
+/** Class-site recording builds (SCRIPTC_WASMGC_CLASS_SITES=record:<table>): tables already written by this process. */
+const classSiteTablesWritten = new Set<string>();
 /** experimentalJsSpecialize "profile": one entry per specialized site. */
 export interface ProfileSiteReport {
   kind: "read" | "write" | "call";
@@ -529,6 +535,8 @@ export const WASMGC_BINARYEN_FEATURES: number = FEATURES;
 export const UNDEF_NAN_BITS = 0x7ff4000000000001n;
 /** Integers below this convert to strings through a lazily filled table. */
 const NUM_STRING_CACHE = 1024;
+/** Entries of the direct-mapped string cache for integers from NUM_STRING_CACHE up to 2^31 (a power of two). */
+const NUM_INT_CACHE = 4096;
 /** A second reserved NaN payload: "no record number field here" from a
  * `$typed.f64.<key>` probe. A field that happens to hold it only takes the
  * generic path, which reads it again. */
@@ -1918,10 +1926,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // Small non-negative integers (array indices, counters, ids) keep the
       // host's own spelling in a lazily filled table: one host call per
       // value instead of one per conversion. -0 shares "0", as in JS.
-      const x = () => m.local.get(0, f64), i = () => m.local.get(1, i32), s = () => m.local.get(2, binaryen.externref);
+      // Larger integers below 2^31 (ids past the table, numeric keys such as
+      // WebGL enum values) share a direct-mapped cache keyed by the value.
+      const x = () => m.local.get(0, f64), i = () => m.local.get(1, i32), s = () => m.local.get(2, binaryen.externref), h = () => m.local.get(3, i32);
       const table = () => m.global.get("$num.smallStrings", types.strArray());
+      const keys = () => m.global.get("$num.intKeys", types.i32Array()), strs = () => m.global.get("$num.intStrings", types.strArray());
       m.addGlobal("$num.smallStrings", types.strArray(), true, m.ref.null(types.strArray()));
-      m.addFunction("$undef.num.toString", f64, binaryen.externref, [i32, binaryen.externref], m.block(null, [
+      m.addGlobal("$num.intKeys", types.i32Array(), true, m.ref.null(types.i32Array()));
+      m.addGlobal("$num.intStrings", types.strArray(), true, m.ref.null(types.strArray()));
+      m.addFunction("$undef.num.toString", f64, binaryen.externref, [i32, binaryen.externref, i32], m.block(null, [
         m.if(isUndefNaN(x()), m.return(stringConst(m, "undefined"))),
         m.if(m.i32.and(m.i32.and(m.f64.ge(x(), m.f64.const(0)), m.f64.lt(x(), m.f64.const(NUM_STRING_CACHE))), m.f64.eq(m.f64.floor(x()), x())), m.block(null, [
           m.if(m.ref.is_null(table()), m.global.set("$num.smallStrings", m.array.new_default(heapOf(types.strArray()), m.i32.const(NUM_STRING_CACHE)))),
@@ -1930,6 +1943,17 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.if(m.ref.is_null(s()), m.block(null, [
             m.local.set(2, hostCallRaw("num.toString", [x()], [f64], binaryen.externref)),
             m.array.set(table(), i(), s())])),
+          m.return(s())])),
+        m.if(m.i32.and(m.i32.and(m.f64.ge(x(), m.f64.const(0)), m.f64.lt(x(), m.f64.const(2 ** 31))), m.f64.eq(m.f64.floor(x()), x())), m.block(null, [
+          m.if(m.ref.is_null(keys()), m.block(null, [
+            m.global.set("$num.intKeys", m.array.new_default(heapOf(types.i32Array()), m.i32.const(NUM_INT_CACHE))),
+            m.global.set("$num.intStrings", m.array.new_default(heapOf(types.strArray()), m.i32.const(NUM_INT_CACHE)))])),
+          m.local.set(1, m.i32.trunc_s_sat.f64(x())),
+          m.local.set(3, m.i32.and(m.i32.xor(i(), m.i32.shr_u(i(), m.i32.const(12))), m.i32.const(NUM_INT_CACHE - 1))),
+          m.local.set(2, m.array.get(strs(), h(), binaryen.externref, false)),
+          m.if(m.i32.and(m.i32.eqz(m.ref.is_null(s())), m.i32.eq(m.array.get(keys(), h(), i32, false), i())), m.return(s())),
+          m.local.set(2, hostCallRaw("num.toString", [x()], [f64], binaryen.externref)),
+          m.array.set(keys(), h(), i()), m.array.set(strs(), h(), s()),
           m.return(s())])),
         hostCallRaw("num.toString", [x()], [f64], binaryen.externref),
       ], binaryen.externref));
@@ -4537,11 +4561,26 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...(browser ? [m.if(types.engineDyn ? m.i32.const(1) : isPageValue(v), m.if(hostCall("js.is.symbol", [page], [E], i32), throwError("%TypeError", "Cannot convert a Symbol value to a string")))] : []),
       m.call(dynToString(), [v()], E)], E));
   });
+  /** Engine dyn: a value as the compiled reference it stands for, its page facade (a JavaScript class instance's, an
+   * Error's twin) unwrapped; a page value that is no facade is null. */
+  const engineCompiledOf = () => defineHelper("$engine.compiledOf", () => {
+    const x = () => m.local.get(0, binaryen.externref), c = () => m.local.get(1, A);
+    m.addFunction("$engine.compiledOf", binaryen.externref, A, [A], m.block(null, [
+      m.local.set(1, anyConvertExtern(m, x())),
+      m.if(m.i32.or(m.ref.is_null(c()), m.ref.test(c(), nonNull(binaryen.eqref))), m.return(c())),
+      anyConvertExtern(m, hostCall("js.unwrapFacade", [x()], [binaryen.externref], binaryen.externref))], A));
+  });
   /** ToString of a dyn message argument, plus whether it was present. */
   const dynMessage = (arg: IrExpr): { text: number; present: number } => {
     if (arg.kind === "dynFrom" && arg.value.kind === "unitLit" && arg.value.unit === "undefined") return { text: stringConst(m, ""), present: m.i32.const(0) };
     if (arg.kind === "dynFrom" && arg.value.type.kind === "string") return { text: expr(arg.value), present: m.i32.const(1) };
     if (arg.kind === "dynFrom" && arg.value.type.kind === "f64") return { text: hostCall("num.toString", [expr(arg.value)], [f64], binaryen.externref), present: m.i32.const(1) };
+    if (types.engineDyn) {
+      // Engine dyn: the value is the page value itself; ToString proper (a Symbol throws, as `new Error(sym)` does).
+      const t = temp(binaryen.externref), v = () => m.local.get(t, binaryen.externref);
+      const present = () => m.i32.eqz(hostCall("js.is.undefined", [v()], [binaryen.externref], i32));
+      return { text: m.block(null, [m.local.set(t, expr(arg)), m.if(present(), m.call(dynToStringStrict(), [v()], binaryen.externref), stringConst(m, ""))], binaryen.externref), present: present() };
+    }
     const t = temp(binaryen.anyref), v = () => m.local.get(t, binaryen.anyref);
     const str = types.dynBox("dyn:str"), bool = types.dynBox("dyn:bool");
     const text = m.block(null, [m.local.set(t, expr(arg)),
@@ -7073,6 +7112,144 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if ((opts.profileMinInvocations ?? 0) > 0 && (site.fnInvocations ?? 0) < opts.profileMinInvocations!) { total.cold++; return null; }
     return site;
   };
+  /* ── class sites (SCRIPTC_WASMGC_CLASS_SITES, an experiment) ──
+   * A call of an untyped member dispatcher (`%dyn.class.property.*` read or write, `%dyn.class.call.*` method call)
+   * whose receiver is a local. `record:<table.json>` builds a module that notes, per site, the class index of every
+   * receiver (the two first classes seen and their counts) and writes the site table; `<profile.json>` (made from a
+   * recorded run by benchmarks/3d/class-sites.mjs) guards each hot site whose receivers are mostly one or two classes:
+   * a receiver of that exact class calls the class's arm helper, the function the dispatcher's class run would reach
+   * for it; anything else takes the unchanged call. Guard hits and misses are counted (__cs_hits, __cs_misses). */
+  const CLASS_SITES = opts.classSites ?? (typeof process !== "undefined" ? process.env?.["SCRIPTC_WASMGC_CLASS_SITES"] : undefined);
+  const classSitesRecord = CLASS_SITES?.startsWith("record:") ? CLASS_SITES.slice("record:".length) : null;
+  /** `min`: the profile's own hot-site threshold (a recorded fixture's), else SCRIPTC_WASMGC_CLASS_SITES_MIN. */
+  type ClassSiteProfile = { classes: (string | null)[]; min?: number; sites: Record<string, { total: number; top: [string | null, number][] }> };
+  // `all` (a correctness mode, no profile): every eligible site is guarded with the first two classes its dispatcher arms.
+  const classSitesAll = CLASS_SITES === "all";
+  const classSitesProfile: ClassSiteProfile | null = CLASS_SITES && !classSitesRecord && !classSitesAll ? (() => {
+    // A key's file is absolute, or relative to the profile's directory (a profile committed beside its program).
+    const p = JSON.parse(readFileSync(CLASS_SITES, "utf8")) as ClassSiteProfile, dir = dirname(CLASS_SITES), sites: ClassSiteProfile["sites"] = {};
+    for (const [key, site] of Object.entries(p.sites)) {
+      const m = /^([^|]*)\|(.*):(-?\d+)-(-?\d+)$/.exec(key);
+      sites[m && !isAbsolute(m[2]!) ? `${m[1]}|${resolve(dir, m[2]!)}:${m[3]}-${m[4]}` : key] = site;
+    }
+    return { ...p, sites };
+  })() : null;
+  const CLASS_SITES_MIN = Number(process.env?.["SCRIPTC_WASMGC_CLASS_SITES_MIN"] ?? 20000);
+  const CLASS_SITES_SHARE = Number(process.env?.["SCRIPTC_WASMGC_CLASS_SITES_SHARE"] ?? 0.2);
+  const classSiteKeys = new Map<string, number>();
+  const classSiteStats = { guarded: 0, reads: 0, writes: 0, calls: 0, arms: 0, noArm: 0, cold: 0, mixed: 0 };
+  const classSiteGeneric = new WeakSet<IrExpr>();
+  const classSiteArms = new Map<string, { byCid: (ClassArmCase | null)[] } | null>();
+  /** The dispatcher's class run, when only typed-record tests come before it (no class instance answers those). */
+  const dispatcherArms = (f: IrFunction): { byCid: (ClassArmCase | null)[] } | null => {
+    if (classSiteArms.has(f.name)) return classSiteArms.get(f.name)!;
+    let i = 0;
+    while (i < f.body.length) {
+      const st = f.body[i]!;
+      if (st.kind === "if" && !st.classArm && st.cond.kind === "libCall" && st.cond.fn === "dyn.isTypedRecord" && st.cond.args[0]?.kind === "varRef" && st.cond.args[0].localId === f.params[0]?.localId) i++;
+      else break;
+    }
+    const map = i < f.body.length ? classArmMap(f.body, i) : null;
+    const out = map && map.value.kind === "varRef" && map.value.localId === f.params[0]?.localId ? { byCid: map.byCid } : null;
+    classSiteArms.set(f.name, out);
+    return out;
+  };
+  const classSiteKind = (e: IrExpr & { kind: "call" }, callee: IrFunction): "reads" | "writes" | "calls" | null => {
+    if (e.args.length !== callee.params.length || e.args[0]?.kind !== "varRef" || e.args[0].type.kind !== "dyn") return null;
+    if (e.callee.startsWith("%dyn.class.call.")) return "calls";
+    if (!e.callee.startsWith("%dyn.class.property.") || readsThis.has(e.callee)) return null;
+    return e.args.length === 1 ? "reads" : e.args.length === 2 && callee.returnType.kind === "void" ? "writes" : null;
+  };
+  const classSiteKey = (e: IrExpr & { kind: "call" }): string => `${e.callee}|${e.loc?.file ?? ""}:${e.loc?.start ?? -1}-${e.loc?.end ?? -1}`;
+  const classCid = (v: () => number): number => m.if(m.ref.test(v(), nonNull(types.classBaseRef())),
+    m.struct.get(types.cidIndex, m.ref.cast(v(), nonNull(types.classBaseRef())), i32, false), m.i32.const(0));
+  // SCRIPTC_WASMGC_CLASS_SITES_COUNT=0: no guard counters (to measure what the counting itself costs).
+  const classSitesCounted = process.env?.["SCRIPTC_WASMGC_CLASS_SITES_COUNT"] !== "0";
+  const classSiteCounter = (name: string): number => {
+    if (!classSitesCounted) return m.nop();
+    if (!globals.has(name)) { m.addGlobal(name, f64, true, m.f64.const(0)); globals.set(name, f64); }
+    return m.global.set(name, m.f64.add(m.global.get(name, f64), m.f64.const(1)));
+  };
+  /** A dispatcher call recorded or guarded as a class site, or null (not a site this build treats). */
+  const classSiteCall = (e: IrExpr & { kind: "call" }, callee: IrFunction): number | null => {
+    if (!CLASS_SITES || !types.nativeDyn || !types.classesHaveCid || classSiteGeneric.has(e)) return null;
+    const kind = classSiteKind(e, callee);
+    if (!kind) return null;
+    const generic = (): number => { classSiteGeneric.add(e); try { return expr(e); } finally { classSiteGeneric.delete(e); } };
+    const key = classSiteKey(e);
+    if (classSitesRecord !== null) {
+      let k = classSiteKeys.get(key);
+      if (k === undefined) classSiteKeys.set(key, k = classSiteKeys.size);
+      const note = defineHelper("$cs.note", () => {
+        const at = (j: number) => m.i32.add(m.i32.mul(m.local.get(0, i32), m.i32.const(5)), m.i32.const(j));
+        const data = () => m.global.get("$cs.data", types.i32Array()), get = (j: number) => m.array.get(data(), at(j), i32, false);
+        const inc = (j: number) => m.array.set(data(), at(j), m.i32.add(get(j), m.i32.const(1)));
+        const c = () => m.local.get(2, i32);
+        m.addGlobal("$cs.data", types.i32Array(), true, m.ref.null(types.i32Array()));
+        // Per site: total, first class + 1 and its count, second class + 1 and its count (0: none yet).
+        m.addFunction("$cs.note", binaryen.createType([i32, A]), binaryen.none, [i32], m.block(null, [
+          m.if(m.ref.is_null(data()), m.global.set("$cs.data", m.array.new_default(binaryen.getHeapType(types.i32Array()), m.i32.mul(m.global.get("$cs.n", i32), m.i32.const(5))))),
+          m.local.set(2, m.i32.add(classCid(() => m.local.get(1, A)), m.i32.const(1))),
+          inc(0),
+          m.if(m.i32.eq(get(1), c()), m.block(null, [inc(2), m.return()])),
+          m.if(m.i32.eqz(get(1)), m.block(null, [m.array.set(data(), at(1), c()), inc(2), m.return()])),
+          m.if(m.i32.eq(get(3), c()), m.block(null, [inc(4), m.return()])),
+          m.if(m.i32.eqz(get(3)), m.block(null, [m.array.set(data(), at(3), c()), inc(4), m.return()])),
+        ]));
+        m.addFunction("__cs_n", binaryen.none, i32, [], m.global.get("$cs.n", i32));
+        m.addFunction("__cs_get", i32, f64, [], m.if(m.ref.is_null(data()), m.f64.const(0),
+          m.f64.convert_u.i32(m.array.get(data(), m.local.get(0, i32), i32, false))));
+        m.addFunctionExport("__cs_n", "__cs_n");
+        m.addFunctionExport("__cs_get", "__cs_get");
+      });
+      return m.block(null, [m.call(note, [m.i32.const(k), expr(e.args[0]!)], binaryen.none), generic()], valueType(e.type));
+    }
+    const site = classSitesAll ? null : classSitesProfile!.sites[key];
+    if (!classSitesAll && (!site || site.total < (classSitesProfile!.min ?? CLASS_SITES_MIN))) { if (site) classSiteStats.cold++; return null; }
+    const arms = dispatcherArms(callee);
+    if (!arms) { classSiteStats.noArm++; return null; }
+    const cids = new Map(types.classesByCid().map((n, cid) => [n, cid] as const));
+    const picked = site ? site.top.filter(([name, n]) => name !== null && n >= CLASS_SITES_SHARE * site.total && cids.has(name) && arms.byCid[cids.get(name)!] !== null)
+      : types.classesByCid().filter((n, cid): n is string => n !== null && arms.byCid[cid] !== null).slice(0, 2).map((n): [string, number] => [n, 0]);
+    if (!picked.length) { classSiteStats.mixed++; return null; }
+    const result = valueType(e.type), done = `cs${labelSeq++}`;
+    const recv = temp(A), r = () => m.local.get(recv, A);
+    const tests: number[] = [];
+    for (const [name] of picked) {
+      const cid = cids.get(name!)!, arm = arms.byCid[cid]!, helper = functions.get(arm.call.callee);
+      if (!helper || valueType(helper.returnType) !== valueType(callee.returnType)) continue;
+      // The arm's arguments are the dispatcher's parameters: the receiver's local, then the site's own arguments.
+      const at = arm.call.args.map((a) => a.kind === "varRef" ? callee.params.findIndex((p) => p.localId === a.localId) : -1);
+      if (at.some((j) => j < 0)) continue;
+      const leaf = !(directSubclasses.get(name!)?.length);
+      const test = leaf ? m.ref.test(r(), nonNull(types.classOf(name!).ref)) : m.i32.eq(classCid(r), m.i32.const(cid));
+      const call = m.call(symbol(arm.call.callee), at.map((j) => j === 0 ? r() : expr(e.args[j]!)), valueType(helper.returnType));
+      tests.push(m.if(test, m.block(null, [classSiteCounter("$cs.hits"), result === binaryen.none ? m.block(null, [call, m.br(done)]) : m.br(done, undefined, call)])));
+      classSiteStats.arms++;
+    }
+    if (!tests.length) { classSiteStats.noArm++; return null; }
+    classSiteStats.guarded++; classSiteStats[kind]++;
+    if (classSitesCounted) defineHelper("$cs.exports", () => {
+      for (const n of ["hits", "misses"]) {
+        if (!globals.has(`$cs.${n}`)) { m.addGlobal(`$cs.${n}`, f64, true, m.f64.const(0)); globals.set(`$cs.${n}`, f64); }
+        m.addFunction(`__cs_${n}`, binaryen.none, f64, [], m.global.get(`$cs.${n}`, f64));
+        m.addFunctionExport(`__cs_${n}`, `__cs_${n}`);
+      }
+    });
+    // The miss path evaluates the call as it always did: the receiver is a local, so reading it first changes nothing.
+    return m.block(done, [m.local.set(recv, expr(e.args[0]!)), ...tests, classSiteCounter("$cs.misses"), generic()], result);
+  };
+  const classSitesFinalize = () => {
+    if (classSitesRecord !== null) {
+      m.addGlobal("$cs.n", i32, false, m.i32.const(Math.max(1, classSiteKeys.size)));
+      // The first module of a compile writes the table (a second variant, .compat.wasm, keeps the main module's).
+      if (!classSiteTablesWritten.has(classSitesRecord)) {
+        classSiteTablesWritten.add(classSitesRecord);
+        writeFileSync(classSitesRecord, JSON.stringify({ schema: "scriptw-class-sites-table/1", classes: types.classesByCid(), keys: [...classSiteKeys.keys()] }) + "\n");
+        process.stderr.write(`class sites: recording ${classSiteKeys.size} sites\n`);
+      }
+    } else if (classSitesProfile || (classSitesAll && classSiteStats.guarded && process.env?.["SCRIPTC_WASMGC_CLASS_SITES_QUIET"] !== "1")) process.stderr.write(`class sites: ${JSON.stringify(classSiteStats)}\n`);
+  };
   /** `%dyn.class.property.N(recv)` / `(recv, value)` with profile arms, or null (no profile site, or nothing to guard). */
   const profilePropertyCall = (e: IrExpr & { kind: "call" }, callee: IrFunction, operands?: { v: number; x: number; noCache?: boolean }): number | null => {
     // `x.next` / `x.return` / `x.throw` read through the generator-protocol
@@ -7345,6 +7522,35 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(isA(V(), "dyn:arr"), dynArrIndexRead(() => asA(V(), "dyn:arr"), K, i, done)),
       m.call(symbol(e.callee), [V(), K()], A)], A);
   };
+  /* ── element view caches ───────────────────────────────────────────────
+   * A receiver cache (applyReceiverCaches) of the unboxed numbers of the dyn array a local holds: while it is non-null,
+   * it is that array's `nums` (an unboxed number array never grows or shrinks in place: its length is the array's), so a
+   * number read or write at an index below its length is one bounds check and the element. The pass clears it after
+   * anything that could replace the numbers (a call, a store to any dyn array's fields, a write of the local); each
+   * site refills it with one test. Only for a key and value that cannot assign the receiver local, so the local read at
+   * the site is the receiver as the access evaluated it. */
+  const touchesLocal = (e: unknown, id: string): boolean => {
+    if (e === null || typeof e !== "object") return false;
+    if (Array.isArray(e)) return e.some((x) => touchesLocal(x, id));
+    const n = e as Record<string, unknown>;
+    if (n["localId"] === id && n["kind"] !== "varRef") return true;
+    for (const k in n) if (k !== "loc" && k !== "type" && touchesLocal(n[k], id)) return true;
+    return false;
+  };
+  type NumsCache = { rc: number; V: () => number };
+  const numsCacheFor = (recv: IrExpr, others: IrExpr[]): NumsCache | null => {
+    if (!types.nativeDyn || recv.kind !== "varRef" || recv.type.kind !== "dyn" || others.some((o) => touchesLocal(o, recv.localId))) return null;
+    const rc = receiverCache(recv, "nums", types.f64Array());
+    const index = fn.locals.get(recv.localId);
+    return rc === undefined || index === undefined ? null : { rc, V: () => m.local.get(index, A) };
+  };
+  const numsGet = (c: NumsCache): number => { const g = m.local.get(c.rc, types.f64Array()); fn.rcGets!.push(g); return g; };
+  const numsFill = (c: NumsCache): number =>
+    m.if(m.ref.is_null(numsGet(c)), m.if(isA(c.V(), "dyn:arr"), m.local.set(c.rc, dynArrNums(asA(c.V(), "dyn:arr")))));
+  /** `hit(i)` when the cache holds numbers and `k` (an f64 local) is an index below their length (i: an i32 scratch). */
+  const numsAt = (c: NumsCache, k: number, i: number, hit: () => number): number => m.if(m.i32.eqz(m.ref.is_null(numsGet(c))), m.block(null, [
+    m.local.set(i, m.i32.trunc_s_sat.f64(m.local.get(k, f64))),
+    m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(m.local.get(i, i32)), m.local.get(k, f64)), m.i32.lt_u(m.local.get(i, i32), m.array.len(m.ref.as_non_null(numsGet(c))))), hit())]));
   /** `%dyn.class.index.get(v, n)` checked as `number` or `number | undefined` and read as its number (`f64`, the
    * reserved undefined NaN for undefined): a compiled dyn array's element at an index below its length is its number
    * without a box, as the index reader and the checker answer it. Unboxed numbers are themselves; a boxed number its
@@ -7380,6 +7586,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         general(),
         m.unreachable()], f64);
     });
+    const c = numsCacheFor(read.args[0]!, [read.args[1]!]);
+    if (c) {
+      const k = temp(f64), i = temp(i32), y = temp(f64), done = `numc${labelSeq++}`;
+      return m.block(done, [
+        m.local.set(k, expr(read.args[1]!)), numsFill(c),
+        numsAt(c, k, i, () => m.block(null, [
+          m.local.set(y, m.array.get(m.ref.as_non_null(numsGet(c)), m.local.get(i, i32), f64, false)),
+          orUndefined ? m.br(done, undefined, m.local.get(y, f64)) : m.if(m.i32.eqz(isUndefNaN(m.local.get(y, f64))), m.br(done, undefined, m.local.get(y, f64)))])),
+        m.call(name, [c.V(), m.local.get(k, f64), where], f64)], f64);
+    }
     return m.call(name, [expr(read.args[0]!), expr(read.args[1]!), where], f64);
   };
   /** `%dyn.class.index.set(v, n, x)` (`v[n] = x` for a number n, native dyn) at its site: a compiled
@@ -7413,6 +7629,27 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // array of unboxed numbers stores it as it is (the reserved undefined NaN being an undefined element, as its box
     // would be). Outside loops the write is out of line (one helper per value kind), as reads are.
     const value = e.args[2]!, rawNumber = value.kind === "dynFrom" && value.value.type.kind === "f64" ? value.value : null;
+    const c = numsCacheFor(e.args[0]!, [e.args[1]!, value]);
+    if (c) {
+      // The element view's write in place, else the write below with the same evaluated key and value.
+      const k = temp(f64), i = temp(i32), y = rawNumber ? temp(f64) : -1, x = temp(A), done = `numw${labelSeq++}`, box = nonNull(types.dynBox("dyn:num").ref);
+      const Y = () => m.local.get(y, f64), X = () => m.local.get(x, A);
+      const store = (v: number) => m.block(null, [m.array.set(m.ref.as_non_null(numsGet(c)), m.local.get(i, i32), v), m.br(done)]);
+      // A boxed number stored unboxed: its value, the reserved undefined NaN read back as an ordinary NaN.
+      const t = temp(f64), boxedNumber = () => m.block(null, [m.local.set(t, m.struct.get(0, m.ref.cast(X(), box), f64, false)),
+        m.select(isUndefNaN(m.local.get(t, f64)), m.f64.const(NaN), m.local.get(t, f64))], f64);
+      const rest = inLoopBody() ? indexSetBody(e.callee, c.V, () => m.local.get(k, f64), y, rawNumber ? -1 : x)
+        : m.call(rawNumber
+          ? defineOwn(`$dyn.index.setNum.near.${symbol(e.callee)}`, [A, f64, f64], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), 2, -1))
+          : defineOwn(`$dyn.index.set.near.${symbol(e.callee)}`, [A, f64, A], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), -1, 2)),
+          [c.V(), m.local.get(k, f64), rawNumber ? Y() : X()], binaryen.none);
+      return m.block(done, [
+        m.local.set(k, expr(e.args[1]!)), rawNumber ? m.local.set(y, expr(rawNumber)) : m.local.set(x, expr(value)),
+        numsFill(c),
+        m.if(m.i32.eqz(m.global.get("$arr.anyFrozen", i32)),
+          numsAt(c, k, i, () => rawNumber ? store(Y()) : m.if(m.ref.test(X(), box), store(boxedNumber())))),
+        rest]);
+    }
     if (!inLoopBody()) {
       const name = rawNumber
         ? defineOwn(`$dyn.index.setNum.near.${symbol(e.callee)}`, [A, f64, f64], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), 2, -1))
@@ -7447,10 +7684,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
               m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(items(), I(), X()), ...fastHit("index.set.array"), m.br(done)])),
               m.if(m.i32.and(m.i32.eq(I(), len()), m.i32.lt_u(I(), m.array.len(items()))), m.block(null, [
                 m.array.set(items(), I(), X()), m.struct.set(DYN_ARR_LEN, arr(), m.i32.add(I(), m.i32.const(1))), ...fastHit("index.set.append"), m.br(done)]))]),
-            m.if(raw ? m.i32.const(1) : m.ref.test(X(), box), m.block(null, [
-              m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(NS(), I(), numberOf()), m.br(done)])),
-              m.if(m.i32.and(m.i32.eq(I(), len()), m.i32.lt_u(I(), m.array.len(NS()))), m.block(null, [
-                m.array.set(NS(), I(), numberOf()), m.struct.set(DYN_ARR_LEN, arr(), m.i32.add(I(), m.i32.const(1))), m.br(done)]))])))]))])),
+            // (An array of unboxed numbers is made at its length and never grows in place: an append takes the reader's
+            // path, which first moves the numbers into boxed items. Element view caches rely on that.)
+            m.if(raw ? m.i32.const(1) : m.ref.test(X(), box),
+              m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(NS(), I(), numberOf()), m.br(done)]))))]))])),
       ...boxed(),
       m.call(symbol(callee), [V(), K(), X()], binaryen.none)]);
   };
@@ -7695,6 +7932,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       else if (id === binaryen.StructSetId) {
         const ref = B["StructSet"]!["getRef"]!(e), index = B["StructSet"]!["getIndex"]!(e), rt = binaryen.getExpressionType(ref);
         if (rt !== binaryen.unreachable && objHeaps.has(binaryen.getHeapType(rt)) && (index === OBJ_SHAPE || index === OBJ_SLOTS)) targets.push({ e, slot: at, clears: all });
+        // Any field of a dyn array (its items, length or unboxed numbers): element view caches.
+        else if (rt !== binaryen.unreachable && binaryen.getHeapType(rt) === dynArr().heap) targets.push({ e, slot: at, clears: all });
       }
     };
     walk(body, null);
@@ -10999,27 +11238,55 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const F64_DYN_ARITH: Record<string, (a: number, b: number) => number> = {
     "+": (a, b) => m.f64.add(a, b), "-": (a, b) => m.f64.sub(a, b), "*": (a, b) => m.f64.mul(a, b), "/": (a, b) => m.f64.div(a, b) };
   const dynArithF64 = (call: IrExpr & { kind: "libCall" }, check: number): number | null => {
-    const op = call.fn === "dyn.add" ? "+" : call.fn === "dyn.arithmetic" && call.args[2]?.kind === "strLit" ? call.args[2].value : null;
-    const fast = op === null ? undefined : F64_DYN_ARITH[op];
-    if (!fast || !types.nativeDyn || call.args.length < 2) return null;
-    const side = (x: IrExpr) => x.kind === "dynFrom" && x.value.type.kind === "f64" ? { f64: true, e: x.value } : x.type.kind === "dyn" ? { f64: false, e: x } : null;
-    const L = side(call.args[0]!), R = side(call.args[1]!);
-    if (!L || !R || L.f64 && R.f64) return null;
-    const tl = temp(L.f64 ? f64 : A), tr = temp(R.f64 ? f64 : A), done = `arith${labelSeq++}`, slow = `arith${labelSeq++}`;
-    const get = (s: { f64: boolean }, t: number) => m.local.get(t, s.f64 ? f64 : A);
-    // `k` with side s's number, else to the slow path.
-    const number = (s: { f64: boolean }, t: number, k: (x: number) => number): number => {
-      if (s.f64) return k(get(s, t));
-      const box = m.if(m.ref.test(get(s, t), NUM_NN()), k(m.struct.get(0, m.ref.cast(get(s, t), NUM_NN()), f64, false)), m.br(slow));
-      return dynI31 ? m.if(m.ref.test(get(s, t), I31), k(m.f64.convert_s.i32(i31Of(get(s, t)))), box) : box;
+    const opOf = (x: IrExpr): string | null => x.kind !== "libCall" ? null : x.fn === "dyn.add" && x.args.length === 2 ? "+"
+      : x.fn === "dyn.arithmetic" && x.args.length === 3 && x.args[2]!.kind === "strLit" && F64_DYN_ARITH[x.args[2]!.value] ? x.args[2]!.value : null;
+    if (!types.nativeDyn || opOf(call) === null) return null;
+    // A whole tree of such operators (`te[ 0 ] * te[ 0 ] + te[ 1 ] * te[ 1 ]`), each node a value of its own: `ok` set when
+    // it is a number, held unboxed in `n`; otherwise the dyn value `d`. A node whose operands are both numbers is the f64
+    // operation; any other node applies the generic operator to its operands right there, after evaluating both (so every
+    // operand evaluates once, in source order, and every conversion happens where the generic tree would make it), and a
+    // number it answers is unboxed again for its parent. A leaf that is a number-keyed element read of an array in a local
+    // reads through its element view (numsCacheFor); a boxed f64 (`dynFrom`) stays unboxed until a generic node needs it.
+    type Val = { pre: number[]; ok: number; n: number; d: number };
+    const fresh = (): Val => ({ pre: [], ok: temp(i32), n: temp(f64), d: temp(A) });
+    const OK = (v: Val) => m.local.get(v.ok, i32), N = (v: Val) => m.local.get(v.n, f64), D = (v: Val) => m.local.get(v.d, A);
+    /** ok and n from d: a number box or (dynI31) a small integer is a number. */
+    const numberOf = (v: Val): number => {
+      const box = m.if(m.ref.test(D(v), NUM_NN()), m.block(null, [m.local.set(v.n, m.struct.get(0, m.ref.cast(D(v), NUM_NN()), f64, false)), m.local.set(v.ok, m.i32.const(1))]),
+        m.local.set(v.ok, m.i32.const(0)));
+      return dynI31 ? m.if(m.ref.test(D(v), I31), m.block(null, [m.local.set(v.n, m.f64.convert_s.i32(i31Of(D(v)))), m.local.set(v.ok, m.i32.const(1))]), box) : box;
     };
-    const dynOf = (s: { f64: boolean }, t: number) => s.f64 ? boxDyn("dyn:num", get(s, t)) : get(s, t);
-    const generic = op === "+" ? m.call(dynAdd(), [dynOf(L, tl), dynOf(R, tr)], A) : m.call(dynBinary("arithmetic", op!), [dynOf(L, tl), dynOf(R, tr)], A);
-    return m.block(done, [
-      m.local.set(tl, expr(L.e)), m.local.set(tr, expr(R.e)),
-      m.block(slow, [number(L, tl, a => number(R, tr, b => m.block(null, [...fastHit("arith.f64"), m.br(done, undefined, fast(a, b))])))]),
-      m.call(dynChecker({ kind: "f64" } as IrType), [generic, check], f64),
-    ], f64);
+    const dynOf = (v: Val) => m.if(OK(v), boxDyn("dyn:num", N(v)), D(v));
+    const leaf = (x: IrExpr): Val | null => {
+      const v = fresh();
+      if (x.kind === "dynFrom" && x.value.type.kind === "f64") { v.pre.push(m.local.set(v.n, expr(x.value)), m.local.set(v.ok, m.i32.const(1))); return v; }
+      if (x.type.kind !== "dyn") return null;
+      const c = x.kind === "call" && (x.callee === "%dyn.class.index.get" || x.callee === "%dyn.class.index.getOptional") && x.args.length === 2 &&
+        x.args[1]!.type.kind === "f64" && !typedReceiver(x.args[0]!) ? numsCacheFor(x.args[0]!, [x.args[1]!]) : null;
+      if (!c || x.kind !== "call") { v.pre.push(m.local.set(v.d, expr(x)), numberOf(v)); return v; }
+      const k = temp(f64), i = temp(i32);
+      v.pre.push(m.local.set(k, expr(x.args[1]!)), numsFill(c), m.local.set(v.ok, m.i32.const(0)),
+        numsAt(c, k, i, () => m.block(null, [
+          m.local.set(v.n, m.array.get(m.ref.as_non_null(numsGet(c)), m.local.get(i, i32), f64, false)),
+          m.local.set(v.ok, m.i32.eqz(isUndefNaN(N(v))))])),
+        m.if(m.i32.eqz(OK(v)), m.block(null, [m.local.set(v.d, m.call(indexNearHelper(x.callee), [c.V(), m.local.get(k, f64)], A)), numberOf(v)])));
+      return v;
+    };
+    const value = (x: IrExpr): Val | null => {
+      const op = opOf(x);
+      if (op === null) return leaf(x);
+      const args = (x as IrExpr & { kind: "libCall" }).args, l = value(args[0]!), r = l && value(args[1]!);
+      if (!l || !r) return null;
+      const v = fresh();
+      const generic = op === "+" ? m.call(dynAdd(), [dynOf(l), dynOf(r)], A) : m.call(dynBinary("arithmetic", op), [dynOf(l), dynOf(r)], A);
+      v.pre.push(...l.pre, ...r.pre, m.if(m.i32.and(OK(l), OK(r)),
+        m.block(null, [...fastHit("arith.f64"), m.local.set(v.n, F64_DYN_ARITH[op]!(N(l), N(r))), m.local.set(v.ok, m.i32.const(1))]),
+        m.block(null, [m.local.set(v.d, generic), numberOf(v)])));
+      return v;
+    };
+    const root = value(call);
+    if (!root) return null;
+    return m.block(null, [...root.pre, m.if(OK(root), N(root), m.call(dynChecker({ kind: "f64" } as IrType), [D(root), check], f64))], f64);
   };
   /** The f64 value of a native dyn bitwise operator (>>> is unsigned). */
   const dynBitwiseF64 = (args: IrExpr[], op: string): number | null => {
@@ -13336,6 +13603,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (!callee) return unsupported(`call to unknown function ${e.callee}`, e.loc);
         if (callee.captures?.length) return unsupported(`direct call to capturing function ${e.callee}`, e.loc);
         if (noSignature().has(e.callee)) return unsupported(`a call to ${e.callee.replace(/^%/, "")}, whose signature has no Wasm representation`, e.loc);
+        if (CLASS_SITES) { const site = classSiteCall(e, callee); if (site !== null) return site; }
         // Only the compiler-generated constant-key class read dispatcher is
         // eligible. Its fallback reads the same key from the native object's
         // property bag. Ordinary dyn objects need no class normalization;
@@ -13349,10 +13617,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           const v = temp(A), box = types.dynBox("dyn:str").ref, val = () => m.local.get(v, A);
           // (Objects, the common receiver, pay one test.)
           const primitive = m.if(isA(val(), "dyn:obj"), m.i32.const(0), m.i32.or(isA(val(), "dyn:str"), m.i32.or(isA(val(), "dyn:num"), isA(val(), "dyn:bool"))));
+          // A helper with class arms (classes whose own fields are not all in the property table) answers every
+          // class instance itself; the box's atom then serves only a native object.
+          const armed = (functions.get(e.callee)?.body.length ?? 1) > 1;
+          const viaBox = () => armed
+            ? m.if(isA(val(), "dyn:obj"), m.call(dynIn(), [val(), m.call(strAtom(), [m.ref.as_non_null(m.local.get(sb!, box))], i32)], i32), m.call(symbol(e.callee), [val(), expr(k)], i32))
+            : m.call(dynIn(), [m.call(symbol("%dyn.class.properties"), [val()], A), m.call(strAtom(), [m.ref.as_non_null(m.local.get(sb!, box))], i32)], i32);
           return m.block(null, [m.local.set(v, expr(e.args[0]!)),
             m.if(primitive, m.i32.const(1), sb === undefined ? m.call(symbol(e.callee), [val(), expr(k)], i32)
-              : m.if(m.ref.is_null(m.local.get(sb, box)), m.call(symbol(e.callee), [val(), expr(k)], i32),
-                m.call(dynIn(), [m.call(symbol("%dyn.class.properties"), [val()], A), m.call(strAtom(), [m.ref.as_non_null(m.local.get(sb, box))], i32)], i32)))], i32);
+              : m.if(m.ref.is_null(m.local.get(sb, box)), m.call(symbol(e.callee), [val(), expr(k)], i32), viaBox()))], i32);
         }
         const intWrite = ctorStructs.length ? ctorIntWrite(e, callee) : null;
         if (intWrite !== null) return intWrite;
@@ -13871,8 +14144,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const index = /^(0|[1-9][0-9]*)$/.test(e.key) && Number(e.key) < 4294967295 ? Number(e.key) : -1;
         const arrHas = e.key === "length" ? m.i32.const(1) : index < 0 ? m.i32.const(0)
           : m.i32.lt_s(m.i32.const(index), m.struct.get(DYN_ARR_LEN, asA(val(), "dyn:arr"), i32, false));
+        // A compiled object: a name that has never been a key of any compiled object's shape (dobj.keyUnseen) is on none of
+        // its chain's objects, so only an Object.prototype member could answer (three.js's method reads ask whether the
+        // instance's bag overrides `updateMatrix`).
+        const objHas = () => types.nativeDyn && !OBJECT_PROTO_MEMBERS.includes(e.key)
+          ? m.if(dobj.keyUnseen(m.i32.const(dobj.atom(e.key))), m.i32.const(0), dobj.has(asA(val(), "dyn:obj"), m.i32.const(dobj.atom(e.key))))
+          : dobj.has(asA(val(), "dyn:obj"), m.i32.const(dobj.atom(e.key)));
         const has = m.block(null, [m.local.set(v, expr(e.value)),
-          m.if(isA(val(), "dyn:obj"), dobj.has(asA(val(), "dyn:obj"), m.i32.const(dobj.atom(e.key))),
+          m.if(isA(val(), "dyn:obj"), objHas(),
             m.if(isA(val(), "dyn:arr"), types.nativeDyn ? m.call(dynIn(), [val(), m.i32.const(dobj.atom(e.key))], i32) : arrHas,
               // Native dyn: typed records, functions and page values (and the nullish TypeError).
               types.nativeDyn ? m.call(dynIn(), [val(), m.i32.const(dobj.atom(e.key))], i32) : m.i32.const(0)))], i32);
@@ -14275,7 +14554,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "caughtTest": {
         const v = expr(e.value);
         let test: number;
-        if (e.test === "instanceof") test = m.ref.test(v, nonNull(types.classOf(e.className!).ref));
+        // (Engine dyn: a thrown class instance stays its facade; its struct answers, as caughtCheck and caughtNarrow read it.)
+        if (e.test === "instanceof") test = m.ref.test(types.engineDyn ? m.call(engineCompiledOf(), [externConvertAny(m, v)], A) : v, nonNull(types.classOf(e.className!).ref));
         else if (e.test === "string") test = m.ref.test(v, nonNull(types.dynBox("dyn:str").ref));
         else if (e.test === "number") test = isNum(v);
         else if (e.test === "boolean") test = m.ref.test(v, nonNull(types.dynBox("dyn:bool").ref));
@@ -14297,14 +14577,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (k === "f64") return numOf(v);
         if (k === "bool") return m.struct.get(0, m.ref.cast(v, nonNull(types.dynBox("dyn:bool").ref)), i32, false);
         if (k === "string") return m.struct.get(0, m.ref.cast(v, nonNull(types.dynBox("dyn:str").ref)), binaryen.externref, false);
-        if (k === "object") return m.ref.cast(v, valueType(e.type));
+        if (k === "object") return m.ref.cast(types.engineDyn ? m.call(engineCompiledOf(), [externConvertAny(m, v)], A) : v, valueType(e.type));
         return unsupported(`catch-binding narrowing to ${k}`, e.loc);
       }
       case "caughtCheck": {
         const cls = types.classOf(e.className), t = temp(binaryen.anyref);
         const jsName = (mod.classes ?? []).find(c => c.name === e.className)?.jsName ?? RUNTIME_ERROR_CLASSES.get(e.className)?.lib ?? e.className;
+        // Engine dyn: a thrown engine value stays itself (a class instance's facade); its struct answers.
+        const caught = types.engineDyn ? m.call(engineCompiledOf(), [externConvertAny(m, expr(e.value))], A) : expr(e.value);
         return m.block(null, [
-          m.local.set(t, expr(e.value)),
+          m.local.set(t, caught),
           m.if(m.i32.eqz(m.ref.test(m.local.get(t, binaryen.anyref), nonNull(cls.ref))), throwError("%TypeError", `Caught value is not an instance of ${jsName}`)),
           m.ref.cast(m.local.get(t, binaryen.anyref), cls.ref),
         ], cls.ref);
@@ -16250,7 +16532,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const key = args[1]!.kind === "strLit" ? (args[1] as IrExpr & { kind: "strLit" }).value : null;
         if (key === null) return unsupported("dyn.typedRefIs with a computed type key", loc);
         const v = temp(A), val = () => m.local.get(v, A);
-        const value = types.engineDyn ? anyConvertExtern(m, expr(args[0]!)) : expr(args[0]!);
+        // Engine dyn: a class instance with a page facade (a JavaScript class's, an Error's twin) holds the facade. An
+        // `instanceof` test asks its struct (the other class arms keep answering page values through the page).
+        const unwrap = types.engineDyn && /^%dyn\.class\.(value)?[iI]nstanceof:/.test(fn.ir.name);
+        const value = !types.engineDyn ? expr(args[0]!) : !unwrap ? anyConvertExtern(m, expr(args[0]!)) : m.call(engineCompiledOf(), [expr(args[0]!)], A);
         let test: number;
         // Keys are the IR's typeKey spelling (object:<Class>, record:<shape>).
         if (key.startsWith("object:") || key.startsWith("cls:")) {
@@ -18846,16 +19131,107 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       stringConcat(m, stringConst(m, `Method ${what} called on incompatible receiver `), m.if(isA(self(), "dyn:obj"), stringConst(m, "#<Object>"), m.call(dynToString(), [self()], ST))), m.i32.const(1), stringConst(m, ""))]));
   /** The property bag a compiled key's entries live in (create: an array's bag is made when it has none), or null. */
   const weakHolder = (): string => defineHelper("$weak.holder", () => {
-    const k = () => m.local.get(0, A), create = () => m.local.get(1, i32), N = dynObj().ref;
-    m.addFunction("$weak.holder", binaryen.createType([A, i32]), N, [], m.block(null, [
+    const k = () => m.local.get(0, A), create = () => m.local.get(1, i32), bag = () => m.local.get(2, A), N = dynObj().ref;
+    m.addFunction("$weak.holder", binaryen.createType([A, i32]), N, [A], m.block(null, [
       m.if(m.ref.is_null(k()), m.return(m.ref.null(N))),
       m.if(isA(k(), "dyn:obj"), m.return(m.if(dobj.isStructObject(asA(k(), "dyn:obj")), m.ref.null(N), asA(k(), "dyn:obj")))),
       m.if(isA(k(), "dyn:arr"), m.block(null, [
         m.if(m.i32.and(create(), m.ref.is_null(m.struct.get(DYN_ARR_PROPS, asA(k(), "dyn:arr"), N, false))), m.struct.set(DYN_ARR_PROPS, asA(k(), "dyn:arr"), dobj.create())),
         m.return(m.struct.get(DYN_ARR_PROPS, asA(k(), "dyn:arr"), N, false))])),
       ...(types.fnBase() ? [m.if(fnTest(k()), m.return(m.call(dynFnProps(), [k()], N)))] : []),
+      ...weakClassHolder(k, create, bag, 2),
       m.ref.null(N)], N));
   });
+  /** A class instance whose property bag is plain (plainBagOwners: an ordinary object made on first use from the class's
+   * prototype data, holding the instance's added own properties) carries its entries in that bag like any compiled
+   * object: the bag read through a table indexed by the instance's class (create: made through %dyn.class.properties
+   * when absent). Other class instances stay on the page. */
+  const weakClassHolder = (k: () => number, create: () => number, bag: () => number, bagLocal: number): number[] => {
+    if (!types.nativeDyn || !types.classesHaveCid || !functions.has("%dyn.class.properties")) return [];
+    const peek = classBagPeek();
+    if (peek === null) return [];
+    const N = dynObj().ref;
+    const base = types.classBaseRef(), plain = () => m.array.get(m.global.get(plainBagFlags()!, nonNull(types.i8Array())), m.struct.get(types.cidIndex, m.ref.cast(k(), base), i32, false), i32, false);
+    return [m.if(m.ref.test(k(), base), m.block(null, [
+      m.local.set(bagLocal, m.call(peek, [k()], A)),
+      // Made here only for a class whose bag is plain: any other class instance keeps its entries on the page.
+      m.if(m.i32.and(create(), m.i32.eqz(isA(bag(), "dyn:obj"))), m.if(plain(), m.local.set(bagLocal, m.call(symbol("%dyn.class.properties"), [k()], A)))),
+      m.return(m.if(isA(bag(), "dyn:obj"), asA(bag(), "dyn:obj"), m.ref.null(N)))]))];
+  };
+  /** `$cls.bagPeek(v)`: the plain property bag (plainBagOwners) of class instance `v` as it is (null until made), read
+   * through a table indexed by the instance's class; null for any other class instance. Null when no class has one. */
+  let bagPeekName: string | null | undefined;
+  const classBagPeek = (): string | null => {
+    if (bagPeekName !== undefined) return bagPeekName;
+    bagPeekName = null;
+    if (!types.nativeDyn || !types.classesHaveCid) return null;
+    const owners = plainBagOwners();
+    if (!owners.some((c) => c !== null)) return null;
+    const base = types.classBaseRef();
+    // Each owner's bag field, read through the highest ancestor holding the same field.
+    const top = (c: string): string => {
+      const at = types.classOf(c).fields.get(DYN_CLASS_PROPERTIES);
+      for (let b = classBases.get(c); b !== undefined && types.classes.has(b) && types.classOf(b).fields.get(DYN_CLASS_PROPERTIES) === at; b = classBases.get(b)) c = b;
+      return c;
+    };
+    const groups = [...new Set(owners.flatMap((c) => c === null ? [] : [top(c)]))];
+    bagPeekName = defineOwn("$cls.bagPeek", [A], A, () => {
+      const k = () => m.local.get(0, A);
+      const label = (c: string | null) => c === null ? "bp.none" : `bp.g${groups.indexOf(c)}`;
+      const cid = m.if(m.ref.test(k(), base), m.struct.get(types.cidIndex, m.ref.cast(k(), base), i32, false), m.i32.const(0));
+      let code = m.block(label(groups[0]!), [m.switch(owners.map((c) => label(c === null ? null : top(c))), "bp.none", cid)]);
+      groups.forEach((g, j) => {
+        const read = m.struct.get(types.classField(g, DYN_CLASS_PROPERTIES), m.ref.cast(k(), nonNull(types.classOf(g).ref)), A, false);
+        code = m.block(j + 1 < groups.length ? label(groups[j + 1]!) : "bp.none", [code, m.return(read)]);
+      });
+      return m.block(null, [code, m.ref.null(A)], A);
+    });
+    return bagPeekName;
+  };
+  /** `$cls.bagOwn(v, atom, ic)`: the own data property `atom` of class instance `v`'s plain bag, through read cache `ic`
+   * (dobj.ownDataAt fills it both ways), or `$typed.miss` when the bag is absent, not plain or has no such own data
+   * property. */
+  const classBagOwn = (): string => defineOwn("$cls.bagOwn", [A, i32, dobj.siteType()], A, () => {
+    const o = temp(dynObj().ref), k = temp(i32), O = () => m.ref.as_non_null(m.local.get(o, dynObj().ref)), ic = () => m.local.get(2, dobj.siteType());
+    const miss = () => m.global.get("$typed.miss", dynNull.ref);
+    return m.block(null, [
+      ifCastTo(m.call(classBagPeek()!, [m.local.get(0, A)], A), nonNull(dynObj().ref), o, [], m.return(miss()), binaryen.none),
+      m.if(dobj.cacheHit(O(), ic()), m.return(dobj.cachedSlot(O(), ic()))),
+      m.if(dobj.cacheMiss(O(), ic()), m.return(miss())),
+      m.local.set(k, dobj.ownDataAt(O(), m.local.get(1, i32), ic())),
+      m.if(m.i32.lt_s(m.local.get(k, i32), m.i32.const(0)), m.return(miss())),
+      dobj.valAt(O(), m.local.get(k, i32))], A);
+  });
+  /** The constant keys some `Object.defineProperty(o, key, ...)` or `Object.defineProperties(o, { key: ... })` in the
+   * program defines: the names a class instance's bag may hold as own data properties of its construction (three.js's
+   * `id`, `position`, `rotation`, `quaternion`, `scale`, `modelViewMatrix`). */
+  let definedKeys: Set<string> | undefined;
+  const bagDefinedKeys = (): Set<string> => {
+    if (definedKeys) return definedKeys;
+    definedKeys = new Set();
+    const seen = new Set<object>();
+    const constKey = (e: IrExpr | undefined): string | null => !e ? null : e.kind === "strLit" ? e.value : e.kind === "dynFrom" ? constKey(e.value) : null;
+    const add = (e: IrExpr | undefined): void => { const k = constKey(e); if (k !== null) definedKeys!.add(k); };
+    const addAll = (e: IrExpr | undefined): void => { if (e?.kind === "dynObjLit") for (const f of e.fields ?? []) add(f.key); };
+    // A class instance's definitions name their key and descriptors through hidden locals (class-descriptors.ts).
+    let names = new Map<string, string>();
+    const walk = (x: unknown): void => {
+      if (x === null || typeof x !== "object" || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      const e = x as { kind?: string; fn?: string; args?: IrExpr[]; localId?: string; init?: IrExpr };
+      if (e.kind === "libCall" && e.fn === "dyn.defineProperty") add(e.args?.[1]);
+      if (e.kind === "libCall" && e.fn === "dyn.defineProps") addAll(e.args?.[1]);
+      if (e.kind === "varDecl" && e.localId !== undefined) {
+        const name = names.get(e.localId);
+        if (name === "%descriptorKey") add(e.init);
+        if (name === "%descriptors") addAll(e.init);
+      }
+      for (const v of Object.values(x)) if (v !== null && typeof v === "object") walk(v);
+    };
+    for (const f of mod.functions) { names = new Map(f.locals.map((l) => [l.id, l.name])); walk(f.body); }
+    return definedKeys;
+  };
   /** The entry table a holder carries, or null. */
   const weakTable = (): string => defineHelper("$weak.table", () => {
     const info = types.dynCollectionOf("map"), h = () => m.local.get(0, dynObj().ref), v = () => m.local.get(1, A);
@@ -20186,13 +20562,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       collMethod === null ? rest() : m.if(isCollAny(rv), m.call(collMethod, [rv(), ...argv(), name()], A), rest()), A);
     // A DOM method (DOM_DIRECT) is called on a page value first: its own
     // host import, a named call instead of js.callMethod.N's keyed one.
-    const dom = browser && types.nativeDyn ? domDirectImport("call", method, n) : null;
+    const domOnly = browser && types.nativeDyn ? domDirectImport("call", method, n) : null;
+    // A WebGL / WebGPU method (GPU_DIRECT) likewise: its own host import.
+    const dom = domOnly ?? (browser && types.nativeDyn ? gpuDirectImport(method, n) : null);
     if (dom === null) return body;
     const E = binaryen.externref;
     const generic = () => fromJsC([hostCall(dom, [pageExt(rv()), ...argv().map(a => m.call(dynToJs(), [a], E))], [E, ...argv().map(() => E)], E)], A);
     // experimentalDomMirror: the DOM's own creation methods mirror their node;
     // other DOM methods on a mirror keep its facts or invalidate them.
-    const mirrored = domMirror ? domMirrorCall(method, n) : null;
+    const mirrored = domMirror && domOnly !== null ? domMirrorCall(method, n) : null;
     return m.if(compiledRef(rv(), true), body, mirrored === null ? generic() : m.call(mirrored, [rv(), ...argv()], A));
   });
   /* ── DOM mirror runtime (experimentalDomMirror, dom-mirror.ts) ──────── */
@@ -21706,7 +22084,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     }
     const out = scopeBoxes(list);
     for (let i = 0; i < list.length; i++) {
-      const run = keyChainRun(list, i) ?? pageDeleteRun(list, i) ?? ctorRun(list, i) ?? classArmRun(list, i);
+      const run = keyChainRun(list, i) ?? pageDeleteRun(list, i) ?? ctorRun(list, i) ?? classArmRun(list, i) ?? classSwitchRun(list, i);
       if (run) { out.push(run.code); i += run.length - 1; } else out.push(stmt(list[i]!));
     }
     return out;
@@ -21738,6 +22116,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     for (let c: string | undefined = name; c !== undefined; c = classBases.get(c)) if (c === ancestor) return true;
     return false;
   };
+  /** The methods and accessors each class declares itself (`get:x`, `set:x`, `m`). */
+  const classMembers = new Map((mod.classes ?? []).map(c => [c.name, [...(c.declaredMethods ?? c.methods ?? [])] as string[]]));
   const directSubclasses = new Map<string, string[]>();
   for (const c of mod.classes ?? []) if (c.base) directSubclasses.set(c.base, [...(directSubclasses.get(c.base) ?? []), c.name]);
   /** Whether an arm's condition holds for an instance of class `name`, as the chain's code decides it: `dyn.typedRefIs` (an instance
@@ -21800,7 +22180,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (cond.kind === "unary" && cond.op === "!") return armDecidable(cond.operand, value);
     return cond.kind === "instanceOf" && armReceiverDecidable(cond.value, value);
   };
-  const classArmRun = (list: IrStmt[], i: number): { length: number; code: number } | null => {
+  /** The run of class arms starting at list[i] and the arm it selects for each class index (null: none, the run falls
+   * through), or null when list[i] starts no run the table can decide. */
+  const classArmMap = (list: IrStmt[], i: number): { arms: ClassArmCase[]; byCid: (ClassArmCase | null)[]; value: IrExpr } | null => {
     if (!types.classesHaveCid) return null;
     // An arm whose condition is no class test this run decides (armHolds answers null whatever the class) ends the run
     // before it: the arms after it start a run of their own, and it stays a test of the chain.
@@ -21825,6 +22207,306 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       }
       byCid.push(hit);
     }
+    return { arms, byCid, value };
+  };
+  /* ── property read fronts ─────────────────────────────────────────────
+   * A class arm of an untyped member reader that is a field every instance has from construction (rootDefinedField in
+   * class-dynamic-dispatch.ts: `(bagDeleted ? hasOwn : true) ? <field> : bagGet`) reads one struct field once no delete
+   * has run. Where every class of a subtree takes such an arm, for the same field at the same place in its struct (an
+   * inherited field: three.js's `matrixWorld` on every Object3D, `elements` on every Matrix4), the reader is emitted as
+   * a small front that the engine inlines at its call sites: while no delete has run, a receiver of one of those subtrees
+   * is a subtype test and the field; anything else calls the reader's full body (`.slow`), unchanged. Its first arms
+   * would answer the same: the statements before the run only test typed records, which are no class instances. */
+  const FRONT_ROOTS = 4;
+  type FieldArm = { field: string; type: IrType; boxed: boolean };
+  const constructedFieldArm = (body: readonly IrStmt[], param: string): FieldArm | null => {
+    if (body.length !== 1) return null;
+    const st = body[0]!;
+    if (st.kind !== "return" || !st.value || st.value.kind !== "ternary") return null;
+    const c = st.value.cond;
+    if (c.kind !== "ternary" || c.cond.kind !== "libCall" || c.cond.fn !== "dyn.bagDeleted" || c.else_.kind !== "boolLit" || c.else_.value !== true) return null;
+    let t = st.value.then, boxed = false;
+    if (t.kind === "dynFrom") { if ((t as { liveRef?: boolean }).liveRef) return null; t = t.value; boxed = true; }
+    if (t.kind !== "fieldGet" || !armReceiverDecidable(t.obj, param)) return null;
+    return { field: t.field, type: t.type, boxed };
+  };
+  /** The class arms a reader's body starts with at list[i], as the arm body each class index takes (null: none): a run of
+   * class arm helpers (classArmMap), or one class's arm left inline (a name one class declares), when the table's rules
+   * decide its condition for every class. */
+  const readerArms = (list: IrStmt[], i: number): { count: number; bodyOf: (IrStmt[] | null)[] } | null => {
+    const map = classArmMap(list, i);
+    if (map) {
+      if (map.arms[0]!.value !== "p.0" || !map.arms[0]!.returns) return null;
+      const helperBody = (a: ClassArmCase | null): IrStmt[] | null => { const h = a ? functions.get(a.call.callee) : undefined; return h && h.params.length === 1 ? h.body : a ? [] : null; };
+      return { count: map.arms.length, bodyOf: map.byCid.map(helperBody) };
+    }
+    const st = list[i];
+    // No class declares the name: the body is the fallback alone.
+    if (types.classesHaveCid && i === list.length - 1 && st?.kind === "return") return { count: 0, bodyOf: types.classesByCid().map(() => null) };
+    if (!types.classesHaveCid || st?.kind !== "if" || st.classArm || (st.else_ && st.else_.length) || st.then.length !== 1 || st.then[0]!.kind !== "return" ||
+      !armDecidable(st.cond, "p.0")) return null;
+    const bodyOf: (IrStmt[] | null)[] = [];
+    for (const name of types.classesByCid()) {
+      const holds = name === null ? false : armHolds(st.cond, "p.0", name);
+      if (holds === null) return null;
+      bodyOf.push(holds ? st.then : null);
+    }
+    return { count: 1, bodyOf };
+  };
+  /** The classes whose instances' property bag is an ordinary object made on first use from the class's prototype data
+   * (`%dyn.class.properties` routes them to a helper `if (!bag) bag = objCreate(%prototype.data.C()); return bag`), as a
+   * constant per-class-index flag array; every other class instance (an Error, a builtin's) is answered by its own
+   * reflection or a bag filled when made, so an absent-name answer holds only for these. Null when there is none. */
+  let plainBagGlobal: string | null | undefined;
+  let plainBagClasses: (string | null)[] | undefined;
+  /** Per class index: the class whose `%dynProperties` field holds the instances' plain bag (the class of the routed
+   * helper's field read), or null for a class instance whose bag is not plain (see plainBagFlags). */
+  const plainBagOwners = (): (string | null)[] => {
+    if (plainBagClasses) return plainBagClasses;
+    const g = functions.get("%dyn.class.properties");
+    if (!g || g.params[0]?.localId !== "p.0") return plainBagClasses = [];
+    const plainHelper = (callee: string): string | null => {
+      const h = functions.get(callee);
+      if (!h || h.body.length !== 2) return null;
+      const [make, ret] = h.body;
+      if (make!.kind !== "if" || make!.then.length !== 1 || ret!.kind !== "return" || ret!.value?.kind !== "fieldGet" || ret!.value.field !== "%dynProperties") return null;
+      const set = make!.then[0]!;
+      return set.kind === "fieldSet" && set.field === "%dynProperties" && set.value.kind === "libCall" && set.value.fn === "dyn.objCreate" &&
+        set.value.args[0]?.kind === "call" && set.value.args[0].callee.startsWith("%prototype.data.") && types.classes.has(ret!.value.className) ? ret!.value.className : null;
+    };
+    const notInstance = (c: IrExpr): boolean => c.kind === "unary" && c.op === "!" && c.operand.kind === "libCall" && c.operand.fn === "dyn.isClassInstance";
+    return plainBagClasses = types.classesByCid().map((name) => {
+      if (name === null) return null;
+      for (const st of g.body) {
+        if (st.kind !== "if") break;
+        if (notInstance(st.cond)) continue;
+        const holds = armHolds(st.cond, "p.0", name);
+        if (holds === null) return null;
+        if (!holds) continue;
+        const r = st.then[0];
+        return st.then.length === 1 && r?.kind === "return" && r.value?.kind === "call" ? plainHelper(r.value.callee) : null;
+      }
+      return null;
+    });
+  };
+  const plainBagFlags = (): string | null => {
+    if (plainBagGlobal !== undefined) return plainBagGlobal;
+    plainBagGlobal = null;
+    const flags = plainBagOwners().map((c) => c === null ? 0 : 1);
+    if (!flags.some(Boolean)) return null;
+    plainBagGlobal = "$cls.plainBag";
+    m.addGlobal(plainBagGlobal, nonNull(types.i8Array()), false, m.array.new_fixed(heapOf(types.i8Array()), flags.map((f) => m.i32.const(f))));
+    return plainBagGlobal;
+  };
+  type PropertyFront = { roots: { cls: string; arm: FieldArm }[]; absent: { atom: number; armed: number[] } | null; key: string | null;
+    bag: { atom: number; fields: string[] } | null };
+  const propertyFronts = new Map<string, PropertyFront | null>();
+  const propertyFront = (f: IrFunction): PropertyFront | null => {
+    if (propertyFronts.has(f.name)) return propertyFronts.get(f.name)!;
+    let out: PropertyFront | null = null;
+    if (types.nativeDyn && f.name.startsWith("%dyn.class.property.") && f.params.length === 1 && f.params[0]!.localId === "p.0" && f.returnType.kind === "dyn") {
+      let i = 0;
+      while (i < f.body.length) {
+        const st = f.body[i]!;
+        if (st.kind === "if" && !st.classArm && st.cond.kind === "libCall" && st.cond.fn === "dyn.isTypedRecord" && st.cond.args[0]?.kind === "varRef" && st.cond.args[0].localId === "p.0") i++;
+        else break;
+      }
+      const map = i < f.body.length ? readerArms(f.body, i) : null;
+      if (map) {
+        const armOf = new Map<string, FieldArm>();
+        types.classesByCid().forEach((name, cid) => {
+          const body = name !== null ? map.bodyOf[cid] : null;
+          const fa = body ? constructedFieldArm(body, "p.0") : null;
+          if (name !== null && fa && types.classes.has(name)) armOf.set(name, fa);
+        });
+        const layout = (c: string, fa: FieldArm): string => `${types.classField(c, fa.field)}|${types.narrowField({ cls: c }, fa.field) ?? ""}|${classInline(c, fa.field) ? "i" : ""}|${atomCls(c, fa.field) ? "a" : ""}|${GcTypes.typeKey(fa.type)}|${fa.boxed}|${fa.field}`;
+        // A class the run gives no arm reaches no reader of this name as an instance (it is never made a dyn value: the
+        // run would answer it from the fallback, which reads no field), so it constrains nothing, unless it declares a
+        // member of the name itself. "" stands for such a subtree.
+        const armed = new Set(types.classesByCid().filter((n, cid): n is string => n !== null && map.bodyOf[cid] !== null));
+        const name = armOf.values().next().value?.field;
+        const redeclares = (c: string): boolean => name !== undefined && (classMembers.get(c) ?? []).some((k) => k === name || k === `get:${name}` || k === `set:${name}`);
+        const whole = new Map<string, string | null>();
+        const subtree = (c: string): string | null => {
+          if (whole.has(c)) return whole.get(c)!;
+          const fa = armOf.get(c);
+          let key: string | null = fa ? layout(c, fa) : !armed.has(c) && !redeclares(c) ? "" : null;
+          for (const sub of directSubclasses.get(c) ?? []) {
+            if (key === null) break;
+            const k = subtree(sub);
+            if (k === null || (k !== "" && key !== "" && k !== key)) key = null;
+            else if (key === "") key = k;
+          }
+          whole.set(c, key);
+          return key;
+        };
+        const size = (c: string): number => 1 + (directSubclasses.get(c) ?? []).reduce((n, sub) => n + size(sub), 0);
+        const roots = [...armOf.keys()].filter((c) => {
+          const key = subtree(c);
+          if (key === null || key === "") return false;
+          for (let b = classBases.get(c); b !== undefined; b = classBases.get(b)) if (armOf.has(b) && subtree(b) === key) return false;
+          return true;
+        }).sort((a, b) => size(b) - size(a));
+        // A class instance the run gives no arm reaches the fallback, the instance's property bag. A name that has never been
+        // a key of any compiled object's shape (dobj.keyUnseen) is none of the bag's or its prototypes' properties, and no
+        // Object.prototype builtin by name: the read answers undefined (three.js's `object.isInstancedMesh` on a Mesh). Only
+        // when the body is the typed-record tests, this run and the fallback, and few classes are armed.
+        const key = classPropertyKey(f.name);
+        const armedCids = map.bodyOf.flatMap((a, cid) => a ? [cid] : []);
+        const last = f.body[f.body.length - 1]!;
+        const fallback = f.body.length === i + map.count + 1 && last.kind === "return" && last.value?.kind === "ternary" &&
+          last.value.else_.kind === "libCall" && last.value.else_.fn === "dyn.bagGet";
+        const absent = key !== null && fallback && !OBJECT_PROTO_MEMBERS.includes(key) && armedCids.length <= 6 && plainBagFlags() !== null ? { atom: dobj.atom(key), armed: armedCids } : null;
+        const fronts = roots.length <= FRONT_ROOTS ? roots.map((cls) => ({ cls, arm: armOf.get(cls)! })) : [];
+        // The fallback's plain read: `!(class instance || class value) ? <the read> : <the bag's>` (its form checked below).
+        const plainKey = fallback && last.kind === "return" && last.value?.kind === "ternary" && last.value.then.kind === "dynKeyGet" && !last.value.then.optional &&
+          last.value.then.value.kind === "varRef" && last.value.then.value.localId === "p.0" && last.value.then.key.kind === "strLit" ? last.value.then.key.value : null;
+        // A name some definition in the program gives as an own property (`Object.defineProperty(this, "id", ...)`), read on
+        // a class instance whose bag is plain: an own data property in the bag is the instance's own property (a name the
+        // instance's class holds as a field is excluded by subtype tests of the classes declaring it, up to FRONT_ROOTS).
+        const fieldRoots = key === null ? [] : types.classesByCid().filter((c): c is string => c !== null && types.classes.has(c) && types.classOf(c).fields.has(key) &&
+          !(classBases.get(c) !== undefined && types.classes.has(classBases.get(c)!) && types.classOf(classBases.get(c)!).fields.has(key)));
+        const bag = key !== null && key !== "__proto__" && bagDefinedKeys().has(key) && fieldRoots.length <= FRONT_ROOTS && classBagPeek() !== null
+          ? { atom: dobj.atom(key), fields: fieldRoots } : null;
+        // (A front for the plain read alone measured no faster on three.js or Babylon Lite and cost Babylon Lite 27 KB of
+        // code: the plain read is only a first step of a front made for the others.)
+        if (fronts.length > 0 || absent || bag) out = { roots: fronts, absent, key: plainKey, bag };
+      }
+    }
+    propertyFronts.set(f.name, out);
+    // SCRIPTC_WASMGC_FRONT_STATS=1: each front and its roots on stderr (measurement).
+    if (out && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) console.error(`front ${classPropertyKey(f.name)} ${out.roots.map((r) => r.cls).join(",")}${out.absent ? " +absent" : ""}${out.bag ? ` +bag(${out.bag.fields.join(",")})` : ""}`);
+    return out;
+  };
+  /** A method-call dispatcher's front (`%dyn.class.call.*`): where every class of a subtree takes the same arm helper (the
+   * method no class of it overrides), a subtype test of the subtree's root and a direct call of that helper, for up to
+   * FRONT_ROOTS roots; anything else calls the full body, whose class table decides as before. A class the run gives no
+   * arm constrains nothing unless it declares a member of the method's name (reader fronts' rule). */
+  const callFronts = new Map<string, { cls: string; arm: string }[] | null>();
+  const callFront = (f: IrFunction): { cls: string; arm: string }[] | null => {
+    if (callFronts.has(f.name)) return callFronts.get(f.name)!;
+    let out: { cls: string; arm: string }[] | null = null;
+    const last = f.body[f.body.length - 1];
+    const method = last?.kind === "return" && last.value?.kind === "dynInvoke" ? last.value.method : null;
+    if (types.nativeDyn && method !== null && f.name.startsWith("%dyn.class.call.") && f.params[0]?.localId === "p.0") {
+      const map = classArmMap(f.body, 0);
+      const ownArgs = (c: ClassArmCase): boolean => c.call.args.length === f.params.length &&
+        c.call.args.every((a, k) => a.kind === "varRef" && a.localId === f.params[k]!.localId);
+      if (map && map.arms[0]!.value === "p.0" && map.arms[0]!.returns && map.arms.every(ownArgs)) {
+        const armOf = new Map<string, string>();
+        types.classesByCid().forEach((name, cid) => { const a = name !== null ? map.byCid[cid] : null; if (name !== null && a && types.classes.has(name)) armOf.set(name, a.call.callee); });
+        const redeclares = (c: string): boolean => (classMembers.get(c) ?? []).some((k) => k === method || k === `get:${method}` || k === `set:${method}`);
+        const whole = new Map<string, string | null>();
+        const subtree = (c: string): string | null => {
+          if (whole.has(c)) return whole.get(c)!;
+          let key: string | null = armOf.get(c) ?? (redeclares(c) ? null : "");
+          for (const sub of directSubclasses.get(c) ?? []) {
+            if (key === null) break;
+            const k = subtree(sub);
+            if (k === null || (k !== "" && key !== "" && k !== key)) key = null;
+            else if (key === "") key = k;
+          }
+          whole.set(c, key);
+          return key;
+        };
+        const size = (c: string): number => 1 + (directSubclasses.get(c) ?? []).reduce((n, sub) => n + size(sub), 0);
+        const roots = [...armOf.keys()].filter((c) => {
+          const key = subtree(c);
+          if (key === null || key === "") return false;
+          for (let b = classBases.get(c); b !== undefined; b = classBases.get(b)) if (armOf.has(b) && subtree(b) === key) return false;
+          return true;
+        }).sort((a, b) => size(b) - size(a));
+        if (roots.length > 0 && roots.length <= FRONT_ROOTS) out = roots.map((cls) => ({ cls, arm: subtree(cls)! }));
+      }
+    }
+    callFronts.set(f.name, out);
+    return out;
+  };
+  const emitCallFront = (f: IrFunction, roots: { cls: string; arm: string }[], slow: string, params: number[], result: number): void => {
+    const args = () => params.map((t, k) => m.local.get(k, t));
+    const tests = roots.map(({ cls, arm }) => {
+      const call = m.call(symbol(arm), args(), result);
+      return m.if(m.ref.test(m.local.get(0, A), nonNull(types.classOf(cls).ref)), result === binaryen.none ? m.block(null, [call, m.return()]) : m.return(call));
+    });
+    const tail = m.call(slow, args(), result);
+    m.addFunction(symbol(f.name), binaryen.createType(params), result, [], m.block(null, [...tests, result === binaryen.none ? tail : m.return(tail)], result === binaryen.none ? binaryen.none : result));
+  };
+  /** `$num.intAtom(i)`: the atom of the canonical string of integer `i` (0 <= i < 2^31), through a direct-mapped cache of
+   * NUM_INT_CACHE entries checked by value; a miss interns the string. */
+  const numIntAtom = (): string => defineOwn("$num.intAtom", [i32], i32, () => {
+    const keys = "$num.atomKeys", atoms = "$num.atomIds", h = temp(i32), a = temp(i32);
+    if (!helpers.has(keys)) {
+      helpers.add(keys);
+      m.addGlobal(keys, types.i32Array(), true, m.ref.null(types.i32Array()));
+      m.addGlobal(atoms, types.i32Array(), true, m.ref.null(types.i32Array()));
+    }
+    const K = () => m.global.get(keys, types.i32Array()), T = () => m.global.get(atoms, types.i32Array()), I = () => m.local.get(0, i32), H = () => m.local.get(h, i32);
+    return m.block(null, [
+      m.if(m.ref.is_null(K()), m.block(null, [
+        m.global.set(keys, m.array.new_default(heapOf(types.i32Array()), m.i32.const(NUM_INT_CACHE))),
+        m.global.set(atoms, m.array.new_default(heapOf(types.i32Array()), m.i32.const(NUM_INT_CACHE)))])),
+      m.local.set(h, m.i32.and(m.i32.xor(I(), m.i32.shr_u(I(), m.i32.const(12))), m.i32.const(NUM_INT_CACHE - 1))),
+      // Atom + 1 (0: empty).
+      m.local.set(a, m.array.get(T(), H(), i32, false)),
+      m.if(m.i32.and(m.i32.ne(m.local.get(a, i32), m.i32.const(0)), m.i32.eq(m.array.get(K(), H(), i32, false), I())), m.return(m.i32.sub(m.local.get(a, i32), m.i32.const(1)))),
+      m.local.set(a, dobj.intern(hostCall("num.toString", [m.f64.convert_s.i32(I())], [f64], ST))),
+      m.array.set(K(), H(), I()), m.array.set(T(), H(), m.i32.add(m.local.get(a, i32), m.i32.const(1))),
+      m.local.get(a, i32)], i32);
+  });
+  /** `%dyn.class.index.get(v, n)` (and getOptional): a plain compiled object with an integer key from 0 below 2^31 (a
+   * WebGL enum, an id: `flags[ id ]`) reads the key's atom straight (numIntAtom), as the string-keyed read its body would
+   * make after converting the number; anything else takes the body. */
+  const emitIndexFront = (f: IrFunction, slow: string): void => {
+    const V = () => m.local.get(0, A), K = () => m.local.get(1, f64), I = () => m.local.get(2, i32);
+    m.addFunction(symbol(f.name), binaryen.createType([A, f64]), A, [i32], m.block(null, [
+      m.if(isA(V(), "dyn:obj"), m.block(null, [
+        m.local.set(2, m.i32.trunc_s_sat.f64(K())),
+        m.if(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.ge_s(I(), m.i32.const(0))),
+          m.return(m.call(dynGetAtom(), [V(), m.call(numIntAtom(), [I()], i32)], A)))])),
+      m.return(m.call(slow, [V(), K()], A))], A));
+  };
+  const emitPropertyFront = (f: IrFunction, front: PropertyFront, slow: string): void => {
+    const V = () => m.local.get(0, A);
+    const b = withOwnLocals(1, () => {
+      // A plain object (dyn:obj, which no class instance, class value or typed record is) takes the body's fallback, the
+      // read with the site's inline cache: here first, with an inline cache of its own.
+      const o = temp(nonNull(dynObj().ref)), key = front.key;
+      const plain = key !== null
+        ? m.if(m.ref.test(V(), nonNull(dynObj().ref)), m.block(null, [m.local.set(o, m.ref.cast(V(), nonNull(dynObj().ref))),
+          m.return(dobj.getCached(() => m.local.get(o, nonNull(dynObj().ref)), key))]))
+        : m.nop();
+      const tests = front.roots.map(({ cls, arm }) => {
+        const ref = nonNull(types.classOf(cls).ref);
+        const value = clsGet(cls, arm.field, m.ref.cast(V(), ref), arm.type);
+        return m.if(m.ref.test(V(), ref), m.return(arm.boxed ? toDynValue(value, arm.type) : value));
+      });
+      const absent = front.absent;
+      const cid = () => m.struct.get(types.cidIndex, m.ref.cast(V(), types.classBaseRef()), i32, false);
+      const unarmed = absent ? absent.armed.reduce((acc: number, k) => m.i32.and(acc, m.i32.ne(cid(), m.i32.const(k))), m.i32.const(1)) : 0;
+      const bagStep = (): number[] => {
+        const bag = front.bag;
+        if (!bag) return [];
+        const r = temp(A), R = () => m.local.get(r, A);
+        const notField = bag.fields.reduce((acc: number, c) => m.i32.and(acc, m.i32.eqz(m.ref.test(V(), nonNull(types.classOf(c).ref)))), m.i32.const(1));
+        return [m.if(m.i32.and(m.ref.test(V(), types.classBaseRef()), notField), m.block(null, [
+          m.local.set(r, m.call(classBagOwn(), [V(), m.i32.const(bag.atom), dobj.siteRef(dobj.newSite())], A)),
+          m.if(m.i32.eqz(m.if(m.ref.test(R(), nonNull(dynNull.ref)), m.ref.eq(m.ref.cast(R(), nonNull(dynNull.ref)), m.global.get("$typed.miss", dynNull.ref)), m.i32.const(0))),
+            m.return(R()))]))];
+      };
+      return m.block(null, [
+        plain,
+        ...(tests.length ? [m.if(m.i32.eqz(m.global.get(bagDeletedGlobal(), i32)), m.block(null, tests))] : []),
+        ...bagStep(),
+        ...(absent ? [m.if(m.ref.test(V(), types.classBaseRef()), m.if(m.i32.and(unarmed, m.array.get(m.global.get(plainBagFlags()!, nonNull(types.i8Array())), cid(), i32, false)),
+          m.if(dobj.keyUnseen(m.i32.const(absent.atom)), m.return(m.ref.null(A)))))] : []),
+        m.return(m.call(slow, [V()], A))], A);
+    });
+    m.addFunction(symbol(f.name), binaryen.createType([A]), A, b.locals, b.body);
+  };
+  const classArmRun = (list: IrStmt[], i: number): { length: number; code: number } | null => {
+    const map = classArmMap(list, i);
+    if (!map) return null;
+    const { arms, byCid, value } = map, first = arms[0]!;
     // The window: class indices from the first armed class to the last (0, no class, is never armed); none armed falls through.
     const lo = byCid.findIndex((c) => c !== null);
     if (lo < 0) return { length: arms.length, code: m.nop() };
@@ -21850,6 +22532,67 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           first.returns ? emitReturn(call, result) : m.block(null, [call, emitReturn(null)]))),
     ]);
     return { length: arms.length, code };
+  };
+  /* ── class switches ──
+   * A run of `if (<class test of v>) { …; return … }` statements that are no class arms (their bodies are inline: an
+   * override lookup of a method call, a property bag's helper per class) is one jump: the value's class index selects,
+   * through a br_table over the run's window, the first statement whose test holds for an instance of that class (each
+   * decided as classArmRun decides arm conditions), and a class no test holds for, or a value that is no class instance,
+   * continues after the run, where the chain falls through. The tests read the value only, so skipping them changes
+   * nothing; each body leaves the function, so no body runs into the next. */
+  const CLASS_SWITCH_MIN = 4;
+  const condValue = (c: IrExpr): string | null => {
+    if (c.kind === "libCall" && c.fn === "dyn.typedRefIs") return c.args[0]?.kind === "varRef" ? c.args[0].localId : null;
+    if (c.kind === "logical") return condValue(c.left);
+    if (c.kind === "unary") return condValue(c.operand);
+    if (c.kind === "ternary") return condValue(c.cond);
+    return null;
+  };
+  const leaves = (body: IrStmt[]): boolean => { const l = body[body.length - 1]; return !!l && (l.kind === "return" || l.kind === "throw"); };
+  const switchCase = (st: IrStmt | undefined, value: string | null): string | null => {
+    if (!st || st.kind !== "if" || st.classArm || (st.else_ && st.else_.length) || !leaves(st.then)) return null;
+    const v = condValue(st.cond);
+    return v !== null && (value === null || v === value) && armDecidable(st.cond, v) ? v : null;
+  };
+  let classSwitchRuns = 0;
+  const classSwitchRun = (list: IrStmt[], i: number): { length: number; code: number } | null => {
+    if (!types.classesHaveCid) return null;
+    const value = switchCase(list[i], null);
+    if (value === null) return null;
+    let end = i + 1;
+    while (end < list.length && switchCase(list[end], value) !== null) end++;
+    if (end - i < CLASS_SWITCH_MIN) return null;
+    const run = list.slice(i, end) as Extract<IrStmt, { kind: "if" }>[];
+    const local = fn.locals.get(value);
+    if (local === undefined || fn.boxed.has(value)) return null;
+    const pick: number[] = [];
+    for (const name of types.classesByCid()) {
+      let hit = -1;
+      if (name !== null) for (let j = 0; j < run.length; j++) {
+        const holds = armHolds(run[j]!.cond, value, name);
+        if (holds === null) return null;
+        if (holds) { hit = j; break; }
+      }
+      pick.push(hit);
+    }
+    const lo = pick.findIndex((p) => p >= 0);
+    if (lo < 0) return { length: run.length, code: m.nop() };
+    let hi = pick.length;
+    while (pick[hi - 1]! < 0) hi--;
+    const n = classSwitchRuns++, after = `csw${n}.after`, caseLabel = (j: number) => `csw${n}.${j}`;
+    const used = [...new Set(pick.slice(lo, hi).filter((p) => p >= 0))].sort((a, b) => a - b);
+    const slot = temp(i32), V = () => m.local.get(local, A), base = types.classBaseRef();
+    const table = pick.slice(lo, hi).map((p) => p >= 0 ? caseLabel(p) : after);
+    // (block after (block case_last … (block case_first (br_table … slot)) body_first …) body_last)
+    let inner = m.block(caseLabel(used[0]!), [
+      m.local.set(slot, m.i32.sub(m.if(m.ref.test(V(), base), m.struct.get(types.cidIndex, m.ref.cast(V(), base), i32, false), m.i32.const(0)), m.i32.const(lo))),
+      m.br(after, m.i32.ge_u(m.local.get(slot, i32), m.i32.const(hi - lo))),
+      m.switch(table, after, m.local.get(slot, i32))]);
+    for (let k = 0; k < used.length; k++) {
+      const body = m.block(null, [inner, ...stmts(run[used[k]!]!.then)]);
+      inner = k + 1 < used.length ? m.block(caseLabel(used[k + 1]!), [body]) : m.block(after, [body]);
+    }
+    return { length: run.length, code: inner };
   };
   /* ── string-key chains ──
    * A run of `if (k === "a") {…} if (k === "b") {…} …` on one string local with distinct literal keys
@@ -24238,7 +24981,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       if (local.type.kind !== "string" || local.boxed || fn.boxed.has(local.id) || !fn.locals.has(local.id) || fn.strBoxes?.has(local.id) || fn.atoms?.has(local.id)) continue;
       (fn.strBoxes ??= new Map()).set(local.id, temp(types.dynBox("dyn:str").ref));
     }
-    fn.rcaches = (profile || ctorStructs.length) && types.nativeDyn ? new Map() : undefined;
+    fn.rcaches = types.nativeDyn ? new Map() : undefined;
     fn.rcGets = [];
     fn.rcSafeTrys = new Set();
     let lowered: number[];
@@ -24275,7 +25018,34 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       else i32AbiWrapper(f, abi, false);
       return;
     }
-    else m.addFunction(symbol(f.name), binaryen.createType(params), result, fn.localTypes, bodyExpr);
+    else {
+      const calls = !wide && !capturing ? callFront(f) : null;
+      if (calls) {
+        const slow = `${symbol(f.name)}.slow.cold`;
+        m.addFunction(slow, binaryen.createType(params), result, fn.localTypes, bodyExpr);
+        attachLocs(slow);
+        emitCallFront(f, calls, slow, params, result);
+        return;
+      }
+      if (!wide && !capturing && types.nativeDyn && (f.name === "%dyn.class.index.get" || f.name === "%dyn.class.index.getOptional") &&
+          f.params.length === 2 && f.params[1]!.type.kind === "f64") {
+        const slow = `${symbol(f.name)}.slow.cold`;
+        m.addFunction(slow, binaryen.createType(params), result, fn.localTypes, bodyExpr);
+        attachLocs(slow);
+        emitIndexFront(f, slow);
+        return;
+      }
+      const front = !wide && !capturing ? propertyFront(f) : null;
+      if (front) {
+        // `.cold`: wasm-opt keeps it out of line (--no-inline=*.cold*), so the front stays small enough to inline.
+        const slow = `${symbol(f.name)}.slow.cold`;
+        m.addFunction(slow, binaryen.createType(params), result, fn.localTypes, bodyExpr);
+        attachLocs(slow);
+        emitPropertyFront(f, front, slow);
+        return;
+      }
+      m.addFunction(symbol(f.name), binaryen.createType(params), result, fn.localTypes, bodyExpr);
+    }
     attachLocs(symbol(f.name));
   }
   /** The other ABI of an i32-ABI function, forwarding to the one emitted: the f64 wrapper around the i32 entry, or
@@ -24312,6 +25082,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   tcollFinalize();
   setPhase("tail: profileFinalize");
   profileFinalize();
+  classSitesFinalize();
   setPhase("tail: dobj.finalize");
   // A shared-runtime owner defines every piece of state a client may import.
   if (shared?.role === "owner") fnForwardMeta();
@@ -24489,5 +25260,5 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   m.dispose();
   if (SM && smMap !== undefined && SM.sourcesContent) smMap = withSourcesContent(smMap, SM.sourceText);
   if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_STATS"] === "1") console.error(`i32 loop clones: ${i32CloneCount}`);
-  return { binary, asyncLiveness, capabilities, capabilityUses, ...(pendingFinish ? { pendingFinish } : {}), helpers: { count: helperClock.count, ms: Math.round(helperClock.ms) }, ...(smMap === undefined ? {} : { sourceMap: smMap }), ...(optimizer ? { optimizer } : {}), ...(text === undefined ? {} : { text }), hostImports: [...hostImports].sort(), ...(hostModules.length ? { hostModules: [...hostModules] } : {}), specializations, specializationCounters, ...(profile ? { profileReport } : {}), ...(effects ? { functionEffects: [...effects.values()], pureCallElisions } : {}), ...(shared ? { atoms: sharedAtoms } : {}), ...(fences.length ? { fences } : {}) };
+  return { binary, asyncLiveness, capabilities, capabilityUses, ...(pendingFinish ? { pendingFinish } : {}), helpers: { count: helperClock.count, ms: Math.round(helperClock.ms) }, ...(smMap === undefined ? {} : { sourceMap: smMap }), ...(optimizer ? { optimizer } : {}), ...(text === undefined ? {} : { text }), hostImports: [...hostImports].sort(), ...(hostModules.length ? { hostModules: [...hostModules] } : {}), specializations, specializationCounters, ...(profile ? { profileReport } : {}), ...(CLASS_SITES ? { classSites: { mode: classSitesRecord !== null ? "record" : classSitesAll ? "all" : "profile", ...(classSitesRecord !== null ? { recorded: classSiteKeys.size } : { stats: { ...classSiteStats } }) } } : {}), ...(effects ? { functionEffects: [...effects.values()], pureCallElisions } : {}), ...(shared ? { atoms: sharedAtoms } : {}), ...(fences.length ? { fences } : {}) };
 }

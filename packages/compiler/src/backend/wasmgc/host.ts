@@ -86,8 +86,46 @@ const NATIVE_ABSENT_GLOBALS = new Set(["Array", "Object", "Function", "Number", 
 const spreadArguments = (pre: unknown[], spread: any, spelling: string): unknown[] => {
   if (spread === null || spread === undefined) throw new TypeError(`${spelling} is not iterable (cannot read property ${spread})`);
   if (typeof spread[Symbol.iterator] !== "function") throw new TypeError("Spread syntax requires ...iterable[Symbol.iterator] to be a function");
-  return [...pre, ...spread];
+  const out = joined(pre);
+  for (const v of spread) out[out.length] = v;
+  return out;
 };
+// Host-internal lists (argument lists, key lists) never pass through the page's array iteration protocol: spreading
+// one, or Array.from of one, would run Array.prototype[Symbol.iterator], which the page may have replaced. Calls go
+// through the engine's own Reflect.apply and Reflect.construct, captured when this module loads, and lists are copied
+// and joined by index. A spread of the program's own iterable stays a spread, so the protocol runs where JS runs it.
+const reflectApply = Reflect.apply, reflectConstruct = Reflect.construct, ProxyCtor = Proxy;
+/** The lists' elements in order, copied by index into a fresh array (no iteration protocol, no Array.prototype method). */
+const joined = (...lists: ArrayLike<unknown>[]): any[] => {
+  const out: any[] = [];
+  let n = 0;
+  for (let i = 0; i < lists.length; i++) { const l = lists[i]!; for (let j = 0; j < l.length; j++) out[n++] = l[j]; }
+  return out;
+};
+/** `f(...args)` for a host-internal `args`. `what` spells the callee as that spread call did, so a callee that is not
+ * callable throws the TypeError V8 gave it. */
+const callList = (f: unknown, self: unknown, args: ArrayLike<unknown>, what: string): any => {
+  if (typeof f !== "function") throw new TypeError(`${what} is not a function`);
+  return reflectApply(f, self, args);
+};
+/** Whether `C` has [[Construct]]: constructing a Proxy over it whose trap answers at once calls nothing of C's. */
+const isConstructor = (C: unknown): boolean => {
+  if (typeof C !== "function") return false;
+  try { reflectConstruct(new ProxyCtor(C, { construct: () => ({}) }), []); return true; } catch { return false; }
+};
+/** `new C(...args)` for a host-internal `args`, with V8's TypeError for a non-constructor. */
+const constructList = (C: unknown, args: ArrayLike<unknown>, what: string): any => {
+  if (!isConstructor(C)) throw new TypeError(`${what} is not a constructor`);
+  return reflectConstruct(C as Function, args);
+};
+const symIterator = Symbol.iterator;
+/** A host-internal list for `for...of`: its own iterator walks it by index, so the page's array protocol never runs. */
+const each = <T>(list: ArrayLike<T>): Iterable<T> => {
+  const iterable: Record<symbol, unknown> = {};
+  iterable[symIterator] = () => { let i = 0; return { next: () => (i < list.length ? { value: list[i++], done: false } : { value: undefined, done: true }) }; };
+  return iterable as unknown as Iterable<T>;
+};
+
 const isPrimitiveReceiver = (o: unknown): boolean => { const t = typeof o; return t === "string" || t === "number" || t === "boolean" || t === "symbol" || t === "bigint"; };
 const NATIVE_SIM = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NATIVE_SIM"] === "1";
 const symbolKey = (s: symbol): string => {
@@ -133,7 +171,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const frames: unknown[][] = [];
   let pending: unknown[] = [];
   const begin = () => { frames.push(pending); pending = []; };
-  const end = (sink: (...values: unknown[]) => void) => { const values = pending; pending = frames.pop() ?? []; sink(...values); };
+  const end = (sink: (...values: unknown[]) => void) => { const values = pending; pending = frames.pop() ?? []; callList(sink, undefined, values, "sink"); };
   const host: Record<string, unknown> = {
     "log.begin": begin,
     "log.end": () => end(log),
@@ -428,7 +466,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.global": (name: string) => (globalThis as any)[name],
     "js.get": (o: any, k: any) => pageGet(o, k), "js.set": (o: any, k: any, v: any) => { o[K(k)] = v; },
     "js.symbolKey": (s: symbol) => symbolKey(s), "js.symbolOf": (k: string) => K(k),
-    "js.callSpread": (f: any, pre: any[], spread: any, spelling: string) => f(...spreadArguments(pre, spread, spelling)),
+    "js.callSpread": (f: any, pre: any[], spread: any, spelling: string) => callList(f, undefined, spreadArguments(pre, spread, spelling), "f"),
     // A method read off a page object that a typed record stands for: bound to the object, so the typed call reaches it with the right `this`.
     "js.getMethod": (o: any, k: any) => { const f = pageGet(o, k); return typeof f === "function" ? f.bind(o) : f; },
     // A page value that is plain data (a plain object): a union's record arm checks and copies it; anything else stays a page-backed record.
@@ -436,7 +474,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // buffer, Date, Map or any other object inside (a decode worker's reply carrying its pixels) is not: such a value
     // is read from the page as it is used instead.
     "js.isPlainData": (v: any) => { if (v === null || typeof v !== "object") return 0; const p = Object.getPrototypeOf(v); return (p === Object.prototype || p === null) && jsonFaithful(v, new Set()) ? 1 : 0; },
-    "js.callMethodSpread": (recv: any, name: string, pre: any[], spread: any, spelling: string) => recv[name](...spreadArguments(pre, spread, spelling)),
+    "js.callMethodSpread": (recv: any, name: string, pre: any[], spread: any, spelling: string) => callList(recv[name], recv, spreadArguments(pre, spread, spelling), "recv[name]"),
     "js.fromNum": (x: number) => x, "js.fromBool": (b: number) => b !== 0, "js.null": () => null,
     "js.toNum": strict("number"), "js.toBool": strict("boolean"),
     "js.parse": (text: string) => JSON.parse(text), "js.stringify": (v: unknown) => JSON.stringify(v),
@@ -453,7 +491,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       let f = typedFns.get(closure);
       if (!f) {
         const run = state.exports![invoker] as (c: unknown, ...a: unknown[]) => unknown;
-        f = (...args: unknown[]) => run(closure, ...args);
+        f = (...args: unknown[]) => reflectApply(run, undefined, joined([closure], args));
         typedFns.set(closure, f);
         typedFnClosures.set(f, closure);
       }
@@ -502,7 +540,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const proto = Object.getPrototypeOf(v);
     const copy: any = Array.isArray(v) ? [] : proto === null ? Object.create(null) : classProtoSet.has(proto) ? Object.create(proto) : {};
     seen.set(v, copy);
-    for (const k of Reflect.ownKeys(v)) {
+    for (const k of each(Reflect.ownKeys(v))) {
       if (Array.isArray(copy) && k === "length") continue;
       const d = Reflect.getOwnPropertyDescriptor(v, k)!;
       Object.defineProperty(copy, k, "value" in d ? { value: snapshotForPrint(d.value, seen), writable: true, enumerable: !!d.enumerable, configurable: true }
@@ -524,7 +562,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   interface ArrayOps { level(): number; apply(level: 1 | 2): void; present(): number[]; len(): number; get(i: number): unknown; set(i: number, v: unknown): void; setLen(n: number): void; canSeal: boolean }
   const arrayPending = new WeakMap<object, { c: Set<number>; w: Set<number> }>();
   const mirrorArray = (t: object, ops: ArrayOps, lv: number): void => {
-    for (const i of ops.present()) Reflect.defineProperty(t, String(i), { value: ops.get(i), writable: lv < 2, enumerable: true, configurable: lv === 0 });
+    for (const i of each(ops.present())) Reflect.defineProperty(t, String(i), { value: ops.get(i), writable: lv < 2, enumerable: true, configurable: lv === 0 });
     Reflect.defineProperty(t, "length", { value: ops.len(), writable: lv < 2 });
     Reflect.preventExtensions(t);
   };
@@ -607,7 +645,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // exports keep refusing.
     const syncSealed = (t: object, ref: object) => {
       // (dynFacadeOwnKeys answers the keys as the page sees them; the exports take them in key form.)
-      for (const k of x.dynFacadeOwnKeys(ref) as string[]) { const s = keyForm(k), a = x.dynFacadeAttrs(ref, s) as number; if (a >= 0) Reflect.defineProperty(t, k, descOf(ref, s, a)); }
+      for (const k of each(x.dynFacadeOwnKeys(ref) as string[])) { const s = keyForm(k), a = x.dynFacadeAttrs(ref, s) as number; if (a >= 0) Reflect.defineProperty(t, k, descOf(ref, s, a)); }
       // A non-extensible target's prototype can no longer change, and getPrototypeOf must answer exactly it: give it the compiled object's own.
       Reflect.setPrototypeOf(t, x.dynFacadeProto(ref) as object | null);
       Reflect.preventExtensions(t);
@@ -616,7 +654,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       const ref = DynTarget.ref(t);
       return {
         level: () => (x.dynFacadeLevel ? x.dynFacadeLevel(ref) as number : 0), apply: (l) => { x.dynFacadeIntegrity(ref, l); },
-        present: () => (Array.from(x.dynFacadeOwnKeys(ref) as string[]).filter((k) => arrayIndexOf(k) >= 0).map(Number)),
+        present: () => (joined(x.dynFacadeOwnKeys(ref) as string[]).filter((k) => arrayIndexOf(k) >= 0).map(Number)),
         len: () => x.dynFacadeGet(ref, "length") as number, get: (i) => x.dynFacadeGet(ref, String(i)), set: (i, v) => { x.dynFacadeSet(ref, String(i), v); },
         setLen: (n) => { x.dynFacadeSet(ref, "length", n); }, canSeal: true,
       };
@@ -676,15 +714,15 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         return true;
       },
       ownKeys: (t) => {
-        const ks = Array.from(x.dynFacadeOwnKeys(DynTarget.ref(t)) as string[]);
+        const ks: string[] = joined(x.dynFacadeOwnKeys(DynTarget.ref(t)) as string[]);
         // A non-extensible target lists exactly the compiled keys (drop any deleted natively since).
-        if (!extensibleNow(t)) for (const k of Reflect.ownKeys(t)) if (typeof k === "string" && !ks.includes(k)) Reflect.deleteProperty(t, k);
-        const native = Array.from((x.dynFacadeOwnSymbols?.(DynTarget.ref(t)) ?? []) as string[]).map(K);
-        const symbols = [...native, ...Reflect.ownKeys(t).filter(k => typeof k === "symbol" && !native.includes(k))];
-        if (!isArr) return [...ks, ...symbols];
+        if (!extensibleNow(t)) for (const k of each(Reflect.ownKeys(t))) if (typeof k === "string" && !ks.includes(k)) Reflect.deleteProperty(t, k);
+        const native = joined((x.dynFacadeOwnSymbols?.(DynTarget.ref(t)) ?? []) as string[]).map(K);
+        const symbols = joined(native, Reflect.ownKeys(t).filter(k => typeof k === "symbol" && !native.includes(k)));
+        if (!isArr) return joined(ks, symbols);
         // An array: index keys, then length, then the named properties in creation order.
         const isIndex = (k: string) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < 4294967295;
-        return [...ks.filter(isIndex), "length", ...ks.filter(k => !isIndex(k)), ...symbols];
+        return joined(ks.filter(isIndex), ["length"], ks.filter(k => !isIndex(k)), symbols);
       },
       getOwnPropertyDescriptor: (t, k) => {
         const s = key(k);
@@ -809,7 +847,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // An open record (index signature or unsettable optional fields): its live own keys and any key's value come from the module.
     const keysExport = state.exports![`${base}Keys`] as ((s: object) => Iterable<string>) | undefined;
     const readExport = state.exports![`${base}Read`] as ((s: object, k: string) => unknown) | undefined;
-    const liveKeys = (t: object): string[] => Array.from(keysExport!(RecordTarget.struct(t)));
+    const liveKeys = (t: object): string[] => joined(keysExport!(RecordTarget.struct(t)) as unknown as ArrayLike<string>);
     // Adopted: the fields now live on the target (the record's page
     // object), and every trap forwards to it — delete, freeze, seal and
     // descriptors then behave exactly as for any JS object.
@@ -821,22 +859,22 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       // JS key order: move them behind the fields (a non-configurable one
       // cannot move and keeps its place).
       const added: [string | symbol, PropertyDescriptor][] = [];
-      for (const k of Reflect.ownKeys(t)) {
+      for (const k of each(Reflect.ownKeys(t))) {
         const d = Reflect.getOwnPropertyDescriptor(t, k)!;
         if (d.configurable) { added.push([k, d]); Reflect.deleteProperty(t, k); }
       }
       // An open record (undeclared keys kept from untyped data, an index signature): its live own keys in their order, extras read by name.
       if (keysExport !== undefined) {
-        for (const k of liveKeys(t)) {
+        for (const k of each(liveKeys(t))) {
           const i = index.get(k);
           Reflect.defineProperty(t, k, { value: i !== undefined ? get(struct, i) : readExport!(struct, k), writable: true, enumerable: true, configurable: true });
         }
-      } else for (const [k, i] of index) Reflect.defineProperty(t, k, { value: get(struct, i), writable: true, enumerable: true, configurable: true });
+      } else for (const e of index) Reflect.defineProperty(t, e[0], { value: get(struct, e[1]), writable: true, enumerable: true, configurable: true });
       for (const k of accessors.keys()) {
         const g = accessorFn(t, k, "get"), st = accessorFn(t, k, "set"), self = () => RecordTarget.proxy(t);
         Reflect.defineProperty(t, k, { ...(g ? { get: () => g.call(self()) } : {}), ...(st ? { set: (v: unknown) => { st.call(self(), v); } } : {}), enumerable: true, configurable: true } as PropertyDescriptor);
       }
-      for (const [k, d] of added) Reflect.defineProperty(t, k, d);
+      for (const e of each(added)) Reflect.defineProperty(t, e[0], e[1]);
       adoptExport(struct, RecordTarget.proxy(t)!);
       RecordTarget.setAdopted(t);
     };
@@ -867,14 +905,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         if (keysExport !== undefined) {
           const live = liveKeys(t), liveSet = new Set<string | symbol>(live);
           const extra = Reflect.ownKeys(t).filter((k) => !liveSet.has(k));
-          const indices = [...live, ...extra].filter(isArrayIndex).sort((a, b) => Number(a) - Number(b));
-          return [...indices, ...live.filter((k) => !isArrayIndex(k)), ...extra.filter((k) => !isArrayIndex(k as string))];
+          const indices = joined(live, extra).filter(isArrayIndex).sort((a, b) => Number(a) - Number(b));
+          return joined(indices, live.filter((k) => !isArrayIndex(k)), extra.filter((k) => !isArrayIndex(k as string)));
         }
         const added = Reflect.ownKeys(t).filter((k) => !index.has(k as string));
         const live = keys.filter((k) => present(t, k));
-        if (!keysHaveIndex && !(added.length && isArrayIndex(added[0]!))) return [...live, ...added];
-        const indices = [...live, ...added].filter(isArrayIndex).sort((a, b) => Number(a) - Number(b));
-        return [...indices, ...live.filter((k) => !isArrayIndex(k)), ...added.filter((k) => !isArrayIndex(k))];
+        if (!keysHaveIndex && !(added.length && isArrayIndex(added[0]!))) return joined(live, added);
+        const indices = joined(live, added).filter(isArrayIndex).sort((a, b) => Number(a) - Number(b));
+        return joined(indices, live.filter((k) => !isArrayIndex(k)), added.filter((k) => !isArrayIndex(k)));
       },
       getOwnPropertyDescriptor: (t, k) => {
         if (typeof k === "string" && accessors.has(k) && !RecordTarget.adopted(t)) {
@@ -968,8 +1006,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       },
       has: (t, k) => field(k) !== undefined || own(bag(t), k) || Reflect.has(t, k),
       ownKeys: (t) => {
-        const b = bag(t), keys: (string | symbol)[] = b === null ? [...fields] : Reflect.ownKeys(b);
-        return [...keys, ...Reflect.ownKeys(t).filter((k) => !keys.includes(k))];
+        const b = bag(t), keys: (string | symbol)[] = b === null ? joined(fields) : Reflect.ownKeys(b);
+        return joined(keys, Reflect.ownKeys(t).filter((k) => !keys.includes(k)));
       },
       getOwnPropertyDescriptor: (t, k) => {
         const i = field(k), b = bag(t);
@@ -1026,7 +1064,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         return refuse("add", k);
       },
       has: (t, k) => field(k) !== undefined || Reflect.has(t, k),
-      ownKeys: (t) => [...stringFields, ...Reflect.ownKeys(t)],
+      ownKeys: (t) => joined(stringFields, Reflect.ownKeys(t)),
       getOwnPropertyDescriptor: (t, k) => {
         const i = field(k);
         return i !== undefined ? { value: get(RecordTarget.struct(t), i), writable: true, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k);
@@ -1053,7 +1091,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       const keysPlain = handler.ownKeys!, descPlain = handler.getOwnPropertyDescriptor!;
       handler.ownKeys = (t) => {
         const tw = Reflect.ownKeys(twinOf(t));
-        return [...["stack", "message"].filter((k) => tw.includes(k)), ...Array.from(keysPlain(t)).filter((k) => !special(k)), ...["name", "cause", "errors"].filter((k) => tw.includes(k))];
+        return joined(["stack", "message"].filter((k) => tw.includes(k)), joined(keysPlain(t)).filter((k) => !special(k)), ["name", "cause", "errors"].filter((k) => tw.includes(k)));
       };
       handler.getOwnPropertyDescriptor = (t, k) => {
         if (!special(k)) return descPlain(t, k);
@@ -1071,7 +1109,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       const { get: baseGet, has: baseHas, ownKeys: baseKeys, getOwnPropertyDescriptor: baseDesc, set: baseSet } = handler;
       handler.get = (t, k, r) => { if (field(k) === undefined) { const b = bagFor(t); if (ownIn(b, k)) return Reflect.get(b, k); } return baseGet!(t, k, r); };
       handler.has = (t, k) => ownIn(bagFor(t), k) || baseHas!(t, k);
-      handler.ownKeys = (t) => { const keys = Array.from(baseKeys!(t)), b = bagFor(t); return b === null ? keys : [...keys, ...Reflect.ownKeys(b).filter((k) => !keys.includes(k))]; };
+      handler.ownKeys = (t) => { const keys = joined(baseKeys!(t)), b = bagFor(t); return b === null ? keys : joined(keys, Reflect.ownKeys(b).filter((k) => !keys.includes(k))); };
       handler.getOwnPropertyDescriptor = (t, k) => {
         if (field(k) === undefined) { const b = bagFor(t); if (ownIn(b, k)) return Reflect.getOwnPropertyDescriptor(b, k); }
         return baseDesc!(t, k);
@@ -1244,7 +1282,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.delete5": (o: any, strict: number, a: any, b: any, c: any, d: any, e: any) => { pageDelete(o, a, strict); pageDelete(o, b, strict); pageDelete(o, c, strict); pageDelete(o, d, strict); pageDelete(o, e, strict); },
     "js.hasProp": (o: any, k: any) => (K(k) in o ? 1 : 0),
     "js.newSet": (v: any) => new Set(v),
-    "js.construct": (C: any, args: any) => { const a = Array.from(args); return a.some(rv) ? viewConstruct(C, a) : Reflect.construct(C, a); },
+    "js.construct": (C: any, args: any) => { const a = joined(args); return a.some(rv) ? viewConstruct(C, a) : Reflect.construct(C, a); },
     "js.keys": (o: any) => Object.keys(o),
     "js.forInKeys": (o: any) => { const keys: string[] = []; for (const k in o) keys.push(k); return keys; },
     "js.builtinMethod": (ctor: string, name: string) => G[ctor].prototype[K(name)],
@@ -1267,7 +1305,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
           if (x instanceof ArrayBuffer || x instanceof Date || x instanceof RegExp || x instanceof Map || x instanceof Set || x instanceof Error) return x;
           const out: any = Array.isArray(x) ? [] : {};
           seen.set(x, out);
-          for (const k of Object.keys(x)) out[k] = plain(x[k]);
+          for (const k of each(Object.keys(x))) out[k] = plain(x[k]);
           return out;
         };
         return clone(plain(v));
@@ -1278,14 +1316,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.cloneUnsupported": () => { structuredClone(() => undefined); },
     "js.cloneMissing": () => (structuredClone as (...args: unknown[]) => unknown)(),
     "js.cloneTransferFail": () => structuredClone(undefined, { transfer: [{} as unknown as ArrayBuffer] }),
-    "js.assignAll": (t: any, srcs: any) => Object.assign(t, ...Array.from(srcs ?? [])),
+    "js.assignAll": (t: any, srcs: any) => reflectApply(Object.assign, Object, joined([t], srcs ?? [])),
     "js.looseEq": (a: any, b: any) => (a == b ? 1 : 0),
     "js.protoOf": (ctor: string) => G[ctor].prototype,
     "js.arrayFrom": (v: any) => Array.from(v),
     "js.literalProperty": (target: any, key: any, value: any) => { Object.defineProperty(target, key, {value, writable:true, configurable:true, enumerable:true}); },
     "js.spreadValues": (v: any) => [...v],
     "js.copyDataProperties": (target: any, source: any) => {
-      if (source != null) for (const key of Reflect.ownKeys(Object(source))) {
+      if (source != null) for (const key of each(Reflect.ownKeys(Object(source)))) {
         if (Object.getOwnPropertyDescriptor(source, key)?.enumerable) Object.defineProperty(target, key, { value: source[key], enumerable: true, configurable: true, writable: true });
       }
       return target;
@@ -1384,6 +1422,27 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.dom.focus.0": (o: any) => o.focus(), "js.dom.focus.0@d1": (o: any) => toDyn(o.focus()),
     "js.dom.focus.1": (o: any, a: any) => o.focus(a), "js.dom.focus.1@d2": (o: any, a: any) => toDyn(o.focus(a)),
     "js.dom.blur.0": (o: any) => o.blur(), "js.dom.blur.0@d1": (o: any) => toDyn(o.blur()),
+    // Per-frame WebGL / WebGPU methods by name (GPU_DIRECT), each called at its own site (`o.<name>(...)`)
+    // instead of js.callMethod.N's keyed `o[k](...)` or viewCall's Reflect.apply. An upload that only reads its views
+    // (readsViews) copies them in place (readCopy) and calls at the same site; anything else is the generic path.
+    // (The view case reads the member once and calls it with `this` = the receiver, as viewCall does.)
+    "js.gpu.uniformMatrix4fv.3": (o: any, a: any, b: any, c: any) => rv(a) || rv(b) || rv(c) ? readCall(o.uniformMatrix4fv, o, [a, b, c]) : o.uniformMatrix4fv(a, b, c), "js.gpu.uniformMatrix4fv.3@d4": (o: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? readCall(o.uniformMatrix4fv, o, [a, b, c]) : o.uniformMatrix4fv(a, b, c)),
+    "js.gpu.uniformMatrix3fv.3": (o: any, a: any, b: any, c: any) => rv(a) || rv(b) || rv(c) ? readCall(o.uniformMatrix3fv, o, [a, b, c]) : o.uniformMatrix3fv(a, b, c), "js.gpu.uniformMatrix3fv.3@d4": (o: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? readCall(o.uniformMatrix3fv, o, [a, b, c]) : o.uniformMatrix3fv(a, b, c)),
+    "js.gpu.uniform4fv.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? readCall(o.uniform4fv, o, [a, b]) : o.uniform4fv(a, b), "js.gpu.uniform4fv.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? readCall(o.uniform4fv, o, [a, b]) : o.uniform4fv(a, b)),
+    "js.gpu.uniform3fv.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? readCall(o.uniform3fv, o, [a, b]) : o.uniform3fv(a, b), "js.gpu.uniform3fv.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? readCall(o.uniform3fv, o, [a, b]) : o.uniform3fv(a, b)),
+    "js.gpu.drawElements.4": (o: any, a: any, b: any, c: any, d: any) => rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(o.drawElements, o, [a, b, c, d]) : o.drawElements(a, b, c, d), "js.gpu.drawElements.4@d5": (o: any, a: any, b: any, c: any, d: any) => toDyn(rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(o.drawElements, o, [a, b, c, d]) : o.drawElements(a, b, c, d)),
+    "js.gpu.drawArrays.3": (o: any, a: any, b: any, c: any) => rv(a) || rv(b) || rv(c) ? viewCall(o.drawArrays, o, [a, b, c]) : o.drawArrays(a, b, c), "js.gpu.drawArrays.3@d4": (o: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? viewCall(o.drawArrays, o, [a, b, c]) : o.drawArrays(a, b, c)),
+    "js.gpu.setBindGroup.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.setBindGroup, o, [a, b]) : o.setBindGroup(a, b), "js.gpu.setBindGroup.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.setBindGroup, o, [a, b]) : o.setBindGroup(a, b)),
+    "js.gpu.setBindGroup.3": (o: any, a: any, b: any, c: any) => rv(a) || rv(b) || rv(c) ? viewCall(o.setBindGroup, o, [a, b, c]) : o.setBindGroup(a, b, c), "js.gpu.setBindGroup.3@d4": (o: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? viewCall(o.setBindGroup, o, [a, b, c]) : o.setBindGroup(a, b, c)),
+    "js.gpu.writeBuffer.3": (o: any, a: any, b: any, c: any) => rv(a) || rv(b) || rv(c) ? readCall(o.writeBuffer, o, [a, b, c]) : o.writeBuffer(a, b, c), "js.gpu.writeBuffer.3@d4": (o: any, a: any, b: any, c: any) => toDyn(rv(a) || rv(b) || rv(c) ? readCall(o.writeBuffer, o, [a, b, c]) : o.writeBuffer(a, b, c)),
+    "js.gpu.writeBuffer.4": (o: any, a: any, b: any, c: any, d: any) => rv(a) || rv(b) || rv(c) || rv(d) ? readCall(o.writeBuffer, o, [a, b, c, d]) : o.writeBuffer(a, b, c, d), "js.gpu.writeBuffer.4@d5": (o: any, a: any, b: any, c: any, d: any) => toDyn(rv(a) || rv(b) || rv(c) || rv(d) ? readCall(o.writeBuffer, o, [a, b, c, d]) : o.writeBuffer(a, b, c, d)),
+    "js.gpu.writeBuffer.5": (o: any, a: any, b: any, c: any, d: any, e: any) => rv(a) || rv(b) || rv(c) || rv(d) || rv(e) ? readCall(o.writeBuffer, o, [a, b, c, d, e]) : o.writeBuffer(a, b, c, d, e), "js.gpu.writeBuffer.5@d6": (o: any, a: any, b: any, c: any, d: any, e: any) => toDyn(rv(a) || rv(b) || rv(c) || rv(d) || rv(e) ? readCall(o.writeBuffer, o, [a, b, c, d, e]) : o.writeBuffer(a, b, c, d, e)),
+    "js.gpu.drawIndexed.1": (o: any, a: any) => rv(a) ? viewCall(o.drawIndexed, o, [a]) : o.drawIndexed(a), "js.gpu.drawIndexed.1@d2": (o: any, a: any) => toDyn(rv(a) ? viewCall(o.drawIndexed, o, [a]) : o.drawIndexed(a)),
+    "js.gpu.drawIndexed.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.drawIndexed, o, [a, b]) : o.drawIndexed(a, b), "js.gpu.drawIndexed.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.drawIndexed, o, [a, b]) : o.drawIndexed(a, b)),
+    "js.gpu.draw.1": (o: any, a: any) => rv(a) ? viewCall(o.draw, o, [a]) : o.draw(a), "js.gpu.draw.1@d2": (o: any, a: any) => toDyn(rv(a) ? viewCall(o.draw, o, [a]) : o.draw(a)),
+    "js.gpu.draw.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.draw, o, [a, b]) : o.draw(a, b), "js.gpu.draw.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.draw, o, [a, b]) : o.draw(a, b)),
+    "js.gpu.setPipeline.1": (o: any, a: any) => rv(a) ? viewCall(o.setPipeline, o, [a]) : o.setPipeline(a), "js.gpu.setPipeline.1@d2": (o: any, a: any) => toDyn(rv(a) ? viewCall(o.setPipeline, o, [a]) : o.setPipeline(a)),
+    "js.gpu.setVertexBuffer.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.setVertexBuffer, o, [a, b]) : o.setVertexBuffer(a, b), "js.gpu.setVertexBuffer.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.setVertexBuffer, o, [a, b]) : o.setVertexBuffer(a, b)),
     "js.dom.get.ownerDocument": (o: any) => o.ownerDocument, "js.dom.get.ownerDocument@d1": (o: any) => toDyn(o.ownerDocument),
     "js.dom.get.nodeType": (o: any) => o.nodeType, "js.dom.get.nodeType@d1": (o: any) => toDyn(o.nodeType),
     "js.dom.get.nodeName": (o: any) => o.nodeName, "js.dom.get.nodeName@d1": (o: any) => toDyn(o.nodeName),
@@ -1493,7 +1552,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // is its ToString; objects go through ToPrimitive (hint string) as a
     // computed key does.
     "js.propertyKey": (v: any) => (typeof v === "symbol" ? v : v === null || (typeof v !== "object" && typeof v !== "function") ? String(v) : Reflect.ownKeys({ [v]: 0 })[0]),
-    "js.objectRest": (src: any, excluded: any) => { const out: any = {}; const skip = new Set(Array.from(excluded ?? [])); for (const k of Reflect.ownKeys(Object(src))) if (!skip.has(k) && Object.prototype.propertyIsEnumerable.call(src, k)) out[k] = src[k]; return out; },
+    "js.objectRest": (src: any, excluded: any) => { const out: any = {}; const skip = new Set<unknown>(); for (const k of each(excluded ?? [])) skip.add(k); for (const k of each(Reflect.ownKeys(Object(src)))) if (!skip.has(k) && Object.prototype.propertyIsEnumerable.call(src, k)) out[k] = src[k]; return out; },
     "js.setPrototype": (o: any, p: any) => Object.setPrototypeOf(o, p),
     "js.deferred": () => { const d: any = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); return d; },
     "js.deferredPromise": (d: any) => d.promise,
@@ -1571,9 +1630,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.errorOwnGet": (struct: object, k: string) => (errorObjects.get(struct) as any)?.[k],
     "js.traceError": (msg: string) => { console.error(`[wasmgc trace] ${msg}\n${new Error().stack}`); },
     "js.symFor": (s: string) => Symbol.for(s), "js.symWellKnown": (n: string) => (Symbol as any)[n],
-    "js.push": (a: any[], v: any) => { a.push(v); }, "js.pushHole": (a: any[]) => { a.length += 1; }, "js.pushAll": (a: any[], v: any) => { a.push(...v); },
+    "js.push": (a: any[], v: any) => { a[a.length] = v; }, "js.pushHole": (a: any[]) => { a.length += 1; }, "js.pushAll": (a: any[], v: any) => { const items = spreadArguments([], v, "v"); for (let i = 0; i < items.length; i++) a[a.length] = items[i]; },
     "js.apply": (f: any, t: any, a: any[]) => (a.some(rv) ? viewCall(f, t, a) : Reflect.apply(f, t, a)),
-    "js.arg": (args: any[], i: number) => args[i], "js.length": (a: any) => a.length >>> 0, "js.argsFrom": (args: any[], n: number) => Array.prototype.slice.call(args, n),
+    "js.arg": (args: any[], i: number) => args[i], "js.length": (a: any) => a.length >>> 0, "js.argsFrom": (args: any[], n: number) => { const out: any[] = []; for (let i = n; i < args.length; i++) out[out.length] = args[i]; return out; },
     "js.is.string": (v: any) => (typeof v === "string" ? 1 : 0), "js.is.number": (v: any) => (typeof v === "number" ? 1 : 0),
     "js.is.boolean": (v: any) => (typeof v === "boolean" ? 1 : 0), "js.is.undefined": (v: any) => (v === undefined ? 1 : 0),
     "js.is.nullish": (v: any) => (v == null ? 1 : 0), "js.is.array": (v: any) => (Array.isArray(v) ? 1 : 0),
@@ -1661,7 +1720,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       };
       const arrayOps: ArrayOps | null = frozenOf && freezeOf && !isMatch ? {
         level: () => (frozenOf(arr) !== 0 ? 2 : 0), apply: (l) => { if (l === 2) freezeOf(arr); else throw new TypeError("a compiled typed array cannot be sealed by JavaScript (freeze it instead)"); },
-        present: () => Array.from({ length: len(arr) }, (_, i) => i).filter((i) => has(arr, i) !== 0), len: () => len(arr), get: (i) => get(arr, i), set: (i, v) => { set(arr, i, v); }, setLen: (n) => { setLen(arr, lengthOf(n)); }, canSeal: false,
+        present: () => { const out: number[] = []; for (let i = 0, n = len(arr); i < n; i++) if (has(arr, i) !== 0) out[out.length] = i; return out; }, len: () => len(arr), get: (i) => get(arr, i), set: (i, v) => { set(arr, i, v); }, setLen: (n) => { setLen(arr, lengthOf(n)); }, canSeal: false,
       } : null;
       // Holes are absent keys (in, Object.keys, descriptors), exactly as in JS.
       p = new Proxy([], {
@@ -1671,7 +1730,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
           if ((k === "length" || idx(k) >= 0) && frozenOf !== undefined && frozenOf(arr) !== 0) throw new TypeError(`Cannot assign to read only property '${String(k)}' of object '[object Array]'`);
           if (k === "length") setLen(arr, lengthOf(v)); else if (idx(k) >= 0) set(arr, idx(k), v); else if (own(k) >= 0) setOwn(own(k), v); else return Reflect.set(t, k, v, r); return true; },
         has: (t, k) => (idx(k) >= 0 ? has(arr, idx(k)) !== 0 : own(k) >= 0 ? true : Reflect.has(t, k)),
-        ownKeys: (t) => [...Array.from({ length: len(arr) }, (_, i) => i).filter((i) => has(arr, i) !== 0).map(String), ...Reflect.ownKeys(t).filter((k) => typeof k !== "string" || idx(k) < 0), ...(isMatch ? ["index", "input", "groups"] : [])],
+        ownKeys: (t) => { const present: string[] = []; for (let i = 0, n = len(arr); i < n; i++) if (has(arr, i) !== 0) present[present.length] = String(i); return joined(present, Reflect.ownKeys(t).filter((k) => typeof k !== "string" || idx(k) < 0), isMatch ? ["index", "input", "groups"] : []); },
         getOwnPropertyDescriptor: (t, k) => {
           if (k === "length") return arrayOps !== null ? arrayDescriptor(t, "length", len(arr), arrayOps) : { value: len(arr), writable: true, enumerable: false, configurable: false };
           if (own(k) >= 0) return { value: matchGet(arr, own(k)), writable: true, enumerable: true, configurable: true };
@@ -1803,7 +1862,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   let rows: (string | undefined)[][] = [], rowIdx: number[] = [], items: (string | undefined)[] = [];
   let rowMatches: RegExpMatchArray[] = [];
   let matchIdx = 0, groupKeys: string[] = [], groupVals: (string | undefined)[] = [];
-  const strs = (m: ArrayLike<string | undefined>) => Array.from(m);
+  const strs = (m: ArrayLike<string | undefined>) => joined(m) as (string | undefined)[];
   /** Make `r` the current match: its items, index (-1: a global String.match list has none) and named groups. */
   const setCurrent = (r: RegExpMatchArray): number => {
     items = strs(r); matchIdx = r.index ?? -1;
@@ -1895,7 +1954,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   for (const k of DOM_DIRECT.set) if (typeof host[`js.dom.set.${k}`] !== "function") throw new Error(`host: js.dom.set.${k} is missing`);
   // The host-backed Date members (DATE_HOST_MEMBERS): each is exactly `d.<method>(...args)`; the statics are Date.parse / Date.UTC.
   for (const [method, member] of Object.entries(DATE_HOST_MEMBERS))
-    for (const n of member.arities) host[`js.date.${method}.${n}`] = (d: any, ...a: any[]) => d[method](...a);
+    for (const n of member.arities) host[`js.date.${method}.${n}`] = (d: any, ...a: any[]) => callList(d[method], d, a, "d[method]");
   // ToPrimitive of a page value (the compiled-side island operators): hint 0 default, 1 number, 2 string; a primitive answers itself.
   host["js.toPrimitive"] = (v: any, hint: number) => {
     if (v === null || (typeof v !== "object" && typeof v !== "function")) return v;
@@ -1915,7 +1974,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   for (const method of DATE_LOCALE_METHODS) host[`js.date.${method}.2j`] = (d: any, locales: any, json: string) =>
     d[method](typeof locales === "string" && locales.startsWith("[") ? JSON.parse(locales) : locales, json === "" ? undefined : JSON.parse(json));
   host["js.date.parse.1"] = (s: any) => Date.parse(s);
-  for (const n of DATE_UTC_ARITIES) host[`js.date.UTC.${n}`] = (...a: any[]) => (Date.UTC as (...x: number[]) => number)(...a);
+  for (const n of DATE_UTC_ARITIES) host[`js.date.UTC.${n}`] = (...a: any[]) => reflectApply(Date.UTC, Date, a);
   for (const name of MATH_IMPORTS) host[`math.${name}`] = (Math as unknown as Record<string, (...args: number[]) => number>)[name];
   // NATIVE_SIM: the native host refuses a member operation on a compiled (opaque) value ("not a host object"). The web host's `in`,
   // hasOwnProperty and propertyIsEnumerable answer false for one silently, so those refuse here too and a fixture sees the gap.
@@ -1924,7 +1983,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const builtinMethod = host["js.builtinMethod"];
     if (typeof builtinMethod === "function") host["js.builtinMethod"] = (ctor: unknown, name: unknown) => { throw new TypeError(`js.builtinMethod(${String(ctor)}, ${String(name)}): the native host has no page prototypes`); };
     const opaqueValue = (v: unknown): boolean => { if (v === null || (typeof v !== "object" && typeof v !== "function")) return false; try { void (v as any).__probe; return false; } catch { return true; } };
-    for (const name of ["js.hasProp", "js.hasOwn", "js.isEnumerable", "js.ownKeysOpen", "js.get", "js.set", "js.getUnwrap", "js.length", ...Object.keys(host).filter(k => /^js\.callMethod\.\d+@d\d+$/.test(k))]) {
+    for (const name of joined(["js.hasProp", "js.hasOwn", "js.isEnumerable", "js.ownKeysOpen", "js.get", "js.set", "js.getUnwrap", "js.length"], Object.keys(host).filter(k => /^js\.callMethod\.\d+@d\d+$/.test(k)))) {
       const f = host[name] as ((...a: unknown[]) => unknown) | undefined;
       if (typeof f !== "function") continue;
       // (No rest/spread and no Function.prototype.call: a fixture may have patched the page's iterators and prototypes.)
@@ -1943,7 +2002,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       if (typeof f !== "function" || k.startsWith("log.") || k.startsWith("error.")) continue;
       host[k] = function (this: unknown, ...a: unknown[]) {
         if (a.some(opaque)) process.stderr.write(`NATIVE_SIM_TRACE ${k} ${new Error().stack?.split("\n").slice(2, 5).map(l => l.trim().replace(/\(.*[\\/]/, "(")).join(" < ")}\n`);
-        return (f as Function).apply(this, a);
+        return reflectApply(f as Function, this, a);
       };
     }
   }
@@ -1975,7 +2034,7 @@ const toPlain = (v: unknown, seen: Map<object, unknown> = new Map()): unknown =>
   // Native page values (Map, Set, Date, typed arrays, Blob, ...) clone themselves; only plain-object-shaped values are copied.
   if (Object.prototype.toString.call(v) !== "[object Object]") return v;
   const out: Record<string, unknown> = {}; seen.set(v, out);
-  for (const k of Object.keys(v)) out[k] = toPlain((v as Record<string, unknown>)[k], seen);
+  for (const k of each(Object.keys(v))) out[k] = toPlain((v as Record<string, unknown>)[k], seen);
   return out;
 };
 /** Whether a JSON copy of `v` is the same data: only plain objects, arrays and primitives, all the way down. */
@@ -1983,10 +2042,10 @@ const jsonFaithful = (v: unknown, seen: Set<object>): boolean => {
   if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
   if (seen.has(v)) return false;
   seen.add(v);
-  if (Array.isArray(v)) { for (const x of v) if (!jsonFaithful(x, seen)) return false; return true; }
+  if (Array.isArray(v)) { for (const x of each(v)) if (!jsonFaithful(x, seen)) return false; return true; }
   const p = Object.getPrototypeOf(v);
   if (p !== Object.prototype && p !== null) return false;
-  for (const k of Object.keys(v)) if (!jsonFaithful((v as Record<string, unknown>)[k], seen)) return false;
+  for (const k of each(Object.keys(v))) if (!jsonFaithful((v as Record<string, unknown>)[k], seen)) return false;
   return true;
 };
 /** A transfer list without what cannot be transferred: a compiled buffer crosses as module memory (a view over it,
@@ -2002,9 +2061,9 @@ const plainTransfer = (arg: unknown): unknown => {
   return arg;
 };
 const callSink = (o: any, k: string, args: unknown[]): unknown => {
-  try { return o[k](...args); } catch (e) {
+  try { return callList(o[k], o, args, "o[k]"); } catch (e) {
     if (!(e instanceof DOMException) || e.name !== "DataCloneError") throw e;
-    return o[k](toPlain(args[0]), ...args.slice(1).map(plainTransfer));
+    return callList(o[k], o, joined([toPlain(args[0])], args.slice(1).map(plainTransfer)), "o[k]");
   }
 };
 /** A compiled typed array crosses to the page as a view over the module memory's resizable buffer (bytes.toJs), so it
@@ -2031,17 +2090,18 @@ const rv = (v: unknown): boolean => typeof v === "object" && v !== null && Array
 const viewBytes = (v: ArrayBufferView): Uint8Array => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 /** Runs `run` with fixed-length copies of the module-memory views among `args`, copying their bytes back after. */
 const withCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => {
-  const copies: [ArrayBufferView, ArrayBufferView][] = [];
-  const copied = args.map((v) => {
-    if (!rv(v)) return v;
+  const copies: [ArrayBufferView, ArrayBufferView][] = [], copied: unknown[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i];
+    if (!rv(v)) { copied[i] = v; continue; }
     const view = v as ArrayBufferView & { length?: number };
     const buffer = viewBytes(view).slice().buffer;
     const copy = view instanceof DataView ? new DataView(buffer)
       : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
-    copies.push([view, copy]);
-    return copy;
-  });
-  try { return run(copied); } finally { for (const [view, copy] of copies) viewBytes(view).set(viewBytes(copy)); }
+    copies[copies.length] = [view, copy];
+    copied[i] = copy;
+  }
+  try { return run(copied); } finally { for (let i = 0; i < copies.length; i++) viewBytes(copies[i]![0]).set(viewBytes(copies[i]![1])); }
 };
 /** Platform methods known to read a byte view's bytes during the call and refuse a view over a resizable buffer (Web IDL
  * buffer sources without [AllowResizable]), matched by function identity: they take copies from the first call. They
@@ -2054,13 +2114,15 @@ const readsViews = (f: unknown): boolean => {
   if (viewReaders === undefined) {
     viewReaders = new Set();
     const g = globalThis as unknown as Record<string, { prototype?: Record<string, unknown> } | undefined>;
-    for (const [iface, names] of [["GPUQueue", ["writeBuffer", "writeTexture"]]] as const) {
-      const proto = g[iface]?.prototype;
-      if (proto) for (const name of names) if (typeof proto[name] === "function") viewReaders.add(proto[name]);
-    }
-    for (const iface of ["WebGLRenderingContext", "WebGL2RenderingContext"]) {
-      const proto = g[iface]?.prototype;
-      if (proto) for (const name of Object.getOwnPropertyNames(proto)) {
+    // (Index loops: these lists are the host's own, and the page may have replaced Array.prototype[Symbol.iterator].)
+    const queue = g["GPUQueue"]?.prototype, queueWrites = ["writeBuffer", "writeTexture"];
+    if (queue) for (let i = 0; i < queueWrites.length; i++) if (typeof queue[queueWrites[i]!] === "function") viewReaders.add(queue[queueWrites[i]!]);
+    const contexts = ["WebGLRenderingContext", "WebGL2RenderingContext"];
+    for (let c = 0; c < contexts.length; c++) {
+      const proto = g[contexts[c]!]?.prototype;
+      const names = proto ? Object.getOwnPropertyNames(proto) : [];
+      for (let i = 0; i < names.length; i++) {
+        const name = names[i]!;
         if (!VIEW_READER_NAMES.test(name)) continue;
         const d = Object.getOwnPropertyDescriptor(proto, name);
         if (typeof d?.value === "function") viewReaders.add(d.value);
@@ -2072,36 +2134,69 @@ const readsViews = (f: unknown): boolean => {
 const SCRATCH_MAX = 4096;
 const scratchViews = new Map<string, ArrayBufferView>();
 /** Runs `run` with fixed-length copies of the module-memory views among `args`, for a callee that only reads them. */
-const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => run(args.map((v, i) => {
+const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => {
+  const copied: unknown[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i];
+    if (!rv(v)) { copied[i] = v; continue; }
+    const view = v as ArrayBufferView;
+    if (view.byteLength > SCRATCH_MAX || view instanceof DataView) {
+      const buffer = viewBytes(view).slice().buffer;
+      copied[i] = view instanceof DataView ? new DataView(buffer) : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
+      continue;
+    }
+    const C = view.constructor as (new (b: ArrayBuffer) => ArrayBufferView) & { name: string };
+    const key = `${i}:${C.name}:${view.byteLength}`;
+    let copy = scratchViews.get(key);
+    if (copy === undefined) scratchViews.set(key, copy = new C(new ArrayBuffer(view.byteLength)));
+    (copy as unknown as { set(a: ArrayBufferView): void }).set(view);
+    copied[i] = copy;
+  }
+  return run(copied);
+};
+/** One argument of a view-reading call, as withReadCopies makes it: a module view becomes a fixed-length scratch copy
+ * (reused per position, element type and length), anything else is itself. */
+const lastScratch: (ArrayBufferView | undefined)[] = [];
+const readCopy = (v: unknown, i: number): unknown => {
   if (!rv(v)) return v;
   const view = v as ArrayBufferView;
   if (view.byteLength > SCRATCH_MAX || view instanceof DataView) {
     const buffer = viewBytes(view).slice().buffer;
     return view instanceof DataView ? new DataView(buffer) : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
   }
-  const C = view.constructor as (new (b: ArrayBuffer) => ArrayBufferView) & { name: string };
-  const key = `${i}:${C.name}:${view.byteLength}`;
-  let copy = scratchViews.get(key);
-  if (copy === undefined) scratchViews.set(key, copy = new C(new ArrayBuffer(view.byteLength)));
+  let copy = lastScratch[i];
+  if (copy === undefined || copy.constructor !== view.constructor || copy.byteLength !== view.byteLength) {
+    const C = view.constructor as (new (b: ArrayBuffer) => ArrayBufferView) & { name: string };
+    const key = `${i}:${C.name}:${view.byteLength}`;
+    copy = scratchViews.get(key);
+    if (copy === undefined) scratchViews.set(key, copy = new C(new ArrayBuffer(view.byteLength)));
+    lastScratch[i] = copy;
+  }
   (copy as unknown as { set(a: ArrayBufferView): void }).set(view);
   return copy;
-}));
+};
+/** viewCall for a GPU_DIRECT upload: a method that only reads its views gets the in-place read copies (readCopy). */
+const readCall = (f: any, t: unknown, args: unknown[]): unknown => {
+  if (!readsViews(f)) return viewCall(f, t, args);
+  for (let i = 0; i < args.length; i++) args[i] = readCopy(args[i], i);
+  return reflectApply(f, t, args);
+};
 const viewCall = (f: any, t: unknown, args: unknown[]): unknown => {
   if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`);
-  if (readsViews(f)) return withReadCopies(args, (a) => Reflect.apply(f, t, a));
-  if (fixedViewCallees.has(f)) return withCopies(args, (a) => Reflect.apply(f, t, a));
-  try { return Reflect.apply(f, t, args); } catch (e) {
+  if (readsViews(f)) return withReadCopies(args, (a) => reflectApply(f, t, a));
+  if (fixedViewCallees.has(f)) return withCopies(args, (a) => reflectApply(f, t, a));
+  try { return reflectApply(f, t, args); } catch (e) {
     if (!(e instanceof TypeError) || !isNativeFunction(f)) throw e;
-    const result = withCopies(args, (a) => Reflect.apply(f, t, a));
+    const result = withCopies(args, (a) => reflectApply(f, t, a));
     fixedViewCallees.add(f);
     return result;
   }
 };
 const viewConstruct = (C: any, args: unknown[]): unknown => {
-  if (fixedViewCallees.has(C)) return withCopies(args, (a) => Reflect.construct(C, a));
-  try { return Reflect.construct(C, args); } catch (e) {
+  if (fixedViewCallees.has(C)) return withCopies(args, (a) => reflectConstruct(C, a));
+  try { return reflectConstruct(C, args); } catch (e) {
     if (!(e instanceof TypeError) || typeof C !== "function" || !isNativeFunction(C)) throw e;
-    const result = withCopies(args, (a) => Reflect.construct(C, a));
+    const result = withCopies(args, (a) => reflectConstruct(C, a));
     fixedViewCallees.add(C);
     return result;
   }
@@ -2118,9 +2213,9 @@ function notMethod(_o: unknown, k: any, f: unknown): never {
   return o[k]!();
 }
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
-  callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : o[k](...a)), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : f(...a)),
+  callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : callList(o[k], o, a, "o[k]")), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : callList(f, undefined, a, "f")),
   callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
-  construct: (C, ...a) => (a.some(rv) ? viewConstruct(C, a) : new C(...a)),
+  construct: (C, ...a) => (a.some(rv) ? viewConstruct(C, a) : constructList(C, a, "C")),
   objLit: (...kv) => { const o: Record<string, unknown> = {}; for (let i = 0; i < kv.length; i += 2) o[kv[i]] = kv[i + 1]; return o; },
   arrLit: (...a) => a,
   dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return a.some(rv) ? viewCall(f, t, a) : f.apply(t, a); },
@@ -2180,7 +2275,7 @@ const ENCODED_ARITY: ((f: Op, d: (v: unknown) => unknown) => Op)[] = [
   (f, d) => (a, b, c, e, g, h) => d(f(a, b, c, e, g, h)), (f, d) => (a, b, c, e, g, h, i) => d(f(a, b, c, e, g, h, i)),
   (f, d) => (a, b, c, e, g, h, i, j) => d(f(a, b, c, e, g, h, i, j)),
 ];
-const encodedAny = (f: Op, d: (v: unknown) => unknown): Op => (...a) => d(f(...a));
+const encodedAny = (f: Op, d: (v: unknown) => unknown): Op => (...a) => d(reflectApply(f, undefined, a));
 /** DOM members the emitter calls through their own host imports instead of
  * the generic keyed operations: `js.dom.<method>.<argc>` for page-value
  * receivers of `recv.<method>(...)` with that argument count,
@@ -2192,6 +2287,17 @@ export const DOM_DIRECT: { methods: Readonly<Record<string, readonly number[]>>;
   get: ["ownerDocument", "nodeType", "nodeName", "tagName", "namespaceURI", "firstChild", "lastChild", "nextSibling", "previousSibling", "parentNode", "nodeValue", "textContent", "style", "documentElement", "defaultView", "body", "document", "head", "activeElement", "parentElement", "id", "className", "title", "hidden", "tabIndex", "dir", "lang"],
   set: ["textContent", "nodeValue", "onclick", "className", "innerHTML", "value", "checked", "selected", "defaultValue", "defaultChecked", "multiple", "muted", "id", "title", "hidden", "tabIndex", "dir", "lang"],
 };
+/** WebGL / WebGPU methods with their own host import (`js.gpu.<name>.<argc>`), called at a site of their own instead of
+ * js.callMethod.N's shared keyed one; SCRIPTC_WASMGC_GPU_DIRECT=0 turns them off (measurement). */
+export const GPU_DIRECT: Readonly<Record<string, readonly number[]>> = {
+  uniformMatrix4fv: [3], uniformMatrix3fv: [3], uniform4fv: [2], uniform3fv: [2], drawElements: [4], drawArrays: [3],
+  setBindGroup: [2, 3], writeBuffer: [3, 4, 5], drawIndexed: [1, 2], draw: [1, 2], setPipeline: [1], setVertexBuffer: [2],
+};
+export function gpuDirectImport(name: string, argc: number): string | null {
+  if (GPU_DIRECT_OFF) return null;
+  return Object.prototype.hasOwnProperty.call(GPU_DIRECT, name) && GPU_DIRECT[name]!.includes(argc) ? `js.gpu.${name}.${argc}` : null;
+}
+const GPU_DIRECT_OFF = typeof process !== "undefined" && (process as { env?: Record<string, string | undefined> }).env?.["SCRIPTC_WASMGC_GPU_DIRECT"] === "0";
 /** The `js.dom.*` import for a DOM member access, or null for the generic
  * operation: kind "call" with the argument count, "get" or "set". */
 export function domDirectImport(kind: "call" | "get" | "set", name: string, argc = 0): string | null {
@@ -2506,7 +2612,7 @@ async function hostStringModel(): Promise<HostStringModel> {
   const helperModule = await engine.compile(bytes, {});
   const h = (await engine.instantiate(helperModule, {})).exports as Record<string, any>;
   const isHost = (a: unknown): boolean => (typeof a === "object" || typeof a === "function") && a !== null && h["isHost"](a) === 1;
-  const toJs = (a: unknown): string => { const n = h["len"](a) as number; let out = ""; for (let i = 0; i < n; i += 4096) { const part: number[] = []; for (let j = i; j < Math.min(n, i + 4096); j++) part.push(h["at"](a, j)); out += String.fromCharCode(...part); } return out; };
+  const toJs = (a: unknown): string => { const n = h["len"](a) as number; let out = ""; for (let i = 0; i < n; i += 4096) { const part: number[] = []; for (let j = i; j < Math.min(n, i + 4096); j++) part[part.length] = h["at"](a, j) as number; out += reflectApply(String.fromCharCode, String, part); } return out; };
   const norm = (a: unknown): unknown => isHost(a) ? toJs(a) : a;
   const fromJs = (s: string): unknown => { const a = h["mk"](s.length); for (let i = 0; i < s.length; i++) h["set"](a, i, s.charCodeAt(i)); return a; };
   const trap = (msg: string): never => { throw new (engine as any).RuntimeError(msg); };
@@ -2657,10 +2763,10 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
   }
   // What the module imports, by logical name: under bindings, an opaque import reads as the one it stands for.
   const physicalImports = engine.Module.imports(module);
-  const moduleImports = bindings ? [
-    ...physicalImports.map(i => { const l = bindings.logical(i.module, i.name); return l ? { ...i, module: l[0], name: l[1] } : i; }),
-    ...(bindings.resolved ?? []).map(([m, n]) => ({ module: m, name: n, kind: "function" })),
-  ] : physicalImports;
+  const moduleImports = bindings ? joined(
+    physicalImports.map(i => { const l = bindings.logical(i.module, i.name); return l ? { ...i, module: l[0], name: l[1] } : i; }),
+    (bindings.resolved ?? []).map(([m, n]) => ({ module: m, name: n, kind: "function" })),
+  ) : physicalImports;
   // Per-arity island operations (js.callMethod.N, js.objLit.N, ...) are
   // synthesised from what the module imports.
   for (const { module: mod, name } of moduleImports) {
@@ -2792,9 +2898,9 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
       const trampoline = exportOf(exp) as unknown as (...a: unknown[]) => unknown;
       const conv = kinds.map((k) => k === "boolean" ? (x: unknown) => (x ? 1 : 0) : k === "number" ? (x: unknown) => Number(x) : k === "string" ? (x: unknown) => String(x) : (x: unknown) => x);
       const fn = ret === "boolean"
-        ? (...xs: unknown[]) => trampoline(ref, ...conv.map((c, i) => c(xs[i]))) !== 0
-        : ret === "void" ? (...xs: unknown[]) => { trampoline(ref, ...conv.map((c, i) => c(xs[i]))); }
-        : (...xs: unknown[]) => trampoline(ref, ...conv.map((c, i) => c(xs[i])));
+        ? (...xs: unknown[]) => reflectApply(trampoline, undefined, joined([ref], conv.map((c, i) => c(xs[i])))) !== 0
+        : ret === "void" ? (...xs: unknown[]) => { reflectApply(trampoline, undefined, joined([ref], conv.map((c, i) => c(xs[i])))); }
+        : (...xs: unknown[]) => reflectApply(trampoline, undefined, joined([ref], conv.map((c, i) => c(xs[i]))));
       byRef.set(ref, fn);
       return fn;
     };
@@ -2811,7 +2917,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
       const promised = /^promise<(.+)>$/.exec(decl.result);
       if (promised === null) {
         const convertOut = decl.result === "boolean" ? (r: unknown) => (r ? 1 : 0) : decl.result === "void" ? () => undefined : (r: unknown) => r;
-        adapted[decl.name] = (...args: unknown[]) => convertOut((impl as Function)(...convertIn(args)));
+        adapted[decl.name] = (...args: unknown[]) => convertOut(callList(impl, undefined, convertIn(args), "impl"));
         continue;
       }
       const kind = promised[1]!;
@@ -2819,7 +2925,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
         const target = args[args.length - 1];
         const reject = (e: unknown) => exportOf("jsSettle")(target, e, 1);
         let result: unknown;
-        try { result = (impl as Function)(...convertIn(args.slice(0, -1))); } catch (e) { reject(e); return; }
+        try { result = callList(impl, undefined, convertIn(args.slice(0, -1)), "impl"); } catch (e) { reject(e); return; }
         Promise.resolve(result).then((v) => {
           if (kind === "boolean") exportOf("jsSettleI32")(target, v ? 1 : 0);
           else if (kind === "number") exportOf("jsSettleF64")(target, Number(v));
@@ -2860,12 +2966,12 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
   // namespace in this binary shares one queue): the modules share memory and
   // state, and a suspended invocation interleaving with another is not yet
   // shown safe. Admission is bounded; a rejected call frees its place.
-  const limit = Math.min(64, ...Object.values(namespaces).map(o => o.promisingLimit ?? 64));
+  const limit = reflectApply(Math.min, Math, joined([64], Object.values(namespaces).map(o => o.promisingLimit ?? 64)));
   let tail: Promise<unknown> = Promise.resolve(), admitted = 0;
   const admit = (entry: Function, name: string) => (...args: unknown[]): Promise<unknown> => {
     if (admitted >= limit) return Promise.reject(new Error(`busy: ${admitted} promising calls are already admitted (limit ${limit}); ${name} was not started`));
     admitted++;
-    const run = tail.then(() => entry(...args));
+    const run = tail.then(() => callList(entry, undefined, args, "entry"));
     tail = run.then(() => { admitted--; }, () => { admitted--; });
     return run;
   };
@@ -3018,7 +3124,7 @@ export function bindClosedExports(exports: Record<string, unknown>, profile: {
         const expected = entry.params[i] === "f64" ? "number" : "boolean";
         if (typeof args[i] !== expected) throw new TypeError(`${entry.name} argument ${i}: expected ${expected}`);
       }
-      const result = fn(...args);
+      const result = reflectApply(fn, undefined, args);
       return entry.result === "bool" ? result !== 0 : result;
     };
   }

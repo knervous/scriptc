@@ -69,3 +69,66 @@ describe("view-reading platform methods over module memory", () => {
     expect(() => callMethodWith({ writeBuffer: 1 }, "writeBuffer", [])).toThrow("o[k] is not a function");
   });
 });
+
+describe("WebGL / WebGPU methods by name (js.gpu.*)", () => {
+  test("an upload gets a fixed-length copy at its own call, nothing copied back", () => {
+    const view = host["bytes.toJs"]!({}, F32, 1024, 16) as Float32Array;
+    const gl = new WebGL2RenderingContext();
+    view[0] = 5; view[15] = 6;
+    host["js.gpu.uniformMatrix4fv.3"]!(gl, null, false, view);
+    view[0] = 7;
+    host["js.gpu.uniformMatrix4fv.3@d4"]!(gl, null, false, view);
+    expect(gl.seen.map((s) => [s.bytes[0], s.bytes[15], s.bytes.length])).toEqual([[5, 6, 16], [7, 6, 16]]);
+    expect((gl.seen[0]!.view.buffer as ArrayBuffer & { resizable?: boolean }).resizable).toBeFalsy();
+    expect(view[0]).toBe(7);
+  });
+  test("the member is read once, through a getter too", () => {
+    let reads = 0;
+    const gl = Object.create(WebGL2RenderingContext.prototype, {
+      seen: { value: [] as unknown[] },
+      uniformMatrix4fv: { get() { reads++; return WebGL2RenderingContext.prototype.uniformMatrix4fv; } },
+    }) as WebGL2RenderingContext;
+    const view = host["bytes.toJs"]!({}, F32, 2048, 16) as Float32Array;
+    host["js.gpu.uniformMatrix4fv.3"]!(gl, null, false, view);
+    expect(reads).toBe(1);
+    expect((gl.seen[0]!.view.buffer as ArrayBuffer & { resizable?: boolean }).resizable).toBeFalsy();
+  });
+  test("a method of that name that is not the platform's receives the module view itself", () => {
+    const view = host["bytes.toJs"]!({}, F32, 4096, 4);
+    const seen: unknown[] = [];
+    host["js.gpu.uniform4fv.2"]!({ uniform4fv: (_l: unknown, d: unknown) => { seen.push(d); } }, null, view);
+    expect(seen[0]).toBe(view);
+  });
+  test("GPUQueue.writeBuffer by name reads a copy; a page view crosses as it is", () => {
+    const view = host["bytes.toJs"]!({}, 1, 8192, 2) as Uint8Array;
+    view[0] = 3; view[1] = 4;
+    const queue = new GPUQueue();
+    host["js.gpu.writeBuffer.3"]!(queue, null, 0, view);
+    const own = new Uint8Array([8, 9]);
+    host["js.gpu.writeBuffer.3"]!(queue, null, 0, own);
+    expect(queue.written).toEqual([[3, 4], [8, 9]]);
+  });
+  test("a member that is not callable throws a TypeError", () => {
+    expect(() => host["js.gpu.drawElements.4"]!({ drawElements: 1 }, 4, 6, 5123, 0)).toThrow(TypeError);
+    expect(() => host["js.gpu.setPipeline.1"]!({}, "p")).toThrow(TypeError);
+  });
+  test("uploads keep their arguments while the page replaces the array protocol, map, call, apply and Reflect", () => {
+    const view = host["bytes.toJs"]!({}, F32, 16384, 16) as Float32Array, pair = host["bytes.toJs"]!({}, F32, 16512, 2) as Float32Array;
+    view[0] = 11; view[15] = 12; pair.set([13, 14]);
+    const A = Array.prototype as unknown as Record<PropertyKey, unknown>, F = Function.prototype as unknown as Record<string, unknown>;
+    const R = Reflect as unknown as Record<string, unknown>;
+    const saved = { iterator: A[Symbol.iterator], map: A["map"], call: F["call"], apply: F["apply"], rApply: R["apply"], rConstruct: R["construct"] };
+    const trap = () => { throw new Error("page replacement ran"); };
+    A[Symbol.iterator] = trap; A["map"] = trap; F["call"] = trap; F["apply"] = trap; R["apply"] = trap; R["construct"] = trap;
+    const gl = new WebGL2RenderingContext();
+    try {
+      host["js.gpu.uniformMatrix4fv.3"]!(gl, null, false, view);
+      callMethodWith(gl, "uniform2fv", [pair, view]);
+    } finally {
+      A[Symbol.iterator] = saved.iterator; A["map"] = saved.map; F["call"] = saved.call; F["apply"] = saved.apply; R["apply"] = saved.rApply; R["construct"] = saved.rConstruct;
+    }
+    expect(gl.seen.map((s) => [s.bytes[0], s.bytes[1], s.bytes.length])).toEqual([[11, 0, 16], [13, 14, 18]]);
+    expect(gl.seen.every((s) => !(s.view.buffer as ArrayBuffer & { resizable?: boolean }).resizable)).toBe(true);
+  });
+});
+

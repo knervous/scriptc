@@ -3,8 +3,14 @@
 // of the same library. GPU time on SwiftShader means nothing; only the frame call's own time is measured.
 //
 //   node benchmarks/3d/run.mjs --js three=benchmarks/3d/out/three.js --wasm three.wasm=benchmarks/3d/out/three.wasm
-//     [--modules three.wasm=benchmarks/3d/out/three-modules.js] [--counts 1000,10000] [--pages 2] [--warmup 30]
-//     [--frames 60] [--count] [--profile [--profile-match <regex>]] [--receipt <name>]
+//     [--modules three.wasm=benchmarks/3d/out/three-modules.js] [--host three.wasm=<host.js>] [--counts 1000,10000] [--pages 2] [--warmup 30]
+//     [--frames 60] [--interleave] [--count] [--profile [--profile-match <regex>]] [--receipt <name>]
+//
+// --interleave runs page p of every lane before page p + 1 of any (otherwise each lane's pages run back to back), so a
+// slow stretch of the machine spreads over every lane instead of landing on one.
+//
+// --host gives a lane another build of the host than packages/compiler/dist's (an A/B of host-side code over one module);
+// it is served from the repository, so its relative imports resolve beside it.
 //
 // --profile records a CPU profile of each lane's timed frames (one page) and prints the functions with the most self
 // time, and the share of those whose name matches --profile-match. Build the WasmGC lanes with SCRIPTC_WASMGC_NAMED=1 so
@@ -27,7 +33,7 @@ const all = (name) => args.flatMap((a, i) => (a === `--${name}` ? [args[i + 1]] 
 const named = (spec) => { const i = spec.indexOf("="); return { name: spec.slice(0, i), file: spec.slice(i + 1) }; };
 const meshCounts = opt("counts", "1000,10000").split(",").map(Number);
 const pages = Number(opt("pages", 2)), warmup = Number(opt("warmup", 30)), frames = Number(opt("frames", 60));
-const counting = args.includes("--count");
+const counting = args.includes("--count"), interleave = args.includes("--interleave");
 const profiling = args.includes("--profile");
 const profileMatch = new RegExp(opt("profile-match", "^$"));
 const host = "packages/compiler/dist/backend/wasmgc/host.js";
@@ -45,9 +51,13 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
 const modulesOf = new Map(all("modules").map(named).map(({ name, file }) => [name, `&modules=/${file}`]));
+// `--host <lane>=<file>`: that lane loads another build of the host (an A/B of host-side code over one module).
+const hostOf = new Map(all("host").map(named).map(({ name, file }) => [name, file]));
+// `--class-sites-out <file>`: a recording class-site module's per-site table ("{n}" in the name becomes the mesh count).
+const classSitesOut = opt("class-sites-out", null);
 const lanes = [
   ...(counting ? [] : all("js").map(named).map(({ name, file }) => ({ name, query: `lane=js&js=/${file}` }))),
-  ...all("wasm").map(named).map(({ name, file }) => ({ name, query: `lane=wasm&wasm=/${file}&host=/${host}${counting ? "&count=1" : ""}${modulesOf.get(name) ?? ""}` })),
+  ...all("wasm").map(named).map(({ name, file }) => ({ name, query: `lane=wasm&wasm=/${file}&host=/${hostOf.get(name) ?? host}${counting ? "&count=1" : ""}${modulesOf.get(name) ?? ""}` })),
 ];
 // WebGL through SwiftShader, and WebGPU (Babylon Lite needs it) on SwiftShader's adapter.
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] });
@@ -71,14 +81,23 @@ await probe.waitForFunction(() => window.__ready === true, null, { timeout: 1200
 const renderer = await probe.evaluate(() => window.bench?.webgl()).catch(() => null);
 await probe.close();
 const result = { date: new Date().toISOString(), browser: browser.version(), webgl: renderer, pages, warmup, frames, lanes: lanes.map((l) => l.name), counts: {} };
+// A class-site experiment build says which mode and profile made it (<module>.class-sites.json, written by the compiler).
+const builds = Object.fromEntries(all("wasm").map(named).flatMap(({ name, file }) => {
+  try { return [[name, { module: path.basename(file), bytes: fs.statSync(path.join(root, file)).size, classSites: JSON.parse(fs.readFileSync(path.join(root, `${file}.class-sites.json`), "utf8")) }]]; } catch { return []; }
+}));
+if (Object.keys(builds).length) result.builds = builds;
 console.log(`webgl: ${renderer}`);
 
 for (const n of meshCounts) {
   const row = (result.counts[n] = {});
-  for (const lane of lanes) {
-    const times = [];
-    let checksum = null, calls = null;
-    for (let p = 0; p < (counting || profiling ? 1 : pages); p++) {
+  // --interleave: page p of every lane before page p + 1 of any, so drift on the machine spreads over all lanes.
+  const runs = new Map(lanes.map((lane) => [lane, { times: [], checksum: null, calls: null, guards: [], sites: null }]));
+  const order = interleave && !counting && !profiling
+    ? Array.from({ length: pages }, (_, p) => lanes.map((lane) => [lane, p])).flat()
+    : lanes.flatMap((lane) => Array.from({ length: counting || profiling ? 1 : pages }, (_, p) => [lane, p]));
+  for (const [lane, p] of order) {
+    const run = runs.get(lane), times = run.times;
+    {
       const page = await open(lane, n);
       const cdp = profiling ? await page.context().newCDPSession(page) : null;
       if (cdp) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 100 }); await page.evaluate((w) => window.bench.run(w, 0), warmup); await cdp.send("Profiler.start"); }
@@ -92,13 +111,21 @@ for (const n of meshCounts) {
         console.log(`profile ${lane.name} @${n}: ${(100 * matched / total).toFixed(1)}% in /${profileMatch.source}/; top: ${top.slice(0, 12).map(([k, v]) => `${k} ${(100 * v / total).toFixed(1)}%`).join(", ")}`);
       }
       times.push(...r.times);
-      checksum = r.checksum;
-      calls = r.calls;
+      run.checksum = r.checksum;
+      run.calls = r.calls;
+      if (r.guards) run.guards.push(r.guards);
+      if (r.sites) run.sites = r.sites;
       await page.close();
     }
+  }
+  for (const lane of lanes) {
+    const { times, checksum, calls, guards, sites } = runs.get(lane);
     row[lane.name] = counting
       ? { callsPerFrame: Object.values(calls).reduce((a, b) => a + b, 0) / 10, calls: Object.fromEntries(Object.entries(calls).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, v / 10])), checksum }
       : { median: median(times), p95: p95(times), checksum };
+    // A guarded class-site module's guard hits and misses per timed frame (mean over pages).
+    if (guards.length) row[lane.name].guards = { hits: guards.reduce((a, g) => a + g.hits, 0) / guards.length, misses: guards.reduce((a, g) => a + g.misses, 0) / guards.length };
+    if (sites && classSitesOut) fs.writeFileSync(classSitesOut.replace("{n}", String(n)), JSON.stringify({ lane: lane.name, meshes: n, data: sites }) + "\n");
   }
   const base = (name) => row[name.split(".")[0]];
   const line = lanes.map((l) => {
@@ -106,7 +133,8 @@ for (const n of meshCounts) {
     if (counting) return `${l.name}: ${r.callsPerFrame} host calls per frame  ${Object.entries(r.calls).slice(0, 6).map(([k, v]) => `${k}=${v}`).join(" ")}`;
     const b = base(l.name), ratio = b && b !== r ? ` ×${(r.median / b.median).toFixed(2)}` : "";
     const same = b && b !== r && b.checksum !== r.checksum ? ` CHECKSUM ${r.checksum} vs ${b.checksum}` : "";
-    return `${l.name}: ${r.median.toFixed(3)} ms (p95 ${r.p95.toFixed(3)})${ratio}${same}`;
+    const guard = r.guards ? ` [guards ${Math.round(r.guards.hits)} hit / ${Math.round(r.guards.misses)} miss per frame]` : "";
+    return `${l.name}: ${r.median.toFixed(3)} ms (p95 ${r.p95.toFixed(3)})${ratio}${same}${guard}`;
   });
   console.log(`${String(n).padEnd(6)} ${line.join("  ")}`);
 }

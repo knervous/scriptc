@@ -188,6 +188,9 @@ export function dynObjects(ctx: DynObjectContext) {
     rt("$atoms.cacheS", STRS(), m.ref.null(STRS()));
     rt("$atoms.cacheA", I32S(), m.ref.null(I32S()));
     rt("$shape.root", SH(), m.ref.null(SH()));
+    // Per atom: 1 once it has been a key of any shape ($shape.add, constructor-struct shapes from $atoms.seed). An atom
+    // never keyed is no own or inherited property of any compiled object (keyUnseen).
+    rt("$atoms.keyed", I8S(), m.ref.null(I8S()));
     // The empty shape's transitions by atom ($shape.add): every object built
     // from `{}` adds its first key there, so that table is the one with
     // hundreds of entries. Shared with the shape tree under a shared runtime.
@@ -548,6 +551,27 @@ export function dynObjects(ctx: DynObjectContext) {
       m.array.set(kids(), a(), L(1, SH())),
     ]);
   });
+  /** Records that `atom` is a key of some shape ($atoms.keyed), growing the record as atoms are interned. */
+  const markKey = () => helper("$atoms.markKey", [I], N, [I8S()], () => {
+    const a = () => L(0, I), arr = () => L(1, I8S());
+    return m.block(null, [
+      S(1, m.global.get("$atoms.keyed", I8S())),
+      m.if(m.if(m.ref.is_null(arr()), c(1), m.i32.ge_u(a(), m.array.len(arr()))), m.block(null, [
+        S(1, m.array.new_default(heap(I8S()), m.i32.add(m.i32.shl(a(), c(1)), c(64)))),
+        m.if(m.i32.eqz(m.ref.is_null(m.global.get("$atoms.keyed", I8S()))),
+          m.array.copy(arr(), c(0), m.global.get("$atoms.keyed", I8S()), c(0), m.array.len(m.global.get("$atoms.keyed", I8S())))),
+        m.global.set("$atoms.keyed", arr())])),
+      m.array.set(arr(), a(), c(1)),
+    ]);
+  });
+  /** 1 when `atom` has never been a key of any shape. */
+  const unseen = () => helper("$atoms.unseen", [I], I, [I8S()], () => m.block(null, [
+    // The seed records the constructor-struct keys: it has run before the answer counts.
+    m.call(ensure(), [], N),
+    S(1, m.global.get("$atoms.keyed", I8S())),
+    m.if(m.if(m.ref.is_null(L(1, I8S())), c(1), m.i32.ge_u(L(0, I), m.array.len(L(1, I8S())))), m.return(c(1))),
+    m.i32.eqz(m.array.get(L(1, I8S()), L(0, I), I, false)),
+  ], I));
   /** The shape after adding `atom`: in place for a dictionary, else the (shared) transition. */
   const add = () => helper("$shape.add", [SH(), I], SH(), [SH(), I32S(), I, I, SHS(), I8S(), SH()], () => {
     declareGlobals();
@@ -556,6 +580,7 @@ export function dynObjects(ctx: DynObjectContext) {
     const isRoot = () => m.ref.eq(s(), m.global.get("$shape.root", SH()));
     const sl = loops++;
     return m.block(null, [
+      m.call(markKey(), [a()], N),
       // From the empty shape: the transition indexed by atom, when recorded.
       m.if(isRoot(), m.block(null, [
         S(6, m.global.get("$shape.rootKids", SHS())),
@@ -713,6 +738,21 @@ export function dynObjects(ctx: DynObjectContext) {
         S(5, protoOf(co())), m.br(`proto.${n}`)])),
       m.unreachable(),
     ], A);
+  });
+  /** The slot of `o`'s own data property `a`, or -1 (absent, an accessor, or a struct object), filling read cache `ic`:
+   * the slot for a shared shape that has it, and the shape itself in IC_ASHAPE for a shared shape that has not (a cache
+   * no other read uses: ownDataAt's caller tests both). */
+  const ownData = () => helper("$obj.ownData", [OB(), I, nn(IC())], I, [SH(), I], () => {
+    const o = () => L(0, OB()), a = () => L(1, I), ic = () => L(2, nn(IC())), s = () => L(3, SH()), k = () => L(4, I);
+    const none = () => m.block(null, [m.if(m.i32.eqz(shapeGet(SHAPE_DICT, s(), I)), m.struct.set(IC_ASHAPE, ic(), s())), m.return(c(-1))]);
+    return m.block(null, [
+      S(3, shapeOf(o())),
+      ...(structOn ? [m.if(isStruct(s()), m.return(c(-1)))] : []),
+      S(4, m.call(find(), [s(), a()], I)),
+      m.if(m.i32.lt_s(k(), c(0)), none()),
+      m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_ACCESSOR)), none()),
+      m.if(m.i32.eqz(shapeGet(SHAPE_DICT, s(), I)), m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())])),
+      k()], I);
   });
   /** Generic own-data set (adds through a transition), with an optional cache for existing slots. */
   /** A slot's value as read through property access: an accessor runs its getter on `recv`. */
@@ -1328,7 +1368,10 @@ export function dynObjects(ctx: DynObjectContext) {
     // and a client always checks its atoms ($atoms.link).
     if (ctx.shared) declareGlobals();
     if (!globalsDeclared) return;
-    m.addFunction("$atoms.seed", N, N, [], m.block(null, atomNames.map(name => m.drop(m.call(intern(), [ctx.stringConst(name)], I)))));
+    // Constructor-struct shapes are constant globals, built without $shape.add: their keys are recorded here.
+    const ctorKeys = [...new Set(ctors.flatMap(k => k.fields.map(f => atom(f.name))))];
+    m.addFunction("$atoms.seed", N, N, [], m.block(null, [...atomNames.map(name => m.drop(m.call(intern(), [ctx.stringConst(name)], I))),
+      ...ctorKeys.map(k => m.call(markKey(), [c(k)], N))]));
     // A shared-runtime client: before any module runs, its own compile-time
     // atoms must take exactly the ids it was compiled with, right after the
     // owner's. 0 when they do; else 1 + the first id that did not (the
@@ -1342,6 +1385,13 @@ export function dynObjects(ctx: DynObjectContext) {
 
   return {
     atom, create, literal, getCached, readCache, cacheHit, cachedSlot, setCached, finalize,
+    /** Whether `o`'s shape is the one cache `ic` holds as lacking an own data property (ownDataAt). */
+    cacheMiss: (o: number, ic: number) => m.ref.eq(shapeOf(o), m.struct.get(IC_ASHAPE, ic, SH(), false)),
+    /** The slot of own data property `atom` of object `o`, or -1, filling cache `ic` both ways (see ownData). */
+    ownDataAt: (o: number, atomExpr: number, ic: number) => m.call(ownData(), [o, atomExpr, ic], I),
+    /** 1 when the atom (a constant) has never been a key of any compiled object's shape, so no compiled object has it as an
+     * own or inherited property (a read of it walks to Object.prototype's builtins, which a caller excludes). */
+    keyUnseen: (a: number) => { declareGlobals(); return m.call(unseen(), [a], I); },
     /** Every compile-time atom name in id order (a shared-runtime owner's link manifest). */
     atomNames: () => atomNames.slice(),
     /** A per-site allocation hint (global name of its IC struct); see newSite. */

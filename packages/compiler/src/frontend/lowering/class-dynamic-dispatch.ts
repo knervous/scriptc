@@ -165,10 +165,10 @@ export function classForInHasKey(lowerer: Lowerer, value: IrExpr, key: IrExpr, l
   lowerer.shareHelper(name);
   lowerer.shareHelper("%dyn.class.forInBagHas");
   if (!lowerer.liftedFns.some((fn) => fn.name === name)) {
-    lowerer.liftedFns.push({ name, params: [{ localId: "value", name: "value", type: DYN }, { localId: "key", name: "key", type: STRING }], returnType: BOOL,
-      locals: [{ id: "value", name: "value", type: DYN, mutable: false }, { id: "key", name: "key", type: STRING, mutable: false }],
+    lowerer.liftedFns.push({ name, params: [{ localId: "p.0", name: "value", type: DYN }, { localId: "key", name: "key", type: STRING }], returnType: BOOL,
+      locals: [{ id: "p.0", name: "value", type: DYN, mutable: false }, { id: "key", name: "key", type: STRING, mutable: false }],
       body: [{ kind: "return", value: { kind: "libCall", fn: "dyn.hasKey", args: [
-        { kind: "call", callee: classPropertiesHelper(lowerer, loc).name, args: [varRef("value", DYN, loc)], type: DYN, loc },
+        { kind: "call", callee: classPropertiesHelper(lowerer, loc).name, args: [varRef("p.0", DYN, loc)], type: DYN, loc },
         varRef("key", STRING, loc),
       ], type: BOOL, loc }, loc }], loc,
     });
@@ -492,6 +492,8 @@ export class ClassDynamicDispatch {
   private readonly checkedCasts = new Map<string, { fn: IrFunction; classes: Set<string> }>();
   private enumeration: IrFunction | null = null;
   private readonly enumerationClasses = new Set<string>();
+  /** Classes whose arm answers the for-in presence recheck (`%dyn.class.forInHasKey`) through the `in` probe. */
+  private readonly presenceClasses = new Set<string>();
 
   process(lowerer: Lowerer, functions: readonly IrFunction[]): boolean {
     const changed = this.processWave(lowerer, functions);
@@ -1611,6 +1613,23 @@ export class ClassDynamicDispatch {
       ], else_: null, loc });
       changed = true;
     }
+    // The for-in presence recheck reads the live property table, which for a class that does not track its own fields
+    // (an Error subclass: a runtime-owned root) lacks the fields kept in its layout, though its key list names them:
+    // such a class answers through the `in` probe, which knows its declared members.
+    const presence = nativeDyn() ? lowerer.liftedFns.find((fn) => fn.name === "%dyn.class.forInHasKey") : undefined;
+    if (presence) for (const plan of this.propertyReceivers(lowerer, false, false)) {
+      if (plan.info.def.tracksOwnFields || this.presenceClasses.has(plan.key)) continue;
+      this.presenceClasses.add(plan.key);
+      const loc = presence.loc;
+      const probe: Extract<IrExpr, { kind: "libCall" }> = { kind: "libCall", fn: "dyn.hasKeyComputed",
+        args: [varRef("p.0", DYN, loc), { kind: "dynFrom", value: varRef("key", STRING, loc), type: DYN, loc }], type: BOOL, loc };
+      const computed = this.computedDispatch(lowerer, { read: null, write: null, probe, reflect: false, numericKey: false, loc });
+      const { condition } = this.propertyReceiver(plan, loc);
+      presence.body.unshift({ kind: "if", cond: condition, then: [
+        { kind: "return", value: { kind: "call", callee: computed.dispatch.fn.name, args: probe.args, type: BOOL, loc }, loc },
+      ], else_: null, loc });
+      changed = true;
+    }
     if (this.constructDispatch) for (const [name, info] of this.constructors) {
       if (this.constructed.has(name)) continue;
       this.constructed.add(name);
@@ -1850,16 +1869,20 @@ export class ClassDynamicDispatch {
       { localId: "p.calleeName", name: "calleeName", type: STRING }];
     const recv = varRef("p.0", DYN, loc), args = invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), bag = varRef("bag", DYN, loc);
     const calleeNameValue = varRef("p.calleeName", STRING, loc);
+    const ordinary = (): IrStmt => ({ kind: "return", value: { ...invoke, calleeNameValue, recv, args: [...args] }, loc });
     const fn: IrFunction = {
       name: keyedHelperName(lowerer, "%dyn.class.protoCall", key), params, returnType: DYN,
       locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), { id: "bag", name: "bag", type: DYN, mutable: false }],
       body: [
+        // Anything but a class instance is its own property bag (%dyn.class.properties answers it unchanged): the ordinary
+        // call, without comparing the two (a page receiver's identity is the host's to decide).
+        { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "libCall", fn: "dyn.isClassInstance", args: [recv], type: BOOL, loc }, type: BOOL, loc }, then: [ordinary()], else_: null, loc },
         { kind: "varDecl", localId: "bag", init: { kind: "call", callee: this.propertyBag.name, args: [recv], type: DYN, loc }, loc },
         { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "dynScalarEq", left: bag, right: recv, identity: true, type: BOOL, loc }, type: BOOL, loc }, then: [
           { kind: "return", value: { kind: "dynCall", callee: { kind: "libCall", fn: "dyn.bagGet", args: [bag, { kind: "strLit", value: invoke.method, type: STRING, loc }, recv], type: DYN, loc },
             receiver: recv, calleeName: invoke.calleeName, calleeNameValue, args, type: DYN, loc }, loc },
         ], else_: null, loc },
-        { kind: "return", value: { ...invoke, calleeNameValue, recv, args }, loc },
+        ordinary(),
       ], loc,
     };
     this.prototypeCalls.set(key, fn);

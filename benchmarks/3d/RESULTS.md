@@ -320,6 +320,107 @@ three.js's matrices keep their elements in plain arrays made from literals (`thi
 
 Tried and dropped: reading an element straight to its number where it is an operand of untyped arithmetic (`e[ 3 ] * x` with `x` untyped) measured no faster and added 13 KB.
 
+### Dispatcher fronts, element views and fewer host calls
+
+Most of three.js's remaining time was untyped member reads and calls on class instances, each through a dispatcher that tests the receiver's kind and class before reaching its arm, plus host calls per drawn object. These changes cut both:
+
+- **Reader fronts.** An untyped member read's dispatcher gets a small front the engine can inline: an instance of a class whose construction always defines the field (up to four classes heading subtrees that read it alike) is a subtype test and the field read; the full dispatcher follows, out of line.
+- **Absent names.** A name no compiled object has ever had as a key, read on an instance whose property bag is plain and whose class has no arm for it (`object.isInstancedMesh` on a mesh), is undefined without a lookup.
+- **Defined properties.** A name the program defines with `Object.defineProperty` or `Object.defineProperties` (`id`, `position`, `rotation`, `quaternion`, `scale`, `modelViewMatrix`) is read from the instance's bag through a cache of the bag's shape, for an instance whose class has no field of that name.
+- **Element views.** Number reads and writes of an unboxed array held in a local reuse its numbers across a run of accesses with no call between them.
+- **Class switches and call fronts.** A dispatcher's chain of four or more inline class tests is one table jump on the receiver's class. An untyped method call whose method a whole class subtree shares tests the subtree's root and calls the method directly.
+- **Host calls.** WeakMap and WeakSet entries keyed by a class instance stay on the instance, integers up to 2^31 keep their string form in a cache (`flags[ gl.DEPTH_TEST ]` converted the key through the host each time), and a method call on a page receiver no longer compares the receiver with itself through the host. Host calls per frame at 1,000 meshes went from 29,027 to 14,010. What remains per drawn object is two page method calls, eight reads of WebGL constants, one page identity test, and a view check and unwrap for the uniform upload.
+
+Same session, interleaved (`--interleave`: page p of every lane before page p + 1), checksums equal to JavaScript's (`receipts/three-perf-1129-fronts.json`, `-fronts-lite.json`, `-fronts-game.json`, `-fronts-calls.json`). "Before" is the build before these changes; "after" includes the merge from the integration branch:
+
+<table>
+<thead><tr><th>Lane</th><th>Meshes</th><th>js</th><th>before</th><th>after</th><th>module before → after</th></tr></thead>
+<tbody>
+<tr><td>three.js compiled in</td><td>1,000</td><td>0.94 ms</td><td>18.93 (20.1×)</td><td>11.22 (11.9×)</td><td rowspan="2">8,147,563 → 8,196,368 B</td></tr>
+<tr><td>three.js compiled in</td><td>10,000</td><td>5.41 ms</td><td>59.12 (10.9×)</td><td>37.74 (7.0×)</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>1,000</td><td>0.55 ms</td><td>0.76 (1.39×)</td><td>0.77 (1.40×)</td><td rowspan="2">527,620 → 567,236 B</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>10,000</td><td>4.28 ms</td><td>6.07 (1.42×)</td><td>6.82 (1.59×)</td></tr>
+<tr><td>Babylon Lite game scene</td><td>1,000</td><td>0.07 ms</td><td>0.17 (2.54×)</td><td>0.16 (2.38×)</td><td rowspan="2">528,910 → 568,668 B</td></tr>
+<tr><td>Babylon Lite game scene</td><td>10,000</td><td>0.94 ms</td><td>1.18 (1.26×)</td><td>1.07 (1.14×)</td></tr>
+</tbody>
+</table>
+
+A later change drops the front of a reader whose only step would be the plain-object read: interleaved, neither library measured a difference (three.js 11.36 → 11.42 ms and 37.51 → 37.54 ms, Babylon Lite at 10,000 meshes 7.57 → 7.74 ms), and the modules shrink to 8,194,773 B (three.js), 540,660 B (Babylon Lite) and 541,990 B (game scene). The Babylon Lite scene at 10,000 meshes is the noisiest lane here: over five interleaved runs of 8 to 14 pages, "after" was between 1% and 12% slower than "before", and the last run had them level (7.52 and 7.57 ms); bisecting by commit and switching each new front step off moved nothing outside that spread.
+
+Each step as measured when it landed, three.js at 1,000 / 10,000 meshes against the step before it in the same session (the first rows ran their lanes one after another, not interleaved):
+
+<table>
+<thead><tr><th>Step</th><th>1,000</th><th>10,000</th><th>module after</th></tr></thead>
+<tbody>
+<tr><td>before</td><td>18.5 ms</td><td>57.8 ms</td><td>8,147,563 B</td></tr>
+<tr><td>reader fronts</td><td>16.8</td><td>53.5</td><td>8,180,997 B</td></tr>
+<tr><td>element views</td><td>15.8</td><td>45.4</td><td>8,296,226 B</td></tr>
+<tr><td>absent names</td><td>14.0</td><td>43.7</td><td>8,355,109 B</td></tr>
+<tr><td>absent names for plain bags only, plain objects read first</td><td>12.8</td><td>40.9</td><td>8,508,572 B</td></tr>
+<tr><td>class switches</td><td>12.5</td><td>38.8</td><td>8,172,179 B</td></tr>
+<tr><td>call fronts</td><td>11.4</td><td>40.0</td><td>8,178,898 B</td></tr>
+<tr><td>weak keys, integer strings, page receivers</td><td>11.92 → 11.28</td><td>38.5 → 39.5</td><td>8,195,413 B</td></tr>
+<tr><td>defined properties (after the merge)</td><td>12.17 → 11.61</td><td>40.29 → 36.04</td><td>8,196,368 B</td></tr>
+</tbody>
+</table>
+
+At 10,000 meshes the host-call changes measured within noise in two runs (38.5 → 39.5 and 39.8 → 39.4 ms); the per-key weak tables raise collector time slightly there (2.1% → 2.6% of samples).
+
+Tried and dropped: a read cache per site for the bag reads that one key's class arms share added 355 KB and measured no faster; the plain-object read out of line in its own function (so the front stays smaller) was 0.7 ms slower at 1,000 meshes; element views only in loops or for a local accessed three times or more saved 71 KB and was about 1 ms slower at 10,000 meshes.
+
+### Arithmetic trees, presence tests and integer keys
+
+Three more changes, each against the build before it in the same session:
+
+- **Arithmetic trees.** Untyped `+ - * /` whose result a number context takes was unboxed only at its outermost operator; every inner node of `te[ 0 ] * te[ 0 ] + te[ 1 ] * te[ 1 ] + te[ 2 ] * te[ 2 ]` boxed its result. Each node is now the f64 operation when its operands are numbers, and otherwise the generic operator applied right after both operands evaluate, so operand reads and conversions happen in the order the generic tree makes them. three.js: 11.40 → 10.34 ms at 1,000 meshes, 36.84 → 32.13 ms at 10,000; module 8,194,773 → 8,301,214 B. `$box.num` went from 8.1% to 3.3% of samples at 10,000 meshes.
+- **Presence tests of unseen names.** A constant-key `in` test on a compiled object (three.js's method reads ask whether an instance's property record overrides `updateMatrix`) walked the prototype chain each time. A name no compiled object's shape has ever had is answered absent at once, unless it is an `Object.prototype` member. 10.96 → 10.56 ms and 33.04 → 32.74 ms (6 pages); module +9,485 B.
+- **Integer keys.** A number-keyed read of a plain object (`enabledCapabilities[ id ]`, `bindingStates[ geometry.id ]`) converted the number to a string and interned it on every read. Integers from 0 below 2^31 now take their atom from a 4,096-entry direct-mapped cache. 10.55 → 10.29 ms and 34.04 → 32.77 ms (6 pages); module +186 B.
+
+Together, interleaved, checksums equal to JavaScript's (`receipts/three-perf-1129-arith.json`, `-arith-lite.json`, `-arith-game.json`). "Fronts" is the build after the previous section's changes:
+
+<table>
+<thead><tr><th>Lane</th><th>Meshes</th><th>js</th><th>fronts</th><th>after</th><th>module fronts → after</th></tr></thead>
+<tbody>
+<tr><td>three.js compiled in</td><td>1,000</td><td>0.95 ms</td><td>11.14 (11.8×)</td><td>10.31 (10.9×)</td><td rowspan="2">8,194,773 → 8,310,885 B</td></tr>
+<tr><td>three.js compiled in</td><td>10,000</td><td>5.18 ms</td><td>38.59 (7.4×)</td><td>32.75 (6.3×)</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>1,000</td><td>0.55 ms</td><td>0.72 (1.31×)</td><td>0.72 (1.31×)</td><td rowspan="2">540,660 → 545,715 B</td></tr>
+<tr><td>Babylon Lite compiled in</td><td>10,000</td><td>4.26 ms</td><td>5.87 (1.38×)</td><td>6.17 (1.45×)</td></tr>
+<tr><td>Babylon Lite game scene</td><td>1,000</td><td>0.07 ms</td><td>0.17 (2.62×)</td><td>0.15 (2.35×)</td><td rowspan="2">541,990 → 547,108 B</td></tr>
+<tr><td>Babylon Lite game scene</td><td>10,000</td><td>0.91 ms</td><td>0.98 (1.08×)</td><td>0.95 (1.05×)</td></tr>
+</tbody>
+</table>
+
+The Babylon Lite rows ran 12 pages of 120 frames; the build from before every change on this page measured 0.72 and 6.13 ms in the same run, so Babylon Lite is level with it within the 10,000-mesh scene's spread.
+
+Tried and dropped: reading the property record in place in the defined-property step instead of through its class-indexed helper measured no faster.
+
+### WebGL and WebGPU methods by name
+
+An untyped call of a page object's method crossed through `js.callMethod.N`, one host function for every page method of that arity, which reads the member by a computed key and, when an argument is a module view, builds an argument array, a string key for its scratch copy and a `Reflect.apply`. The common per-frame WebGL and WebGPU methods now have a host function each that calls the method by name; an upload that only reads its views copies them there and calls with the receiver as `this`; anything else takes the generic path. Interleaved, 12 pages, checksums equal (`receipts/three-gpu-direct-single-read.json`, `lite-gpu-direct.json`, `lite-game-gpu-direct.json`, `lite-tree-gpu-direct.json`): three.js 10.48 → 10.06 ms at 1,000 meshes and 32.21 → 31.59 ms at 10,000; module 8,310,885 → 8,311,454 B. Under the profiler at 10,000 meshes the host functions' own time fell from 1.53 to 0.92 ms per frame and the two WebGL calls' native time from 1.17 to 0.98 ms; the calls still cost about four times what JavaScript's do. The Babylon Lite scenes make about two such calls per frame and moved only within their spread (8 pages); their modules grow 439 B.
+
+### Host uploads without the page's array protocol
+
+The view-reading uploads above called the method with `f.call(t, ...args)`, and the generic path built its copies with `args.map` and called through the page's current `Reflect.apply`: a page that replaces `Array.prototype[Symbol.iterator]`, `map`, `Function.prototype.call` or `Reflect.apply` changed what an upload did. They now index their own lists and call through the `Reflect.apply` captured when the host loads. One module (the same bytes) under two hosts, interleaved, 6 pages, checksums equal (`receipts/three-host-reflect-apply.json`; `run.mjs --host` gives a lane another host build):
+
+| three.js, 1,000 / 10,000 meshes | module | ms per frame (JavaScript 0.955 / 5.265) |
+|---|---|---|
+| spread and `.call` (before) | 8,311,454 B | 9.81 / 31.77 |
+| captured `Reflect.apply`, index loops | 8,311,454 B | 9.96 / 31.75 |
+
+Per call, in Chromium on SwiftShader's WebGL 2 with a 16-float upload from a module view (200,000 calls, median of four rounds): the page's own `gl.uniformMatrix4fv(loc, false, m)` 69 ns, the spread form 73 ns, the captured `Reflect.apply` 64 ns, a call at the site with no argument array 61 ns. The native call is most of each; the form of the host's call is not where the compiled lane's per-call cost comes from.
+
+### Untyped member sites tested for their usual class first (an experiment, not on by default)
+
+Does a member read or method call in untyped code get faster if the call site tests the class its receivers usually have and, on a match, calls that class's arm directly instead of going through the dispatcher? A recording build (`SCRIPTC_WASMGC_CLASS_SITES=record:…`, `class-sites.mjs`) noted, at each untyped dispatcher call whose receiver is a local, the classes of its receivers over one page at 10,000 meshes: 139 million calls (about 1.5 million per frame) at 1,677 sites. 67.3% of the calls were at sites whose receivers were one class at least 95% of the time, 6.0% at two-class sites, and 26.7% at sites whose receivers were mostly not class instances (three.js's render items are plain objects). The guarded build tests the usual class (one `ref.test` for a class without subclasses, a class-index compare otherwise) at the 165 hot sites that have a class arm (131 reads, 34 method calls). A match calls the arm helper the dispatcher's class jump would reach; anything else takes the unchanged call. Interleaved, 6 pages, checksums equal, four runs; the last three have receipts (`receipts/three-class-sites-slice1.json`, `three-class-sites-slice1-uncounted.json`, and `three-class-sites-slice1-builds.json`, whose `builds` name each module's profile and its sha256), the first was the same command without one:
+
+| three.js | module | 1,000 meshes | 10,000 meshes | guard hits / misses per frame at 10,000 |
+|---|---|---|---|---|
+| head | 8,311,454 B | 10.20 / 9.97 / 10.01 / 10.39 ms | 32.22 / 31.73 / 31.88 / 33.02 ms | — |
+| guarded sites, counted | 8,321,383 B | 9.91 / 10.00 / 9.84 / 10.41 ms | 32.40 / 31.35 / 32.27 / 32.59 ms | 807,120 / 6 |
+| guarded sites, uncounted | 8,315,653 B | 10.16 / 11.62 ms | 31.74 / 32.62 ms | — |
+
+Level. Nearly every guarded call hits, but going around the dispatcher to the same arm saves under a nanosecond a call: the dispatcher's own step (its fronts, the class-index jump through the arm table) is not where member dispatch spends its time. The time is in what the arms do with the values they read and pass on. The build is off by default, and a default build is byte-identical to head. A guarded build is an experiment lane only: the profile comes from a recorded run, and a default would need a static prediction instead. A fixture built with a profile recorded from another program (`js-class-site-flip`, where every guard misses) answers as JavaScript does on every lane. `SCRIPTC_WASMGC_CLASS_SITES=all` (every eligible site guarded with its dispatcher's first two classes) passes the 347 fixtures with JavaScript helpers on the native and production lanes.
+
 ## Library performance without changing the libraries
 
 Four changes aimed at unmodified libraries, measured here. They are intrinsic substitutions (`--intrinsics`, with recipes in `recipes/`), exact matrix kernels (`scriptw/math3d`, on `f64x2` lanes from `scriptw/simd`), `typeof <page global>` as one host call, and WeakMap entries of compiled keys kept on the key. Figures are from `receipts/library-perf-*.json`, on a different machine from the tables above (4 × Xeon @ 2.10 GHz, headless Chromium 158.0.8127.36), so compare them with each other, not with the earlier tables. "Before" is the compiler without these changes, built on the same machine.

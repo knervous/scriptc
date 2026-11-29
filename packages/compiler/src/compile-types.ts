@@ -104,6 +104,11 @@ export interface CompileBaseOptions {
   /** "profile" mode: path of a scriptc-pgo-site-profile/1 JSON file (see
    * tests/wasmgc-react/pgo). Sites in files whose sha256 changed are dropped. */
   experimentalJsSpecializeProfile?: string;
+  /** Class-site experiment (browser native WasmGC; also SCRIPTC_WASMGC_CLASS_SITES): "record:<table.json>" builds a module
+   * that notes the classes of untyped member sites' receivers, a profile path (relative to the entry's directory)
+   * guards each hot site's usual classes with the unchanged call behind, "all" guards every eligible site with its
+   * dispatcher's first two classes. Writes <outPath>.class-sites.json naming the mode and profile. */
+  experimentalClassSites?: string;
   /** "profile" mode with a counted profile (one recorded with its guard counts):
    * guard only the hottest sites that together take this fraction (0 < c <= 1)
    * of the counted guard hits, of each counted operation kind's when the

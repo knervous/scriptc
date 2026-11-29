@@ -33,4 +33,11 @@ try {
   await m.main();
   // Let microtasks and referenced timers finish, as Node's loop would.
   for (let i = 0; i < 2000 && (i < 2 || m.pendingTimers() > 0); i++) await new Promise((r) => setTimeout(r, 1));
+  // record-class-sites.mjs: a class-site recording module's per-site table, written for the recorder.
+  const ex = m.instance.exports, dump = process.env.SCRIPTC_CLASS_SITES_DUMP;
+  if (dump && typeof ex.__cs_n === "function") {
+    const data = [];
+    for (let i = 0; i < 5 * ex.__cs_n(); i++) data.push(ex.__cs_get(i));
+    fs.writeFileSync(dump, JSON.stringify({ data }) + "\n");
+  }
 } catch (e) { fail(e); }

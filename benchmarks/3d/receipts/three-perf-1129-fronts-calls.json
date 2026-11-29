@@ -1,0 +1,49 @@
+{
+ "date": "2026-11-29T09:08:53.499Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 2,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three.before",
+  "three.head"
+ ],
+ "counts": {
+  "1000": {
+   "three.before": {
+    "callsPerFrame": 29027,
+    "calls": {
+     "host.js.get@d2": 8009,
+     "host.num.toString": 5003,
+     "host.js.classFacade": 4007,
+     "host.js.weakMapGet@d2": 4006,
+     "host.js.eq": 3000,
+     "host.js.arrayIterPristine": 1000,
+     "host.bytes.isKind": 1000,
+     "host.bytes.unwrap": 1000,
+     "host.js.callMethod.3@d5": 1000,
+     "host.js.callMethod.4@d6": 1000,
+     "host.js.weakMapSet": 1,
+     "host.js.callMethod.1@d3": 1
+    },
+    "checksum": 982
+   },
+   "three.head": {
+    "callsPerFrame": 14010,
+    "calls": {
+     "host.js.get@d2": 8009,
+     "host.js.arrayIterPristine": 1000,
+     "host.js.eq": 1000,
+     "host.bytes.isKind": 1000,
+     "host.bytes.unwrap": 1000,
+     "host.js.callMethod.3@d5": 1000,
+     "host.js.callMethod.4@d6": 1000,
+     "host.js.callMethod.1@d3": 1
+    },
+    "checksum": 982
+   }
+  }
+ },
+ "errors": []
+}

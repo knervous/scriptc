@@ -34,7 +34,10 @@ async function load() {
   const readable = (e) => (e instanceof WebAssembly.Exception && ex.exn && e.is(ex.exn) ? new Error(String(ex.exnText(e.getArg(ex.exn, 0)))) : e);
   const guarded = (f) => (...a) => { try { return f(...a); } catch (e) { throw readable(e); } };
   try { await m.main(); } catch (e) { throw readable(e); }
-  return Object.fromEntries(["setup", "frame", "ready"].filter((k) => typeof ex[k] === "function").map((k) => [k, guarded(ex[k])]));
+  // Class-site experiment builds (SCRIPTC_WASMGC_CLASS_SITES): a recording module's per-site table, a guarded module's guard counters.
+  const sites = typeof ex.__cs_n === "function" ? () => { const n = 5 * ex.__cs_n(), out = new Array(n); for (let i = 0; i < n; i++) out[i] = ex.__cs_get(i); return out; } : undefined;
+  const guards = typeof ex.__cs_hits === "function" ? () => ({ hits: ex.__cs_hits(), misses: ex.__cs_misses() }) : undefined;
+  return { ...Object.fromEntries(["setup", "frame", "ready"].filter((k) => typeof ex[k] === "function").map((k) => [k, guarded(ex[k])])), sites, guards };
 }
 
 const app = await load();
@@ -55,14 +58,17 @@ window.bench = {
     for (let i = 0; i < warmup; i++) checksum = app.frame((t += 16));
     counts.clear();
     counting = true;
-    const times = [];
+    const times = [], g0 = app.guards?.();
     for (let i = 0; i < frames; i++) {
       const t0 = performance.now();
       checksum = app.frame((t += 16));
       times.push(performance.now() - t0);
     }
     counting = false;
-    return { times, checksum, calls: Object.fromEntries(counts) };
+    const g1 = app.guards?.();
+    // Guard counters over the timed frames (per frame), and a recording module's site table (whole run).
+    const guards = g0 && g1 && frames ? { hits: (g1.hits - g0.hits) / frames, misses: (g1.misses - g0.misses) / frames } : undefined;
+    return { times, checksum, calls: Object.fromEntries(counts), guards, sites: app.sites?.() };
   },
   /** The WebGL renderer behind the page (unmasked where the browser allows it). */
   webgl: () => {

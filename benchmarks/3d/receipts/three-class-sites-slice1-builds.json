@@ -1,0 +1,111 @@
+{
+ "date": "2026-11-29T13:05:35.116Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 6,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three",
+  "three.head",
+  "three.sites",
+  "three.uncounted"
+ ],
+ "counts": {
+  "1000": {
+   "three": {
+    "median": 0.9825000017881393,
+    "p95": 1.7100000008940697,
+    "checksum": 982
+   },
+   "three.head": {
+    "median": 10.390000000596046,
+    "p95": 15.354999996721745,
+    "checksum": 982
+   },
+   "three.sites": {
+    "median": 10.410000003874302,
+    "p95": 16.564999997615814,
+    "checksum": 982,
+    "guards": {
+     "hits": 157030,
+     "misses": 6
+    }
+   },
+   "three.uncounted": {
+    "median": 11.622500002384186,
+    "p95": 20.45500000566244,
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "three": {
+    "median": 5.589999999850988,
+    "p95": 8.945000000298023,
+    "checksum": 1791
+   },
+   "three.head": {
+    "median": 33.01749999821186,
+    "p95": 58.51500000059605,
+    "checksum": 1791
+   },
+   "three.sites": {
+    "median": 32.58999999985099,
+    "p95": 53.90999999642372,
+    "checksum": 1791,
+    "guards": {
+     "hits": 807119.5166666667,
+     "misses": 6
+    }
+   },
+   "three.uncounted": {
+    "median": 32.622500002384186,
+    "p95": 46.67499999701977,
+    "checksum": 1791
+   }
+  }
+ },
+ "builds": {
+  "three.sites": {
+   "module": "three-cs2.wasm",
+   "bytes": 8321383,
+   "classSites": {
+    "schema": "scriptw-class-sites-build/1",
+    "mode": "profile",
+    "stats": {
+     "guarded": 165,
+     "reads": 131,
+     "writes": 0,
+     "calls": 34,
+     "arms": 165,
+     "noArm": 144,
+     "cold": 1627,
+     "mixed": 48
+    },
+    "profile": "three-profile-10k.json",
+    "profileSha256": "ae84003deafe5f9170fffdffa69df5fe34813d330ad1d32a8dffd6ac66738c2d"
+   }
+  },
+  "three.uncounted": {
+   "module": "three-cs2-nocount.wasm",
+   "bytes": 8315653,
+   "classSites": {
+    "schema": "scriptw-class-sites-build/1",
+    "mode": "profile",
+    "stats": {
+     "guarded": 165,
+     "reads": 131,
+     "writes": 0,
+     "calls": 34,
+     "arms": 165,
+     "noArm": 144,
+     "cold": 1627,
+     "mixed": 48
+    },
+    "profile": "three-profile-10k.json",
+    "profileSha256": "ae84003deafe5f9170fffdffa69df5fe34813d330ad1d32a8dffd6ac66738c2d"
+   }
+  }
+ },
+ "errors": []
+}

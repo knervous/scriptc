@@ -1,0 +1,82 @@
+{
+ "schema": "scriptw-class-sites/1",
+ "recordedFrom": "../class-sites/flip-record.ts",
+ "min": 1,
+ "classes": [
+  null,
+  "%m0.Ledger",
+  "%Error",
+  "%TypeError",
+  "%RangeError",
+  "%SyntaxError",
+  "%DOMException",
+  "%ReferenceError",
+  "%EvalError",
+  "%URIError"
+ ],
+ "sites": {
+  "%dyn.class.property.103d6048ecac|js-class-site-flip-helper.js:782-794": {
+   "total": 123,
+   "top": [
+    [
+     null,
+     123
+    ]
+   ]
+  },
+  "%dyn.class.property.75db401a6f61|js-class-site-flip-helper.js:844-852": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  },
+  "%dyn.class.property.90f1f1ce09b6|js-class-site-flip-helper.js:856-866": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  },
+  "%dyn.class.call.92d851493ce1|js-class-site-flip-helper.js:870-878": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  },
+  "%dyn.class.property.3015642b362e|js-class-site-flip-helper.js:882-888": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  },
+  "%dyn.class.property.04d8245e6ce5|js-class-site-flip-helper.js:897-924": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  },
+  "%dyn.class.property.90f1f1ce09b6|js-class-site-flip-helper.js:910-920": {
+   "total": 120,
+   "top": [
+    [
+     "%m0.Ledger",
+     120
+    ]
+   ]
+  }
+ }
+}

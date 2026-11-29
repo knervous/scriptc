@@ -1,0 +1,69 @@
+{
+ "date": "2026-11-29T12:53:14.347Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 6,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three",
+  "three.head",
+  "three.sites",
+  "three.uncounted"
+ ],
+ "counts": {
+  "1000": {
+   "three": {
+    "median": 1.0150000005960464,
+    "p95": 2.280000001192093,
+    "checksum": 982
+   },
+   "three.head": {
+    "median": 10.004999998956919,
+    "p95": 15.354999996721745,
+    "checksum": 982
+   },
+   "three.sites": {
+    "median": 9.839999999850988,
+    "p95": 10.760000005364418,
+    "checksum": 982,
+    "guards": {
+     "hits": 157030,
+     "misses": 6
+    }
+   },
+   "three.uncounted": {
+    "median": 10.160000000149012,
+    "p95": 14.679999999701977,
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "three": {
+    "median": 5.402499996125698,
+    "p95": 7.204999998211861,
+    "checksum": 1791
+   },
+   "three.head": {
+    "median": 31.877499997615814,
+    "p95": 40.46000000089407,
+    "checksum": 1791
+   },
+   "three.sites": {
+    "median": 32.27250000089407,
+    "p95": 49.92999999970198,
+    "checksum": 1791,
+    "guards": {
+     "hits": 807119.5166666667,
+     "misses": 6
+    }
+   },
+   "three.uncounted": {
+    "median": 31.737499997019768,
+    "p95": 54.17500000447035,
+    "checksum": 1791
+   }
+  }
+ },
+ "errors": []
+}

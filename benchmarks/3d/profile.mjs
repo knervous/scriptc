@@ -1,7 +1,7 @@
 // A CPU profile of one scene lane's timed frames in headless Chromium: the top functions by self and inclusive time.
 // Build the module with function names kept (SCRIPTC_WASMGC_NAMED=1 node benchmarks/3d/build-wasm.mjs ...) to read it.
 //
-//   node benchmarks/3d/profile.mjs (--js <file> | --wasm <file> [--modules <file>]) [--count 10000] [--frames 120] [--top 30] [--callees <function>] [--callers <function>]
+//   node benchmarks/3d/profile.mjs (--js <file> | --wasm <file> [--modules <file>]) [--count 10000] [--frames 120] [--top 30] [--callees <function>] [--callers <function>] [--save <file>] [--chromium-arg <arg>]
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,7 +26,10 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] });
+// --chromium-arg <arg> (repeatable): an extra browser flag, e.g. `--js-flags=--no-wasm-inlining` to keep every compiled
+// helper in its own frame (slower, but each function's time stays its own).
+const extra = args.flatMap((a, i) => (a === "--chromium-arg" ? [args[i + 1]] : []));
+const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu", ...extra] });
 const page = await browser.newPage();
 page.on("pageerror", (e) => console.error(`pageerror: ${e.message}`));
 await page.goto(`http://127.0.0.1:${server.address().port}/benchmarks/3d/page/index.html?${query}`);
@@ -41,6 +44,8 @@ const r = await page.evaluate((f) => window.bench.run(0, f), frames);
 const { profile } = await cdp.send("Profiler.stop");
 await browser.close();
 server.close();
+// --save <file>: the raw CPU profile and the timed frames' times, for a caller's own analysis.
+if (opt("save", null)) fs.writeFileSync(opt("save"), JSON.stringify({ count: n, frames, times: r.times, profile }));
 
 const byId = new Map(profile.nodes.map((node) => [node.id, node]));
 const parent = new Map();
