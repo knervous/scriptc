@@ -2,6 +2,7 @@
 // Import it as `scriptw/host`. It has no Node-only dependencies.
 export {
   instantiateWasmGc,
+  startWasmGcThreads,
   loadWasmGc,
   chooseVariant,
   detectCapabilities,

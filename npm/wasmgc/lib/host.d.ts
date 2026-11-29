@@ -24,6 +24,13 @@ export interface WasmGcHostOptions {
   /** How strings are served: `auto`, `engine` (refuse when the engine lacks them), `constants` (the engine's builtins,
    * the string constants as an ordinary import module) or `polyfill` (no engine string support). */
   strings?: "auto" | "engine" | "constants" | "polyfill";
+  /** A module built `threads=shared` runs on a shared memory under `auto` (the default) and `shared`, which refuse,
+   * naming what is missing, where the engine or page cannot share memory (a page must be cross-origin isolated);
+   * `off` refuses it. `shared` refuses a module built without threads, which `auto` and `off` load as before. */
+  threads?: "auto" | "off" | "shared";
+  /** With a `threads=shared` module: the shared `WebAssembly.Memory` it runs on (the one the other threads' instances
+   * use), or the limits, in 64 KiB pages, of the one the loader makes (default: the module's minimum, up to 16384). */
+  memory?: object | { initial?: number; maximum?: number };
 }
 
 /** An engine capability a module can require. The two string capabilities are soft: the loader supplies them. */
@@ -79,10 +86,47 @@ export interface WasmGcInstance {
   stopTimers(): void;
   /** What the module needed, what the engine offered, and the fallbacks taken. */
   capabilities: InstanceCapabilities;
+  /** A `threads=shared` module: the shared memory it runs on. */
+  memory?: object;
 }
 
-/** Compiles and instantiates a module scriptw built, with its host imports. Call `main()` on the result to run it. */
-export function instantiateWasmGc(binary: Uint8Array, opts?: WasmGcHostOptions): Promise<WasmGcInstance>;
+/** Compiles and instantiates a module scriptw built (its bytes, or the module compiled), with its host imports. Call
+ * `main()` on the result to run it. */
+export function instantiateWasmGc(binary: Uint8Array | object, opts?: WasmGcHostOptions): Promise<WasmGcInstance>;
+
+export interface WasmGcThreadsOptions extends Omit<WasmGcHostOptions, "threads"> {
+  /** How many worker threads, each with its own instance on the shared memory. */
+  workers: number;
+  /** The worker script. Default: the loader's own `thread-worker.js`; a bundled page names where it put it. */
+  workerUrl?: string | URL;
+}
+
+/** A `threads=shared` module running on this thread (the owner) and on `threads` workers, every instance on one
+ * shared memory. */
+export interface WasmGcThreads {
+  environment: "node" | "browser";
+  threads: number;
+  /** The compiled module the instances share. */
+  module: object;
+  /** The shared memory, or undefined for a module that imports none. */
+  memory: object | undefined;
+  /** This thread's instance, its top level already run. */
+  owner: WasmGcInstance;
+  /** The owner instance's exports: the entry's exported functions. */
+  exports: Record<string, (...args: any[]) => any>;
+  /** Calls an export on one worker's instance. A worker runs its calls one at a time, in order. */
+  call(worker: number, name: string, ...args: unknown[]): Promise<unknown>;
+  /** Calls an export on every worker at once, with `args` or `args(worker)`: the results by worker. */
+  all(name: string, args?: readonly unknown[] | ((worker: number) => readonly unknown[])): Promise<unknown[]>;
+  /** Stops the workers; pending calls reject. */
+  terminate(): Promise<void>;
+}
+
+/** Runs a module built with `--capabilities threads=shared` on `workers` worker threads (Node `worker_threads`, or a
+ * page's module Workers) plus this thread, all on one shared memory. The calls take scalars and byte arrays as
+ * (address, length) in that memory. Refuses a module built without threads, and a page that is not cross-origin
+ * isolated, naming what is missing. */
+export function startWasmGcThreads(binary: Uint8Array | object, options: WasmGcThreadsOptions): Promise<WasmGcThreads>;
 
 /** Loads a module by URL: a variant set (`app.wasm.variants.json`, of which only the first variant this engine runs
  * is downloaded) or a `.wasm` (with its variant set when one sits beside it). `read` replaces `fetch`, for example for

@@ -38,8 +38,12 @@ const USAGE = `usage:
   build-time equivalence check runs both on under Node; a mismatch stops the build, and a changed library or a
   version outside the range leaves its function as it is, with a warning.
 --capabilities <list> (wasmgc): auto (the default), baseline or compat, and/or eh=exnref|legacy,
-  views=resizable|fixed[:<MiB>], [-]relaxed-simd, threads=off|shared|auto, [-]jspi. auto builds one compat
+  views=resizable|fixed[:<MiB>], [-]relaxed-simd, threads=off|shared, [-]jspi. auto builds one compat
   variant (<out>.compat.wasm, listed in <out.wasm>.variants.json) only when a target needs it.
+  threads=shared builds a module for worker threads: it imports a shared env.memory, and the entry's exported
+  functions are the calls each thread's instance answers. startWasmGcThreads (scriptw/host) runs it on N
+  workers, Node worker_threads or a cross-origin-isolated page's module Workers; run runs its top level on one
+  thread. threads=auto (with a single-threaded variant) is not available yet.
 --targets <list> (wasmgc): the engines to support, default chrome>=137,firefox>=134,safari>=26.2,node>=24.15.
 --explain-capabilities: print the resolved capabilities and why.
 --target native: a native executable for this machine. native:<platform> cross-builds for one of
@@ -262,6 +266,16 @@ async function buildNative(source, outPath, platform) {
   return r.binaryPath;
 }
 
+/** A written file as the user sees it: relative to the working directory, compared as real paths. process.cwd() is
+ * already real, so a path through a symlink (macOS's /var is /private/var) would otherwise come out as ../../… */
+function shownPath(file) {
+  let real = file;
+  try { real = fs.realpathSync(file); } catch { /* not there: as given */ }
+  let cwd = process.cwd();
+  try { cwd = fs.realpathSync(cwd); } catch { /* as reported */ }
+  return path.relative(cwd, real) || file;
+}
+
 const nativeTarget = target === "wasmgc" ? null : parseNativeTarget(target, buildMachinePlatform());
 if (nativeTarget?.error) {
   console.error(`scriptw: ${nativeTarget.error}`);
@@ -283,7 +297,7 @@ if (nativeTarget !== null) {
     platform === "android-arm64" ? path.join(stem, "libmain.so") : stem + (NATIVE_PLATFORMS[platform].os === "win32" ? ".exe" : "");
   if (command === "build") {
     const written = await buildNative(entry, path.resolve(out ?? defaultOut), platform);
-    console.error(`scriptw: wrote ${path.relative(process.cwd(), written) || written}`);
+    console.error(`scriptw: wrote ${shownPath(written)}`);
   } else {
     if (platform !== buildMachinePlatform()) {
       console.error(`scriptw: run builds for this machine; use build to cross-build for ${platform}`);
@@ -301,7 +315,7 @@ if (nativeTarget !== null) {
 } else if (command === "build") {
   const target = path.resolve(out ?? entry.replace(/\.(m|c)?[jt]sx?$/, "") + ".wasm");
   const built = await build(entry, target);
-  for (const v of built.variants) console.error(`scriptw: wrote ${path.relative(process.cwd(), v.wasmPath) || v.wasmPath}`);
+  for (const v of built.variants) console.error(`scriptw: wrote ${shownPath(v.wasmPath)}`);
 } else if (entry.endsWith(".wasm")) {
   await run(entry);
 } else {

@@ -1,0 +1,143 @@
+{
+  "app": "f16-mesh",
+  "timeKey": "time",
+  "node": "v24.22.3",
+  "platform": "linux-x64",
+  "cpus": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "date": "2026-11-29T06:04:38.688Z",
+  "results": [
+    "bytes 5120000 -> 2560000 max position error 0.00390625 packed 4278791832"
+  ],
+  "lanes": [
+    {
+      "lane": "js (median)",
+      "threads": 1,
+      "medianMs": 35.8,
+      "runs": [
+        35.8,
+        37.7,
+        29.8
+      ],
+      "ratioToJs": 1,
+      "match": true,
+      "note": "baseline.ts: the single-threaded JavaScript reference"
+    },
+    {
+      "lane": "js+fallback (median)",
+      "threads": 1,
+      "medianMs": 333.6,
+      "runs": [
+        266.7,
+        333.6,
+        379.3
+      ],
+      "ratioToJs": 9.318,
+      "match": true,
+      "note": "main.ts: the kernel the threaded programs split"
+    },
+    {
+      "lane": "js 4 workers",
+      "threads": 4,
+      "medianMs": 88.7,
+      "runs": [
+        88.7,
+        94.6,
+        83.5
+      ],
+      "ratioToJs": 2.478,
+      "match": true,
+      "note": "4 worker_threads over SharedArrayBuffer, chunks claimed from a WorkCounter (split.ts)"
+    },
+    {
+      "lane": "wasmgc threads=shared 1",
+      "threads": 1,
+      "medianMs": 184.3,
+      "runs": [
+        188.3,
+        173.9,
+        184.3
+      ],
+      "ratioToJs": 5.148,
+      "bytes": 10498,
+      "match": true,
+      "note": "1 worker_threads, one instance each on one shared WebAssembly.Memory (startWasmGcThreads)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    },
+    {
+      "lane": "wasmgc threads=shared 2",
+      "threads": 2,
+      "medianMs": 95,
+      "runs": [
+        89,
+        97.5,
+        95
+      ],
+      "ratioToJs": 2.654,
+      "bytes": 10498,
+      "match": true,
+      "note": "2 worker_threads, one instance each on one shared WebAssembly.Memory (startWasmGcThreads)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    },
+    {
+      "lane": "wasmgc threads=shared 4",
+      "threads": 4,
+      "medianMs": 49.4,
+      "runs": [
+        52.7,
+        46.5,
+        49.4
+      ],
+      "ratioToJs": 1.38,
+      "bytes": 10498,
+      "match": true,
+      "note": "4 worker_threads, one instance each on one shared WebAssembly.Memory (startWasmGcThreads)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    },
+    {
+      "lane": "wasmgc threads=shared chromium 1",
+      "threads": 1,
+      "medianMs": 180.1,
+      "runs": [
+        186.2,
+        171.3,
+        180.1
+      ],
+      "ratioToJs": 5.031,
+      "bytes": 10498,
+      "match": true,
+      "note": "headless Chromium, cross-origin isolated, 1 module Workers (startWasmGcThreads) (chromium 158.0.8127.36, navigator.hardwareConcurrency 4)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    },
+    {
+      "lane": "wasmgc threads=shared chromium 2",
+      "threads": 2,
+      "medianMs": 89.8,
+      "runs": [
+        89.8,
+        98.3,
+        87.4
+      ],
+      "ratioToJs": 2.508,
+      "bytes": 10498,
+      "match": true,
+      "note": "headless Chromium, cross-origin isolated, 2 module Workers (startWasmGcThreads) (chromium 158.0.8127.36, navigator.hardwareConcurrency 4)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    },
+    {
+      "lane": "wasmgc threads=shared chromium 4",
+      "threads": 4,
+      "medianMs": 49.3,
+      "runs": [
+        50.3,
+        49.3,
+        48.8
+      ],
+      "ratioToJs": 1.377,
+      "bytes": 10498,
+      "match": true,
+      "note": "headless Chromium, cross-origin isolated, 4 module Workers (startWasmGcThreads) (chromium 158.0.8127.36, navigator.hardwareConcurrency 4)",
+      "capabilities": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=shared"
+    }
+  ]
+}

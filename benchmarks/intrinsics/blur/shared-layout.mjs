@@ -1,4 +1,4 @@
-// Where the WasmGC threads=shared lanes keep the blur's buffers in the shared memory (shared-run.mjs under Node, web/
+// Where the WasmGC threads=shared lanes keep the blur's buffers in the shared memory (threaded.mjs, under Node and
 // in a browser). Each link export takes its byte spans as (address, length).
 export const W = 1024, H = 768, ROUNDS = 8;
 // The module's own heap starts at 1024 and this module never allocates (it has no bytesFree export, which the hosts

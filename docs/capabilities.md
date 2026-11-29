@@ -467,6 +467,8 @@ instantiateWasmGc(binary, {
 loadWasmGc(variantsUrl, options): Promise<...>;         // picks a variant by probe, compiles it streaming
 ```
 
+**Implemented for threads** (§5.7): `--capabilities threads=shared` on `scriptw build` and `compile()`, with `--explain-capabilities`; `instantiateWasmGc(binary, { threads, memory })`; and `startWasmGcThreads(binary, { workers })`, a loader this section did not name, which runs one instance per worker on one shared memory. `threads=auto` is refused at build until the single-threaded consumer variant exists (§4.3, recommendation 4), and the instance's `capabilities` has no threads entry: a threaded instance carries its `memory` instead.
+
 `fallbacks` names each fallback taken (for example `strings:constants`), so a page or a test can assert the path it ran. Every refusal keeps today's shape: what is missing, and how to provide it. The version strings in the refusals come from this document's table (`SUPPORT` in `capabilities.ts`); the byte-view message used to say Chrome 136 where the truth is 144.
 
 ### 4.5 The cache key
@@ -577,7 +579,7 @@ The Playwright install in this environment has Chromium only. Firefox, WebKit an
 - A suspending FFI import with a target lacking JSPI, or with `-jspi`, is a build error (SC3002) naming the targets.
 - The CLI has `--capabilities`, `--targets` and `--explain-capabilities`. `scriptw build` reports every file it wrote.
 - `relaxed-simd` in the list turns `experimentalRelaxedSimd` on. A target without relaxed SIMD (Safari) gets a variant without it.
-- `threads=shared` records the shared-memory and cross-origin-isolation requirements; `threads=auto` records the mode only. A link build on a shared memory (`wasmLink.memory.shared`) resolves to `threads=shared` unless it asked for `auto`. JSPI is not part of the key: a module that uses it records `jspi` among its requirements.
+- `threads=shared` records the shared-memory and cross-origin-isolation requirements, and without a `wasmLink` of its own builds the module on a shared link memory (§5.7). `threads=auto` without a `wasmLink` is refused; with one, it records the mode only. A link build on a shared memory (`wasmLink.memory.shared`) resolves to `threads=shared` unless it asked for `auto`. JSPI is not part of the key: a module that uses it records `jspi` among its requirements.
 
 ### 5.6 The loader
 
@@ -597,6 +599,15 @@ The Playwright install in this environment has Chromium only. Firefox, WebKit an
 - Both modes share the epoch rule and the stop rule. After a stop, queued tasks settle as `STATUS_CANCELLED`. A `hold` word makes cancellation deterministic in tests.
 
 `packages/compiler/test/task-ring.test.ts` runs one script (a full ring, a bad entry, a failing runner, slot reuse, a bad publish, stop with tasks queued, publishes after stop) in both modes, with a `worker_threads` consumer for `shared`, and requires identical logs. It passes on Node 22.23.5 and 24.22.1. In headless Chromium 158 the browser lane runs it under `threads: "auto"`: `shared` in an isolated page with a module Worker consumer, and `off` without isolation or with `SharedArrayBuffer` deleted, with one log.
+
+#### Threaded builds and the threads loader
+
+A `threads=shared` build is a module for worker instances (`thread-build.ts`, `threads.ts`, `thread-pool.ts`, `thread-worker.ts`):
+
+- **Build.** `compile()` with `capabilities` asking for `threads=shared` and no `wasmLink` of its own adds the default link contract. The memory is imported as a shared `env.memory`, declared as 1 to 65536 pages. The link exports are the entry's exported plain functions: `export function f(...)` declarations and `export { f }` of one, neither async nor generators, with `main` left out. They take scalars by value and typed arrays as (address, length) in the shared memory. Several instances on the memory share the built-in allocator's state in the memory itself (`bytes.ts`), so their typed arrays never overlap. `--explain-capabilities` adds one line naming the memory and the calls. `--browser` with `threads=shared` is refused: a page program's host imports reach the page, which a worker has no access to. This is a divergence from §4.4, which keeps `--capabilities` uniform: here a threaded build is a library of calls, not a program run once. `scriptw run` of one runs its top level on one thread.
+- **One instance.** `instantiateWasmGc(binary, { threads, memory })` reads the module's record. A `threads=shared` module refuses where `shared-memory` or `cross-origin-isolation` is missing, with `refusalText`'s COOP/COEP text, and otherwise runs on `memory` (a `WebAssembly.Memory`, or limits) or a new shared memory from the module's minimum to 16384 pages (1 GiB). `threads: "off"` refuses it. `threads: "shared"` refuses a module built without threads. Any other module takes the same path as before. The memory's limits are read from the binary's import section, which the JS API does not report.
+- **Workers.** `startWasmGcThreads(binary, { workers, memory, workerUrl })` compiles the module once, runs the owner's instance and its top level, and starts N workers: Node `worker_threads`, or module Workers in a page (`Worker` must exist, and the page must be cross-origin isolated). Each worker gets the compiled module and the memory, instantiates through `instantiateWasmGc(…, { threads: "shared" })`, runs the top level, then answers `call(worker, name, ...args)` one call at a time in order. `all(name, args)` calls every worker at once. A compiled exception thrown by a call rejects with its text (`Uncaught RangeError: …`).
+- **Checked.** `tests/harness/wasmgc-threads.test.ts` runs the fixtures in `tests/wasmgc-threads` (scalar calls; byte spans with `Atomics.add` and a `WorkCounter`) under Node, as one compiled instance, and on 1 and 4 `worker_threads`, and requires the same stdout, empty stderr and status 0. It also covers the refusals. `tests/harness/wasmgc-threads-chromium.test.ts` runs the same fixtures in headless Chromium 158 on three module Workers in a cross-origin-isolated page, with Node's output, and checks that a page without isolation is refused: Chromium withholds the shared memory there too, so the refusal names both. `tests/harness/wasmgc-threads-cli.test.ts` builds from the assembled package with the flag and its refusals. The unit tests are `thread-build.test.ts` and `threads.test.ts`. The perf harness's threaded lanes are `benchmarks/intrinsics/run.mjs --threads`.
 
 ### 5.8 CI lanes
 

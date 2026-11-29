@@ -7,8 +7,11 @@ export interface CompileOptions {
   /** A release build. */
   release?: boolean;
   /** Capability modes: `auto` (the default), `baseline` or `compat`, and/or a list such as
-   * `eh=legacy,views=fixed:128,relaxed-simd,threads=auto,-jspi`. `auto` builds one compat variant
-   * (`<out>.compat.wasm`) only when a target needs it and the program uses the feature that differs. */
+   * `eh=legacy,views=fixed:128,relaxed-simd,threads=shared,-jspi`. `auto` builds one compat variant
+   * (`<out>.compat.wasm`) only when a target needs it and the program uses the feature that differs. `threads=shared`
+   * builds a module for worker threads: it imports a shared `env.memory`, and the entry's exported functions are the
+   * calls each thread's instance answers (`startWasmGcThreads` in `scriptw/host` runs it). `threads=auto` is refused
+   * for now: it needs a single-threaded variant the compiler does not build yet. */
   capabilities?: string;
   /** The engines to support. Default `chrome>=137,firefox>=134,safari>=26.2,node>=24.15`. */
   targets?: string | string[];

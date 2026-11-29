@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3861 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3907 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1267,34 +1267,51 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/intrinsics/RESULTS.md`
 - `benchmarks/intrinsics/bitset/baseline.ts`
 - `benchmarks/intrinsics/bitset/main.ts`
+- `benchmarks/intrinsics/bitset/shared.ts`
+- `benchmarks/intrinsics/bitset/split.ts`
+- `benchmarks/intrinsics/bitset/threaded.mjs`
+- `benchmarks/intrinsics/bitset/workers.ts`
 - `benchmarks/intrinsics/blur/baseline.ts`
-- `benchmarks/intrinsics/blur/browser-run.mjs`
 - `benchmarks/intrinsics/blur/kernel.ts`
 - `benchmarks/intrinsics/blur/lanes.mjs`
 - `benchmarks/intrinsics/blur/main.ts`
 - `benchmarks/intrinsics/blur/native-host.c`
 - `benchmarks/intrinsics/blur/native-shared.json`
 - `benchmarks/intrinsics/blur/shared-layout.mjs`
-- `benchmarks/intrinsics/blur/shared-run.mjs`
 - `benchmarks/intrinsics/blur/shared.ts`
+- `benchmarks/intrinsics/blur/threaded.mjs`
 - `benchmarks/intrinsics/blur/threads.ts`
-- `benchmarks/intrinsics/blur/web/index.html`
-- `benchmarks/intrinsics/blur/web/page.mjs`
-- `benchmarks/intrinsics/blur/web/worker.mjs`
 - `benchmarks/intrinsics/blur/workers.ts`
 - `benchmarks/intrinsics/common/input.ts`
+- `benchmarks/intrinsics/common/threads-browser.mjs`
+- `benchmarks/intrinsics/common/threads-run.mjs`
+- `benchmarks/intrinsics/common/threads-web/index.html`
+- `benchmarks/intrinsics/common/threads-web/page.mjs`
+- `benchmarks/intrinsics/common/threads.mjs`
 - `benchmarks/intrinsics/f16-mesh/baseline.ts`
 - `benchmarks/intrinsics/f16-mesh/lanes.mjs`
 - `benchmarks/intrinsics/f16-mesh/main.ts`
+- `benchmarks/intrinsics/f16-mesh/shared.ts`
+- `benchmarks/intrinsics/f16-mesh/split.ts`
+- `benchmarks/intrinsics/f16-mesh/threaded.mjs`
+- `benchmarks/intrinsics/f16-mesh/workers.ts`
 - `benchmarks/intrinsics/hash/baseline.ts`
+- `benchmarks/intrinsics/hash/hashes.ts`
 - `benchmarks/intrinsics/hash/main.ts`
+- `benchmarks/intrinsics/hash/shared.ts`
+- `benchmarks/intrinsics/hash/threaded.mjs`
+- `benchmarks/intrinsics/hash/workers.ts`
 - `benchmarks/intrinsics/lz4/baseline.ts`
 - `benchmarks/intrinsics/lz4/main.ts`
 - `benchmarks/intrinsics/package.json`
 - `benchmarks/intrinsics/particles/baseline.ts`
 - `benchmarks/intrinsics/particles/gen.mjs`
 - `benchmarks/intrinsics/particles/main.ts`
+- `benchmarks/intrinsics/particles/shared.ts`
+- `benchmarks/intrinsics/particles/step.ts`
+- `benchmarks/intrinsics/particles/threaded.mjs`
 - `benchmarks/intrinsics/particles/vertex.gen.ts`
+- `benchmarks/intrinsics/particles/workers.ts`
 - `benchmarks/intrinsics/physics/baseline.ts`
 - `benchmarks/intrinsics/physics/main.ts`
 - `benchmarks/intrinsics/qoi/baseline.ts`
@@ -1308,6 +1325,11 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/intrinsics/receipts/physics.json`
 - `benchmarks/intrinsics/receipts/qoi.json`
 - `benchmarks/intrinsics/receipts/snapshot.json`
+- `benchmarks/intrinsics/receipts/threads/bitset.json`
+- `benchmarks/intrinsics/receipts/threads/blur.json`
+- `benchmarks/intrinsics/receipts/threads/f16-mesh.json`
+- `benchmarks/intrinsics/receipts/threads/hash.json`
+- `benchmarks/intrinsics/receipts/threads/particles.json`
 - `benchmarks/intrinsics/results-notes.md`
 - `benchmarks/intrinsics/results.mjs`
 - `benchmarks/intrinsics/run.mjs`
@@ -2573,6 +2595,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/jsbridge.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.test.ts`
 - `packages/compiler/src/backend/wasmgc/json-number.ts`
+- `packages/compiler/src/backend/wasmgc/loop-i32.test.ts`
+- `packages/compiler/src/backend/wasmgc/loop-i32.ts`
 - `packages/compiler/src/backend/wasmgc/loop-simd.ts`
 - `packages/compiler/src/backend/wasmgc/map-fusion.ts`
 - `packages/compiler/src/backend/wasmgc/math3d.ts`
@@ -2583,6 +2607,12 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/backend/wasmgc/source-map.test.ts`
 - `packages/compiler/src/backend/wasmgc/strip-source-sites.test.ts`
 - `packages/compiler/src/backend/wasmgc/task-ring.ts`
+- `packages/compiler/src/backend/wasmgc/thread-build.test.ts`
+- `packages/compiler/src/backend/wasmgc/thread-build.ts`
+- `packages/compiler/src/backend/wasmgc/thread-pool.ts`
+- `packages/compiler/src/backend/wasmgc/thread-worker.ts`
+- `packages/compiler/src/backend/wasmgc/threads.test.ts`
+- `packages/compiler/src/backend/wasmgc/threads.ts`
 - `packages/compiler/src/backend/wasmgc/types.ts`
 - `packages/compiler/src/backend/wasmgc/wasm-opt-staged.test.ts`
 - `packages/compiler/src/builtins/table.test.ts`
@@ -3101,6 +3131,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/corpus/8363-typed-array-loop-lanes.ts`
 - `tests/corpus/8364-typed-array-loop-nan-bits.ts`
 - `tests/corpus/8365-f16-pack-lanes.ts`
+- `tests/corpus/8366-i32-loop-clones.ts`
 - `tests/corpus/968-jsval-lift.ts`
 - `tests/corpus/array-default-sort-primitives.ts`
 - `tests/corpus/array-with-unit-values.ts`
@@ -3337,6 +3368,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/harness/__snapshots__/var-fences.ts.txt`
 - `tests/harness/host-island-generic.test.ts`
 - `tests/harness/host-island.test.ts`
+- `tests/harness/intrinsics-threads.test.ts`
 - `tests/harness/island-shim.mjs`
 - `tests/harness/island-surface.test.ts`
 - `tests/harness/island.test.ts`
@@ -3346,6 +3378,9 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/harness/self-hosting-llvm-embedding.test.ts`
 - `tests/harness/self-hosting-llvm-embedding.ts`
 - `tests/harness/vercel-e2e.test.ts`
+- `tests/harness/wasmgc-threads-chromium.test.ts`
+- `tests/harness/wasmgc-threads-cli.test.ts`
+- `tests/harness/wasmgc-threads.test.ts`
 - `tests/harness/web-globals.test.ts`
 - `tests/library-mode/thread-views/lib.ts`
 - `tests/library-mode/thread-views/probe.c`
@@ -3884,6 +3919,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/hot-receiver-cache.ts`
 - `tests/wasmgc-browser/fixtures/hot-typed-eq-objects-helper.js`
 - `tests/wasmgc-browser/fixtures/hot-typed-eq-objects.ts`
+- `tests/wasmgc-browser/fixtures/i32-loop-clones.ts`
 - `tests/wasmgc-browser/fixtures/import-then-ns-lib/lib.ts`
 - `tests/wasmgc-browser/fixtures/import-then-ns.ts`
 - `tests/wasmgc-browser/fixtures/import-type-only-binding-helper.ts`
@@ -3940,6 +3976,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/js-array-dyn-count-helper.js`
 - `tests/wasmgc-browser/fixtures/js-array-dyn-count.ts`
 - `tests/wasmgc-browser/fixtures/js-array-from-length-helper.js`
+- `tests/wasmgc-browser/fixtures/js-array-from-length-too-long-helper.js`
+- `tests/wasmgc-browser/fixtures/js-array-from-length-too-long.ts`
 - `tests/wasmgc-browser/fixtures/js-array-from-length.ts`
 - `tests/wasmgc-browser/fixtures/js-array-from-sources-helper.js`
 - `tests/wasmgc-browser/fixtures/js-array-from-sources.ts`
@@ -4772,6 +4810,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/stdlib-set-from-typed-array.ts`
 - `tests/wasmgc-browser/fixtures/stdlib-set-spread-in-loop.ts`
 - `tests/wasmgc-browser/fixtures/stdlib-structured-clone-record.ts`
+- `tests/wasmgc-browser/fixtures/storage-setter-value-abi.ts`
 - `tests/wasmgc-browser/fixtures/string-from-char-code-typed-spread.ts`
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare-helper.js`
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare.ts`
@@ -5013,6 +5052,13 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-objects/two/app.ts`
 - `tests/wasmgc-objects/two/geom.ts`
 - `tests/wasmgc-objects/two/tsconfig.json`
+- `tests/wasmgc-threads/drive.mjs`
+- `tests/wasmgc-threads/fixtures.mjs`
+- `tests/wasmgc-threads/histogram.ts`
+- `tests/wasmgc-threads/package.json`
+- `tests/wasmgc-threads/sum.ts`
+- `tests/wasmgc-threads/web/index.html`
+- `tests/wasmgc-threads/web/page.mjs`
 - `vendor/binaryen-133/binaryen-version_133/wasm-opt.js`
 - `vendor/binaryen-133/binaryen-version_133/wasm-opt.wasm`
 - `vendor/binaryen-133/fetch-wasm-merge.sh`

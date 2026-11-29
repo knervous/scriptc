@@ -62,6 +62,7 @@ import { moduleFetchesNatively, moduleRuntimeFeatures } from "./ir/runtime-featu
 import { hostReach } from "./backend/host-features.js";
 import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
+import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
 import { planSubstitutions, setIntrinsicSubstitutions } from "./frontend/intrinsic-substitutions.js";
 import { emitWasmGcModule, WASMGC_HOST_ABI, WasmGcUnsupportedError, type WasmGcEmitResult, type WasmGcLink } from "./backend/wasmgc/emitter.js";
@@ -329,6 +330,19 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     if (pieced !== null) return pieced;
   }
   clearCompileSessionCaches();
+  // threads=shared without a link contract of its own (docs/capabilities.md §4.4): the module imports a shared
+  // env.memory that every worker's instance runs on, and the entry's exported functions are the calls a host makes on
+  // each worker (thread-build.ts). threads=auto needs the single-threaded consumer variant (§4.3), which is not built yet.
+  if ((opts as { outputKind?: string }).outputKind === "wasmgc" && !(opts as { wasmLink?: WasmGcLink }).wasmLink) {
+    const threads = requestedThreads(opts.capabilities);
+    if (threads === "auto")
+      return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "threads=auto is not available yet: it builds the threaded module together with a single-threaded variant, which the compiler does not emit yet. Build with threads=shared for cross-origin-isolated pages and Node, and with threads=off (the default) elsewhere", entryPath)], sourceTexts: new Map() };
+    if (threads === "shared") {
+      if ((opts as { browser?: boolean }).browser)
+        return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "threads=shared builds a module for worker instances on one shared memory, which a page program (--browser) is not: build the threaded part as its own module without --browser", entryPath)], sourceTexts: new Map() };
+      opts = { ...opts, wasmLink: { exports: entryFunctionExports(entryPath), memory: { ...THREAD_MEMORY } } } as CompileRequestOptions;
+    }
+  }
   // Browser target: DOM through the page's engine as the island (implies dynamic).
   const browser = Boolean((opts as { browser?: boolean }).browser);
   setBrowserTarget(browser);
@@ -1831,7 +1845,11 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     const set: VariantSet = { schema: VARIANTS_SCHEMA, variants: variants.map(v => ({ file: basename(v.path), key: v.key, requires: v.requires })) };
     await writeFile(variantsPath, JSON.stringify(set, null, 2) + "\n");
   } else await rm(variantsPath, { force: true });
-  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: plan.explain, ...(substitutionReport ? { substitutions: substitutionReport } : {}) } };
+  const threadLink = (opts as { wasmLink?: WasmGcLink }).wasmLink;
+  const explain = threadLink?.memory?.shared
+    ? [...plan.explain, `threads: the module imports its memory as a shared ${threadLink.memory.module}.${threadLink.memory.name}; each thread's instance exports ${threadLink.exports?.length ? threadLink.exports.join(", ") : "no calls (the entry exports no plain functions)"}`]
+    : plan.explain;
+  return { ...first, artifact: { ...first.artifact, variants, explainCapabilities: explain, ...(substitutionReport ? { substitutions: substitutionReport } : {}) } };
 }
 
 /** The fences of a module (the release gate's list). */

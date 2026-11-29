@@ -156,7 +156,7 @@ Every module needs WasmGC and exception handling. What else it needs depends on 
 - `eh=exnref|legacy`: the exception-handling encoding. `legacy` reaches engines with WasmGC but not exnref (Chrome 119 to 136, Firefox 120 to 130, Safari 18.2 and 18.3); `auto` uses it only for such a target.
 - `views=resizable|fixed[:<MiB>]`: how typed arrays handed to JavaScript survive memory growth. `fixed` declares the memory at its maximum (default 256 MiB) so it never grows and views never detach; an allocation past it traps. Only touched pages cost memory.
 - `relaxed-simd` (off by default): the SIMD library's relaxed multiply-adds. Results may differ in the low bits; Safari rejects the module, and `auto` builds a variant without it for such a target.
-- `threads=off|shared|auto`: `shared` needs a shared memory, which a page has only when cross-origin isolated.
+- `threads=off|shared`: `shared` builds a module for worker threads (below). It needs a shared memory, which a page has only when cross-origin isolated. `threads=auto`, which would add a single-threaded variant, is refused for now.
 - `-jspi`: refuse a program that suspends on host promises. Such a program needs JSPI, and a target without it is a build error.
 - `math=fast|strict` (`fast` by default): `strict` refuses relaxed SIMD. A program that imports `scriptw/math` is always built `strict`. The key carries `;math=strict` only when strict.
 
@@ -185,6 +185,19 @@ Threads are opt-in. Nothing a default build emits uses them, and a page shares m
 - otherwise the same protocol is drained on the owner's thread, between tasks.
 
 Both modes give the same task ids, statuses, results, refusals and completion order; only timing differs.
+
+`--capabilities threads=shared` builds a module that many threads run at once. It imports its memory as a shared `env.memory`, and the entry's exported functions (`export function name(...)`, plain and synchronous) are the calls each thread's instance answers. They take numbers and booleans by value, and typed arrays as an (address, length) pair in the shared memory. `startWasmGcThreads` from `scriptw/host` runs one instance on this thread and one on each of N workers, all on one memory. Under Node the workers are `worker_threads`; in a page they are module Workers, and a page that is not cross-origin isolated is refused with what it needs. `instantiateWasmGc(binary, { threads })` gives a single instance: `auto` (the default) and `shared` run a threaded module on a new shared memory, or on `memory` when given, and `off` refuses it. A module built without threads loads as before.
+
+```js
+import { readFileSync } from "node:fs";
+import { startWasmGcThreads } from "scriptw/host";
+
+// scriptw build sum.ts --capabilities threads=shared   (sum.ts: export function part(worker: number, workers: number): number)
+const threads = await startWasmGcThreads(readFileSync("sum.wasm"), { workers: 4 });
+const parts = await threads.all("part", (worker) => [worker, threads.threads]);
+console.log(parts.reduce((a, b) => a + b, 0));
+await threads.terminate();
+```
 
 ```js
 import { createTaskRing } from "scriptw/host";

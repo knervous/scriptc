@@ -125,6 +125,30 @@ Machine: 4 cores (Intel(R) Xeon(R) Processor @ 2.30GHz). Every lane here is the 
   - Native threads: `shared.ts` built as a thread-instanced library (`abi.instance_per_thread`), with a small pthreads host (`native-host.c`) that keeps the buffers in its own memory and passes them as `mutable-bytes`. One thread runs at the native executable's speed (75 against 69 ms), and 2 and 4 threads at 46 and 25 ms (0.32× and 0.17× of JavaScript).
   - Three compiler gaps stood in the way and are fixed, each with its test. A link build on a shared memory recorded `threads=off`; it now records `threads=shared`, and so does `--explain-capabilities`. Instances on one shared memory each kept their own allocator heap top, so they could hand out the same blocks. And a library build left its module constants as globals inside every loop, which made the native kernel 3× slower as a library (212 ms) than as an executable (72 ms).
   - The native lane is a library, not `workers.ts` compiled: the native frontend does not lower `worker_threads` yet (SC2020 on `new Worker`).
+- **Threaded programs (`run.mjs --threads`).** Five apps now have a threaded program beside their single-threaded ones: blur, f16-mesh, bitset, hash and particles. Each is `<app>/threaded.mjs` with a `threads=shared` program built with `capabilities: "threads=shared"` and run through `startWasmGcThreads`, one instance per worker on one shared memory. Each also has `workers.ts`, the same split on JavaScript `worker_threads`, as the threaded JavaScript reference. The receipts are in `receipts/threads/`; they were measured on a 4-core cloud container (Xeon @ 2.10GHz), not the machine the tables above come from. Every lane printed main.ts's result lines (`tests/harness/intrinsics-threads.test.ts` checks this on 1 and 3 workers).
+
+  Each figure is the median of three runs, with its ratio to `baseline.ts` under Node run the same way.
+
+  | App | Split | JS 4 workers | WasmGC 1 / 2 / 4 (Node) | WasmGC 1 / 2 / 4 (Chromium) | Module |
+  |---|---|---|---|---|---|
+  | blur | bands from a work counter | 57.7 (0.48×) | 103 / 55.2 / 29.2 (0.85 / 0.46 / 0.24×) | 122 / 72.7 / 39.9 (1.01 / 0.60 / 0.33×) | 4059 B |
+  | f16-mesh | chunks of consecutive values | 88.7 (2.48×) | 184 / 95.0 / 49.4 (5.15 / 2.65 / 1.38×) | 180 / 89.8 / 49.3 (5.03 / 2.51 / 1.38×) | 10498 B |
+  | bitset | segmented sieve over word ranges; per-chunk scan results | 34.8 (0.31×) | 116 / 59.2 / 33.0 (1.02 / 0.52 / 0.29×) | 118 / 66.2 / 32.1 (1.04 / 0.58 / 0.28×) | 6799 B |
+  | hash (CRC-32, `time.crc32`) | chunks joined with zlib's combine | 28.5 (0.33×) | 108 / 52.8 / 33.5 (1.25 / 0.61 / 0.39×) | 109 / 57.8 / 33.1 (1.27 / 0.67 / 0.39×) | 10272 B |
+  | particles | chunks of particles, 30 frames per round | 14.4 (0.26×) | 112 / 53.4 / 34.1 (1.99 / 0.95 / 0.61×) | 124 / 63.7 / 35.6 (2.21 / 1.13 / 0.63×) | 5882 B |
+
+  - **Splits.** Each split was chosen so that it cannot change a result:
+    - bitset: chunks are whole words, so no word has two writers;
+    - hash: every chunk's CRC-32 is joined in order by one matrix-vector product, with the operator for the chunk length computed once. xxHash32 and xxHash64 cannot be split and stay on the owner thread, so hash compares `time.crc32`;
+    - particles: a particle's frames depend only on its own earlier frames, so a worker runs 30 frames of a chunk between the hash points;
+    - particles' update is `step(i, io)` in `step.ts`, a pure per-particle function over the layout view, which is the shape a GPU kernel body takes.
+  - **f16-mesh's ratios.** f16-mesh's `baseline.ts` uses the engine's own `Float16Array`, which is ten times faster under Node than the library's software conversion in `main.ts` (35.8 against 334 ms). Its threads are ratios to that faster program: four WasmGC threads run 6.8× faster than `main.ts`, and 1.8× faster than four JavaScript workers on the same split.
+  - **Two compiler gaps showed up and are worked around in the new programs, not fixed:**
+    - A typed-array loop to an arbitrary end (`for (i = start; i < end; i++) b[i]`) keeps a bounds check on every read and ran 2.4× slower than a loop to `b.length`. The threaded programs loop over `subarray` views instead: hash's CRC chunks went from 30 to 13 ms per 4 MiB, bitset's single thread from 219 to 113 ms, and f16-mesh's from 243 to 175 ms.
+    - A function called once per worker runs in V8's baseline tier throughout, because wasm has no on-stack replacement. bitset runs one untimed round of each phase first, as blur does.
+  - **Single-threaded WasmGC behind JavaScript.** Where one WasmGC thread is slower than single-threaded JavaScript (particles 2.0×, the DataView record accessors; hash 1.25×), four threads still beat it.
+  - **Where threaded JavaScript wins.** Four JavaScript workers on the same split beat four WasmGC threads on two apps: particles (0.26× against 0.61×) and CRC-32 (0.33× against 0.39×). bitset is level: 0.31× against 0.29× under Node and 0.28× in Chromium, inside this machine's run-to-run spread. WasmGC threads lead on blur (0.24× against 0.48×) and f16-mesh, against the same library code in JavaScript workers (1.38× against 2.48×).
+
 - **WasmGC integer typed-array access.** The blur's WasmGC lane went from 658 ms to 156 ms (4.8× to 1.06× of JavaScript) through five compiler changes, each with its test:
   - The WasmGC copy of the integer-range analysis read a `for` loop's update from the loop header's facts, where the counter's range runs to 2^53, so `for (let k = -R; k <= R; k++)` kept an f64 counter. The update now sees what the condition proved, as the shared analysis does.
   - Atomics results are the element's exact int32 (uint32 for `Uint32Array`), and a method reaching storage through Atomics, or calling such a method, takes the i32 call ABI like a storage accessor: the work counter's `claim` reaches `blurBand` as an int32.
@@ -199,3 +223,27 @@ The `wasmgc` lane (each app's `main.ts`, release) before and after this round, o
 </table>
 
 The changes: `packF16`/`unpackF16` as SIMD128 loops (f16-mesh); module constants written as literal expressions (`0x9e3779b1 | 0`) read as their value (hash: the xxh32 loop had 17 checked f64-to-i32 conversions of them); integer typed-array element reads inlined at the site (bitset); the math library's NaN canonicalisation inline (physics: neutral). qoi varies by about 5% between runs, which covers its difference. Profiles (Node `--cpu-prof` on named builds) put most of the remaining gap in integer locals kept as f64 because a counter's bound or step is not a proven int32 (bitset's `q += p` sieve, qoi's `p++` and `i += 4`), so each use pays a checked conversion; and in typed-array reads inside such loops, which keep their out-of-range arm.
+
+## WasmGC: int32 loop copies and entry-tested bounds
+
+The `wasmgc` lane (each app's `main.ts`, release) before and after the int32 loop copies (`backend/wasmgc/loop-i32.ts`) and the setter parameter change, on an idle 4 × Intel Xeon @ 2.10 GHz, Node v24.22.3, best of three runs, ms; ratio to the `js` lane (`baseline.ts`, best of three) measured in the same session. Before is the compiler without these changes, built and run in the same session. Every lane printed the same results as `js`.
+
+<table>
+<thead><tr><th>App</th><th>js</th><th>wasmgc before</th><th>wasmgc after</th><th>Module size, before → after</th></tr></thead>
+<tbody>
+<tr><td>hash</td><td>121</td><td>160 (1.32×)</td><td>161 (1.33×)</td><td>6,347 → 7,791</td></tr>
+<tr><td>qoi</td><td>28.0</td><td>98.6 (3.53×)</td><td>40.8 (1.45×)</td><td>13,489 → 18,201</td></tr>
+<tr><td>bitset</td><td>111</td><td>225 (2.02×)</td><td>112 (1.01×)</td><td>2,835 → 2,879</td></tr>
+<tr><td>physics</td><td>75.4–80.7</td><td>157 (1.94×)</td><td>99.2 (1.32×)</td><td>20,770 → 24,163</td></tr>
+<tr><td>particles</td><td>51.9</td><td>112 (2.16×)</td><td>71.3 (1.37×)</td><td>4,328 → 3,632</td></tr>
+<tr><td>f16-mesh</td><td>29.0</td><td>19.6 (0.66×)</td><td>18.4 (0.63×)</td><td>11,521 → 12,770</td></tr>
+</tbody>
+</table>
+
+- **What changed.** An innermost loop whose counters are not proven int32 for the whole function runs as a second copy, with those counters in i32 locals, when a test on loop entry holds; otherwise as before. The same test proves typed-array accesses in bounds (an index bounded by `end + k`, a strided counter's last value, or a mask), and the copy then loads and stores them directly, at base addresses and lengths read once. A layout setter's value parameter no longer sends a call with an int32 index to the method's double-ABI copy.
+- **qoi.** Decode went from 52 to 15 ms (the cursor `p++` under `p < end`, the pixel counter stepping by 4, the 64-entry index table read at `h * 4` with `h` from a mask), encode from 46 to 26 ms. Encode's output cursor is a captured variable (the header writer closes over it) and keeps its double; inlining that closure by hand did not change the time.
+- **bitset.** The sieve's inner loop `for (q = p * p; q < N; q += p)` steps by the outer counter: its step is tested non-negative on entry, and the counter is an int32 there. The scan was already integer code.
+- **physics.** Its loops over the seven `Float64Array`s, at `i < N` and `j < N` with `N` a module constant, call only the math library's routines, which the backend lowers to in-module code that touches no array, so 74 element accesses per step drop their bounds checks and undefined arms. The rest is the floating-point work and the strict-math NaN canonicalisation of each store.
+- **particles.** The accessors take their index as an int32 again; they are still calls (`setX` and the others are about 40 instructions each, past the inliner's size limit at the release's `-O2`). With `--always-inline-max-function-size=80` particles ran in 61 ms, but every other module grew and physics and bitset slowed by 3 to 4%, so the limit is unchanged.
+- **hash.** The CRC-32 loop's copy is the source's loop with plain loads (its table read at `(c ^ b[i]) & 0xff` proven against the table's length); the remaining difference from V8's JavaScript, about 25 ms of 110, is in that serial chain of loads, not in conversions. The `wasm-to-js` time in a profile is the input generator's string reads, outside the timed region.
+- **Sizes.** A copied loop doubles its code; the copies are limited to innermost loops of at most 1,500 IR nodes. physics grows most (its step function's two loops).

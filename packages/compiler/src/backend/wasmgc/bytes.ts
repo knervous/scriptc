@@ -62,6 +62,11 @@ export interface BytesContext {
   int64Value?(e: IrExpr): number | null;
   /** i32 element index of an IR index expression (-1 when not a valid index). */
   indexOf(e: IrExpr): number;
+  /** The base address of a receiver whose storage cannot move or change while the code being emitted runs (an int32
+   * loop copy's stable arrays, held in a local), or null. Used only by in-bounds accesses. */
+  hoistedBase?(recv: IrExpr): number | null;
+  /** The length of such a receiver, held in a local, or null. */
+  hoistedLength?(recv: IrExpr): number | null;
   numToString(value: number): number;
   concat(a: number, b: number): number;
   stringConst(value: string): number;
@@ -577,7 +582,14 @@ export function bytesRuntime(ctx: BytesContext) {
   /* In-bounds accesses (ir/typed-array-bounds.ts proved the index in range): `at` is the exact i32 index, and the
    * access is the plain load or store, with no compare and no undefined arm. */
   /** The element as a number. */
+  /** An in-bounds address from a hoisted base (BytesContext.hoistedBase), or null. */
+  const hoistedAddr = (recv: IrExpr, elem: IrBytesElem, at: () => number): number | null => {
+    const hb = ctx.hoistedBase?.(recv) ?? null;
+    return hb === null ? null : m.i32.add(hb, m.i32.shl(at(), m.i32.const(SHIFT[elem])));
+  };
   const getAt = (recv: IrExpr, at: () => number): number => {
+    const hoisted = hoistedAddr(recv, elemOf(recv.type), at);
+    if (hoisted !== null) return load(elemOf(recv.type), hoisted);
     const elem = elemOf(recv.type), b = ctx.temp(B());
     return m.block(null, [m.local.set(b, ctx.expr(recv)), load(elem, addr(elem, m.local.get(b, B()), at()))], f64);
   };
@@ -585,11 +597,12 @@ export function bytesRuntime(ctx: BytesContext) {
   const rawAt = (recv: IrExpr, at: () => number): number | null => {
     const elem = elemOf(recv.type);
     if (elem === "f64") return null;
+    const hoisted = hoistedAddr(recv, elem, at);
     const b = ctx.temp(B());
-    const where = () => addr(elem, m.local.get(b, B()), at());
+    const where = () => hoisted ?? addr(elem, m.local.get(b, B()), at());
     const value = elem === "f32" ? m.f32.load(0, 4, where()) : elem === "u8" || elem === "u8c" ? m.i32.load8_u(0, 1, where()) : elem === "i8" ? m.i32.load8_s(0, 1, where())
       : elem === "u16" ? m.i32.load16_u(0, 2, where()) : elem === "i16" ? m.i32.load16_s(0, 2, where()) : m.i32.load(0, 4, where());
-    return m.block(null, [m.local.set(b, ctx.expr(recv)), value], elem === "f32" ? binaryen.f32 : i32);
+    return hoisted !== null ? value : m.block(null, [m.local.set(b, ctx.expr(recv)), value], elem === "f32" ? binaryen.f32 : i32);
   };
   /** ToInt32 of an integer-kind element read (any index): the element's
    * bits as i32, or 0 out of range (ToInt32(undefined)). `index` is an i32
@@ -639,7 +652,8 @@ export function bytesRuntime(ctx: BytesContext) {
     const vt = elem === "f64" ? f64 : elem === "f32" ? binaryen.f32 : i32;
     const v = ctx.temp(vt);
     const computed = elem === "f64" ? canon("f64", ctx.expr(value)) : elem === "f32" ? canon("f32", ctx.f32Value(value)) : ctx.i32Value(value);
-    const at = addr(elem, m.local.get(b, B()), m.local.get(i, i32)), got = m.local.get(v, vt);
+    const hb = provenAt ? ctx.hoistedBase?.(recv) ?? null : null;
+    const at = hb !== null ? m.i32.add(hb, m.i32.shl(m.local.get(i, i32), m.i32.const(SHIFT[elem]))) : addr(elem, m.local.get(b, B()), m.local.get(i, i32)), got = m.local.get(v, vt);
     const write = elem === "u8" || elem === "i8" ? m.i32.store8(0, 1, at, got) : elem === "u16" || elem === "i16" ? m.i32.store16(0, 2, at, got)
       : elem === "u32" || elem === "i32" ? m.i32.store(0, 4, at, got) : elem === "f32" ? m.f32.store(0, 4, at, got) : m.f64.store(0, 8, at, got);
     return m.block(null, [...head, m.local.set(v, computed), provenAt ? write : m.if(m.i32.lt_u(m.local.get(i, i32), len(m.local.get(b, B()))), write)]);
@@ -665,7 +679,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const method = (name: string, recv: IrExpr, args: IrExpr[], loc: SrcLoc): number => {
     const elem = elemOf(recv.type);
     switch (name) {
-      case "length": return m.f64.convert_u.i32(len(ctx.expr(recv)));
+      case "length": return m.f64.convert_u.i32(ctx.hoistedLength?.(recv) ?? len(ctx.expr(recv)));
       case "byteLength": return m.f64.convert_u.i32(m.i32.shl(len(ctx.expr(recv)), m.i32.const(SHIFT[elem])));
       case "byteOffset": {
         const b = ctx.temp(B());

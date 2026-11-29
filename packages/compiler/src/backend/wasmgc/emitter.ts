@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeFunctionEffects, isTotalScalarFunction, type FunctionEffects } from "../../ir/function-effects.js";
 import { dynDesc } from "../../ir/analysis.js";
+import { byteNumberAccess } from "../../ir/byte-numbers.js";
 import { analyzePointsTo, isPage, type AbsValue } from "../../ir/points-to.js";
 import { BUILTINS } from "../../builtins/table.js";
 /** Array methods with a direct walk for a statically known callback (builtins/table.ts `impl.direct`). */
@@ -47,10 +48,11 @@ import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, DYN_CLASS_PROPERTIES,
 import { bytesRuntime } from "./bytes.js";
 import { findSimdModule, simdLowering } from "./simd.js";
 import { vectorizeLoop } from "./loop-simd.js";
+import { inertFunction, planI32Clone, returnRange, type I32ClonePlan } from "./loop-i32.js";
 import { f16PackLowering } from "./f16-pack.js";
 import { math3dLowering } from "./math3d.js";
 import { INT_LOWERED, f16Lowering, intLowering, mathLowering } from "./intrinsics.js";
-import { intrinsicModule, loweredIntrinsicCall } from "../../ir/intrinsic-libraries.js";
+import { intrinsicMemberName, intrinsicModule, loweredIntrinsicCall } from "../../ir/intrinsic-libraries.js";
 import { BASELINE_MODE, CAPABILITY_SECTION, encodeCapabilitySection, fixedMiB, resolvedRecord, type CapabilityMode, type CapabilityUses, type ResolvedCapabilities } from "./capabilities.js";
 import { jsBridge } from "./jsbridge.js";
 import { fdlibmFor, parseFdlibm, type FdProgram } from "./fdlibm.js";
@@ -788,6 +790,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const functions = new Map(mod.functions.map(f => [f.name, f]));
   const effects = opts.experimentalTsNativeAny ? analyzeFunctionEffects(mod) : null;
   let pureCallElisions = 0;
+  let i32CloneCount = 0;
   /** Async/generator frame liveness: resume functions pruned, kept whole (a node the walker cannot see, by expression id), and
    * dead reference slots cleared at a suspension. */
   const asyncLiveness = { pruned: 0, kept: 0, slotsCleared: 0, opaqueKinds: {} as Record<number, number> };
@@ -13222,6 +13225,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return m.f64.convert_s.i32(m.i32.xor(toInt32(operand), m.i32.const(-1)));
       }
       case "incDec": {
+        if (cloneNarrowed?.has(e.localId) && fn.i32?.has(e.localId)) return m.f64.convert_s.i32(i32IncDec(e));
         const value = localGet(e.localId, e.type);
         const t = temp(f64);
         const updated = e.op === "+" ? m.f64.add(m.local.get(t, f64), m.f64.const(1)) : m.f64.sub(m.local.get(t, f64), m.f64.const(1));
@@ -13507,7 +13511,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return engineExit(expr(e.value), e.type, e.loc);
       }
       case "jsBridgePromise": return js.bridgePromise(e);
-      case "bytesIntrinsic": if (e.method === "get" && provenInBounds.has(e)) return bytes.getAt(e.receiver, () => int32Bits(e.args[0]!, provenInBounds.get(e)!));
+      case "bytesIntrinsic": if (e.method === "get" && inBoundsHas(e)) return bytes.getAt(e.receiver, () => int32Bits(e.args[0]!, inBoundsBase(e)));
         return e.method === "setFromDyn" ? bytesSetFromDyn(e) : bytes.method(e.method, e.receiver, e.args, e.loc);
       case "intrinsic":
         if (e.name === "module.tdzCheck") {
@@ -14694,8 +14698,20 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     return m.block(null, [m.local.set(a, i32Value(left)), m.local.set(b, i32Value(right)),
       m.select((min ? m.i32.lt_s : m.i32.gt_s)(m.local.get(a, i32), m.local.get(b, i32)), m.local.get(a, i32), m.local.get(b, i32))], i32);
   };
+  /** An access proven in bounds: by ir/typed-array-bounds.ts (with the base its guard proved an int32), or by the entry
+   * test of the int32 loop copy being emitted (no base: its index is an int32 there). */
+  const inBoundsHas = (n: IrExpr | IrStmt): boolean => provenInBounds.has(n) || cloneBounds?.has(n) === true;
+  const inBoundsBase = (n: IrExpr | IrStmt): string | null => provenInBounds.has(n) ? provenInBounds.get(n)! : null;
+  /** `x++`, `--x`, ... of a local an int32 loop copy narrowed (loop-i32.ts proved the new value an int32): its i32 value. */
+  const i32IncDec = (e: IrExpr & { kind: "incDec" }): number => {
+    const index = fn.locals.get(e.localId)!, t = temp(i32);
+    return m.block(null, [m.local.set(t, m.local.get(index, i32)),
+      m.local.set(index, (e.op === "+" ? m.i32.add : m.i32.sub)(m.local.get(t, i32), m.i32.const(1))),
+      e.prefix ? m.local.get(index, i32) : m.local.get(t, i32)], i32);
+  };
   /** ToInt32(e) as an i32, natively when e is int-valued. */
   const i32Value = (e: IrExpr): number => {
+    if (e.kind === "incDec" && cloneNarrowed?.has(e.localId) && fn.i32?.has(e.localId)) return i32IncDec(e);
     if (e.kind === "numLit" && Number.isFinite(e.value)) return m.i32.const(Number(BigInt.asIntN(32, BigInt(Math.trunc(e.value)))));
     if (e.kind === "bin" && I32_BIN[e.op]) return I32_BIN[e.op]!(i32Value(e.left), i32Value(e.right));
     if (e.kind === "bin" && (e.op === "+" || e.op === "-") && intKind(e.left) && intKind(e.right))
@@ -14705,7 +14721,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // An int32-valued global holds an exact int32 in its f64: truncation is its ToInt32.
     if (e.kind === "varRef" && !fn.locals.has(e.localId) && int32Globals().has(e.localId)) return m.i32.trunc_s_sat.f64(expr(e));
     if (e.kind === "dynCheck" && intKind(e) && e.value.kind === "libCall" && e.value.args[2]?.kind === "strLit") { const r = dynBitwiseI32(e.value.args, e.value.args[2].value); if (r !== null) return r; }
-    if (e.kind === "bytesIntrinsic" && e.method === "get" && intKind(e)) return (provenInBounds.has(e) ? bytes.rawAt(e.receiver, () => int32Bits(e.args[0]!, provenInBounds.get(e)!)) : bytes.rawGet(e.receiver, e.args[0]!))!;
+    if (e.kind === "bytesIntrinsic" && e.method === "get" && intKind(e)) return (inBoundsHas(e) ? bytes.rawAt(e.receiver, () => int32Bits(e.args[0]!, inBoundsBase(e))) : bytes.rawGet(e.receiver, e.args[0]!))!;
     // Any integer-kind element read: its bits, or 0 out of range (ToInt32(undefined)), with no f64 round trip.
     if (e.kind === "bytesIntrinsic" && e.method === "get" && e.receiver.type.kind === "bytes" && e.receiver.type.elem !== "f32" && e.receiver.type.elem !== "f64") {
       const index = e.args[0]!;
@@ -15026,6 +15042,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * double-ABI copy of the body (I32Abi.dual). Atomics on a typed array count as storage (an atomic cell's `add`), and
    * so does a direct call of another such method (a work counter's `claim` over its cell's `add`): the integer that the
    * storage answers then reaches the caller's caller as an int32. */
+  /** Whether every read of `id` in `f` is the value a typed-array or DataView write stores (never an index or offset). */
+  const storedValueOnly = (f: IrFunction, id: string): boolean => {
+    const values = new Set<unknown>();
+    walkObjects(f.body, (v: any) => {
+      if (v?.kind === "bytesSet") values.add(v.value);
+      const access = v?.kind === "bytesIntrinsic" ? byteNumberAccess(v) : null;
+      if (access?.write) values.add(v.args[access.valueArg]);
+    });
+    let ok = true;
+    walkObjects(f.body, (v: any) => { if (v?.kind === "varRef" && v.localId === id && !values.has(v)) ok = false; });
+    return ok;
+  };
   let storageMethods: Set<string> | null = null;
   const i32MethodCandidate = (f: IrFunction): boolean => {
     if (!storageMethods) {
@@ -15139,7 +15167,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         for (const call of calls.get(f) ?? []) {
           const callee = cands.get(call.callee)!;
           // A dual method keeps its narrowed parameters: a call whose argument is not an exact int32 takes the double copy.
-          if (!callee.params.size || callee.dual) continue;
+          // A parameter that is only the value a storage write stores (a setter's `v`) is no index: a call passing a
+          // double there would send the whole call, its index included, to the double copy, so it keeps the double ABI.
+          if (callee.dual) {
+            callee.f.params.forEach((p, i) => {
+              if (callee.params.has(p.localId) && intKind(call.args[i]!) !== "s" && storedValueOnly(callee.f, p.localId)) { callee.params.delete(p.localId); enqueue(callee.f); }
+            });
+            continue;
+          }
+          if (!callee.params.size) continue;
           callee.f.params.forEach((p, i) => {
             if (callee.params.has(p.localId) && intKind(call.args[i]!) !== "s") { callee.params.delete(p.localId); enqueue(callee.f); }
           });
@@ -15183,7 +15219,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (e.kind === "varRef" && fn.f32?.has(e.localId)) return m.local.get(fn.locals.get(e.localId)!, binaryen.f32);
     if (e.kind === "call" && simd?.isF32Lane(e.callee)) return simd.f32Lane(e.args, e.loc);
     if (e.kind === "bytesIntrinsic" && e.method === "get" && e.receiver.type.kind === "bytes" && e.receiver.type.elem === "f32" && provenReads.has(e))
-      return (provenInBounds.has(e) ? bytes.rawAt(e.receiver, () => int32Bits(e.args[0]!, provenInBounds.get(e)!)) : bytes.rawGet(e.receiver, e.args[0]!))!;
+      return (inBoundsHas(e) ? bytes.rawAt(e.receiver, () => int32Bits(e.args[0]!, inBoundsBase(e))) : bytes.rawGet(e.receiver, e.args[0]!))!;
     if (e.kind === "ternary") return m.if(expr(e.cond), f32Value(e.then), f32Value(e.else_));
     return m.f32.demote(expr(e));
   };
@@ -16830,6 +16866,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     canonF64: (v: number) => canonF64(v),
     anyConvertExtern: (v: number) => anyConvertExtern(m, v),
     m, types, defineHelper, host, temp: (t: number) => temp(t), expr: (e: IrExpr) => expr(e),
+    hoistedBase: (recv: IrExpr) => recv.kind === "varRef" && cloneBases?.has(recv.localId) ? m.local.get(cloneBases.get(recv.localId)!, i32) : null,
+    hoistedLength: (recv: IrExpr) => recv.kind === "varRef" && cloneLengths?.has(recv.localId) ? m.local.get(cloneLengths.get(recv.localId)!, i32) : null,
     rangeError: (message: number) => m.throw("$exn", [newError("%RangeError", message, m.i32.const(1), stringConst(m, ""))]),
     rangeErrorText: (message: string) => throwError("%RangeError", message),
     typeErrorText: (message: string) => throwError("%TypeError", message),
@@ -22097,6 +22135,157 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...dispatch,
     ], binaryen.none);
   };
+  /* Guarded int32 loop clones (loop-i32.ts): an innermost for or while loop whose counters and positions are int32
+   * under a test on entry runs as a copy in which those locals are i32 slots; otherwise as it is. The test truncates
+   * each narrowed local's double into its i32 slot and checks that the round trip gives the same bits (an integer,
+   * never -0) in the plan's range. The copy is emitted with the slots in fn.locals and fn.i32 and the plan's ranges
+   * over curRanges; after it, the locals it wrote go back to their doubles (and integer shadows).
+   * SCRIPTC_WASMGC_NO_I32_CLONES=1 turns it off. */
+  const I32_CLONES_OFF = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_I32_CLONES"] === "1";
+  /** The locals narrowed by the copy being emitted (their writes are proven int32 there). */
+  let cloneNarrowed: ReadonlySet<string> | null = null;
+  /** The accesses in bounds in the copy being emitted (its entry test checked their lengths). */
+  let cloneBounds: ReadonlySet<unknown> | null = null;
+  /** Per stable receiver of that copy, the locals holding its base address and length (read once on entry). */
+  let cloneBases: ReadonlyMap<string, number> | null = null;
+  let cloneLengths: ReadonlyMap<string, number> | null = null;
+  const inertCache = new Map<string, boolean>(), returnRanges = new Map<string, IntegerRange | null>();
+  let functionsByName: Map<string, IrFunction> | null = null;
+  /** A call an intrinsic library lowers to pure wasm (math routines, 32-bit int members), with its result range. */
+  const loweredPure = (call: IrExpr & { kind: "call" }): { range: IntegerRange | null } | null => {
+    if (mathOps?.lowers(call.callee, call.args)) return { range: null };
+    if (!intLib || !loweredIntrinsicCall(intLib, call.callee, call.args)) return null;
+    const op = INT_LOWERED[intrinsicMemberName(intLib, call.callee)];
+    // A 64-bit member reads or makes a bigint through the host.
+    if (!op || op.args.includes("b") || op.result === "i64" || op.result === "u64") return null;
+    return { range: op.result === "count" ? { min: 0, max: 32 } : op.result === "i32" ? { min: -(2 ** 31), max: 2 ** 31 - 1 } : { min: 0, max: 2 ** 32 - 1 } };
+  };
+  const inertCall = (call: IrExpr & { kind: "call" }): boolean => loweredPure(call) !== null
+    || inertFunction(call.callee, functionsByName ??= new Map(mod.functions.map(f => [f.name, f])), inertCache, (c) => loweredPure(c) !== null);
+  let tryLoops: { f: IrFunction; loops: Set<unknown> } | null = null;
+  const loopInTry = (s: IrStmt): boolean => {
+    if (tryLoops?.f !== fn.ir) {
+      const loops = new Set<unknown>();
+      walkObjects(fn.ir.body, (v: any) => { if (v?.kind === "tryCatch") walkObjects(v, (w: any) => { if (w?.kind === "for" || w?.kind === "while") loops.add(w); }); });
+      tryLoops = { f: fn.ir, loops };
+    }
+    return tryLoops.loops.has(s);
+  };
+  const numberLocal = (id: string): boolean => {
+    const l = fn.ir.locals.find(x => x.id === id);
+    if (l) return l.type.kind === "f64" && !l.boxed && !l.tdz;
+    return fn.ir.params.some(p => p.localId === id && p.type.kind === "f64");
+  };
+  const i32ClonePlan = (s: IrStmt): I32ClonePlan | null => {
+    if (I32_CLONES_OFF || cloneNarrowed !== null || !tempsAvailable() || fn.ir.async || fn.ir.generator) return null;
+    return planI32Clone(s, {
+      candidate: (id) => {
+        const index = fn.locals.get(id);
+        // A number local in a plain f64 slot, or one already held as an i32 (the copy refines its range and bounds).
+        return index !== undefined && index !== fn.thisLocal && !fn.boxed.has(id) && !fn.cells?.has(id) && !fn.f32?.has(id)
+          && !fn.atoms?.has(id) && !fn.shadows?.has(id) && !fn.deadClassvals?.has(id) && (fn.i32?.has(id) || numberLocal(id));
+      },
+      fixed: (id) => {
+        if (fn.boxed.has(id) || fn.cells?.has(id) || !fn.locals.has(id)) return null;
+        const k = fn.i32?.get(id);
+        return k === "s" ? { min: -(2 ** 31), max: 2 ** 31 - 1 } : k === "u" ? { min: 0, max: 2 ** 32 - 1 } : null;
+      },
+      base: (e) => curRanges.get(e) ?? null,
+      inBounds: (e) => provenReads.has(e),
+      globalInt: (id) => !fn.locals.has(id) && globals.has(id) && !tdzGlobals.has(id) && int32Globals().has(id),
+      readable: (id) => fn.locals.has(id) ? !fn.boxed.has(id) && !fn.cells?.has(id) : globals.has(id) && !tdzGlobals.has(id),
+      inertCall,
+      inertValueCall: (call) => {
+        const direct = !call.receiver && call.callee.kind === "varRef" ? closureGlobals().get(call.callee.localId) : undefined;
+        return direct !== undefined && inertCall({ kind: "call", callee: direct, args: call.args, type: call.type, loc: call.loc } as IrExpr & { kind: "call" });
+      },
+      callRange: (call) => {
+        const lowered = loweredPure(call);
+        if (lowered) return lowered.range;
+        const callee = call.callee;
+        if (!returnRanges.has(callee)) returnRanges.set(callee, returnRange((functionsByName ??= new Map(mod.functions.map(f => [f.name, f]))).get(callee)));
+        return returnRanges.get(callee)!;
+      },
+    }, loopInTry(s));
+  };
+  /** The entry test and the copy of a loop under `plan`, then the copy's write-back; `emitLoop` emits the loop proper
+   * (without a for loop's initializer). Returns the statement: if (test) { copy; write-back } else { loop }. */
+  const emitI32Clone = (plan: I32ClonePlan, emitLoop: () => number): number => {
+    const slots = new Map<string, number>(), tests: number[] = [];
+    for (const [id, range] of plan.narrowed) {
+      const v = temp(f64), t = temp(i32);
+      slots.set(id, t);
+      let test = m.i64.eq(m.i64.reinterpret(m.f64.convert_s.i32(m.local.get(t, i32))), m.i64.reinterpret(m.local.get(v, f64)));
+      if (range.min > -(2 ** 31) || range.max < 2 ** 31 - 1)
+        test = m.i32.and(test, m.i32.le_u(m.i32.sub(m.local.get(t, i32), m.i32.const(range.min | 0)), m.i32.const((range.max - range.min) | 0)));
+      tests.push(m.block(null, [m.local.set(v, localGet(id, { kind: "f64" })), m.local.set(t, m.i32.trunc_s_sat.f64(m.local.get(v, f64))), test], i32));
+    }
+    const i64c = (v: number): number => (m.i64.const as unknown as (v: bigint) => number)(BigInt(v));
+    const len = (x: IrExpr): number => m.i64.extend_s(bytes.lenOf(expr(x)));
+    const symbol = (sym: string, receiver: IrExpr): number => {
+      if (!sym.startsWith("local:")) return len({ kind: "varRef", localId: sym.slice(7), type: receiver.type, loc: receiver.loc } as IrExpr);
+      const id = sym.slice(6), slot = slots.get(id);
+      if (slot !== undefined) return m.i64.extend_s(m.local.get(slot, i32));
+      // An int32 module global: its double is an exact int32.
+      if (!fn.locals.has(id)) return m.i64.trunc_s_sat.f64(localGet(id, { kind: "f64" }));
+      // A function-wide i32 local (loop-i32.ts: fixed), read as its kind.
+      const v = m.local.get(fn.locals.get(id)!, i32);
+      return fn.i32?.get(id) === "u" ? m.i64.extend_u(v) : m.i64.extend_s(v);
+    };
+    let last: number | null = null;
+    if (plan.stride) {
+      // The strided counter's last value in the loop: i0 + step * floor((X' - i0) / step), X' the largest value the
+      // condition admits. A negative difference means the loop does not run (any value serves).
+      const st = plan.stride, I64 = binaryen.i64, d = temp(I64), i0 = () => m.i64.extend_s(m.local.get(slots.get(st.id)!, i32));
+      last = temp(I64);
+      const lengthOf = plan.bounds.find(b => b.sym.startsWith("length:"))?.receiver ?? plan.bounds[0]!.receiver;
+      tests.push(m.block(null, [
+        m.local.set(d, m.i64.sub(m.i64.add(symbol(st.bound.sym, lengthOf), i64c(st.bound.k - st.c - (st.strict ? 1 : 0))), i0())),
+        m.local.set(last, m.i64.add(i0(), m.i64.mul(i64c(st.step), m.i64.div_s(m.local.get(d, I64), i64c(st.step))))),
+        m.i32.const(1)], i32));
+    }
+    for (const b of plan.bounds) {
+      const sym = b.sym.startsWith("last:") ? m.local.get(last!, binaryen.i64) : b.sym === "const" ? i64c(0) : symbol(b.sym, b.receiver);
+      tests.push(m.i64.lt_s(m.i64.add(sym, i64c(b.k)), len(b.receiver)));
+    }
+    // The copy's stable arrays keep their storage while it runs: their base addresses are read once.
+    const bases = new Map<string, number>(), baseSets: number[] = [];
+    const lengths = new Map<string, number>();
+    for (const [id, recv] of plan.receivers) {
+      const t = temp(i32), n = temp(i32);
+      bases.set(id, t); lengths.set(id, n);
+      baseSets.push(m.local.set(t, bytes.baseOf(expr(recv))), m.local.set(n, bytes.lenOf(expr(recv))));
+    }
+    const saved = { locals: fn.locals, i32: fn.i32, ints: fn.ints, kinds: i32Kinds, ranges: curRanges, reads: provenReads };
+    fn.locals = new Map(fn.locals); fn.i32 = new Map(fn.i32 ?? []); fn.ints = new Map(fn.ints ?? []);
+    for (const [id, t] of slots) { fn.locals.set(id, t); fn.i32.set(id, "s"); fn.ints.delete(id); }
+    const overlay = new Map(curRanges);
+    for (const [e, r] of plan.ranges) {
+      const b = overlay.get(e);
+      overlay.set(e, b ? { min: Math.max(b.min, r.min), max: Math.min(b.max, r.max) } : r);
+    }
+    curRanges = overlay; i32Kinds = fn.i32; cloneNarrowed = new Set(slots.keys()); cloneBounds = plan.inBounds; cloneBases = bases; cloneLengths = lengths;
+    provenReads = new Set([...provenReads, ...[...plan.inBounds].filter((n): n is IrExpr => (n as IrExpr).kind === "bytesIntrinsic")]);
+    let copy: number;
+    try { copy = emitLoop(); }
+    finally {
+      fn.locals = saved.locals; i32Kinds = saved.kinds; curRanges = saved.ranges; cloneNarrowed = null; cloneBounds = null; cloneBases = null; cloneLengths = null; provenReads = saved.reads;
+      if (saved.i32) fn.i32 = saved.i32; else delete fn.i32;
+      if (saved.ints) fn.ints = saved.ints; else delete fn.ints;
+    }
+    const back: number[] = [];
+    for (const id of plan.written) {
+      const t = slots.get(id)!, shadow = fn.ints?.get(id);
+      // An i32 local takes the bits back (its value is an int32 here); a double its conversion.
+      if (fn.i32?.has(id)) { back.push(m.local.set(fn.locals.get(id)!, m.local.get(t, i32))); continue; }
+      back.push(m.local.set(fn.locals.get(id)!, m.f64.convert_s.i32(m.local.get(t, i32))));
+      if (shadow !== undefined) back.push(m.local.set(shadow, m.i64.extend_s(m.local.get(t, i32))));
+    }
+    const test = tests.length ? tests.reduce((a, b) => m.i32.and(a, b)) : m.i32.const(1);
+    i32CloneCount++;
+    if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_STATS"] === "1") console.error(`  ${fn.ir.name}: ${[...plan.narrowed].map(([k, r]) => `${k}[${r.min},${r.max}]`).join(" ")} (writes ${[...plan.written].join(" ")}; in bounds ${plan.inBounds.size}; tests ${plan.bounds.map(b => `${b.sym}+${b.k}<${(b.receiver as { localId?: string }).localId}.length`).join(" ")})`);
+    return m.if(test, m.block(null, [...baseSets, copy, ...back], binaryen.none), emitLoop());
+  };
   const loop = (labels: string[] | undefined, build: (brk: string, cont: string, top: string) => number): number => {
     const id = labelSeq++, brk = `brk${id}`, cont = `cont${id}`, top = `top${id}`;
     fn.labels.push({ kind: "loop", breakLabel: brk, continueLabel: cont, irLabels: labels ?? [] });
@@ -22380,11 +22569,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         fn.labels.push({ kind: "block", breakLabel: brk, continueLabel: null, irLabels: s.labels });
         try { return m.block(brk, stmts(s.body), binaryen.none); } finally { fn.labels.pop(); }
       }
-      case "while": return loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
-        m.br(brk, m.i32.eqz(expr(s.cond))),
-        m.block(cont, stmts(s.body), binaryen.none),
-        m.br(top),
-      ], binaryen.none)));
+      case "while": {
+        const emitWhile = () => loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
+          m.br(brk, m.i32.eqz(expr(s.cond))),
+          m.block(cont, stmts(s.body), binaryen.none),
+          m.br(top),
+        ], binaryen.none)));
+        const plan = i32ClonePlan(s);
+        return plan ? emitI32Clone(plan, emitWhile) : emitWhile();
+      }
       case "doWhile": return loop(s.labels, (_brk, cont, top) => m.loop(top, m.block(null, [
         m.block(cont, stmts(s.body), binaryen.none),
         m.br(top, expr(s.cond)),
@@ -22410,13 +22603,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const vector = perIteration.length === 0 && vectorLoops ? vectorizeLoop(s, { localSet: setNumber,
           m, temp, localGet, toInt32, bytesRef: () => types.bytesRef(), bytesBase: bytes.baseOf, bytesLen: bytes.lenOf, memory: bytes.memory,
         }) : null;
-        return m.block(null, [init, ...rebox(), ...(vector !== null ? [vector] : []), loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
+        const emitFor = () => loop(s.labels, (brk, cont, top) => m.loop(top, m.block(null, [
           s.cond ? m.br(brk, m.i32.eqz(expr(s.cond))) : m.nop(),
           m.block(cont, stmts(s.body), binaryen.none),
           ...rebox(),
           s.update ? stmt(s.update) : m.nop(),
           m.br(top),
-        ], binaryen.none)))], binaryen.none);
+        ], binaryen.none)));
+        const plan = perIteration.length === 0 && vector === null ? i32ClonePlan(s) : null;
+        return m.block(null, [init, ...rebox(), ...(vector !== null ? [vector] : []), plan ? emitI32Clone(plan, emitFor) : emitFor()], binaryen.none);
       }
       case "forOf": {
         if (s.iterable.type.kind !== "array") return unsupported(`for-of over ${s.iterable.type.kind}`, s.loc);
@@ -22667,7 +22862,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         ]);
         void info;
       }
-      case "bytesSet": return bytes.set(s.arr, s.index, s.value, provenInBounds.has(s) ? () => int32Bits(s.index, provenInBounds.get(s)!) : undefined);
+      case "bytesSet": return bytes.set(s.arr, s.index, s.value, inBoundsHas(s) ? () => int32Bits(s.index, inBoundsBase(s)) : undefined);
       case "arraySet": {
         if (s.arr.type.kind !== "array") return unsupported(`element write on ${s.arr.type.kind}`, s.loc);
         const rt = arrayRuntime(s.arr.type.elem);
@@ -24293,5 +24488,6 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const text = opts.text ? m.emitText() : undefined;
   m.dispose();
   if (SM && smMap !== undefined && SM.sourcesContent) smMap = withSourcesContent(smMap, SM.sourceText);
+  if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_STATS"] === "1") console.error(`i32 loop clones: ${i32CloneCount}`);
   return { binary, asyncLiveness, capabilities, capabilityUses, ...(pendingFinish ? { pendingFinish } : {}), helpers: { count: helperClock.count, ms: Math.round(helperClock.ms) }, ...(smMap === undefined ? {} : { sourceMap: smMap }), ...(optimizer ? { optimizer } : {}), ...(text === undefined ? {} : { text }), hostImports: [...hostImports].sort(), ...(hostModules.length ? { hostModules: [...hostModules] } : {}), specializations, specializationCounters, ...(profile ? { profileReport } : {}), ...(effects ? { functionEffects: [...effects.values()], pureCallElisions } : {}), ...(shared ? { atoms: sharedAtoms } : {}), ...(fences.length ? { fences } : {}) };
 }

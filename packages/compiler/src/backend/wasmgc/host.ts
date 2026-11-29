@@ -4,6 +4,7 @@
  * a migration target: the emitter records which ones a program uses. */
 
 import { memorySpan, moduleAddress } from "./address.js";
+import { requireThreads, threadedModule, threadMemory, type ThreadsOption } from "./threads.js";
 import { CAPABILITY_SECTION, decodeCapabilitySection, detectCapabilities, fixedMiB, missingRequirements, readCustomSections, refusalText, supportText, VARIANTS_SCHEMA, type EngineCapabilities, type ResolvedCapabilities, type VariantSet } from "./capabilities.js";
 import { DATE_HOST_MEMBERS, DATE_LOCALE_METHODS, DATE_UTC_ARITIES } from "../../ir/date-host.js";
 
@@ -35,6 +36,14 @@ export interface WasmGcHostOptions {
   importModule?: (key: string) => Promise<unknown>;
   /** Browser target: import.meta.env (Vite's build-time env, supplied at load). */
   env?: Record<string, unknown>;
+  /** instantiateWasmGc and a module built threads=shared (docs/capabilities.md §4.4). auto (the default) and shared
+   * run it on a shared memory (`memory`, else one the host makes), refusing where this engine or page cannot share
+   * memory; off refuses it. shared refuses a module built without threads. A module built without threads loads as
+   * before under auto and off. */
+  threads?: ThreadsOption;
+  /** threads=shared: the shared WebAssembly.Memory the module imports (one the workers' instances share), or the
+   * limits of the one the host makes, in 64 KiB pages. */
+  memory?: object | { initial?: number; maximum?: number };
 }
 
 /* The compiler's tsconfig carries no DOM/WebAssembly lib; type the engine
@@ -56,6 +65,8 @@ export interface WasmGcInstance {
   pendingTimers(): number;
   /** Cancel every timer (a harness modelling process exit). */
   stopTimers(): void;
+  /** A module built threads=shared: the shared memory it runs on (pass it to the other threads' instances). */
+  memory?: object;
 }
 
 /* Property keys crossing as strings are in key form (dyn-object.ts KEY_MARK). A symbol interns, by identity, as a
@@ -2522,9 +2533,18 @@ async function hostStringModel(): Promise<HostStringModel> {
     wrapExports(view) { for (const k of Object.keys(view)) { const f = view[k]; if (typeof f === "function") view[k] = function (this: unknown, ...a: unknown[]) { return norm(f.apply(this, a)); }; } } };
 }
 
-export async function instantiateWasmGc(binary: Uint8Array, opts: WasmGcHostOptions = {}): Promise<WasmGcInstance> {
-  const linked = await instantiateLinked(binary, { "": opts });
-  return { ...linked.modules[""]!, instance: linked.instance, capabilities: linked.capabilities };
+export async function instantiateWasmGc(binary: Uint8Array | object, opts: WasmGcHostOptions = {}): Promise<WasmGcInstance> {
+  const threaded = threadedModule(binary);
+  if (threaded === null) {
+    if (opts.threads === "shared") throw new Error("threads: \"shared\" asks for a module built threads=shared; this one was built without threads: build it with --capabilities threads=shared");
+    const linked = await instantiateLinked(binary, { "": opts });
+    return { ...linked.modules[""]!, instance: linked.instance, capabilities: linked.capabilities };
+  }
+  if (opts.threads === "off") throw new Error("this module is built threads=shared and runs only on a shared memory; threads: \"off\" refuses it: build it without threads=shared to run it unshared");
+  requireThreads();
+  const memory = threaded.memory ? threadMemory(threaded.memory, opts.memory) : undefined;
+  const linked = await instantiateLinked(binary, { "": opts }, memory ? { [threaded.memory!.module]: { [threaded.memory!.name]: memory } } : {});
+  return { ...linked.modules[""]!, instance: linked.instance, capabilities: linked.capabilities, ...(memory ? { memory } : {}) };
 }
 
 /** What an instance needed, what the engine offered, and each fallback the host took (`strings:constants`,
@@ -2932,6 +2952,9 @@ export function requiredCapabilities(module: object | Uint8Array): ResolvedCapab
 export { detectCapabilities } from "./capabilities.js";
 export { createTaskRing, runTaskConsumer, taskRingBytes, STATUS_CANCELLED, STATUS_STALE, STATUS_FAILED, RING_FULL, RING_STOPPED, RING_BAD_PUBLISH } from "./task-ring.js";
 export type { TaskRing, TaskRingOptions, TaskRingLayout, TaskRunner } from "./task-ring.js";
+export { startWasmGcThreads } from "./thread-pool.js";
+export type { WasmGcThreads, WasmGcThreadsOptions } from "./thread-pool.js";
+export { memoryImports, DEFAULT_THREAD_MEMORY_MAXIMUM, type ThreadsOption, type MemoryImport } from "./threads.js";
 
 /** The first variant of a set this engine runs (every hard requirement met), or a refusal naming each variant's gap. */
 export function chooseVariant(set: VariantSet, caps: EngineCapabilities = detectCapabilities()): VariantSet["variants"][number] {
