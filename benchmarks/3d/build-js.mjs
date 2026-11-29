@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const esbuild = createRequire(createRequire(import.meta.url).resolve("tsx/package.json"))("esbuild");
-const libs = process.argv.slice(2).length ? process.argv.slice(2) : ["three", "lite", "core"].filter((l) => fs.existsSync(path.join(here, l, "app.ts")));
+const libs = process.argv.slice(2).length ? process.argv.slice(2) : ["three", "lite", "lite-tree", "lite-game", "core"].filter((l) => fs.existsSync(path.join(here, l, "app.ts")));
 for (const lib of libs) {
   for (const [entry, out] of [["app.ts", `${lib}.js`], ["modules.ts", `${lib}-modules.js`]]) {
     if (!fs.existsSync(path.join(here, lib, entry))) continue;

@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3797 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1146 files are modified from that upstream commit and 3817 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1169,6 +1169,9 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/core/modules.ts`
 - `benchmarks/3d/kernels/mat4.ts`
 - `benchmarks/3d/kernels/run.mjs`
+- `benchmarks/3d/lite-game/app.ts`
+- `benchmarks/3d/lite-game/entry.ts`
+- `benchmarks/3d/lite-game/modules.ts`
 - `benchmarks/3d/lite-mat/app.ts`
 - `benchmarks/3d/lite-mat/entry.ts`
 - `benchmarks/3d/lite-mat/modules.ts`
@@ -1191,6 +1194,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `benchmarks/3d/receipts/lite-compiled.json`
 - `benchmarks/3d/receipts/lite-object-model-counts.json`
 - `benchmarks/3d/receipts/lite-object-model.json`
+- `benchmarks/3d/receipts/lite-perf-1129-counts.json`
+- `benchmarks/3d/receipts/lite-perf-1129.json`
 - `benchmarks/3d/receipts/lite-tree.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
@@ -2607,6 +2612,7 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `packages/compiler/src/frontend/page-worker-pieces.ts`
 - `packages/compiler/src/ir/builtin-signatures/host.ts`
 - `packages/compiler/src/ir/builtin-signatures/island.ts`
+- `packages/compiler/src/ir/capture-values-wasmgc.test.ts`
 - `packages/compiler/src/ir/capture-values-wasmgc.ts`
 - `packages/compiler/src/ir/char-unit-locals-wasmgc.test.ts`
 - `packages/compiler/src/ir/char-unit-locals-wasmgc.ts`
@@ -3621,10 +3627,22 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-callee-page-spread.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field-reject.ts`
 - `tests/wasmgc-browser/fixtures/dyn-check-page-field.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-declared-fields-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-declared-fields.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-deleted-field-read-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-deleted-field-read.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-mixin-top-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-mixin-top.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-proto-untyped-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-proto-untyped.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-local-prototype-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-local-prototype.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-values-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-local-values.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-member-dispatch.ts`
+- `tests/wasmgc-browser/fixtures/dyn-class-property-plain-receiver-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-class-property-plain-receiver.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-prototype-data-engine-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-class-prototype-data-engine.ts`
 - `tests/wasmgc-browser/fixtures/dyn-class-prototype-method-call-helper.js`
@@ -3653,6 +3671,8 @@ As section 4(b) of the license requires, the files below carry changes. 1146 fil
 - `tests/wasmgc-browser/fixtures/dyn-iter-page-epoch.ts`
 - `tests/wasmgc-browser/fixtures/dyn-key-intern-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-key-intern.ts`
+- `tests/wasmgc-browser/fixtures/dyn-known-closure-call-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-known-closure-call.ts`
 - `tests/wasmgc-browser/fixtures/dyn-map-trailing-holes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-number-mod.ts`

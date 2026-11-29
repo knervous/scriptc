@@ -1,0 +1,247 @@
+{
+ "date": "2026-11-29T01:32:18.869Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 2,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite.base",
+  "lite.after",
+  "lite-game.base",
+  "lite-game.after",
+  "lite-tree.base",
+  "lite-tree.after"
+ ],
+ "counts": {
+  "1000": {
+   "lite.base": {
+    "callsPerFrame": 69.4,
+    "calls": {
+     "host.js.protoOf@d1": 18,
+     "host.js.set": 16,
+     "host.js.fromNum": 12.4,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.eq": 4,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.get": 1
+    },
+    "checksum": 982
+   },
+   "lite.after": {
+    "callsPerFrame": 66.4,
+    "calls": {
+     "host.js.protoOf@d1": 18,
+     "host.js.set": 16,
+     "host.js.fromNum": 12.4,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.eq": 1,
+     "host.js.get": 1
+    },
+    "checksum": 982
+   },
+   "lite-game.base": {
+    "callsPerFrame": 316,
+    "calls": {
+     "host.js.set": 78,
+     "host.js.get": 58,
+     "host.js.fromNum": 49,
+     "host.js.classify": 38,
+     "host.js.toNum": 38,
+     "host.js.protoOf@d1": 18,
+     "host.js.eq": 9,
+     "host.js.get@d2": 8,
+     "host.js.callMethod.1@d3": 6,
+     "host.js.arrayIterPristine": 4,
+     "host.js.callMethod.2@d4": 4,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.3@d5": 1
+    },
+    "checksum": 1002.5
+   },
+   "lite-game.after": {
+    "callsPerFrame": 308,
+    "calls": {
+     "host.js.set": 78,
+     "host.js.get": 58,
+     "host.js.fromNum": 49,
+     "host.js.classify": 38,
+     "host.js.toNum": 38,
+     "host.js.protoOf@d1": 18,
+     "host.js.get@d2": 8,
+     "host.js.callMethod.1@d3": 6,
+     "host.js.arrayIterPristine": 4,
+     "host.js.callMethod.2@d4": 4,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.eq": 1,
+     "host.js.callMethod.3@d5": 1
+    },
+    "checksum": 1002.5
+   },
+   "lite-tree.base": {
+    "callsPerFrame": 984.9,
+    "calls": {
+     "host.js.set": 240,
+     "host.js.get": 225,
+     "host.js.fromNum": 169.3,
+     "host.js.classify": 155.3,
+     "host.js.toNum": 155.3,
+     "host.js.protoOf@d1": 18,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.eq": 4,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2
+    },
+    "checksum": 992.616
+   },
+   "lite-tree.after": {
+    "callsPerFrame": 981.9,
+    "calls": {
+     "host.js.set": 240,
+     "host.js.get": 225,
+     "host.js.fromNum": 169.3,
+     "host.js.classify": 155.3,
+     "host.js.toNum": 155.3,
+     "host.js.protoOf@d1": 18,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.eq": 1
+    },
+    "checksum": 992.616
+   }
+  },
+  "10000": {
+   "lite.base": {
+    "callsPerFrame": 69.4,
+    "calls": {
+     "host.js.protoOf@d1": 18,
+     "host.js.set": 16,
+     "host.js.fromNum": 12.4,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.eq": 4,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.get": 1
+    },
+    "checksum": 10098
+   },
+   "lite.after": {
+    "callsPerFrame": 66.4,
+    "calls": {
+     "host.js.protoOf@d1": 18,
+     "host.js.set": 16,
+     "host.js.fromNum": 12.4,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.eq": 1,
+     "host.js.get": 1
+    },
+    "checksum": 10098
+   },
+   "lite-game.base": {
+    "callsPerFrame": 316,
+    "calls": {
+     "host.js.set": 78,
+     "host.js.get": 58,
+     "host.js.fromNum": 49,
+     "host.js.classify": 38,
+     "host.js.toNum": 38,
+     "host.js.protoOf@d1": 18,
+     "host.js.eq": 9,
+     "host.js.get@d2": 8,
+     "host.js.callMethod.1@d3": 6,
+     "host.js.arrayIterPristine": 4,
+     "host.js.callMethod.2@d4": 4,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.3@d5": 1
+    },
+    "checksum": 10002.5
+   },
+   "lite-game.after": {
+    "callsPerFrame": 308,
+    "calls": {
+     "host.js.set": 78,
+     "host.js.get": 58,
+     "host.js.fromNum": 49,
+     "host.js.classify": 38,
+     "host.js.toNum": 38,
+     "host.js.protoOf@d1": 18,
+     "host.js.get@d2": 8,
+     "host.js.callMethod.1@d3": 6,
+     "host.js.arrayIterPristine": 4,
+     "host.js.callMethod.2@d4": 4,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.eq": 1,
+     "host.js.callMethod.3@d5": 1
+    },
+    "checksum": 10002.5
+   },
+   "lite-tree.base": {
+    "callsPerFrame": 984.3,
+    "calls": {
+     "host.js.set": 240,
+     "host.js.get": 225,
+     "host.js.fromNum": 169.1,
+     "host.js.classify": 155.1,
+     "host.js.toNum": 155.1,
+     "host.js.protoOf@d1": 18,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.eq": 4,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2
+    },
+    "checksum": 10031.102
+   },
+   "lite-tree.after": {
+    "callsPerFrame": 981.3,
+    "calls": {
+     "host.js.set": 240,
+     "host.js.get": 225,
+     "host.js.fromNum": 169.1,
+     "host.js.classify": 155.1,
+     "host.js.toNum": 155.1,
+     "host.js.protoOf@d1": 18,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.arrayIterPristine": 3,
+     "host.js.callMethod.0@d2": 3,
+     "host.js.get@d2": 3,
+     "host.js.dynFacade": 2,
+     "host.js.callMethod.2@d4": 2,
+     "host.js.eq": 1
+    },
+    "checksum": 10031.102
+   }
+  }
+ },
+ "errors": []
+}

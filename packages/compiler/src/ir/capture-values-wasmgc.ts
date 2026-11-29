@@ -38,7 +38,7 @@ export function copyStableCaptures(mod: IrModule): IrModule {
   const flow = new CaptureFlow(mod.functions);
   let changed = false;
   const functions = mod.functions.map((fn) => {
-    const next = flow.rewrite(fn);
+    const next = flow.annotateCalls(fn.name, flow.rewrite(fn));
     if (next !== fn) changed = true;
     return next;
   });
@@ -83,6 +83,15 @@ interface Declaration {
   splittable: boolean;
   /** The single initializer's value, when that is a closed numeric constant. */
   literal: number | null;
+  /** The single initializer's function, when that is a closure literal (`const f = () => …`, as itself or as a dyn value). */
+  closure: string | null;
+}
+
+/** The function a closure literal (as itself, or converted to a dyn value) creates, or null. */
+function closureLiteral(e: IrExpr | null): string | null {
+  if (e === null) return null;
+  if (e.kind === "closure") return e.fnName;
+  return e.kind === "dynFrom" && e.value.kind === "closure" ? e.value.fnName : null;
 }
 
 interface FunctionFacts {
@@ -227,8 +236,9 @@ class CaptureFlow {
           initialized: s.init !== null && !capturesIn(s.init).has(s.localId),
           splittable,
           literal: s.init === null ? null : plainLiteral(constantNumber(s.init)),
+          closure: closureLiteral(s.init),
         });
-      else { entry.count++; entry.initialized = false; entry.splittable = false; entry.literal = null; }
+      else { entry.count++; entry.initialized = false; entry.splittable = false; entry.literal = null; entry.closure = null; }
     };
     const write = (id: string): void => { facts.writes.set(id, (facts.writes.get(id) ?? 0) + 1); };
     const expr = (e: IrExpr): boolean => {
@@ -363,6 +373,56 @@ class CaptureFlow {
       value = next;
     }
     return value;
+  }
+
+  /** The function every execution binds to `id` in `fnName`, when that is always one closure literal's: a stable
+   * binding (or an unboxed `const` never rebound) initialized by `closure F`, or a capture every creation site of
+   * `fnName` supplies from such a binding of the same F. */
+  private closureTarget(fnName: string, id: string, depth = 0): string | null {
+    const fn = this.functions.get(fnName);
+    if (fn === undefined || depth > 64) return null;
+    const facts = this.factsOf(fn);
+    const own = facts.declarations.get(id);
+    if (own !== undefined && !facts.captureIndex.has(id)) {
+      const local = facts.locals.get(id);
+      if (local === undefined || facts.params.has(id)) return null;
+      if (local.boxed !== true) {
+        // A plain local: one declaration and no other write anywhere in this body.
+        return own.count === 1 && (facts.writes.get(id) ?? 0) === 0 ? own.closure : null;
+      }
+      if (!this.stableOrigin(fn, id)) return null;
+      const init = facts.tdzInits.get(id);
+      const assign = init?.body[init.initialized] ?? facts.hoisted.get(id);
+      return assign?.kind === "assign" ? closureLiteral(assign.value) : own.closure;
+    }
+    const index = facts.captureIndex.get(id) ?? -1;
+    if (index < 0 || !this.stableCapture(fnName, id)) return null;
+    let target: string | null = null;
+    for (const site of this.sites.get(fnName) ?? []) {
+      const source = site.captures[index];
+      const next = source === undefined ? null : this.closureTarget(site.owner, source, depth + 1);
+      if (next === null || (target !== null && target !== next)) return null;
+      target = next;
+    }
+    return target;
+  }
+
+  /** Marks each untyped call `f(…)` whose callee binding always holds one closure literal's function with that function
+   * (`knownTarget`): the emitter calls it directly behind a check that the value is that closure. Runs on the
+   * rewritten body; a read moved onto an entry or split copy (`x%cvN`) names the binding it copies. */
+  annotateCalls(fnName: string, fn: IrFunction): IrFunction {
+    let changed = false;
+    const expr = (e: IrExpr): IrExpr => {
+      const next = mapExprChildren(e, expr, single);
+      if (next.kind !== "dynCall" || next.callee.kind !== "varRef" || next.spreads?.length) return next;
+      const target = this.closureTarget(fnName, next.callee.localId.replace(/%cv\d+$/, ""));
+      if (target === null) return next;
+      changed = true;
+      return { ...next, knownTarget: target };
+    };
+    const single = (s: IrStmt): IrStmt => mapStmtChildren(s, expr, single);
+    const body = fn.body.map(single);
+    return changed ? { ...fn, body } : fn;
   }
 
   rewrite(fn: IrFunction): IrFunction {

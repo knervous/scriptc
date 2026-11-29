@@ -137,6 +137,64 @@ The `$shape.find.dict.cold` and `$obj.getAt` searches and `js.arrayIterPristine`
 
 three.js compiled in is the next section; these changes were measured on it after the class-dispatch work below.
 
+## Babylon Lite transform writes, and a game-shaped scene
+
+`lite-game/` is a second Babylon Lite scene, shaped like a game frame rather than a stress test of one write: N boxes on a wide grid, a camera that moves and turns every frame (`cam.position.set` and `cam.target.set`, so view matrices and culling change each frame), one box in ten animated with a mix of `position.y`, `rotation.x`/`.y` and `scaling.set(…)` writes, and one box in five parented to the box before it. Its checksum adds a world-matrix element of the last animated box to the scene's.
+
+```console
+$ node benchmarks/3d/build-js.mjs lite lite-game lite-tree
+$ node benchmarks/3d/build-wasm.mjs lite-game benchmarks/3d/out/lite-game-in.wasm --compile-packages @babylonjs/lite
+```
+
+Three compiler changes, measured on all three Babylon Lite scenes compiled in (`receipts/lite-perf-1129.json`, `receipts/lite-perf-1129-counts.json`: 3 fresh pages per lane and mesh count, 30 untimed and 60 timed frames each, every checksum matching JavaScript's; "before" is the build from the compiler as of the section above, built and run in the same session):
+
+- **Direct calls through a `const` closure binding.** An untyped call through a binding that always holds one closure literal (the Euler proxy's `sync()` and `apply(…)`, captured by its accessors) is tagged by the capture-flow pass, and calls that function directly with the closure's environment, behind a check that the value is that closure (its struct type and code slot); anything else takes the generic call.
+- **Field presence bookkeeping only after a delete.** A JavaScript class instance records which of its fields exist (for `in`, `hasOwnProperty` and key order). Every field write asked the instance's property bag whether the field existed, and `ObservableQuat.set` made five such writes. A field the root class declares in its body, with no initializer or a literal one, exists from construction, so outside that class's constructor a write can only create it after a delete. Such writes now consult the bag only once any delete has run in the program.
+- **Plain receivers of class-named reads.** An untyped constant-key read whose name some class declares (`node._localMatrixLocked`) went through a dispatcher that computed the receiver's class bag twice, through two helpers, even for a plain object. A receiver that is neither a class instance nor a class value is now read directly.
+
+Script time per frame, as the ratio to JavaScript's median, and the release module's size:
+
+<table>
+<thead><tr><th>Scene</th><th>Meshes</th><th>js</th><th>compiled in, before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td>boxes (<code>lite</code>)</td><td>1,000</td><td>0.552 ms</td><td>1.66</td><td>1.29</td></tr>
+<tr><td>boxes (<code>lite</code>)</td><td>10,000</td><td>4.24 ms</td><td>1.79</td><td>1.50</td></tr>
+<tr><td>game frame (<code>lite-game</code>)</td><td>1,000</td><td>0.065 ms</td><td>3.27</td><td>3.46</td></tr>
+<tr><td>game frame (<code>lite-game</code>)</td><td>10,000</td><td>1.05 ms</td><td>1.33</td><td>1.16</td></tr>
+<tr><td>chains of 8 (<code>lite-tree</code>)</td><td>1,000</td><td>0.675 ms</td><td>1.67</td><td>1.44</td></tr>
+<tr><td>chains of 8 (<code>lite-tree</code>)</td><td>10,000</td><td>5.61 ms</td><td>1.69</td><td>1.45</td></tr>
+</tbody>
+</table>
+
+<table>
+<thead><tr><th>Module</th><th>before</th><th>compiled in</th></tr></thead>
+<tbody>
+<tr><td><code>lite</code></td><td>553,855 B</td><td>540,516 B (−2.4%)</td></tr>
+<tr><td><code>lite-game</code></td><td>555,173 B</td><td>541,783 B (−2.4%)</td></tr>
+<tr><td><code>lite-tree</code></td><td>554,599 B</td><td>541,211 B (−2.4%)</td></tr>
+</tbody>
+</table>
+
+The spread is large. In four runs of these builds in this session, `lite` at 10,000 meshes measured 1.26 to 1.50 (before: 1.59 to 1.80), `lite-tree` at 10,000 meshes 1.45 to 1.74, `lite-game` at 10,000 meshes 1.12 to 1.58, and `lite-game`'s JavaScript median at 10,000 meshes ranged from 0.73 to 1.18 ms. So `lite` gains in every run, and the other two scenes gain within the noise. At 1,000 meshes `lite-game`'s JavaScript frame is 65 µs, so its ratio is mostly the frame's fixed costs (the render pass, 308 host calls, the collector). Host calls per frame: 66 for `lite` (69 before), 308 for `lite-game` (316) and 981 for `lite-tree` (984), the same at both mesh counts. A first version of the third change kept a second inline-cached read in every class-named read dispatcher and made the modules 6% larger; reading the class bag through the shared per-key read instead measured the same and made them smaller than before.
+
+Where the frame goes now, from CPU profiles of named builds at 10,000 meshes (self time):
+
+<table>
+<thead><tr><th>Scene</th><th>Largest self times</th></tr></thead>
+<tbody>
+<tr><td><code>lite</code></td><td>the <code>rotation.x</code> setter with what it inlines 17%, <code>onWmDirty</code> 14%, the frame loop 12%, <code>rotation.y</code> 8%, the cached setter call 7%, <code>rq.set</code> dispatch 6%, <code>Math.sin</code>/<code>cos</code> 16%, the collector 5%</td></tr>
+<tr><td><code>lite-game</code></td><td>the world matrix's <code>invalidate</code> 21%, <code>onWmDirty</code> 20%, <code>patternAt</code> of its <code>for…of</code> 6%, the cached setter call 5%</td></tr>
+<tr><td><code>lite-tree</code></td><td><code>invalidate</code> 25% (each write invalidates its chain below it), the <code>rotation.x</code> setter 13%, <code>onWmDirty</code> 7%</td></tr>
+</tbody>
+</table>
+
+Two findings bound what is left:
+
+- **`Math.sin` and `Math.cos` are not behind.** In a loop of 400,000 calls, the in-module fdlibm takes about 10 ns per call against about 17 ns for Chromium 158's `Math.sin`/`Math.cos`, and a version of `sin`/`cos` with the argument reduction inlined into locals measured the same, so it was not kept. Chromium 158's V8 no longer computes `sin` and `cos` with fdlibm: their last bits differ from it (and from the module's) on some arguments, while Node 24's V8 still matches fdlibm bit for bit. The scenes' checksums round below that bit.
+- **The generic call is already inlined.** A call site calling the code of an untyped closure directly, instead of through its signature's invoker, measured no faster in Chromium 158, whose V8 inlines those `call_indirect`s speculatively (Node 24's does not, and gained 30% on the same change). It was not kept.
+
+Without V8's wasm inlining, the profile separates what remains: number boxes and the collector are about 16% of the transform path (four boxes per `rq.set(…)`, two per `rq.version` read, one per value written), then the untyped dispatch of `rq.set`, the accessor and setter calls and `onWmDirty`'s reads and calls. These come from values the compiler cannot type: the Euler proxy's `rq`, the quaternion's fields and `set`'s parameters are all untyped, so their numbers are boxed and their calls dispatched. Typing JavaScript class instances (a captured `const rq = new ObservableQuat(…)` and the parameter it is passed to, then fields written only with numbers) is the next lever.
+
 ## three.js compiled into the module
 
 ```console

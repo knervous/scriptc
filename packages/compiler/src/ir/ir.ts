@@ -4194,6 +4194,9 @@ export type IrExpr =
       kind: "dynCall";
       callee: IrExpr;
       receiver?: IrExpr;
+      /** The function the callee always is when it is not a TDZ error (ir/capture-values-wasmgc.ts): a backend may call it
+       * directly after checking that the value is that function's closure. */
+      knownTarget?: string;
       calleeName: string;
       calleeNameValue?: IrExpr;
       args: IrExpr[];

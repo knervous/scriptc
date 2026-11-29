@@ -271,7 +271,9 @@ export function finalizeClassMethodValues(lowerer: Lowerer, functions: IrFunctio
     if (usesThis) continue;
     // A method that never uses this remains callable when detached.
     const name = `%method.receiverless:${target.name}`;
-    functions.push({ ...target, name, params: target.params.slice(1), locals: target.locals.filter((local) => local.id !== thisParam.localId) });
+    // A local class's method that reads no capture carries an empty classCaptures list; without its receiver it has none.
+    const { classCaptures: _unused, ...receiverless } = target;
+    functions.push({ ...receiverless, name, params: target.params.slice(1), locals: target.locals.filter((local) => local.id !== thisParam.localId) });
     fn.body = transformStmtList(fn.body, { stmt: (stmt) => stmt, expr: (expr) =>
       expr.kind === "call" && expr.callee === target.name ? { ...expr, callee: name, args: expr.args.slice(1) } : expr });
   }

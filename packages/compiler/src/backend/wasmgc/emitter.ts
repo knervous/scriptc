@@ -58,7 +58,7 @@ import { domDirectImport } from "./host.js";
 import { pageCodeFree, PN_EXT, PN_TYPE, PN_FLAGS, PN_EPOCH, PN_PARENT, PN_FIRST, PN_LAST, PN_NEXT, PN_PREV, PN_DOC, PN_DOC_EPOCH, PN_DOC_ID, PN_PROPS, PN_NPROPS, PNF_INERT, PNF_SUBTREE_INERT, PNF_KNOWN_CHILDREN, PNF_KNOWN_PARENT, UNSAFE_TAGS } from "./dom-mirror.js";
 import { dynEngine, DYN_THIS } from "./dyn-engine.js";
 import { EXECUTED_SPECIALIZABLE, type ProfileSite, type SiteProfileIndex } from "./site-profile.js";
-import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, FN_CLASS } from "./types.js";
+import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, CLASSOBJ_CAPS, FN_CLASS } from "./types.js";
 import { findConstructorStructs, isInt32, keySetDispatcherKey, type CtorPut, type CtorFieldKind } from "./ctor-structs.js";
 import { computeIntShadows } from "./int-shadow.js";
 import { opaqueModuleId } from "../../frontend/lowering/stable-names.js";
@@ -4875,6 +4875,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     boxNum: (v: number) => boxDyn("dyn:num", v), isNum, numOf, ...(dynI31 ? { i31: I31 } : {}), ...(inlineSlots ? { inlineSlots } : {}),
     ...(shared ? { shared: { owner: shared.role === "owner", ownerNs: sharedOwnerNs, ...(shared.role === "client" ? { seed: shared.atoms } : {}) } } : {}),
   });
+  {
+    // Every delete of a compiled object's own property (its bag, an array's named properties, a function's) marks
+    // $dyn.bagDeleted first (dyn.bagDeleted).
+    const remove = dobj.delete;
+    dobj.delete = (o: number, a: number) => m.block(null, [m.global.set(bagDeletedGlobal(), m.i32.const(1)), remove(o, a)], i32);
+  }
   /** A program's string key in key form (dyn-object.ts KEY_MARK), for a host import that reads keys back with
    * host.ts K: one more U+DFFF in front when it begins with one; any other string is itself. Atom names
    * (dobj.name) are in key form already. keyFormAny: a key value that may also be a symbol (left as it is). */
@@ -5294,6 +5300,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     ], i32));
   });
   /** `delete v[atom]`: objects move to a dictionary shape; an array slot becomes undefined. */
+  /** Set once any delete has run on a compiled value: until then a JavaScript class's declared fields are all present
+   * (dyn.bagDeleted, class-dynamic-dispatch.ts trackClassFieldCreation). */
+  let bagDeletedDeclared = false;
+  const bagDeletedGlobal = (): string => {
+    if (!bagDeletedDeclared) { bagDeletedDeclared = true; m.addGlobal("$dyn.bagDeleted", i32, true, m.i32.const(0)); }
+    return "$dyn.bagDeleted";
+  };
   const dynDeleteAtom = () => defineHelper("$dyn.delete", () => {
     // strict: a failed delete (a non-configurable property) throws; sloppy-mode code gets false silently.
     const v = () => m.local.get(0, A), a = () => m.local.get(1, i32), strict = () => m.local.get(2, i32), idx = () => m.local.get(3, i32);
@@ -9690,6 +9703,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.if(isA(p(), "dyn:obj"), m.block(null, [dobj.defineValue(asA(p(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), v()),
         dobj.setFlags(asA(p(), "dyn:obj"), m.i32.const(dobj.atom("constructor")), m.i32.const(ATTR_HIDDEN))])),
       m.struct.set(CLASSOBJ_PROTO, cv(), p()),
+      // A function-local class's object has no `prototype` own property until its prototype exists (a top-level
+      // class's object defines both at once).
+      m.if(m.i32.lt_s(dobj.find(m.call(dynFnProps(), [v()], dynObj().ref), m.i32.const(dobj.atom("prototype"))), m.i32.const(0)), m.block(null, [
+        dobj.defineValue(m.call(dynFnProps(), [v()], dynObj().ref), m.i32.const(dobj.atom("prototype")), p()),
+        dobj.setFlags(m.call(dynFnProps(), [v()], dynObj().ref), m.i32.const(dobj.atom("prototype")), m.i32.const(ATTR_READONLY | ATTR_HIDDEN | ATTR_FIXED))])),
       p(),
     ], A));
   });
@@ -9708,10 +9726,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // [[Prototype]] is its heritage); any other function is Function.prototype's.
       ...(types.fnBase() && types.nativeDyn && types.slotsHas("classval") ? (() => {
         const derived = (mod.classes ?? []).filter((c) => c.base !== undefined && !c.runtime && !(mod.classes ?? []).find((b) => b.name === c.base)?.runtime &&
-          classIds.has(c.name) && classIds.has(c.base) && classDef(c.base) !== undefined && classDef(c.name) !== undefined);
-        if (!derived.length) return [];
+          classIds.has(c.name) && classIds.has(c.base) && classDef(c.base) !== undefined && classDef(c.name) !== undefined && classDef(c.base)!.localCaptures === undefined);
+        if (!derived.length && !(mod.classes ?? []).some((c) => c.localCaptures !== undefined)) return [];
         const cid = 2;
+        const caps = () => m.struct.get(CLASSOBJ_CAPS, m.ref.cast(v(), nonNull(CV())), types.anyArray(), false);
         return [m.if(m.ref.test(v(), nonNull(CV())), m.block(null, [
+          // A function-local class's object: the base dyn.classInherit recorded (its captures' last element), if any.
+          m.if(m.i32.eqz(m.ref.is_null(caps())), m.if(m.i32.eqz(m.ref.is_null(m.array.get(caps(), m.i32.sub(m.array.len(caps()), m.i32.const(1)), A, false))),
+            m.return(m.array.get(caps(), m.i32.sub(m.array.len(caps()), m.i32.const(1)), A, false)))),
           m.local.set(cid, classIdOf(m.ref.cast(v(), nonNull(CV())))),
           ...derived.map((c) => m.if(m.i32.eq(m.local.get(cid, i32), m.i32.const(classIds.get(c.name)!)), m.return(classObjOf(c.base!))))]))];
       })() : []),
@@ -9806,6 +9828,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // base class, else Function.prototype) unless a static `__proto__` is defined on it or a base.
       m.if(m.i32.eq(a(), m.i32.const(dobj.atom("__proto__"))), m.if(m.ref.is_null(m.call(dynFnHolder(), [f(), a()], dynObj().ref)),
         m.return(m.call(dynGetPrototype(), [f()], A)))),
+      // A function-local class's `prototype` before anything made it: made now, with no base (a class with a base has
+      // its prototype made when the class is evaluated).
+      ...(types.slotsHas("classval") ? [m.if(m.i32.and(m.i32.eq(a(), m.i32.const(dobj.atom("prototype"))), m.ref.test(f(), nonNull(CV()))),
+        m.if(m.ref.is_null(m.struct.get(CLASSOBJ_PROTO, m.ref.cast(f(), nonNull(CV())), A, false)), m.return(m.call(dynClassPrototype(), [f(), m.ref.null(A)], A))))] : []),
       m.if(m.ref.is_null(m.struct.get(CLOSURE_PROPS, fnCast(f()), dynObj().ref, false)), m.block(null, [
         m.local.set(3, m.struct.get(closureMeta(true), fnCast(f()), MT, false)),
         m.if(m.ref.is_null(meta()), m.return(m.call(dynInherited(), [f(), a()], A))),
@@ -13515,7 +13541,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "virtualCall": return virtualCall(e.className, e.method, e.args, e.type, e.loc);
       case "classRef": {
         if (!types.nativeDyn) return unsupported("expression classRef", e.loc);
-        if (e.captures !== undefined) return unsupported("a function-local class as a value", e.loc);
+        if (e.captures !== undefined) {
+          const boxes = e.captures.map(id => {
+            const index = fn.locals.get(id), boxed = fn.boxed.get(id);
+            if (index === undefined || !boxed || fn.cells?.has(id)) return unsupported(`class capture of unboxed binding ${id}`, e.loc);
+            return m.local.get(index, types.boxOf(boxed));
+          });
+          // The last element is the class's runtime base, which dyn.classInherit records ($dyn.getPrototype reads it).
+          return localClassObj(e.className, m.array.new_fixed(heapOf(types.anyArray()), [...boxes, m.ref.null(A)]));
+        }
         return classObjOf(e.className);
       }
       case "newValue": {
@@ -13526,9 +13560,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const base = e.callee.type.className, cls = types.classOf(base);
         const cv = temp(CV()), argTemps = e.args.map(a => temp(valueType(a.type)));
         const construct = (d: string): number => {
-          if (classDef(d)?.localCaptures !== undefined) return unsupported("constructing a function-local class", e.loc);
           const info = types.classOf(d), ctor = functions.get(`%${d}.constructor`), t = temp(info.ref);
-          const parts = [m.local.set(t, m.struct.new_default(info.heap)), ...classCidSet(info, () => m.local.get(t, info.ref))];
+          const parts = [m.local.set(t, m.struct.new_default(info.heap)), ...classCidSet(info, () => m.local.get(t, info.ref)),
+            ...localClassEnvSets(d, () => m.local.get(t, info.ref), () => m.ref.as_non_null(m.local.get(cv, CV())))];
           if (ctor) parts.push(m.call(symbol(ctor.name), [m.local.get(t, info.ref), ...e.args.map((a, i) => m.local.get(argTemps[i]!, valueType(a.type)))], binaryen.none));
           else if (e.args.length) return unsupported(`constructor arguments without %${d}.constructor`, e.loc);
           parts.push(m.local.get(t, info.ref));
@@ -13541,9 +13575,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (!types.nativeDyn) return unsupported("instanceof a class value", e.loc);
         if (e.value.type.kind !== "object" || e.classValue.type.kind !== "classval") return unsupported(`instanceof a class value on ${e.value.type.kind}`, e.loc);
         const base = e.classValue.type.className, v = temp(valueType(e.value.type)), cv = temp(CV());
-        if (classValueArms(base).some(d => classDef(d)?.localCaptures !== undefined)) return unsupported("instanceof a function-local class", e.loc);
+        // A local class's arm: an instance of it whose class object is this very evaluation's.
+        const local = (d: string) => m.if(m.ref.test(m.local.get(v, valueType(e.value.type)), nonNull(types.classOf(d).ref)),
+          m.ref.eq(m.struct.get(classEnvField(d), m.ref.cast(m.local.get(v, valueType(e.value.type)), nonNull(types.classOf(d).ref)), CV(), false), m.local.get(cv, CV())), m.i32.const(0));
         return m.block(null, [m.local.set(v, expr(e.value)), m.local.set(cv, expr(e.classValue)),
-          classArms(base, () => m.ref.as_non_null(m.local.get(cv, CV())), d => m.ref.test(m.local.get(v, valueType(e.value.type)), nonNull(types.classOf(d).ref)))], i32);
+          classArms(base, () => m.ref.as_non_null(m.local.get(cv, CV())), d => classDef(d)?.localCaptures !== undefined ? local(d)
+            : m.ref.test(m.local.get(v, valueType(e.value.type)), nonNull(types.classOf(d).ref)))], i32);
       }
       case "instanceOf": {
         if (e.value.type.kind !== "object") return unsupported(`instanceof on ${e.value.type.kind}`, e.loc);
@@ -13592,6 +13629,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           parts.push(m.call(dynApplyArr(), [m.local.get(f, A), m.local.get(self, A), m.local.get(packed, dynArr().ref)], A));
           return m.block(null, parts, A);
         }
+        const knownCall = e.knownTarget !== undefined ? knownClosureCall(e) : null;
+        if (knownCall !== null) return knownCall;
         const profiledCall = profile ? profileDynCall(e) : null;
         if (profiledCall !== null) return profiledCall;
         // A shared dispatcher carries its call site's name (calleeNameValue) for "is not a function".
@@ -15835,9 +15874,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "dyn.classPrototype": if (types.nativeDyn && types.fnBase() && types.slotsHas("classval")) return m.call(dynClassPrototype(), [expr(args[0]!), expr(args[1]!)], A); break;
       case "dyn.classBasePrototype": if (types.nativeDyn && types.fnBase()) return m.call(dynFnGet(), [expr(args[0]!), m.i32.const(dobj.atom("prototype"))], A); break;
       case "dyn.classInherit": if (types.nativeDyn && types.fnBase()) {
-        const c = temp(A);
-        return m.block(null, [m.local.set(c, expr(args[0]!)),
-          m.struct.set(OBJ_PROTO_FIELD, m.call(dynFnProps(), [m.local.get(c, A)], dynObj().ref), m.call(dynFnProps(), [expr(args[1]!)], dynObj().ref)),
+        // A base that is not a function (a local class with no base inherits nothing here): the statics keep their
+        // default prototype.
+        const c = temp(A), b = temp(A);
+        return m.block(null, [m.local.set(c, expr(args[0]!)), m.local.set(b, expr(args[1]!)),
+          m.if(fnTest(m.local.get(b, A)), m.block(null, [
+            m.struct.set(OBJ_PROTO_FIELD, m.call(dynFnProps(), [m.local.get(c, A)], dynObj().ref), m.call(dynFnProps(), [m.local.get(b, A)], dynObj().ref)),
+            // A function-local class's object records its base in its captures' last element.
+            ...(types.slotsHas("classval") ? [m.if(m.ref.test(m.local.get(c, A), nonNull(CV())), m.if(m.i32.eqz(m.ref.is_null(m.struct.get(CLASSOBJ_CAPS, m.ref.cast(m.local.get(c, A), nonNull(CV())), types.anyArray(), false))),
+              m.array.set(m.struct.get(CLASSOBJ_CAPS, m.ref.cast(m.local.get(c, A), nonNull(CV())), types.anyArray(), false),
+                m.i32.sub(m.array.len(m.struct.get(CLASSOBJ_CAPS, m.ref.cast(m.local.get(c, A), nonNull(CV())), types.anyArray(), false)), m.i32.const(1)), m.local.get(b, A))))] : [])])),
           m.local.get(c, A)], A);
       } break;
       case "dyn.classSuper": if (types.nativeDyn && types.fnBase()) {
@@ -15997,6 +16043,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return m.ref.test(value, types.classBaseRef());
       }
       // Whether a dyn value is a typed record ($typedrec; nothing when the program has no record type).
+      case "dyn.bagDeleted": return m.global.get(bagDeletedGlobal(), i32);
       case "dyn.isTypedRecord": {
         const value = types.engineDyn ? anyConvertExtern(m, expr(args[0]!)) : expr(args[0]!);
         return m.ref.test(value, types.typedRec());
@@ -17746,6 +17793,53 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ], nonNull(CV()));
     });
     return m.call(fnName, [], nonNull(CV()));
+  };
+  /** A function-local class's class object, one per evaluation of the class (as scr_classobj_new on the LLVM lane):
+   * its own identity, own properties (name, length, statics written on it) and prototype, and the binding boxes
+   * its methods capture (CLASSOBJ_CAPS, in IrClassDef.localCaptures order). The prototype is made by
+   * dyn.classPrototype: right after the evaluation for a class with a base, on first use otherwise. */
+  const localClassObj = (name: string, caps: number): number => {
+    const fnName = `$classobj.local.${symbol(name)}`;
+    defineOwn(fnName, [types.anyArray()], nonNull(CV()), () => {
+      const def = classDef(name), id = classIds.get(name);
+      if (id === undefined || !def) return unsupported(`class value of unknown class ${name}`);
+      const t = temp(CV()), p = temp(dynObj().ref);
+      const obj = () => m.ref.as_non_null(m.local.get(t, CV()));
+      const own = (key: string, v: number, flags: number) => m.block(null, [dobj.defineValue(m.local.get(p, dynObj().ref), m.i32.const(dobj.atom(key)), v),
+        dobj.setFlags(m.local.get(p, dynObj().ref), m.i32.const(dobj.atom(key)), m.i32.const(flags))]);
+      const jsName = def.jsName ?? "";
+      return m.block(null, [
+        m.local.set(t, m.struct.new([m.i32.const(-1), m.ref.null(binaryen.structref),
+          fnSlot(classInvoke(), types.dynInvokeSig()), m.ref.null(dynObj().ref), m.ref.null(binaryen.externref),
+          fnMetaGlobal(`class.${symbol(name)}`, jsName, def.jsLength ?? 0, FN_CLASS), m.i32.const(id), m.ref.null(A), m.local.get(0, types.anyArray())], heapOf(CV()))),
+        m.local.set(p, dobj.create()),
+        m.struct.set(CLOSURE_PROPS, obj(), m.local.get(p, dynObj().ref)),
+        own("length", boxDyn("dyn:num", m.f64.const(def.jsLength ?? 0)), ATTR_READONLY | ATTR_HIDDEN),
+        own("name", boxDyn("dyn:str", stringConst(m, jsName)), ATTR_READONLY | ATTR_HIDDEN),
+        obj(),
+      ], nonNull(CV()));
+    });
+    return m.call(fnName, [caps], nonNull(CV()));
+  };
+  /** The class object field `%classEnvironment:D` of an instance of local class D (or a subclass). */
+  const classEnvField = (d: string): number => types.classField(d, `%classEnvironment:${d}`);
+  /** The construction of an instance of local class `d` through its class value `cv` (non-null CV): every local class
+   * on its chain gets its own evaluation's class object, the base's read from the subclass's `%base` capture. */
+  const localClassEnvSets = (d: string, obj: () => number, cv: () => number): number[] => {
+    const out: number[] = [];
+    let owner = classDef(d), value = cv;
+    if (owner?.localCaptures !== undefined) out.push(m.struct.set(classEnvField(d), obj(), value()));
+    while (owner?.base) {
+      const base = classDef(owner.base);
+      if (owner.localBaseCapture === undefined || !base) { owner = base; continue; }
+      const box = types.boxOf({ kind: "classval", className: base.name }), caps = value, at = owner.localBaseCapture;
+      const next = temp(CV());
+      out.push(m.local.set(next, m.struct.get(0, m.ref.cast(m.array.get(m.struct.get(CLASSOBJ_CAPS, caps(), types.anyArray(), false), m.i32.const(at), A, false), nonNull(box)), CV(), false)));
+      value = () => m.ref.as_non_null(m.local.get(next, CV()));
+      if (base.localCaptures !== undefined) out.push(m.struct.set(classEnvField(base.name), obj(), value()));
+      owner = base;
+    }
+    return out;
   };
   /** `cid` of class value expression `v` (non-null). */
   const classIdOf = (v: number) => m.struct.get(CLASSOBJ_CID, v, i32, false);
@@ -20693,6 +20787,33 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         fromJsC([hostCall(`js.${sinkCall(method, n)}.${n}`, [pageExt(rv()), stringConst(m, method), ...argv().map(a => m.call(dynToJs(), [a], E))],
           [E, E, ...argv().map(() => E)], E)], A)))))))))));
   });
+  /** `f(…)` whose callee binding always holds one closure literal's function (dynCall.knownTarget, from
+   * ir/capture-values-wasmgc.ts): when the value is that function's closure (its struct type and code slot), the call goes
+   * straight to the function with the closure's environment, as the uniform invoker would (missing arguments undefined,
+   * extra ones evaluated and dropped, the receiver set last); anything else (a TDZ read throws before this) takes the
+   * generic call. Only functions whose every parameter is untyped and that take no rest or `arguments` tail. */
+  const knownClosureCall = (e: IrExpr & { kind: "dynCall" }): number | null => {
+    const target = e.knownTarget!, f = functions.get(target), t = closureTargets.get(target);
+    if (!f || !t || !f.captures?.length || f.async || f.generator || noSignature().has(target)) return null;
+    if (t.restAbi !== undefined || GcTypes.hiddenRest(t) || !t.params.every((p) => p.kind === "dyn" || p.kind === "caught")) return null;
+    if (t.ret.kind !== "jsval" && !DYN_RESULT_KINDS.has(t.ret.kind)) return null;
+    const info = types.closureOf(t), C = nonNull(info.ref);
+    const fv = temp(A), sv = temp(A), argT = e.args.map(() => temp(A));
+    const clo = () => m.ref.cast(m.local.get(fv, A), C);
+    const operands = t.params.map((_, i) => i < argT.length ? m.local.get(argT[i]!, A) : m.ref.null(A));
+    const callExpr = m.call(symbol(target), [m.struct.get(CLOSURE_ENV, clo(), binaryen.structref, false), ...operands], info.result);
+    const result = info.result === binaryen.none || t.ret.kind === "void" || t.ret.kind === "undefinedT"
+      ? m.block(null, [info.result === binaryen.none ? callExpr : m.drop(callExpr), m.ref.null(A)], A)
+      : t.ret.kind === "jsval" ? fromJsC([callExpr], A) : toDynValue(callExpr, t.ret);
+    const isTarget = m.if(m.ref.test(m.local.get(fv, A), C), m.i32.eq(m.struct.get(CLOSURE_CODE, clo(), i32, false), fnSlot(symbol(target), info.sig)), m.i32.const(0));
+    const name = e.calleeNameValue ? () => expr(e.calleeNameValue!) : e.calleeName;
+    return m.block(null, [
+      m.local.set(fv, toDyn(e.callee)), m.local.set(sv, e.receiver ? toDyn(e.receiver) : m.ref.null(A)),
+      ...e.args.map((a, i) => m.local.set(argT[i]!, toDyn(a))),
+      m.if(isTarget, m.block(null, [m.global.set(THIS_N, m.local.get(sv, A)), result], A),
+        dynCallValues(m.local.get(fv, A), m.local.get(sv, A), argT.map((x) => m.local.get(x, A)), name)),
+    ], A);
+  };
   const dynCallValues = (f: number, self: number, args: number[], calleeName: string | (() => number)): number => {
     const fv = temp(A), sv = temp(A), fb = nonNull(types.fnBase()!), inv = temp(invokeRefType());
     const argTemps = args.map(() => temp(A));
@@ -23584,7 +23705,6 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   function emitFunction(f: IrFunction, wide = false) {
     if (f.async && !f.generator || f.generator && !f.async) return emitAsyncFunction(f);
     if (f.async || f.generator) unsupported(`${f.async ? "async" : "generator"} function ${f.name}`, f.loc);
-    if (f.classCaptures?.length) unsupported(`class capture in ${f.name}`, f.loc);
     const capturing = Boolean(f.captures?.length);
     const closureType = closureTargets.get(f.name);
     if (capturing && !closureType) unsupported(`capturing function ${f.name} without a closure site`, f.loc);
@@ -23659,6 +23779,22 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.local.set(n, numOf(d())), m.local.set(sh.i, m.i32.trunc_s_sat.f64(m.local.get(n, f64))),
           m.local.set(sh.k, m.i64.eq(m.i64.reinterpret(m.f64.convert_s.i32(m.local.get(sh.i, i32))), m.i64.reinterpret(m.local.get(n, f64)))),
           ...(fastHit("shadow.param").length ? [m.if(m.local.get(sh.k, i32), m.block(null, fastHit("shadow.param")))] : [])])));
+      }
+    }
+    // A local class's method or constructor: its captures are the binding boxes of the class object its receiver
+    // was constructed by (the receiver's `%classEnvironment:C`, CLASSOBJ_CAPS[slot]).
+    if (f.classCaptures?.length) {
+      const self = f.params[0];
+      if (self?.type.kind !== "object" || classDef(self.type.className)?.localCaptures === undefined) unsupported(`class capture in ${f.name} without a local-class receiver`, f.loc);
+      const selfClass = (self!.type as IrType & { kind: "object" }).className, cls = types.classOf(selfClass), caps = params.length + fn.localTypes.length;
+      fn.localTypes.push(types.anyArray());
+      prologue.push(m.local.set(caps, m.struct.get(CLASSOBJ_CAPS, m.struct.get(classEnvField(selfClass), m.local.get(0, cls.ref), CV(), false), types.anyArray(), false)));
+      for (const c of f.classCaptures) {
+        const box = types.boxOf(c.type), slot = params.length + fn.localTypes.length;
+        fn.localTypes.push(box);
+        prologue.push(m.local.set(slot, m.ref.cast(m.array.get(m.local.get(caps, types.anyArray()), m.i32.const(c.slot), A, false), nonNull(box))));
+        fn.locals.set(c.localId, slot);
+        fn.boxed.set(c.localId, c.type);
       }
     }
     const layout = capturing ? scopes.layouts.get(f.name) : undefined;

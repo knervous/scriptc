@@ -118,6 +118,10 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
     const f = functions.get(fnName), i = captureIndex(f, id);
     if (i >= 0) for (const s of sites.get(fnName) ?? []) if (s.captures[i] !== undefined) pin(s.parent, s.captures[i]!, depth + 1);
   };
+  // A local class's evaluation keeps the boxes it captures in its class object: they stay cells.
+  for (const f of emitted) walk(f.body, node => {
+    if (node["kind"] === "classRef" && Array.isArray(node["captures"])) for (const id of node["captures"] as string[]) pin(f.name, id);
+  });
   for (const [name, list] of sites) {
     const g = functions.get(name);
     if (g && g.captures?.length && laidOut(g)) continue;

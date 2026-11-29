@@ -160,6 +160,8 @@ Every module needs WasmGC and exception handling. What else it needs depends on 
 - `-jspi`: refuse a program that suspends on host promises. Such a program needs JSPI, and a target without it is a build error.
 - `math=fast|strict` (`fast` by default): `strict` refuses relaxed SIMD. A program that imports `scriptw/math` is always built `strict`. The key carries `;math=strict` only when strict.
 
+A module computes `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `expm1`, `log`, `log1p`, `log2`, `log10`, `pow`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` and `cbrt` itself, with the fdlibm routines V8 ships, so a result is the same double on every engine. Except for `pow`, it equals Node's (`pow` uses fdlibm's special cases with a double-double exponential, correctly rounded in all but about 2 results in 10,000). A browser's own `Math` can differ in the last bit: Chromium 158 no longer computes `Math.sin` and `Math.cos` with fdlibm, so for some arguments a compiled `Math.sin(x)` and the same call in the page's JavaScript are one ulp apart. Both are valid JavaScript, since the language leaves these functions' precision to the implementation.
+
 `--targets` lists the engines to support, by default `chrome>=137,firefox>=134,safari>=26.2,node>=24.15`. `--explain-capabilities` prints what was chosen and why.
 
 The loader adapts at load time where it can, and reports it: an instance's `capabilities` holds what the module required, what the engine offered (by probes a few dozen bytes long) and the `fallbacks` it took, such as `strings:constants`. `capabilities: "strict"` refuses instead of falling back. A refusal names what is missing and the first releases that have it.

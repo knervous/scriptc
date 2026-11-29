@@ -4,7 +4,8 @@ import { BOOL, DYN, STRING, type IrExpr, type IrStmt } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { locOf } from "../program.js";
 import { dynUndefinedExpr, type Lowerer } from "./lowerer.js";
-import { classValueRef, type ClassInfo } from "./lower-classes.js";
+import { classMemberNameOf, classValueRef, type ClassInfo } from "./lower-classes.js";
+import { classMethodValue } from "./class-method-values.js";
 import { classPrototypeData } from "./class-prototypes.js";
 
 export function hasRuntimeStatics(info: ClassInfo): boolean {
@@ -65,7 +66,11 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
         fields.push({ key: ts.isGetAccessorDeclaration(member) ? "get" : "set", value: lowerer.coerceToExpected(lowerer.lowerLambda(member), DYN) });
       } else if (ts.isMethodDeclaration(member) || ts.isPropertyDeclaration(member)) {
         fields.push({ key: "writable", value: lowerer.coerceToExpected({ kind: "boolLit", value: true, type: BOOL, loc: memberLoc }, DYN) });
-        fields.push({ key: "value", value: ts.isMethodDeclaration(member)
+        // A function-local class's prototype method that uses `super` is the class's own compiled method as a value
+        // (its home object is the class): a plain function has no `super` to lower.
+        const compiled = ts.isMethodDeclaration(member) && info.localClass && info.runtimePrototypeMembers?.includes(member) && usesSuper(member)
+          ? classMethodValue(lowerer, member, info, classMemberNameOf(lowerer, member.name) ?? "", memberLoc) : null;
+        fields.push({ key: "value", value: compiled ? lowerer.coerceToExpected(compiled, DYN) : ts.isMethodDeclaration(member)
           ? lowerer.coerceToExpected(lowerer.lowerLambda(member), DYN)
           : member.initializer ? lowerer.lowerExprExpecting(member.initializer, DYN) : dynUndefinedExpr(memberLoc) });
       }
@@ -78,4 +83,17 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
     lowerer.ctx.thisLocal = previousThis;
   }
   return { kind: "seqExpr", stmts: statements, result: receiver, type: receiver.type, loc };
+}
+
+/** A `super` anywhere in the member's body, outside nested non-arrow functions and classes. */
+function usesSuper(member: ts.ClassElement): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (node.kind === ts.SyntaxKind.SuperKeyword) { found = true; return; }
+    if (node !== member && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isMethodDeclaration(node) || ts.isAccessor(node))) return;
+    ts.forEachChild(node, visit);
+  };
+  visit(member);
+  return found;
 }

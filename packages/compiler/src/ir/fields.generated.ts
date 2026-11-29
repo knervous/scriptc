@@ -166,6 +166,7 @@ export function eachStringField(
     }
     case "dynCall": {
       visit(node.kind, "kind");
+      if (typeof node.knownTarget === "string") visit(node.knownTarget, "knownTarget");
       visit(node.calleeName, "calleeName");
       return;
     }
@@ -907,6 +908,9 @@ export function walkExprFields(node: IrExpr, walker: IrFieldWalker, skipType: bo
       walkExprFields(node.callee, walker, skipType);
       if (node.receiver !== undefined && node.receiver !== null) {
         walkExprFields(node.receiver, walker, skipType);
+      }
+      if (node.knownTarget !== undefined && node.knownTarget !== null) {
+        walker.string(node.knownTarget);
       }
       walker.string(node.calleeName);
       if (node.calleeNameValue !== undefined && node.calleeNameValue !== null) {
@@ -3368,7 +3372,7 @@ export type IrFieldsCurrent = [
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynArrLit" }>, "kind" | "elems" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<NonNullable<Extract<NonNullable<Extract<IrExpr, { kind: "dynCall" }>["spreads"]>, readonly unknown[]>[number]>, object>, "arg" | "what">>,
   Unread<ValuesNotRead<Extract<NonNullable<Extract<NonNullable<Extract<IrExpr, { kind: "dynCall" }>["spreads"]>, readonly unknown[]>[number]>, object>["arg"]>>,
-  Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynCall" }>, "kind" | "callee" | "receiver" | "calleeName" | "calleeNameValue" | "args" | "spreads" | "type" | "loc">>,
+  Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynCall" }>, "kind" | "callee" | "receiver" | "knownTarget" | "calleeName" | "calleeNameValue" | "args" | "spreads" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "dynCheck" }>, "kind" | "value" | "preserveRefs" | "refOnly" | "adopt" | "shared" | "exact" | "partialView" | "inferredSite" | "origin" | "pathIndex" | "type" | "loc">>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "dynCheck" }>["preserveRefs"]>>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "dynCheck" }>["refOnly"]>>,

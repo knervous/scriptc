@@ -1,0 +1,116 @@
+{
+ "date": "2026-11-29T01:30:35.999Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 3,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite",
+  "lite-game",
+  "lite-tree",
+  "lite.base",
+  "lite.after",
+  "lite-game.base",
+  "lite-game.after",
+  "lite-tree.base",
+  "lite-tree.after"
+ ],
+ "counts": {
+  "1000": {
+   "lite": {
+    "median": 0.5524999999906868,
+    "p95": 0.8349999999627471,
+    "checksum": 982
+   },
+   "lite-game": {
+    "median": 0.06500000006053597,
+    "p95": 0.14000000001396984,
+    "checksum": 1002.5
+   },
+   "lite-tree": {
+    "median": 0.6750000000465661,
+    "p95": 1.0100000000093132,
+    "checksum": 994.802
+   },
+   "lite.base": {
+    "median": 0.9150000000372529,
+    "p95": 1.2449999999953434,
+    "checksum": 982
+   },
+   "lite.after": {
+    "median": 0.7100000000209548,
+    "p95": 1,
+    "checksum": 982
+   },
+   "lite-game.base": {
+    "median": 0.21250000002328306,
+    "p95": 0.6199999999953434,
+    "checksum": 1002.5
+   },
+   "lite-game.after": {
+    "median": 0.22499999997671694,
+    "p95": 0.5899999999674037,
+    "checksum": 1002.5
+   },
+   "lite-tree.base": {
+    "median": 1.1300000000046566,
+    "p95": 1.5100000000093132,
+    "checksum": 994.802
+   },
+   "lite-tree.after": {
+    "median": 0.9700000000884756,
+    "p95": 1.3149999999441206,
+    "checksum": 994.802
+   }
+  },
+  "10000": {
+   "lite": {
+    "median": 4.23499999998603,
+    "p95": 5.3950000000186265,
+    "checksum": 10098
+   },
+   "lite-game": {
+    "median": 1.0524999999906868,
+    "p95": 1.4649999999674037,
+    "checksum": 10002.5
+   },
+   "lite-tree": {
+    "median": 5.60999999998603,
+    "p95": 9.43500000005588,
+    "checksum": 10027.867
+   },
+   "lite.base": {
+    "median": 7.5750000000116415,
+    "p95": 10.78000000002794,
+    "checksum": 10098
+   },
+   "lite.after": {
+    "median": 6.357499999983702,
+    "p95": 9.625,
+    "checksum": 10098
+   },
+   "lite-game.base": {
+    "median": 1.3999999999068677,
+    "p95": 1.8649999999906868,
+    "checksum": 10002.5
+   },
+   "lite-game.after": {
+    "median": 1.2199999999720603,
+    "p95": 1.494999999878928,
+    "checksum": 10002.5
+   },
+   "lite-tree.base": {
+    "median": 9.482499999925494,
+    "p95": 12.090000000083819,
+    "checksum": 10027.867
+   },
+   "lite-tree.after": {
+    "median": 8.132499999948777,
+    "p95": 10.979999999981374,
+    "checksum": 10027.867
+   }
+  }
+ },
+ "errors": []
+}

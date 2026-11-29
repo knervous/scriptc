@@ -88,7 +88,7 @@ const EXPR_FIELDS: Classified<IrExpr> = {
   recordGet: { shapeId: "other", field: "other" },
   recordKeyGet: { shapeId: "other" },
   dynFrom: { fnName: "other" },
-  dynCall: { calleeName: "other", "spreads[].what": "other" },
+  dynCall: { knownTarget: "fact", calleeName: "other", "spreads[].what": "other" },
   dynInvoke: { method: "other", calleeName: "other", domInterface: "other" },
   dynHasKey: { key: "other" },
   dynDestrCheck: { spelling: "other", firstProp: "other" },

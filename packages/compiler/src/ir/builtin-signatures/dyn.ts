@@ -506,6 +506,8 @@ export const dynSignatures = defineLibFnSignatures({
 // Whether a dyn value is an instance of the class a type key names, or of any subclass (one subtype test).
 "dyn.classInstanceOf": { argTypes: [DYN, STRING], result: BOOL },
 "dyn.isTypedRecord": { argTypes: [DYN], result: BOOL },
+// Whether a delete has removed a property of a compiled object (WasmGC: class field presence then consults the bag).
+"dyn.bagDeleted": { argTypes: [], result: BOOL },
 "dyn.needsOpen": { argTypes: [DYN], result: BOOL },
 "dyn.reflectValue": { argTypes: [DYN], result: DYN },
 "dyn.symbolConstructorValue": { argTypes: [DYN, DYN, DYN], result: DYN },

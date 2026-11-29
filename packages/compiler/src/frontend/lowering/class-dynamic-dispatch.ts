@@ -23,7 +23,7 @@ import { isClassCallback } from "./class-callbacks.js";
 import { refreshDescriptorGuards } from "./class-descriptors.js";
 import { ClassConstructionDispatch } from "./class-construction.js";
 import { emitterRooted } from "./lower-event-emitter.js";
-import { nativeDyn } from "../browser-target.js";
+import { nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 
 const STREAM_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "read", "pause", "resume", "isPaused", "destroy"]);
 const EMITTER_METHODS = new Set(["emit", "on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener"]);
@@ -192,8 +192,38 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
   const tracked = (className: string, field: string): boolean =>
     !!lowerer.classes.get(className)?.def.tracksOwnFields && (isClassOwnEnumerableFieldName(field) ||
       symbolMemberKey(lowerer, lowerer.classes.get(className)!, field, loc) !== null);
+  // A field the root JavaScript class of `className` declares in its body (`_x;`, `_version = 0`), when every instance
+  // field that class declares has no initializer or a literal one: construction defines all of them before any of the
+  // program's code can run on the instance, so outside that class's constructor (which holds the definitions) a write
+  // can only create the property after a delete removed it. The WasmGC lane then asks for the bag only once a delete
+  // has run ($dyn.bagDeleted); presence is still exact.
+  const literalInit = (e: ts.Expression | undefined): boolean => e === undefined || ts.isNumericLiteral(e) || ts.isStringLiteral(e) ||
+    e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword ||
+    ts.isIdentifier(e) && e.text === "undefined" || ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand);
+  const definedAtConstruction = new Map<string, Set<string> | null>();
+  const rootFields = (className: string): { root: string; fields: Set<string> } | null => {
+    let root = lowerer.classes.get(className) ?? null;
+    while (root?.base) root = root.base;
+    if (!root?.decl || !isJsSourceFile(root.decl.getSourceFile())) return null;
+    let fields = definedAtConstruction.get(root.def.name);
+    if (fields === undefined) {
+      const declared = root.decl.members.filter((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) &&
+        !ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.DeclareKeyword));
+      fields = declared.every((m) => ts.isIdentifier(m.name) && literalInit(m.initializer))
+        ? new Set(declared.map((m) => (m.name as ts.Identifier).text)) : null;
+      definedAtConstruction.set(root.def.name, fields);
+    }
+    return fields ? { root: root.def.name, fields } : null;
+  };
+  const intact = (fnName: string, className: string, field: string): boolean => {
+    if (!wasmGcLaneTarget() || !nativeDyn()) return false;
+    const found = rootFields(className);
+    return !!found && found.fields.has(field) && fnName !== `%${found.root}.constructor`;
+  };
   for (const fn of functions) {
     const instrumented = new WeakSet<object>();
+    const guarded = (statement: IrStmt, className: string, field: string): IrStmt => !intact(fn.name, className, field) ? statement
+      : { kind: "if", cond: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc: statement.loc }, then: [statement], else_: null, loc: statement.loc };
     const local = (type: IrType, loc: SrcLoc): Extract<IrExpr, { kind: "varRef" }> => {
       const id = `%fieldCreated.${fn.locals.length}`;
       fn.locals.push({ id, name: id, type, mutable: false });
@@ -207,7 +237,7 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
         instrumented.add(store);
         return { kind: "block", body: [
           { kind: "varDecl", localId: receiver.localId, init: statement.obj, loc: statement.loc },
-          store, created(receiver, statement.className, statement.field, statement.loc),
+          store, guarded(created(receiver, statement.className, statement.field, statement.loc), statement.className, statement.field),
         ], loc: statement.loc };
       },
       expr: (expression) => {
@@ -218,7 +248,7 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
         return { kind: "seqExpr", stmts: [
           { kind: "varDecl", localId: receiver.localId, init: expression.obj, loc: expression.loc },
           { kind: "varDecl", localId: result.localId, init: update, loc: expression.loc },
-          created(receiver, expression.className, expression.field, expression.loc),
+          guarded(created(receiver, expression.className, expression.field, expression.loc), expression.className, expression.field),
         ], result, type: expression.type, loc: expression.loc };
       },
     });
@@ -1030,10 +1060,19 @@ export class ClassDynamicDispatch {
               const bag: IrExpr = read && !["name", "length", "apply", "__proto__"].includes(name)
                 ? { kind: "call", callee: this.constructorPropertyBag(lowerer, loc).name, args: [instanceBag], type: DYN, loc }
                 : instanceBag;
+              // The normalized bag's read: the shared outlined constant-key read (`$dyn.bagGet.<key>`), which for a bag
+              // that is the receiver itself is the receiver's own read.
+              const normalized: IrExpr | null = read
+                ? { kind: "libCall", fn: "dyn.bagGet", args: [bag, read.key, varRef("p.0", DYN, loc)], type: DYN, loc }
+                : null;
+              // Both bag normalizers return a receiver that is neither a class instance nor a class value as it is, so
+              // such a receiver (a plain object: `node._localMatrixLocked`) is read directly, with the site's own inline
+              // cache, without computing its bag through the two helpers.
+              const isClass = (fn: "dyn.isClassInstance" | "dyn.isClassValue"): IrExpr => ({ kind: "libCall", fn, args: [varRef("p.0", DYN, loc)], type: BOOL, loc });
+              const plainReceiver: IrExpr = { kind: "unary", op: "!", type: BOOL, loc, operand: bag === instanceBag ? isClass("dyn.isClassInstance")
+                : { kind: "logical", op: "||", left: isClass("dyn.isClassInstance"), right: isClass("dyn.isClassValue"), type: BOOL, loc } };
               const fallback: IrExpr = read
-                ? { kind: "ternary", cond: { kind: "dynScalarEq", left: bag, right: varRef("p.0", DYN, loc), identity: true, type: BOOL, loc },
-                  then: { ...read, value: bag }, else_: { kind: "libCall", fn: "dyn.bagGet",
-                    args: [bag, read.key, varRef("p.0", DYN, loc)], type: DYN, loc }, type: DYN, loc }
+                ? { kind: "ternary", cond: plainReceiver, then: { ...read, value: varRef("p.0", DYN, loc) }, else_: normalized!, type: DYN, loc }
                 : { ...write!, args: [bag, write!.args[1]!, varRef("p.1", DYN, loc)] };
               const helper: IrFunction = {
                 name: keyedHelperName(lowerer, "%dyn.class.property", key), params, returnType: write ? VOID : DYN,
@@ -1229,7 +1268,9 @@ export class ClassDynamicDispatch {
         if (found && !field && !method || findGenericStaticOn(lowerer, info, dispatch.name) && !method) continue;
         const loc = dispatch.fn.loc;
         const result = field ? varRef(field.globalId, field.type, loc) : method ??
-          (dispatch.name === "prototype" ? classPrototypeData(lowerer, info, loc) : null) ??
+          (dispatch.name === "prototype" ? classPrototypeData(lowerer, info, loc, info.localClass
+            // A function-local class: the prototype of this evaluation's class object.
+            ? { kind: "dynCheck", value: varRef("p.0", DYN, loc), type: { kind: "classval", className: name }, loc } : undefined) : null) ??
           dynUndefinedExpr(loc);
         if (dispatch.name === "name" || dispatch.name === "length" || dispatch.name === "apply") continue;
         dispatch.classes.add(key);
