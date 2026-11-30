@@ -765,6 +765,25 @@ function jsNumberPathFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): I
   if (/@type\b/.test(text.slice(owner.pos, owner.getStart()))) return type;
   return DYN;
 }
+/** Whether a JSDoc `@type` sits on the statement or declaration that holds `node` (a declared type, not an inferred one). */
+function hasJsDocTypeOn(node: ts.Node): boolean {
+  let owner: ts.Node = node;
+  while (!ts.isPropertyDeclaration(owner) && !ts.isExpressionStatement(owner) && owner.parent) owner = owner.parent;
+  return /@type\b/.test(node.getSourceFile().text.slice(owner.pos, owner.getStart()));
+}
+/** A JavaScript class field whose type only inference gives (no JSDoc `@type`): inference in a .js file is not a
+ * declaration, and JavaScript stores whatever is written, so a field inferred as a string, a boolean, an object or an
+ * array (or a union of those with null and undefined) is untyped storage on every dyn model. Number-inferred fields
+ * are number paths' (jsNumberPathFieldType). SCRIPTC_NO_JS_INFERRED_FIELDS=1 keeps the inferred type (an A/B switch). */
+function jsInferredFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): IrType {
+  if (type.kind === "dyn" || !isJsSourceFile(node.getSourceFile())) return type;
+  if (typeof process !== "undefined" && process.env?.["SCRIPTC_NO_JS_INFERRED_FIELDS"] === "1") return type;
+  const widenable = (t: IrType): boolean => t.kind === "string" || t.kind === "bool" || t.kind === "object" || t.kind === "array" || t.kind === "record";
+  const arms = type.kind === "union" ? lowerer.unions.get(type.unionId)?.arms ?? [] : [type];
+  if (!arms.some(widenable) || !arms.every((a) => widenable(a) || a.kind === "undefinedT" || a.kind === "nullT")) return type;
+  if (hasJsDocTypeOn(node) || !lowerer.dynConvertible(type)) return type;
+  return DYN;
+}
 function jsFieldInitializerType(lowerer: Lowerer, type: IrType, expression: ts.Expression): IrType {
   if (ts.isIdentifier(expression)) {
     const symbol = lowerer.checker.getSymbolAtLocation(expression);
@@ -2215,7 +2234,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           }
           type = jsSpeculativeFieldType(lowerer, member, type);
           if (type.kind === "void") lowerer.badType(member.name, lowerer.typeOf(member.name));
-          if (!member.type && !fields.has(member.name.text)) type = jsNumberPathFieldType(lowerer, member, type);
+          if (!member.type && !fields.has(member.name.text)) type = jsInferredFieldType(lowerer, member, jsNumberPathFieldType(lowerer, member, type));
           // Bundled JS declares fields without annotations before assigning
           // them in the constructor. Use the same native checked-dynamic
           // storage as implicit constructor-assigned JS fields.
@@ -3003,7 +3022,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               // super() can invoke a subclass setter or method before its
               // constructor assignments run. These slots start undefined.
               if (base && lowerer.dynConvertible(type)) type = DYN;
-              type = jsNumberPathFieldType(lowerer, assign, type);
+              type = jsInferredFieldType(lowerer, assign, jsNumberPathFieldType(lowerer, assign, type));
               type = jsSpeculativeFieldType(lowerer, assign, type);
               fields.set(name, type);
               fieldOrder.push({ name, type, initializer: undefined });

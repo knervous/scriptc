@@ -511,6 +511,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.typeofGlobalValue": (a: any) => (a !== null && typeof a === "object" && isFacade(a) ? "" : typeof a), "js.typeof.member": (o: any, k: string) => typeof o[k], "js.toStr": strict("string"),
     "js.global": (name: string) => (globalThis as any)[name],
     "js.get": (o: any, k: any) => pageGet(o, k), "js.set": (o: any, k: any, v: any) => { o[K(k)] = v; },
+    // A number key read or written by the page itself: o[n]'s ToPropertyKey is n's ToString, the key js.get would get.
+    "js.getIndex": (o: any, n: number) => o[n], "js.setIndex": (o: any, n: number, v: any) => { o[n] = v; },
     "js.symbolKey": (s: symbol) => symbolKey(s), "js.symbolOf": (k: string) => K(k),
     "js.callSpread": (f: any, pre: any[], spread: any, spelling: string) => callList(f, undefined, spreadArguments(pre, spread, spelling), "f"),
     // A method read off a page object that a typed record stands for: bound to the object, so the typed call reaches it with the right `this`.
@@ -525,12 +527,12 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.toNum": strict("number"), "js.toBool": strict("boolean"),
     "js.parse": (text: string) => JSON.parse(text), "js.stringify": (v: unknown) => JSON.stringify(v),
     // Our facades print as plain snapshots (see print.dyn); page values as themselves.
-    "print.jsval": (v: unknown) => { pending.push(snapshotForPrint(v, new Map())); },
+    "print.jsval": (v: unknown) => { pending.push(printSnapshot(v)); },
     // A native compiled value printed by the page console: our live facades
     // become plain snapshots (a console inspecting a Proxy would show its
     // empty target). Cycles, null prototypes, hidden properties and accessors
     // keep their shape.
-    "print.dyn": (v: unknown) => { pending.push(snapshotForPrint(v, new Map())); },
+    "print.dyn": (v: unknown) => { pending.push(printSnapshot(v)); },
     // A compiled closure as a JS function: the exported invoker checks arguments and runs it.
     // One wrapper per closure (function identity, e.g. removeEventListener).
     "js.fromFn": (closure: object, invoker: string) => {
@@ -579,22 +581,6 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // A compiled generator's page facade inherits %IteratorPrototype% (Symbol.iterator answers the iterator itself).
   const generatorFacadeProto = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), { [Symbol.toStringTag]: { value: "Generator" } });
   const facades = new WeakMap<object, object>(), facadeStructs = new WeakMap<object, object>(), errorObjects = new WeakMap<object, Error>(), errorStructs = new WeakMap<object, object>();
-  const snapshotForPrint = (v: any, seen: Map<object, unknown>): unknown => {
-    // A compiled promise's page Promise prints as the Promise it is.
-    if (v === null || typeof v !== "object" || !isFacade(v) || v instanceof Promise) return v;
-    if (seen.has(v)) return seen.get(v);
-    const proto = Object.getPrototypeOf(v);
-    const copy: any = Array.isArray(v) ? [] : proto === null ? Object.create(null) : classProtoSet.has(proto) ? Object.create(proto) : {};
-    seen.set(v, copy);
-    for (const k of each(Reflect.ownKeys(v))) {
-      if (Array.isArray(copy) && k === "length") continue;
-      const d = Reflect.getOwnPropertyDescriptor(v, k)!;
-      Object.defineProperty(copy, k, "value" in d ? { value: snapshotForPrint(d.value, seen), writable: true, enumerable: !!d.enumerable, configurable: true }
-        : { get: d.get, set: d.set, enumerable: !!d.enumerable, configurable: true } as PropertyDescriptor);
-    }
-    if (Array.isArray(copy)) copy.length = v.length;
-    return copy;
-  };
   const isFacade = (v: object): boolean => FacadeBrand.structOf(v) !== undefined || facadeStructs.has(v);
   // The traps of every native-dyn facade of one kind (0 object, 1 array):
   // built on first use, when the module's dynFacade* exports exist. Each trap
@@ -1022,6 +1008,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     for (const [name, acc] of accessors) Object.defineProperty(proto, classMemberKey(name), { get: acc.get, set: acc.set, enumerable: false, configurable: true } as PropertyDescriptor);
     classProtos.set(level.b, proto);
     classProtoSet.add(proto);
+    compiledClassProtos.add(proto);
     return proto;
   };
   /** The facade traps of a tracked JavaScript class: its property bag (a dyn
@@ -1828,6 +1815,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       });
       facades.set(arr, p);
       facadeStructs.set(p, arr);
+      arrayFacadeSet.add(p);
       return p;
     },
     "js.nullObj": () => Object.create(null),
@@ -2350,6 +2338,55 @@ function notMethod(_o: unknown, k: any, f: unknown): never {
   const o = { [k]: f } as Record<PropertyKey, () => never>;
   return o[k]!();
 }
+/** Every compiled array's facade (any instance), and every compiled class's page prototype: what printSnapshot reads. */
+const arrayFacadeSet = new WeakSet<object>(), compiledClassProtos = new WeakSet<object>();
+const isAnyFacade = (v: object): boolean => FacadeBrand.structOf(v) !== undefined || arrayFacadeSet.has(v);
+/** A value as console shows it at the call: a compiled value's facade (a live Proxy whose target holds nothing, which a
+ * page console or Node's inspect would show empty) becomes a plain copy of what it holds now, and so does a plain page
+ * object or array holding one (a compiled record built as a page literal around a facade). Any other page object (a DOM
+ * node, an instance of a page class) is itself. A compiled promise's page Promise prints as the Promise it is. */
+const printSnapshot = (v: any, seen: Map<object, unknown> = new Map()): unknown => {
+  if (v === null || typeof v !== "object" || v instanceof Promise) return v;
+  const facade = isAnyFacade(v);
+  if (!facade) {
+    const proto = Object.getPrototypeOf(v);
+    if (!(Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null)) return v;
+  }
+  if (seen.has(v)) return seen.get(v);
+  const proto = Object.getPrototypeOf(v);
+  const copy: any = Array.isArray(v) ? [] : proto === null ? Object.create(null) : compiledClassProtos.has(proto) ? Object.create(proto) : {};
+  seen.set(v, copy);
+  for (const k of each(Reflect.ownKeys(v))) {
+    if (Array.isArray(copy) && k === "length") continue;
+    const d = Reflect.getOwnPropertyDescriptor(v, k)!;
+    Object.defineProperty(copy, k, "value" in d ? { value: printSnapshot(d.value, seen), writable: true, enumerable: !!d.enumerable, configurable: true }
+      : { get: d.get, set: d.set, enumerable: !!d.enumerable, configurable: true } as PropertyDescriptor);
+  }
+  if (Array.isArray(copy)) copy.length = v.length;
+  return copy;
+};
+/** The page's console as compiled code reads it (js.global.console): each method logs printSnapshot copies of its
+ * arguments, as a JavaScript program's own values would show at the call, and runs as the console's own method. */
+const consoleViews = new WeakMap<object, object>();
+const consoleView = (c: any): unknown => {
+  if (c === null || typeof c !== "object") return c;
+  const known = consoleViews.get(c);
+  if (known !== undefined) return known;
+  const methods = new Map<PropertyKey, unknown>();
+  const view: object = new Proxy(c, { get: (t, k) => {
+      const f = Reflect.get(t, k, t);
+      if (typeof f !== "function") return f;
+      let m = methods.get(k);
+      if (m === undefined || (m as { raw?: unknown }).raw !== f) {
+        const wrapped = function (this: unknown, ...args: unknown[]) { return Reflect.apply(f, this === view ? t : this, args.map((a) => printSnapshot(a))); };
+        (wrapped as { raw?: unknown }).raw = f;
+        methods.set(k, m = wrapped);
+      }
+      return m;
+    } });
+  consoleViews.set(c, view);
+  return view;
+};
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
   callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : callList(o[k], o, a, "o[k]")), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : callList(f, undefined, a, "f")),
   callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
@@ -2922,7 +2959,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
       const key = global[1]!;
       // NATIVE_SIM: the native host has no page ECMAScript builtins to read (host-ABI §7 answers null); compiled code must not ask.
       if (NATIVE_SIM && NATIVE_ABSENT_GLOBALS.has(key)) return () => undefined;
-      return () => (globalThis as Record<string, unknown>)[key];
+      return key === "console" ? () => consoleView((globalThis as Record<string, unknown>)[key]) : () => (globalThis as Record<string, unknown>)[key];
     };
     const pre = /^(.+)@d(\d+)$/.exec(name);
     if (pre) {

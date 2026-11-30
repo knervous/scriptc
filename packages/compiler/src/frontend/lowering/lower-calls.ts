@@ -4462,13 +4462,20 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
     // clones cycles, a documented divergence). Option validation throws
     // Node's exact errors; the zero-argument call Node's
     // ERR_MISSING_ARGS. Provenance-checked like setTimeout.
+    const staticallyTypedArg = (a: ts.Expression | undefined): boolean => {
+      if (a === undefined) return false;
+      const t = lowerer.mapTypeOf(lowerer.typeOf(a));
+      return t !== null && t.kind !== "dyn" && t.kind !== "jsval" && t.kind !== "void";
+    };
     if (
       ts.isIdentifier(expr.expression) &&
       expr.expression.text === "structuredClone" &&
       (lowerer.isStdlibSymbol(lowerer.resolveValueSymbol(expr.expression) ?? undefined) ||
         // Browser target: the global is declared by the DOM library (page-owned), but a compiled value has no page form to clone:
-        // the compiled clone (typed values by their type, dyn values by the dyn algorithm) is the exact one.
-        (browserTarget() && nativeDyn() && (() => { const sym = lowerer.resolveValueSymbol(expr.expression); const ds = sym ? lowerer.checker.declarationsOf(sym) : [];
+        // the compiled clone (typed values by their type, dyn values by the dyn algorithm) is the exact one. Under engine dyn a
+        // dyn value is a page value, which the page clones; a statically typed argument is compiled data, so it takes the
+        // compiled clone there too (the page's clone refuses the facade engine dyn would hand it).
+        (browserTarget() && (nativeDyn() || staticallyTypedArg(expr.arguments[0])) && (() => { const sym = lowerer.resolveValueSymbol(expr.expression); const ds = sym ? lowerer.checker.declarationsOf(sym) : [];
           return ds.length > 0 && ds.every((d) => isDomLibFile(d.getSourceFile().fileName)); })()))
     ) {
       if (expr.arguments.length === 0) {
@@ -4515,7 +4522,14 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
       }
       // A statically typed value with no options: a deep copy built from the
       // type itself (deep-clone.ts) — nothing is shared with the original.
-      if (expr.arguments.length === 1) {
+      // Options that can do nothing (`{}`, `{ transfer: [] }` as a literal) are
+      // the same call.
+      const inertOptions = (o: ts.Expression | undefined): boolean => {
+        while (o && ts.isParenthesizedExpression(o)) o = o.expression;
+        return !!o && ts.isObjectLiteralExpression(o) && o.properties.every((p) => ts.isPropertyAssignment(p) && p.name !== undefined &&
+          (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === "transfer" && ts.isArrayLiteralExpression(p.initializer) && p.initializer.elements.length === 0);
+      };
+      if (expr.arguments.length === 1 || (expr.arguments.length === 2 && inertOptions(expr.arguments[1]))) {
         const staticT = lowerer.mapTypeOf(lowerer.typeOf(valueNode));
         if (staticT !== null && staticT.kind !== "dyn" && staticT.kind !== "void") {
           const lowered = lowerer.coerceToExpected(lowerer.lowerExpr(valueNode), staticT);

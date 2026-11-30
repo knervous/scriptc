@@ -23,7 +23,7 @@ import { isClassCallback } from "./class-callbacks.js";
 import { refreshDescriptorGuards } from "./class-descriptors.js";
 import { ClassConstructionDispatch } from "./class-construction.js";
 import { emitterRooted } from "./lower-event-emitter.js";
-import { nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { DEFINED_FIELD_PREFIX, definedFieldsOn, definitionNames } from "./class-defined-fields.js";
 
 const STREAM_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "read", "pause", "resume", "isPaused", "destroy"]);
@@ -1902,6 +1902,10 @@ export class ClassDynamicDispatch {
     const slow = this.computedDispatch(lowerer, write
       ? { read: null, write: { kind: "libCall", fn: "dyn.keySet", args: [value, name, stored], type: VOID, loc }, probe: null, reflect: false, numericKey: true, loc }
       : { read: { kind: "dynKeyGet", value, key: name, ...(optional ? { optional: true as const } : {}), type: DYN, loc }, write: null, probe: null, reflect: false, numericKey: true, loc });
+    // Browser target: a page value (a page typed array, any page object) has the page read or write `value[index]` itself,
+    // with the number as its key (ToPropertyKey of a number is its ToString), instead of the string-keyed dispatcher.
+    const pageArm = (then: IrStmt[]): IrStmt[] => browserTarget()
+      ? [{ kind: "if", cond: { kind: "libCall", fn: "dyn.isPageIndexTarget", args: [value], type: BOOL, loc }, then, else_: null, loc }] : [];
     const params = [
       { localId: "p.0", name: "value", type: DYN },
       { localId: "p.index", name: "index", type: F64 },
@@ -1919,6 +1923,7 @@ export class ClassDynamicDispatch {
           { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.typedArrayIndexSet", args: [value, index, stored], type: VOID, loc }, loc },
           { kind: "return", value: null, loc },
         ], else_: null, loc },
+        ...pageArm([{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.pageIndexSet", args: [value, index, stored], type: VOID, loc }, loc }, { kind: "return", value: null, loc }]),
         { kind: "exprStmt", expr: { kind: "call", callee: slow.dispatch.fn.name, args: [value, name, stored], type: VOID, loc }, loc },
         { kind: "return", value: null, loc },
       ] : [
@@ -1931,6 +1936,7 @@ export class ClassDynamicDispatch {
         { kind: "if", cond: { kind: "libCall", fn: "dyn.isStringIndex", args: [value, index], type: BOOL, loc }, then: [
           { kind: "return", value: { kind: "libCall", fn: "dyn.stringIndexGet", args: [value, index], type: DYN, loc }, loc },
         ], else_: null, loc },
+        ...pageArm([{ kind: "return", value: { kind: "libCall", fn: "dyn.pageIndexGet", args: [value, index], type: DYN, loc }, loc }]),
         { kind: "return", value: { kind: "call", callee: slow.dispatch.fn.name, args: [value, name], type: DYN, loc }, loc },
       ], loc,
     };

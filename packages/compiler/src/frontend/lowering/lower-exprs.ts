@@ -8146,7 +8146,11 @@ export function lowerTemplate(lowerer: Lowerer, expr: ts.TemplateExpression): Ir
       // Native dyn: a record, or a union of them, with fields JSON cannot carry (functions, symbols, class instances,
       // recursion) entered unknown BY REFERENCE (dynHoldable), so the cast is an identity test of the typed value — the value itself
       // or the catchable check failure, never a copy rebuilt from data.
+      // The same checked conversion an annotated binding takes (`const x: T = JSON.parse(s)`, coerceToExpected's
+      // dynCheckable): the typed value itself when it is one, else the checked layout of the data. Only a target that
+      // conversion cannot reach keeps the identity-only test.
       if (nativeDyn() && (target.kind === "record" || target.kind === "union")) {
+        if (lowerer.dynCheckable(target)) return { kind: "dynCheck", value: inner, type: target, loc: locOf(expr) };
         return { kind: "dynCheck", value: inner, refOnly: true, type: target, loc: locOf(expr) };
       }
       lowerer.unsupported(

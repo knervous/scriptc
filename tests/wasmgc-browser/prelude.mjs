@@ -1,5 +1,13 @@
 // Host-side fixtures shared by the JS oracle and the compiled run: each
 // fixture talks to "the page" only through these globals.
+// A dom-only fixture (the gate's `@world: dom-only`) runs against a browser's timers: setTimeout and setInterval return a
+// number handle, as a browser's do, where Node returns a Timeout object. Node's Timeout converts to its numeric id, and
+// clearTimeout and clearInterval take that id, so the handle stays usable.
+if (process.env.SCRIPTC_GATE_WORLD === "dom-only") {
+  const nodeSetTimeout = globalThis.setTimeout, nodeSetInterval = globalThis.setInterval;
+  globalThis.setTimeout = function setTimeout(...args) { return +nodeSetTimeout(...args); };
+  globalThis.setInterval = function setInterval(...args) { return +nodeSetInterval(...args); };
+}
 let kept;
 let closed = 0;
 const listeners = new Set();

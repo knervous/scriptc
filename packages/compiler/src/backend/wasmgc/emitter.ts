@@ -890,9 +890,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const readsThis = new Set<string>();
   // Native dyn Map/Set: their arms exist only in programs that build one (dyn.newCollection).
   let usesCollections = false, usesPromiseValue = false, usesUsp = false;
+  /** queueMicrotask enqueues on the async runtime's job queue ($Job): its types must exist before the type group is built,
+   * also in a program with no promise (otherwise the queue's globals had no $Job type, a binaryen assertion). */
+  let usesMicrotasks = false;
   /** hostHandles: every identifier-like string VALUE in the program's IR (a method or property name, a string literal; not IR field names). A builtin prototype member
    * is materialised as a compiled closure only when the program names it somewhere (protoMemberByAtom). */
   const mentionedNames = new Set<string>();
+  if (!(opts.engineDyn || types.nativeDyn)) {
+    for (const f of mod.functions) walkObjects(f.body, (o: any) => { if (o.fn === "timers.queueMicrotask") usesMicrotasks = true; });
+    if (usesMicrotasks) types.promiseTypes();
+  }
   if (opts.engineDyn || types.nativeDyn) for (const f of mod.functions) {
     // The flag tests below are substring tests on the body's JSON text. Without hostHandles (the one case that reads the text for its
     // identifiers) each is the property test it spells: an object with `fn` equal to the named library call. A body is serialised only
@@ -905,7 +912,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       if (lib === "dyn.this" || lib === "dyn.generatorThis") readsThisFlag = true;
       else if (lib === "dyn.newCollection") collectionsFlag = true;
       else if (lib === "dyn.collectionCtor") collectionsFlag = ctorFlag = true;
+      else if (lib === "timers.queueMicrotask") usesMicrotasks = true;
     });
+    if (opts.hostHandles && jsonOf().includes('"fn":"timers.queueMicrotask"')) usesMicrotasks = true;
+    if (usesMicrotasks) types.promiseTypes();
     if (opts.hostHandles) for (const hit of jsonOf().matchAll(/(?<=[:[,])"([A-Za-z_$][\w$]*)"(?=[,\]}])/g)) mentionedNames.add(hit[1]!);
     // The Promise constructor read as a value (react-dom's localPromise): the async runtime types are needed before the type group is built.
     const mayHoldCtor = opts.hostHandles ? true : ctorFlag;
@@ -18300,6 +18310,31 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.if(isA(m.local.get(v, A), "dyn:str"),
             m.i32.and(m.i32.and(m.f64.ge(num(), m.f64.const(0)), m.f64.lt(num(), len)), m.f64.eq(m.f64.floor(num()), num())),
             m.i32.const(0))], i32);
+      }
+      // A page value's element (the index dispatcher's page arm, browser target): the page reads or writes `v[n]` with the
+      // number as its key, as js.get would with the number's ToString. Under hostHandles the native host has no such
+      // imports, and the arm is never taken (the test answers false there).
+      case "dyn.isPageIndexTarget": {
+        if (!types.nativeDyn) return unsupported(name, loc);
+        if (!browser || opts.hostHandles) return m.block(null, [m.drop(expr(args[0]!)), m.i32.const(0)], i32);
+        const v = temp(A);
+        return m.block(null, [m.local.set(v, expr(args[0]!)), isPageValue(() => m.local.get(v, A))], i32);
+      }
+      case "dyn.pageIndexGet": {
+        if (!types.nativeDyn) return unsupported(name, loc);
+        if (!browser || opts.hostHandles) return m.block(null, [m.drop(expr(args[0]!)), m.drop(expr(args[1]!)), m.unreachable()], A);
+        return m.call(defineHelper("$dyn.pageIndexGet", () => {
+          m.addFunction("$dyn.pageIndexGet", binaryen.createType([A, f64]), A, [],
+            fromJsC([hostCall("js.getIndex", [pageExt(m.local.get(0, A)), m.local.get(1, f64)], [binaryen.externref, f64], binaryen.externref)], A));
+        }), [expr(args[0]!), expr(args[1]!)], A);
+      }
+      case "dyn.pageIndexSet": {
+        if (!types.nativeDyn) return unsupported(name, loc);
+        if (!browser || opts.hostHandles) return m.block(null, [m.drop(expr(args[0]!)), m.drop(expr(args[1]!)), m.drop(expr(args[2]!)), m.unreachable()]);
+        return m.call(defineHelper("$dyn.pageIndexSet", () => {
+          m.addFunction("$dyn.pageIndexSet", binaryen.createType([A, f64, A]), binaryen.none, [],
+            hostCall("js.setIndex", [pageExt(m.local.get(0, A)), m.local.get(1, f64), m.call(dynToJs(), [m.local.get(2, A)], binaryen.externref)], [binaryen.externref, f64, binaryen.externref], binaryen.none));
+        }), [expr(args[0]!), expr(args[1]!), expr(args[2]!)], binaryen.none);
       }
       case "dyn.stringIndexGet": {
         if (!types.nativeDyn) return unsupported(name, loc);

@@ -604,6 +604,10 @@ function analyzePass(mod: IrModule, opts: PointsToOptions): PointsTo {
       case "dyn.defineProperty": { const v = node(); load(a[2]!, "value", v); const g = node(); load(a[2]!, "get", g); call(g, [], a[0]!, v, `${sid(x)}`); store(a[0]!, x.args[1]?.kind === "strLit" ? x.args[1].value : ANY, v); edge(a[0]!, out); return out; }
       case "dyn.arrayIndexGet": case "dyn.arrayIteratorAt": load(a[0]!, IDX, out); return out;
       case "dyn.typedArrayIndexGet": return prim(out, "num");
+      // A page value's element, read or written by the page (browser target): a page value out, the stored value to the page.
+      case "dyn.pageIndexGet": fromPage(out); return out;
+      case "dyn.pageIndexSet": edge(a[2]!, ESC); return prim(out, "undef");
+      case "dyn.isPageIndexTarget": return prim(out, "bool");
       case "dyn.stringIndexGet": case "dyn.stringConstructor": return prim(out, "str");
       case "dyn.forInKeys": { const o = `arr:${fn}#${sid(x)}`; add(out, o); prim(field(o, ANY), "str"); return out; }
       case "dyn.copyDataProperties": edge(a[0]!, out); copyFields(a[1]!, a[0]!); return out;

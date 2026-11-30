@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 4696 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 4720 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -3847,6 +3847,7 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/collection-optional-receiver.ts`
 - `tests/wasmgc-browser/fixtures/collection-site-reruns-in-loop.ts`
 - `tests/wasmgc-browser/fixtures/computed-key-plain-object.ts`
+- `tests/wasmgc-browser/fixtures/console-record-array-field.ts`
 - `tests/wasmgc-browser/fixtures/const-global-expressions.ts`
 - `tests/wasmgc-browser/fixtures/corpus-accessor-spread-helper.js`
 - `tests/wasmgc-browser/fixtures/corpus-accessor-spread.ts`
@@ -5064,6 +5065,10 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed-lib/node_modules/incnarrow/index.js`
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed-lib/node_modules/incnarrow/package.json`
 - `tests/wasmgc-browser/fixtures/npm-increment-narrowed.ts`
+- `tests/wasmgc-browser/fixtures/npm-inferred-field-writes-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-inferred-field-writes-lib/node_modules/inferfield/index.js`
+- `tests/wasmgc-browser/fixtures/npm-inferred-field-writes-lib/node_modules/inferfield/package.json`
+- `tests/wasmgc-browser/fixtures/npm-inferred-field-writes.ts`
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/index.d.ts`
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/index.js`
@@ -5194,6 +5199,10 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/page-callee-spread-strings.ts`
 - `tests/wasmgc-browser/fixtures/page-closure-globals-null-string.ts`
 - `tests/wasmgc-browser/fixtures/page-data-into-interface-layouts.ts`
+- `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/node_modules/pageidx/index.js`
+- `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/node_modules/pageidx/package.json`
+- `tests/wasmgc-browser/fixtures/page-index-numeric-keys.ts`
 - `tests/wasmgc-browser/fixtures/page-interface-method-receiver.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread-records.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread.ts`
@@ -5279,6 +5288,7 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/q-fromcharcode-alias.ts`
 - `tests/wasmgc-browser/fixtures/q-fromcharcode-any.ts`
 - `tests/wasmgc-browser/fixtures/q-fromcharcode-apply.ts`
+- `tests/wasmgc-browser/fixtures/queue-microtask-no-promises.ts`
 - `tests/wasmgc-browser/fixtures/r2-array-delete.ts`
 - `tests/wasmgc-browser/fixtures/r2-array-holes.ts`
 - `tests/wasmgc-browser/fixtures/r2-late-host-catch.ts`
@@ -5553,6 +5563,16 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare-helper.js`
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare.ts`
 - `tests/wasmgc-browser/fixtures/string-key-chain.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-class.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-cycle.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-function-member.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-index-record.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-map-set.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-nested-arrays.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-record.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-shared.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-transfer-member.ts`
+- `tests/wasmgc-browser/fixtures/structured-clone-dom-transfer.ts`
 - `tests/wasmgc-browser/fixtures/structured-clone-dyn.ts`
 - `tests/wasmgc-browser/fixtures/structured-clone-sink.ts`
 - `tests/wasmgc-browser/fixtures/structured-clone-typed-record.ts`
@@ -5775,6 +5795,10 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/web-builtins-sweep.ts`
 - `tests/wasmgc-browser/fixtures/wildcard-module-imports-env.d.ts`
 - `tests/wasmgc-browser/fixtures/wildcard-module-imports.ts`
+- `tests/wasmgc-browser/fixtures/world-dom-console-record-array.ts`
+- `tests/wasmgc-browser/fixtures/world-dom-console.ts`
+- `tests/wasmgc-browser/fixtures/world-dom-queue-microtask.ts`
+- `tests/wasmgc-browser/fixtures/world-dom-timers.ts`
 - `tests/wasmgc-browser/fnprobe.mjs`
 - `tests/wasmgc-browser/gate.mjs`
 - `tests/wasmgc-browser/guarded-specialization.mjs`

@@ -5,14 +5,19 @@
 //   // @known-defect-expect: compile: <diagnostic substring>
 //   // @known-defect-expect: run: <outcome> <error substring>
 //   // @known-defect-expect: stdout: <substring of the wrong output>
+//   // @known-defect-expect(<lanes>): ...   a lane's own signature, when the defect fails differently by lane: the first
+//       directive whose lanes include the gate's lane (or that names none) is the signature there.
 //
 // `outcome` is an exact gate outcome (exit:1, signal:SIGABRT, timeout, ...). With a run signature, a strict release
 // build that refuses at compile time with a diagnostic containing the text is the same defect (the dev build's fence,
 // refused where a strict release build refuses every reachable fence).
 
-/** Parses the `@known-defect-expect` directive; null when absent. */
-export function parseKnownDefectExpect(src) {
-  const raw = /^\/\/ @known-defect-expect: (.+)$/m.exec(src)?.[1]?.trim();
+/** Parses the `@known-defect-expect` directive that applies in `lane` (the first whose lane list includes it, or that
+ * names none; without a lane, the first that names none); null when none applies. */
+export function parseKnownDefectExpect(src, lane) {
+  const lines = [...src.matchAll(/^\/\/ @known-defect-expect(?:\(([^)]*)\))?: (.+)$/gm)];
+  const applies = (list) => list === undefined || (lane !== undefined && list.split(",").map((x) => x.trim()).includes(lane));
+  const raw = lines.find((m) => applies(m[1]))?.[2]?.trim();
   if (raw === undefined) return null;
   const compile = /^compile: (.+)$/.exec(raw);
   if (compile) return { phase: "compile", text: compile[1].trim() };

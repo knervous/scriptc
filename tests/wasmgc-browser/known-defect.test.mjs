@@ -110,3 +110,12 @@ test("strict release: a run signature accepts the release build's compile refusa
   assert.equal(judgeKnownDefect([compileFail(refused.diagnostics), refused], sig, { strictRelease: true }).ok, false);
   assert.equal(judgeKnownDefect([dev, compileFail(refused.diagnostics, { mode: "release", crashed: true })], sig, { strictRelease: true }).ok, false);
 });
+
+test("a lane's own signature: the first directive whose lanes include the lane, else one without a list", () => {
+  const src = "// @known-defect(engine,native): x\n// @known-defect-expect(engine): stdout: DOMException\n// @known-defect-expect(native,native-any): run: exit:1 TypeError: expected object\n// @known-defect-expect: compile: other\n";
+  assert.deepEqual(parseKnownDefectExpect(src, "engine"), { phase: "stdout", text: "DOMException" });
+  assert.deepEqual(parseKnownDefectExpect(src, "native-any"), { phase: "run", outcome: "exit:1", text: "TypeError: expected object" });
+  assert.deepEqual(parseKnownDefectExpect(src, "native-sim"), { phase: "compile", text: "other" });
+  assert.equal(parseKnownDefectExpect("// @known-defect-expect(engine): stdout: x\n", "native"), null);
+  assert.deepEqual(parseKnownDefectExpect("// @known-defect-expect: stdout: y\n"), { phase: "stdout", text: "y" });
+});

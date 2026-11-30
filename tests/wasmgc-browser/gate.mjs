@@ -47,6 +47,8 @@
 //       text. Run: the exact outcome (exit:1, signal:SIGABRT, ...) and a first
 //       error line containing the text. Stdout: exit:0 with output containing
 //       the text (a wrong-output defect).
+//   // @known-defect-expect(<lanes>): ...   the signature in the listed lanes, for a defect that fails
+//       differently by lane (one line per signature); a line without a lane list applies elsewhere.
 //   // @release-refuses: <diagnostic>   a fence the dev build defers to run time (the program never
 //       reaches it): the dev build runs and matches Node, and a strict release build (--strict-release,
 //       --production) refuses at compile time with that diagnostic; a release build that compiles fails.
@@ -54,6 +56,14 @@
 //       opt-in compile profile under test); pair it with @native-only when the
 //       option needs the native model. Under --production a fixture may not
 //       override the production recipe's options.
+//   // @world: dom-only   compile the fixture the way a browser project without Node types is compiled: the
+//       DOM library only, with this directory's checking options but none of its world/*.d.ts (whose
+//       `/// <reference types="node" />` gives every other fixture Node's declarations of the web globals,
+//       such as structuredClone, which a browser project does not see). Node runs the fixture as usual.
+//       It is compiled alone (no batch), and its directory must have no tsconfig.json or jsconfig.json of
+//       its own (the link would find it). No other value is accepted. The browser lanes' "page" is Node plus
+//       prelude.mjs, so a page behaviour Node lacks must come from the prelude: a dom-only fixture's runs get
+//       browser timers (setTimeout and setInterval return number handles) through SCRIPTC_GATE_WORLD.
 //   // @hits[(<lanes>)]: <regex>   fast-path coverage: in the dev build, some
 //       function whose name matches <regex> must be entered at least once
 //       (fnprobe.mjs counts entries). An output-only comparison passes even
@@ -256,6 +266,26 @@ const jsdomResolves = () => jsdomResolved ??= (() => {
   try { createRequire(path.resolve(here, "../../../react-probe/profile-deps/package.json")).resolve("jsdom"); return true; } catch { return false; }
 })();
 
+/** A dom-only fixture's compile entry: the fixture through a link to its directory, beside a tsconfig.json with
+ * this directory's compiler options and no `include` (so no world/*.d.ts, no Node types). The compiler finds a
+ * project's tsconfig from the entry's own directory, and relative imports resolve inside the linked directory. */
+const domOnlyEntries = new Map();
+function domOnlyEntry(file) {
+  const dir = path.dirname(file);
+  let link = domOnlyEntries.get(dir);
+  if (link === undefined) {
+    const root = path.join(out, `dom-only-${sha(dir).slice(0, 12)}`);
+    fs.mkdirSync(root, { recursive: true });
+    const text = fs.readFileSync(path.join(here, "tsconfig.json"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1").replace(/,(\s*[}\]])/g, "$1");
+    const { compilerOptions } = JSON.parse(text);
+    fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions, include: [] }, null, 2) + "\n");
+    link = path.join(root, "fixtures");
+    if (!fs.existsSync(link)) fs.symlinkSync(dir, link, "dir");
+    domOnlyEntries.set(dir, link);
+  }
+  return path.join(link, path.basename(file));
+}
+
 /** One fixture, every requested mode. */
 async function check(compile, name) {
   const acc0 = { ...acc };
@@ -283,6 +313,13 @@ async function check(compile, name) {
   const defect = /^\/\/ @known-defect\(([^)]*)\): (.+)$/m.exec(src);
   const knownDefect = defect && lanesOf(defect[1]) ? defect[2].trim() : undefined;
   const extraOptions = JSON.parse(/^\/\/ @options: (.+)$/m.exec(src)?.[1] ?? "{}");
+  const world = /^\/\/ @world: (.+)$/m.exec(src)?.[1]?.trim();
+  if (world !== undefined && world !== "dom-only") return { name, input: sha(src), ok: false, builds: [{ mode: "all", ok: false, why: `@world: ${world} is not a world (dom-only is)` }] };
+  // The compiler looks for a tsconfig from the entry's directory, here the link to the fixture's own directory: a config
+  // there would be found through the link and replace the dom-only one.
+  if (world === "dom-only" && ["tsconfig.json", "jsconfig.json"].some((c) => fs.existsSync(path.join(path.dirname(file), c))))
+    return { name, input: sha(src), ok: false, builds: [{ mode: "all", ok: false, why: "@world: dom-only needs a fixture directory without its own tsconfig.json or jsconfig.json" }] };
+  const entry = world === "dom-only" ? domOnlyEntry(file) : file;
   if (production) {
     const clash = Object.keys(PRODUCTION_OPTIONS).filter((k) => k in extraOptions && JSON.stringify(extraOptions[k]) !== JSON.stringify(PRODUCTION_OPTIONS[k]));
     if (clash.length) return { name, input: sha(src), ok: false, builds: [{ mode: "all", ok: false, why: `@options overrides the production recipe (${clash.join(", ")})` }] };
@@ -292,7 +329,10 @@ async function check(compile, name) {
   const profile = /^\/\/ @profile: (.+)$/m.exec(src)?.[1]?.trim();
   const expected = profile ? [...src.matchAll(/^\/\/ @expect: ?(.*)$/gm)].map((x) => x[1] + "\n").join("")
     : nativeRefusal ? [...src.matchAll(/^\/\/ @expect-native: ?(.*)$/gm)].map((x) => x[1] + "\n").join("") : null;
-  const jsRun = refuse ? null : run([file], undefined, path.dirname(file));
+  // The browser lanes' page is Node plus the prelude: a dom-only fixture's runs (the JavaScript oracle's and the build's)
+  // get the browser behaviours Node lacks from the prelude (timers with number handles).
+  const worldEnv = world === "dom-only" ? { SCRIPTC_GATE_WORLD: "dom-only" } : undefined;
+  const jsRun = refuse ? null : run([file], worldEnv, path.dirname(file));
   // A profile divergence is judged against its declared output, never silently.
   const nativeFence = nativeRefusal ? /^\/\/ @expect-native-fence: (.+)$/m.exec(src)?.[1]?.trim() : undefined;
   // @release-refuses: <diagnostic substring>: the dev build runs and matches; a strict release build (--strict-release / --production)
@@ -307,7 +347,7 @@ async function check(compile, name) {
     let r;
     const tc = performance.now();
     try {
-      r = await compile(file, { outDir: out, outPath: wasm, outputKind: "wasmgc", browser: true, dynModel, ...(nativeAny ? {experimentalTsNativeAny:true}:{}), ...(production ? { interfaceClassArms: true, conditions: ["wasmgc"] } : {}), ...(specialize ? { experimentalJsSpecialize: specialize } : {}), ...(i31 ? { experimentalDynI31: true } : {}), ...(fuseCasts ? { fuseTestCasts: true } : {}), ...(nativeSim ? { noPageFacades: true } : {}), ...(inlineSlots !== null ? { experimentalDynInlineSlots: inlineSlots } : {}), ...extraOptions, batchRoots: batch, ...(mode === "dev" ? { optimization: "dev" } : {}), ...(strictRelease && mode === "release" ? { release: true } : {}) });
+      r = await compile(entry, { outDir: out, outPath: wasm, outputKind: "wasmgc", browser: true, dynModel, ...(nativeAny ? {experimentalTsNativeAny:true}:{}), ...(production ? { interfaceClassArms: true, conditions: ["wasmgc"] } : {}), ...(specialize ? { experimentalJsSpecialize: specialize } : {}), ...(i31 ? { experimentalDynI31: true } : {}), ...(fuseCasts ? { fuseTestCasts: true } : {}), ...(nativeSim ? { noPageFacades: true } : {}), ...(inlineSlots !== null ? { experimentalDynInlineSlots: inlineSlots } : {}), ...extraOptions, batchRoots: world === "dom-only" ? undefined : batch, ...(mode === "dev" ? { optimization: "dev" } : {}), ...(strictRelease && mode === "release" ? { release: true } : {}) });
     } catch (e) {
       // A compiler crash is a failure of this fixture, never of the gate.
       r = { ok: false, diagnostics: [{ message: `compiler crash: ${String(e?.message ?? e).split("\n")[0]}` }], crashed: true };
@@ -334,10 +374,10 @@ async function check(compile, name) {
     } else {
       build.bytes = fs.statSync(wasm).size;
       build.output = sha(fs.readFileSync(wasm));
-      Object.assign(build, run([runner, wasm], nativeSim ? { SCRIPTC_WASMGC_NATIVE_SIM: "1" } : undefined, path.dirname(file)));
+      Object.assign(build, run([runner, wasm], nativeSim || worldEnv ? { ...(nativeSim ? { SCRIPTC_WASMGC_NATIVE_SIM: "1" } : {}), ...worldEnv } : undefined, path.dirname(file)));
       // Same stdout, the same exact outcome, and (when both fail) the same error.
       build.ok = build.stdout === oracle.stdout && build.outcome === oracle.outcome && (oracle.outcome === "exit:0" || (nativeFence ? build.error.includes(nativeFence) : build.error === oracle.error));
-      if (build.ok && mode === "dev" && hitSpecs.length) Object.assign(build, await fastPathHits(wasm, hitSpecs, path.dirname(file)));
+      if (build.ok && mode === "dev" && hitSpecs.length) Object.assign(build, await fastPathHits(wasm, hitSpecs, path.dirname(file), worldEnv));
     }
     item.builds.push(build);
     if (!build.ok) item.ok = false;
@@ -352,7 +392,7 @@ async function check(compile, name) {
   }
   if (knownDefect) {
     item.knownDefect = knownDefect;
-    const signature = parseKnownDefectExpect(src);
+    const signature = parseKnownDefectExpect(src, lane);
     if (signature) {
       // Every build must fail with the signed failure; anything else is a verdict.
       item.knownDefectSignature = signature;
@@ -371,14 +411,14 @@ async function check(compile, name) {
 }
 
 /** Entry counts of the functions named by `specs` in one instrumented run. */
-async function fastPathHits(wasm, specs, cwd) {
+async function fastPathHits(wasm, specs, cwd, worldEnv) {
   const probe = wasm.replace(/\.wasm$/, ".probe.wasm"), counts = probe + ".counts.json";
   const { bytes, names } = await instrument(fs.readFileSync(wasm), new RegExp(specs.map((r) => `(?:${r})`).join("|")));
   fs.writeFileSync(probe, bytes);
   fs.rmSync(counts, { force: true });
   const t = performance.now();
   const r = spawnSync(process.execPath, [...wasmNodeArgs, "--import", prelude, "--import", path.join(here, "fnprobe.mjs"), runner, probe], { cwd, encoding: "utf8", timeout: 20000,
-    env: { ...process.env, FNPROBE_OUT: counts, FNPROBE_MAP: "" } });
+    env: { ...process.env, ...worldEnv, FNPROBE_OUT: counts, FNPROBE_MAP: "" } });
   acc.runMs += performance.now() - t;
   let byName = {};
   try { byName = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(counts, "utf8"))).map(([k, v]) => [names[+k.slice(1)] ?? k, v])); } catch { /* no counts: every spec misses */ }
