@@ -1,5 +1,7 @@
 packages:
   - "packages/*"
+  # Not a workspace package until it is published: it resolves LUI and React by path (its README says how).
+  - "!packages/lui-react"
   - "internal/*"
   - "tests/fixtures/effect4"
 minimumReleaseAgeExclude:

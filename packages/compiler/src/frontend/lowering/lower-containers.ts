@@ -13,7 +13,7 @@ import { ARRAY_METHODS, COLLECTION_ITERATOR_METHODS, MAP_METHODS, SET_COMBINE_ME
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 import { forOfVarTarget, lowerDestructuringAssign } from "./lower-stmts.js";
 import { isJsSourceFile, locOf } from "../program.js";
-import { islandPrimitiveExit, lowerDynDispatchMethodCall } from "./lower-calls.js";
+import { dynCallArgs, islandPrimitiveExit, lowerDynDispatchMethodCall } from "./lower-calls.js";
 import { pageIterableSpread } from "./lower-exprs.js";
 import { buildArraySortFn } from "./lower-array-sort.js";
 import { arrayIndexPresent, arrayValueRead, arrayValueStore, arrayValueType, currentArrayIndexPresent } from "./array-values.js";
@@ -213,6 +213,13 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
    * direct call of a synthetic loop function (see lowerArrayHofCall and
    * friends). Null when this isn't an ambient array method call. tsc has
    * already checked arity and argument types against ambient/scriptc.d.ts. */
+  /** An array type whose elements are any-arrays, at any depth (`any[][]`). */
+  function nestedAnyArray(lowerer: Lowerer, t: ts.Type): boolean {
+    if (!lowerer.checker.isArrayType(t)) return false;
+    const elem = lowerer.checker.getTypeArguments(t as ts.TypeReference)[0];
+    return elem !== undefined && (lowerer.checkerAnyArrayType(elem) || nestedAnyArray(lowerer, elem));
+  }
+
   export function lowerArrayMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (lowerer.chainBlocked(access, call)) return null;
@@ -221,7 +228,7 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
     let receiverIr = lowerer.mapTypeOf(lowerer.typeOf(access.expression));
     const checkerReceiver = lowerer.checker.getTypeAtLocation(access.expression);
     const implicitArrayReceiver = receiverIr?.kind === "array" &&
-      (checkerReceiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || lowerer.checkerAnyArrayType(checkerReceiver));
+      (checkerReceiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || lowerer.checkerAnyArrayType(checkerReceiver) || nestedAnyArray(lowerer, checkerReceiver));
     // A checker-`any[]` receiver (the readonly-array Array.isArray quirk)
     // whose VALUE lowers to a real static array (maybeNarrow's isArray
     // bridge): ride the ordinary tables on the lowered element type — the
@@ -235,6 +242,8 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
       (receiverIr === null || receiverIr.kind === "dyn" ||
         (receiverIr.kind === "array" && receiverIr.elem.kind === "dyn")) &&
       (lowerer.checkerAnyArray(access.expression) ||
+        // An array of any-arrays (`[[a.x, a.y]]` over untyped values, `any[][]`), which maps to dyn under native any.
+        nestedAnyArray(lowerer, lowerer.typeOf(access.expression)) ||
         // A checker-`any` CHAIN whose value lowers to a real static array
         // (`context.stack.split('\n').slice(2)` — the dyn-receiver string
         // machinery answered string[]): same rule, any-typed spelling.
@@ -959,6 +968,15 @@ function lowerArraySearchCall(
   const needle: IrExpr = call.arguments[0]
     ? lowerer.lowerExpr(call.arguments[0])
     : { kind: "unitLit", unit: "undefined", type: UNDEFINED_T, loc };
+  // Untyped elements searched for a value of another type (`["x", o.name].includes("y")`): JavaScript's own search on
+  // the array, whose equality (strict, or SameValueZero for includes) runs on the values as they are; the result checks
+  // back to its boolean or number. (A needle of the element's own type keeps the intrinsic below.)
+  if ((elem.kind === "dyn" || elem.kind === "jsval") && browserTarget() &&
+      !(method !== "lastIndexOf" && call.arguments.length === 1 && typeEquals(needle.type, elem))) {
+    const args = [lowerer.coerceToExpected(needle, DYN), ...call.arguments.slice(1).map((a) => lowerer.coerceToExpected(lowerer.lowerExpr(a), DYN))];
+    const value: IrExpr = { kind: "dynInvoke", recv: lowerer.coerceToExpected(receiver, DYN), method, calleeName: access.getText(), args, type: DYN, loc };
+    return { kind: "dynCheck", value, type: method === "includes" ? BOOL : F64, loc };
+  }
   const fromIndex: IrExpr = call.arguments[1]
     ? lowerPositionArgument(lowerer, call.arguments[1], numLit(0, loc))
     : method === "lastIndexOf"
@@ -2543,8 +2561,14 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
     // inferred predicate proves a new narrowing; explicit assertions keep
     // the same refusal boundary as filter.
     const valueT = arrayValueType(lowerer, elem);
+    // An untyped receiver's untyped elements (`[o.a, o.b].find(cb)`): the element value is itself the result, absent
+    // included, so the call is JavaScript's own find on the array (the checker's `any` result has no static type).
+    if (bindUntyped && (valueT.kind === "dyn" || valueT.kind === "jsval") && browserTarget()) {
+      return { kind: "dynInvoke", recv: lowerer.coerceToExpected(receiver, DYN), method, calleeName: access.getText(), args: dynCallArgs(lowerer, call), type: DYN, loc };
+    }
     const checkerReceiver = lowerer.mapTypeOf(lowerer.typeOf(access.expression));
-    const checkerResult = lowerer.irTypeOf(call);
+    // (the checker's result only matters for a typed receiver: an untyped one answers its element value type)
+    const checkerResult = bindUntyped ? valueT : lowerer.irTypeOf(call);
     const unchangedElement = checkerReceiver?.kind === "array" &&
       typeEquals(checkerResult, arrayValueType(lowerer, checkerReceiver.elem));
     const resultT = bindUntyped ? valueT : checkerResult;
@@ -4400,7 +4424,10 @@ export function nullishCollectionOrEmpty(lowerer: Lowerer, node: ts.Expression):
 
 /** Snapshot a collection for immediate iteration. Array reads and callback
  * parameters may retain an undefined arm even when the checker spells a
- * bare collection. Observe that arm before touching native storage. */
+ * bare collection. Observe that arm before touching native storage. An
+ * array with such an arm (`let [r, i] = rows()` reads `number[] | undefined`)
+ * is itself when present, as the spread then copies it; absent, the spread
+ * throws JavaScript's TypeError. */
 export function lowerCollectionSpread(lowerer: Lowerer, source: IrExpr, node: ts.Expression): IrExpr | null {
   if (source.type.kind === "map") return mapEntriesArray(lowerer, source);
   if (source.type.kind === "jsval" && isDomIndexedCollection(lowerer, node)) return domCollectionArray(lowerer, source, node);
@@ -4409,9 +4436,9 @@ export function lowerCollectionSpread(lowerer: Lowerer, source: IrExpr, node: ts
   };
   if (source.type.kind !== "union") return null;
   const arms = lowerer.unions.get(source.type.unionId)?.arms;
-  const tag = arms?.findIndex((arm) => arm.kind === "map" || arm.kind === "set") ?? -1;
+  const tag = arms?.findIndex((arm) => arm.kind === "map" || arm.kind === "set" || arm.kind === "array") ?? -1;
   const collection = arms?.[tag];
-  if ((collection?.kind !== "map" && collection?.kind !== "set") ||
+  if ((collection?.kind !== "map" && collection?.kind !== "set" && collection?.kind !== "array") ||
       !arms?.every((arm, index) => index === tag || isUnitType(arm))) return null;
   const loc = locOf(node);
   const slot = lowerer.declareHiddenLocal("%collectionSpread", source.type);
@@ -4421,7 +4448,9 @@ export function lowerCollectionSpread(lowerer: Lowerer, source: IrExpr, node: ts
   };
   const entries: IrExpr = collection.kind === "map"
     ? mapEntriesArray(lowerer, narrowed)
-    : { kind: "setIntrinsic", method: "toArray", receiver: narrowed, args: [], type: arrayOf(collection.elem), loc };
+    : collection.kind === "set"
+      ? { kind: "setIntrinsic", method: "toArray", receiver: narrowed, args: [], type: arrayOf(collection.elem), loc }
+      : narrowed;
   return {
     kind: "seqExpr", stmts: [{ kind: "varDecl", localId: slot.id, init: source, loc }],
     result: {

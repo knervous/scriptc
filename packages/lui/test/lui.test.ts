@@ -49,6 +49,12 @@ describe("embedded and adopting programs", () => {
   });
 });
 
+describe("mounting", () => {
+  test("a missing root is a TypeError naming the program", async () => {
+    expect(await run("missingRoot")).toEqual([true, 'program("app", root): root is null, not an element to mount into']);
+  });
+});
+
 describe("DOM timing", () => {
   test("onMount runs with the element in the document", async () => {
     expect(await run("mountTiming")).toEqual({ connected: true, focused: true });

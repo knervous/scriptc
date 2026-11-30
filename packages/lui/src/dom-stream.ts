@@ -147,6 +147,12 @@ export function isConnected(e: LElement): boolean {
   while (n.parentNode !== null) n = n.parentNode;
   return n.pageNode !== null;
 }
+/** Whether a removal let the element go: removing a node releases it and its subtree from the bridge's tables at once, so
+ * an element under a removed one (a program's root inside a host element its parent removed) is no longer under a
+ * node adopted from the page, and an operation on it would name nodes the page no longer has. */
+export function isReleased(e: LElement): boolean {
+  return !isConnected(e);
+}
 export function contains(outer: LElement, inner: LElement): boolean {
   return outer.contains(inner);
 }

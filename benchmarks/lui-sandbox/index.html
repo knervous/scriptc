@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LUI Sandbox</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f6f4ef; --fg: #1d1b18; --line: #d8d2c4; --accent: #8a5a1c; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #14130f; --fg: #ece6d8; --line: #3a362d; --accent: #d9a35a; } }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+    .controls output { font-family: ui-monospace, monospace; font-size: 12px; }
+    #stage { border: 1px solid var(--line); padding: 12px; }
+    .lane { display: flex; gap: 16px; align-items: flex-start; }
+    .hotbar { display: grid; grid-template-columns: repeat(12, 64px); gap: 4px; }
+    .slot { height: 56px; display: grid; place-items: center; border: 1px solid var(--line); background: none; color: inherit; }
+    .slot.cooling { border-color: var(--accent); }
+    .slot .cd { font-size: 11px; color: var(--accent); }
+    .chat { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; width: 520px; font-size: 12px; }
+    .chat .tell { color: var(--accent); }
+    .panels { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; flex: 1; }
+    .panel { border: 1px solid var(--line); padding: 4px 6px; }
+    .panel h3 { margin: 0; font-size: 11px; font-weight: 600; }
+    .island { border: 1px dashed var(--accent); padding: 8px; min-width: 140px; }
+  </style>
+</head>
+<body>
+  <script src="./sandbox.js"></script>
+</body>
+</html>

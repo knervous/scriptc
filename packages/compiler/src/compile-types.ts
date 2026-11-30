@@ -186,6 +186,12 @@ export interface CompileBaseOptions {
    * other numbers keep the host path. On by default; `false` (or SCRIPTC_NO_WASMGC_INT_STRINGS=1) takes every number's text
    * from the host again. */
   inModuleIntStrings?: boolean;
+  /** Experimental, browser builds (off by default): `Math.sin`, `Math.cos` and `Math.tan` are the host's own (the page's
+   * `Math.sin`, passed to the module unwrapped as its `math.sin` import), so their bits are those of the engine the
+   * program runs beside, on every engine and architecture; the other transcendentals stay in the module.
+   * SCRIPTC_WASMGC_HOST_TRIG=1 is the same. The functions are bound when the module is instantiated, as the in-module
+   * kernels are fixed: a later reassignment of `Math.sin` is not seen either way. */
+  experimentalHostMath?: boolean;
   /** Experimental WasmGC option (off by default; RESULTS MAY DIFFER IN THE
    * LOW BITS): the SIMD library's `relaxed_*` operations (f32x4.relaxed_madd,
    * relaxed_nmadd) lower to Relaxed SIMD instructions instead of their
@@ -274,13 +280,19 @@ export interface CompileBaseOptions {
    * variable keeps the page's buffer: the page gets its own buffer back, and later views see the page's writes
    * made before them, but writes through a compiled view stay in the copy. */
   experimentalPageBuffersStayPage?: boolean;
-  /** WasmGC lanes: JavaScript's undefined reaching a slot declared `number` is held there (the reserved undefined NaN)
-   * instead of trapping. Also SCRIPTC_WASMGC_UNDEFINED_SLOTS=1. Opt-in while it is measured. */
+  /** WasmGC lanes: JavaScript's undefined reaching a slot declared `number` or `string` is held there (the reserved
+   * undefined NaN, the null string) instead of trapping. On by default; false (or SCRIPTC_NO_UNDEFINED_SLOTS=1) turns
+   * it off. */
   experimentalUndefinedSlots?: boolean;
   /** WasmGC native lanes: a cast of an untyped object to a pure dictionary (`unknown as Record<string, T>`) is a view of
    * that object (reads checked per read, writes, deletes and keys the object's own) instead of a checked copy. Also
    * SCRIPTC_WASMGC_CAST_WRITE_THROUGH=1. Opt-in while it is measured. */
   experimentalCastWriteThrough?: boolean;
+  /** Browser target: a JavaScript function's JSDoc parameter types are trusted only where the checker (checkJs)
+   * verifies its body with zero diagnostics, and only through a typed clone that verified callers reach directly and
+   * every other caller reaches through an entry check on the arguments (frontend/lowering/checked-jsdoc.ts). Every
+   * other JSDoc type is a description, as under SCRIPTC_JS_SPECULATIVE_TYPES=1. Also SCRIPTC_WASMGC_CHECKED_JSDOC=1. */
+  experimentalCheckedJsdoc?: boolean;
   /** Native-host builds (docs/HOST_IMPORT_ABI.md §5/§7): page nodes arrive as the host's
    * handle struct; compiled-value tests treat it as a page value. */
   hostHandles?: boolean;

@@ -17,6 +17,8 @@ Object.assign(globalThis, {
   // error's name, and Reflect's boolean.
   auditDefineKey: (o, key, value, writable) => { try { Object.defineProperty(o, key, writable === undefined ? { value } : { value, writable }); return "ok"; } catch (e) { return e.name; } },
   auditReflectDefineKey: (o, key, value) => Reflect.defineProperty(o, key, { value }),
+  // A Uint8Array over a SharedArrayBuffer the page makes (compiled code has no SharedArrayBuffer constructor).
+  auditSharedView: (n) => new Uint8Array(new SharedArrayBuffer(n)),
   auditKeep: (v) => { kept = v; },
   auditKept: () => kept,
   auditCompare: (v) => console.log("same", v === kept),
@@ -441,6 +443,9 @@ globalThis.auditArrayFacade = (a) => {
 globalThis.auditCanvas = (width, height) => ({ width, height, getContext: () => null });
 // Calls a compiled callback from the page with a typed array and a promise.
 globalThis.auditCallWithBytes = (cb) => cb(new Uint8Array([3, 5, 7]), Promise.resolve(11), { width: 2, height: 3 });
+
+// What page code sees of an error handed to it: its classes, name, message, stack presence and tag.
+globalThis.auditErrorShape = (e) => [e instanceof Error, e instanceof TypeError, e.name, e.message, typeof e.stack, Object.prototype.toString.call(e)].join(" ");
 
 // Typed host modules (HOST_IMPORT_ABI section 7) a fixture may import: `host:test-host`, a plain-JS implementation the harness
 // supplies to instantiateWasmGc({ modules }) (run-wasm.mjs answers it under any `<scheme>:test-host` a fixture declares). Sync and Promise-returning functions of every ABI result kind, and a rejection.

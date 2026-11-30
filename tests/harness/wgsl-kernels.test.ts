@@ -382,6 +382,42 @@ describe.skipIf(!chromiumLane)("kernel lane: WGSL on WebGPU in headless Chromium
     }
   }, 600_000);
 
+  test("inner loops their literal range cannot bound are refused under shadow and lower; a well-formed one keeps its shadow", async (ctx) => {
+    if (!gpu) ctx.skip();
+    const file = join(fixtures, "shadow-inner.ts");
+    const node = spawnSync(process.execPath, [file], { encoding: "utf8", timeout: 120_000 });
+    expect(node.status, node.stderr).toBe(0);
+    // Each function's loops: the outer loop, then its inner loop taken by itself.
+    const refused: Record<string, string[]> = {
+      halfBound: ["an inner loop that is bounded at the non-integer 2.5 ('k')", "the induction variable 'k' is bounded at the non-integer 2.5"],
+      halfStart: ["an inner loop that starts at the non-integer 0.5 ('k')", "the induction variable 'k' starts at the non-integer 0.5"],
+      skipping: ["the body writes the inner loop's induction variable 'k'", "the body writes the induction variable 'k'"],
+    };
+    for (const mode of ["shadow", "lower"] as const) {
+      const dir = mkdtempSync(join(tmpdir(), `wgsl-kernels-inner-${mode}-`));
+      const r = await compile(file, { outputKind: "wasmgc", outDir: dir, outPath: join(dir, "shadow-inner.wasm"), release: true, browser: true, dynModel: "native", experimentalKernelDiscovery: mode });
+      if (!r.ok) throw new Error(r.diagnostics.map((d) => d.message).join("\n"));
+      const report = JSON.parse(readFileSync(join(dir, "shadow-inner.kernel-discovery.json"), "utf8")) as { loops: { function: string; verdict: string; reason?: string }[] };
+      for (const [fn, reasons] of Object.entries(refused)) {
+        const loops = report.loops.filter((x) => x.function === fn);
+        expect([mode, fn, loops.map((l) => [l.verdict, l.reason])]).toEqual([mode, fn, reasons.map((r) => ["refuse", r])]);
+      }
+      expect([mode, report.loops.filter((x) => x.function === "rows").map((l) => l.verdict)]).toEqual([mode, ["accept", "accept"]]);
+      if (mode !== "shadow") continue;
+      const manifest = JSON.parse(readFileSync(join(dir, "shadow-inner.kernels.json"), "utf8")) as { auto: { name: string; mode: string; function: string; precision: string }[] };
+      // No kernel for the refused loops; rows keeps its shadow (the program's top-level fill loop has one too).
+      const shadowed = manifest.auto.filter((k) => k.mode === "shadow").map((k) => k.function);
+      expect([shadowed.includes("rows"), shadowed.filter((f) => f in refused)]).toEqual([true, []]);
+      const run = await chromium({ dir, stem: "shadow-inner", node: node.stdout, manifest, refusedCodes: [] } as unknown as Built, false);
+      expect([run.error, run.errors, run.unavailable]).toEqual([undefined, [], []]);
+      expect(run.console).toBe(node.stdout);
+      const rowsKernel = manifest.auto.find((k) => k.mode === "shadow" && k.function === "rows")!.name;
+      const rows = run.reports.filter((x) => x.kernel === rowsKernel && (x as { shadow?: boolean }).shadow) as (Report & { overTolerance?: number; intMismatches?: number })[];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const x of rows) expect([x.overTolerance ?? 0, x.intMismatches ?? 0]).toEqual([0, 0]);
+    }
+  }, 600_000);
+
   test("the billboard recipe's re-base: within 1 ulp of the library's result but where anchor and origin cancel, nanometres there", async (ctx) => {
     if (!gpu) ctx.skip();
     const b = await build("billboard-rebase");

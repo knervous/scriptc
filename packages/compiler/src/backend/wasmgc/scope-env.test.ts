@@ -43,3 +43,58 @@ describe("scope environments: number shadows and clones", () => {
     expect(out.groups[0]!.types.length).toBe(2);
   });
 });
+
+// `function main() { let x = 0; const f = () => { let y = 0; const g = () => { y = x; }; }; }`: g captures f's
+// local and f's own capture.
+const mainFn: IrFunction = {
+  name: "main", params: [], returnType: VOID, loc,
+  locals: [{ id: "x.0", name: "x", type: DYN, mutable: true, boxed: true }, { id: "f.0", name: "f", type: DYN, mutable: false }],
+  body: [
+    { kind: "varDecl", localId: "x.0", init: num(0), loc },
+    { kind: "varDecl", localId: "f.0", init: { kind: "closure", fnName: "%fn.f", captures: ["x.0"], type: fnType, loc }, loc },
+  ] as IrStmt[],
+} as unknown as IrFunction;
+const fFn: IrFunction = {
+  name: "%fn.f", params: [], returnType: VOID, loc, captures: [{ localId: "x.0", name: "x", type: DYN }],
+  locals: [{ id: "y.0", name: "y", type: DYN, mutable: true, boxed: true }, { id: "g.0", name: "g", type: DYN, mutable: false }],
+  body: [
+    { kind: "varDecl", localId: "y.0", init: num(0), loc },
+    { kind: "varDecl", localId: "g.0", init: { kind: "closure", fnName: "%fn.g", captures: ["y.0", "x.0"], type: fnType, loc }, loc },
+  ] as IrStmt[],
+} as unknown as IrFunction;
+const gFn: IrFunction = {
+  name: "%fn.g", params: [], returnType: VOID, loc,
+  captures: [{ localId: "y.0", name: "y", type: DYN }, { localId: "x.0", name: "x", type: DYN }],
+  locals: [], body: [{ kind: "assign", localId: "y.0", value: ref("x.0", DYN), loc }] as IrStmt[],
+} as unknown as IrFunction;
+
+describe("scope environments: chained scopes (off with SCRIPTC_NO_WASMGC_SHARED_ENVS)", () => {
+  const fns = [mainFn, fFn, gFn];
+  const byName = new Map(fns.map(f => [f.name, f]));
+  const withShared = <T>(on: boolean, body: () => T): T => {
+    const before = process.env["SCRIPTC_NO_WASMGC_SHARED_ENVS"];
+    if (on) delete process.env["SCRIPTC_NO_WASMGC_SHARED_ENVS"]; else process.env["SCRIPTC_NO_WASMGC_SHARED_ENVS"] = "1";
+    try { return body(); } finally { if (before === undefined) delete process.env["SCRIPTC_NO_WASMGC_SHARED_ENVS"]; else process.env["SCRIPTC_NO_WASMGC_SHARED_ENVS"] = before; }
+  };
+  test("off: single captures stay cells and g has an environment struct of two carriers", () => {
+    const out = withShared(false, () => scopeEnvironments(fns, byName));
+    expect(out.groups).toEqual([]);
+    const g = out.layouts.get("%fn.g")!;
+    expect(g.direct).toBe(false);
+    expect(g.chain).toBeUndefined();
+  });
+  test("on: g runs on f's scope struct, which links to f's root (main's cell: no closure runs on main's scope)", () => {
+    const out = withShared(true, () => scopeEnvironments(fns, byName));
+    expect(out.groups.find(x => x.fn === "main")).toBeUndefined();
+    const fGroup = out.groups.find(x => x.fn === "%fn.f")!;
+    expect(fGroup.members).toEqual(["y.0"]);
+    expect(fGroup.up).toEqual({ kind: "box", type: DYN });
+    expect(fGroup.key).toContain(";up:");
+    expect(out.layouts.get("%fn.f")!.direct).toBe(true);
+    const g = out.layouts.get("%fn.g")!;
+    expect(g.chain?.root).toEqual({ kind: "group", group: fGroup });
+    expect(g.chain?.creator).toBe("%fn.f");
+    // y: the root itself; x: through `up`, then f's one carrier (its root).
+    expect(g.chain?.paths).toEqual([[], [{ kind: "up", group: fGroup }]]);
+  });
+});

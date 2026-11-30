@@ -1,5 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget, isBundlerSpecifier, isHostModule } from "../browser-target.js";
+import { browserTarget, checkedJsdocEnabled, isBundlerSpecifier, isHostModule } from "../browser-target.js";
+import { jsSpeculativeBindingIsDyn, surelyKindsFor } from "./js-speculative-types.js";
+import { boundaryDecidedGlobals } from "./checked-jsdoc.js";
 import { everyStmtList, everyTypeChild } from "../../ir/traverse.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Module-graph lowering: splitting each source file into its parts, the
@@ -2172,6 +2174,11 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
             // Unannotated JS function values need that state too: callers
             // before the initializer must see undefined and a TypeError.
             if (isJsSourceFile(sf) && isVarDeclared(decl) && type.kind === "func" && lowerer.dynConvertible(type)) type = DYN;
+            // checkedJsdoc (the JavaScript boundary rule): a module binding keeps a scalar only when its initializer and
+            // every write are proved, decided here, before any body reads the global (the declaration statement's own
+            // check, lowerVarDecl's module-global path, may not widen it after them).
+            const boundaryDecided = checkedJsdocEnabled() && nameNode === decl.name;
+            if (boundaryDecided && jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), nameNode, type, null, (id) => lowerer.unions.get(id)?.arms)) type = DYN;
             // Codec records keep that state in the ordinary optional union;
             // lexical codec declarations retain their separate TDZ guard.
             const codec = type.kind === "record" && recordTextCodecClass(lowerer.shapes.get(type.shapeId)!) !== null;
@@ -2198,6 +2205,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
               ...(((codec || type.kind === "func") && !isVarDeclared(decl)) ? { tdz: true as const } : {}),
               ...(lowerer.earlyTdz.lexical.has(symbol) ? { tdzFlag: true as const } : {}),
             };
+            if (boundaryDecided) boundaryDecidedGlobals.add(g);
             lowerer.globalsBySymbol.set(symbol, g);
             lowerer.globalsList.push(g);
             // Mutable checked-dynamic LET globals ride the same entry

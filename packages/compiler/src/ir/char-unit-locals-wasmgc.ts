@@ -146,6 +146,11 @@ function optionalRead(init: IrExpr | null | undefined): OptionalRead | null {
 }
 
 const ORDERED = new Set(["<", "<=", ">", ">="]);
+/** A switch case test of one code unit (a bare literal, or the literal as the union's string arm): its code. */
+const unitCaseCode = (t: IrExpr): number | null => {
+  const lit = t.kind === "unionWrap" ? t.value : t;
+  return lit?.kind === "strLit" && lit.value.length === 1 ? lit.value.charCodeAt(0) : null;
+};
 /** A one-unit literal as the union's string arm, or as a bare literal under dynFrom. */
 const unitLiteral = (e: IrExpr): number | null => {
   const lit = e.kind === "unionWrap" || e.kind === "dynFrom" ? e.value : null;
@@ -197,6 +202,9 @@ function rewriteOptionalFunction(fn: IrFunction): IrFunction {
       if (n.kind === "varDecl" && candidates.has(n.localId)) {
         const read = optionalRead(n.init);
         if (read && read.unionId === candidates.get(n.localId)) { reads.set(n.localId, read); note(understood, n.localId); note(declarations, n.localId); }
+      } else if (n.kind === "switch" && n.disc.kind === "varRef" && candidates.has(n.disc.localId) && n.cases.some((c) => c.test !== null) &&
+          n.cases.every((c) => c.test === null || unitCaseCode(c.test) !== null)) {
+        note(understood, n.disc.localId);
       } else if (n.kind === "unionEq" || n.kind === "libCall" || n.kind === "unionIsTag") {
         const use = optionalUse(n as IrExpr);
         if (use && candidates.has(use.id)) {
@@ -249,6 +257,17 @@ function rewriteOptionalFunction(fn: IrFunction): IrFunction {
     return mapExprChildren(e, rewriteExpr, rewriteStmt);
   };
   const rewriteStmt = (s: IrStmt): IrStmt => {
+    // `switch (c) { case "x": … }`: the cases compare code units (a missing character, NaN, matches none).
+    if (s.kind === "switch" && s.disc.kind === "varRef" && held.has(s.disc.localId))
+      return {
+        ...s,
+        disc: unitRef(s.disc.localId, s.disc.loc),
+        cases: s.cases.map((c) => ({
+          ...c,
+          test: c.test === null ? null : { kind: "numLit", value: unitCaseCode(c.test)!, type: F64, loc: c.test.loc },
+          body: c.body.map(rewriteStmt),
+        })),
+      };
     if (s.kind === "varDecl" && held.has(s.localId)) {
       const read = reads.get(s.localId)!;
       return { ...s, init: { kind: "libCall", fn: "str.unitAt", args: [rewriteExpr(read.s), rewriteExpr(read.i)], type: F64, loc: s.init!.loc } };

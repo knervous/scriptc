@@ -32,3 +32,9 @@ function lex(src: string): string {
   return out.join("|");
 }
 console.log("lex", lex("ab 12,x9 Q"), lex(""), lex("   "));
+function kind(s: string, i: number): string {
+  const c = s[i];
+  switch (c) { case "a": return "a"; case "\uD83D": return "high"; case "z": return "z"; default: return "other"; }
+}
+const w = "a\uD83Dz";
+console.log("switch", kind(w, 0), kind(w, 1), kind(w, 2), kind(w, 9), kind(w, -1), kind("", 0));

@@ -6,6 +6,13 @@ All notable changes to scriptc will be documented in this file.
 
 <!-- release:start -->
 
+### Fixes
+
+- **WasmGC: undefined in `number` and `string` slots behaves as in JavaScript.** An element or character read past the end, a value from untyped code or a promise result that is undefined now stays undefined when it reaches a slot declared `number` or `string`, where it used to throw. `typeof`, `=== undefined`, `??`, truthiness, `String()`, templates, concatenation, comparisons, JSON, `console.log` and member reads (Node's TypeError) all answer as Node does, and a `string`-typed `s[i]` past the end reads undefined instead of "". Turn it off with `experimentalUndefinedSlots: false` or `SCRIPTC_NO_UNDEFINED_SLOTS=1`. Three cases still differ from Node:
+  - a JavaScript `null` reaching a `number` slot throws;
+  - `v + 1` with an undefined string `v` concatenates instead of adding;
+  - `x!` into a slot of the asserted class or function type throws where Node keeps null or undefined.
+
 ## 0.2.4
 
 ### Features

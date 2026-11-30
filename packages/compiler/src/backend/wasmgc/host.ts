@@ -97,6 +97,7 @@ const spreadArguments = (pre: unknown[], spread: any, spelling: string): unknown
 // through the engine's own Reflect.apply and Reflect.construct, captured when this module loads, and lists are copied
 // and joined by index. A spread of the program's own iterable stays a spread, so the protocol runs where JS runs it.
 const reflectApply = Reflect.apply, reflectConstruct = Reflect.construct, ProxyCtor = Proxy;
+const promiseThen = Promise.prototype.then, ignoreRejection = (): void => {};
 /** The lists' elements in order, copied by index into a fresh array (no iteration protocol, no Array.prototype method). */
 const joined = (...lists: ArrayLike<unknown>[]): any[] => {
   const out: any[] = [];
@@ -145,10 +146,24 @@ const MATH_IMPORTS = [
   "sin", "sinh", "cos", "cosh", "tan", "tanh", "asin", "asinh", "acos", "acosh", "atan", "atanh",
   "cbrt", "exp", "expm1", "log", "log1p", "log2", "log10", "atan2", "pow", "random",
 ] as const;
+/** Math.sin, Math.cos and Math.tan as the loader found them when it loaded, and whether each is the engine's own (a
+ * native function of that name). A module that imports them (experimentalHostMath, or inModuleMath off) calls them with
+ * no page-epoch bump around the call (dom-mirror PAGE_CODE_FREE). The engine's own run no page code, so those are bound
+ * as they are; a replacement the page had made before the loader loaded (a polyfill, an instrumentation shim) may, so
+ * it is bound behind the module's `page.touch` export, whose entry moves the page epoch after each call. Whatever is
+ * found here stays bound: a replacement the page makes later is not seen, as the in-module routines ignore one. */
+const LOADED_TRIG: Record<string, unknown> = { sin: Math.sin, cos: Math.cos, tan: Math.tan };
+const engineMath = (name: string): boolean => {
+  const f = LOADED_TRIG[name];
+  return typeof f === "function" && f.name === name && /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(f));
+};
+const ENGINE_TRIG: Record<string, boolean> = { sin: engineMath("sin"), cos: engineMath("cos"), tan: engineMath("tan") };
 
 /** Per-instance hooks the host needs after instantiation (the drain export). */
 export interface WasmGcHostState {
   drain?: () => void;
+  /** The module's `page.touch` export: its entry moves the page epoch (a replaced Math trig function ran page code). */
+  pageTouch?: () => void;
   reportUnhandled?: () => void;
   /** The module's linear memory (typed-array storage) and its free export. */
   memory?: { buffer: ArrayBuffer };
@@ -450,6 +465,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const promisePages = new WeakMap<object, object>();
   host["js.promisePage"] = (struct: object) => promisePages.get(struct) ?? null;
   host["js.keepPromisePage"] = (struct: object, page: object) => { promisePages.set(struct, page); FacadeBrand.stamp(page, struct); };
+  // The compiled promise behind a mirror is handled (compiled code subscribed to it): so is the mirror, on the page.
+  host["js.promisePageHandled"] = (struct: object) => { const page = promisePages.get(struct); if (page) reflectApply(promiseThen, page, [undefined, ignoreRejection]); };
   // A page ArrayBuffer copied in at the crossing (the module's bytesAdoptPage export allocates, then copies here).
   host["bytes.pageLength"] = (b: ArrayBuffer) => b.byteLength;
   host["bytes.copyInPage"] = (b: ArrayBuffer, base: number) => {
@@ -481,6 +498,32 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const at = span(base, bytes);
     new Uint8Array(at.buffer, at.start, bytes).set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
   };
+  // A page view loop's copy back (ir/page-view-loops-wasmgc.ts): the compiled copy's bytes at `base` into the view.
+  host["bytes.copyBack"] = (v: ArrayBufferView, base: number) => {
+    if (compiledView(v)) return;
+    const n = v.byteLength, at = span(base, n);
+    new Uint8Array(v.buffer, v.byteOffset, n).set(new Uint8Array(at.buffer, at.start, n));
+  };
+  // A view of compiled storage (our own view, or one the page built over compiled storage's buffer): a page view
+  // loop reads and writes the storage itself through it (bytes.fromJs answers the compiled view, no copy).
+  const compiledView = (v: object): boolean => viewOwners.has(v) || storageKept.has(v);
+  // Whether a page value is a typed array a page view loop may read through a compiled copy, and its kind (an index of
+  // `kinds`), or -1: read through the original getters (a page cannot redirect them), a typed array of one of the nine
+  // kinds, either a view of compiled storage, or a view over a buffer that is neither shared, detached nor module memory.
+  host["js.pageLoopKind"] = (v: unknown) => {
+    if (typeof v !== "object" || v === null) return -1;
+    const tag = TA_TAG.call(v) as string | undefined;
+    const k = tag === undefined ? -1 : PAGE_LOOP_KINDS.indexOf(tag);
+    if (k < 0) return -1;
+    if (compiledView(v)) return k;
+    const b = TA_BUFFER.call(v) as ArrayBuffer;
+    if (isShared(b) || moduleBuffers.has(b) || (AB_DETACHED !== undefined && AB_DETACHED.call(b) === true)) return -1;
+    return k;
+  };
+  // Whether two copied page views share a buffer (a write through one copy would not reach the other). A view of
+  // compiled storage is not copied, and no copied view's buffer is module memory.
+  host["js.pageViewsAlias"] = (a: unknown, b: unknown) => (TA_TAG.call(a) !== undefined && TA_TAG.call(b) !== undefined
+    && !compiledView(a as object) && !compiledView(b as object) && TA_BUFFER.call(a) === TA_BUFFER.call(b) ? 1 : 0);
   host["print.bytes"] = (kind: number, base: number, len: number) => {
     const Ctor = kinds[kind]!;
     const bytes = len * Ctor.BYTES_PER_ELEMENT;
@@ -983,6 +1026,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     let proto = classProtos.get(level.b);
     if (proto) return proto;
     proto = Object.create(classProto(levels, at + 1, errorBase)) as object;
+    // An Error-rooted facade is a Proxy, which has no [[ErrorData]]: its tag answers "Error" for Object.prototype.toString
+    // (isError-style checks), on the level just above Error.prototype.
+    if (errorBase && at === levels.length - 1) Object.defineProperty(proto, Symbol.toStringTag, { value: "Error", writable: false, enumerable: false, configurable: true });
     const ex = state.exports as any, cls = level.n;
     const ctor = { [cls]: function () { throw new TypeError(`Class constructor ${cls} cannot be invoked from JavaScript (a compiled class)`); } }[cls]!;
     Object.defineProperty(ctor, "prototype", { value: proto, writable: false, enumerable: false, configurable: false });
@@ -1283,7 +1329,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const toDyn = (v: any): unknown => {
     if (v === undefined) return null;
     switch (typeof v) {
-      case "object": return v === null ? (enc ?? encoding()).n : ourObject(v) ?? adoptPageBuffer(v) ?? v;
+      case "object": return v === null ? (enc ?? encoding()).n : ourObject(v) ?? errorStructs.get(v) ?? adoptPageBuffer(v) ?? v;
       case "string": return v;
       case "function": return ourFunction(v) ?? v;
       case "number": return (v | 0) === v && v >= -0x40000000 && v <= 0x3fffffff && (v !== 0 || 1 / v > 0) ? v : (enc ?? encoding()).num(v);
@@ -1394,7 +1440,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // One-call page-value classification for $dyn.fromJs (native dyn):
     // 0 undefined, 1 number, 2 false, 3 true, 4 one of our wrappers, 5 other.
     "js.classify": (v: any) => (v === undefined ? 0 : typeof v === "number" ? 1 : v === false ? 2 : v === true ? 3
-      : (typeof v === "object" ? v !== null && (ourObject(v) !== undefined || (v instanceof ArrayBuffer && (v as ArrayBuffer & { resizable?: boolean }).resizable !== true && state.exports?.["bytesAdoptPage"] !== undefined)) : typeof v === "function" && ourFunction(v) !== undefined) ? 4 : 5),
+      // (a compiled error's page form is ours too: js.unwrapAny answers its compiled error)
+      : (typeof v === "object" ? v !== null && (ourObject(v) !== undefined || errorStructs.has(v) || (v instanceof ArrayBuffer && (v as ArrayBuffer & { resizable?: boolean }).resizable !== true && state.exports?.["bytesAdoptPage"] !== undefined)) : typeof v === "function" && ourFunction(v) !== undefined) ? 4 : 5),
     // A host result in the encoding $dyn.fromJsD decodes without a host call
     // (`<name>@d<arity>` imports apply it to their result): undefined is the
     // null externref; a string, a symbol, a bigint, an integer V8 internalizes
@@ -2031,6 +2078,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   host["js.date.parse.1"] = (s: any) => Date.parse(s);
   for (const n of DATE_UTC_ARITIES) host[`js.date.UTC.${n}`] = (...a: any[]) => reflectApply(Date.UTC, Date, a);
   for (const name of MATH_IMPORTS) host[`math.${name}`] = (Math as unknown as Record<string, (...args: number[]) => number>)[name];
+  for (const name of ["sin", "cos", "tan"]) {
+    const f = LOADED_TRIG[name] as (x: number) => number;
+    host[`math.${name}`] = ENGINE_TRIG[name] ? f : function (x: number) { try { return reflectApply(f, Math, [x]); } finally { state.pageTouch?.(); } };
+  }
   // NATIVE_SIM: the native host refuses a member operation on a compiled (opaque) value ("not a host object"). The web host's `in`,
   // hasOwnProperty and propertyIsEnumerable answer false for one silently, so those refuse here too and a fixture sees the gap.
   if (NATIVE_SIM) {
@@ -2387,6 +2438,12 @@ const consoleView = (c: any): unknown => {
   consoleViews.set(c, view);
   return view;
 };
+/** The original %TypedArray%.prototype getters (js.pageLoopKind), taken before any page code runs. */
+const TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const TA_TAG = Object.getOwnPropertyDescriptor(TA_PROTO, Symbol.toStringTag)!.get! as (this: unknown) => unknown;
+const TA_BUFFER = Object.getOwnPropertyDescriptor(TA_PROTO, "buffer")!.get! as (this: unknown) => unknown;
+const AB_DETACHED = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get as ((this: unknown) => unknown) | undefined;
+const PAGE_LOOP_KINDS = ["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array"];
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
   callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : callList(o[k], o, a, "o[k]")), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : callList(f, undefined, a, "f")),
   callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
@@ -3172,6 +3229,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     if (!view["memory"] && instance.exports["memory"]) view["memory"] = instance.exports["memory"];
     state.exports = view;
     if (view["drain"]) state.drain = view["drain"] as () => void;
+    if (typeof instance.exports["page.touch"] === "function") state.pageTouch = instance.exports["page.touch"] as () => void;
     if (view["reportUnhandled"]) state.reportUnhandled = view["reportUnhandled"] as () => void;
     if (view["memory"]) state.memory = view["memory"] as { buffer: ArrayBuffer };
     // An imported memory the module does not re-export: the one supplied.

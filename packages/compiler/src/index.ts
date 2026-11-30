@@ -6,7 +6,7 @@ import { intrinsicModule } from "./ir/intrinsic-libraries.js";
 import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
 import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
-import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
+import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc } from "./frontend/browser-target.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
 import { prepareExecutableModule } from "./executable/prepare.js";
@@ -236,6 +236,11 @@ export function sourceTargetPlatform(env: NodeJS.ProcessEnv = process.env): stri
   return configuredTargetPlatform(env);
 }
 
+/** experimentalCheckedJsdoc, or SCRIPTC_WASMGC_CHECKED_JSDOC=1 for a build whose script cannot pass it. */
+function checkedJsdocRequested(opts: { experimentalCheckedJsdoc?: boolean }): boolean {
+  return opts.experimentalCheckedJsdoc ?? process.env["SCRIPTC_WASMGC_CHECKED_JSDOC"] === "1";
+}
+
 /** SCRIPTC_STRICT_FRONTEND: `strictFrontend` for a build whose script cannot pass it ("1" for `true`, or the option
  * object as JSON). An explicit option wins. */
 function strictFrontendFromEnv(): CompileBaseOptions["strictFrontend"] {
@@ -255,7 +260,8 @@ export function analyze(entryPath: string, opts: AnalyzeOptions = {}): AnalyzeRe
   setNativeDyn(browser && opts.dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && (opts as { experimentalPageBuffersStayPage?: boolean }).experimentalPageBuffersStayPage === true);
-  setUndefinedSlots((opts as { experimentalUndefinedSlots?: boolean }).experimentalUndefinedSlots === true);
+  setUndefinedSlots((opts as { experimentalUndefinedSlots?: boolean }).experimentalUndefinedSlots !== false);
+  setCheckedJsdoc(browser && checkedJsdocRequested(opts as { experimentalCheckedJsdoc?: boolean }));
   setInterfaceClassArms(opts.interfaceClassArms ?? browser);
   setStrictFrontend(opts.strictFrontend ?? strictFrontendFromEnv());
   setCompileConditions(opts.conditions ?? []);
@@ -369,7 +375,8 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   setNativeDyn(browser && (opts as { dynModel?: string }).dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && opts.experimentalPageBuffersStayPage === true);
-  setUndefinedSlots(opts.experimentalUndefinedSlots === true);
+  setUndefinedSlots(opts.experimentalUndefinedSlots !== false);
+  setCheckedJsdoc(browser && checkedJsdocRequested(opts));
   setHostHandles(browser && opts.dynModel === "native" && opts.hostHandles === true);
   setStripSourceSites(opts.stripSourceSites === true);
   setSourcePathPrefixMap(opts.sourcePathPrefixMap ?? []);
@@ -1588,6 +1595,7 @@ export async function compileLibrary(opts: CompileLibraryOptions): Promise<Compi
   // A library is always native LLVM code: lower for that lane (native threads exist there, so the Atomics surface
   // lowers to real atomics), whatever an earlier compile in this process left set.
   setBrowserTarget(false);
+  setCheckedJsdoc(false);
   setLlvmLane(true);
   setWasmGcLane(false);
   const frontendInputs = new FrontendInputTracker();
@@ -1863,6 +1871,12 @@ async function compileLibraryTracked(
  * compat variant when a declared target needs one and the program uses the feature that differs. */
 async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
   profileSites: SiteProfileIndex | undefined): Promise<CompileRequestResult> {
+  // Run-wide defaults for two experimental options, for a test run that turns one on for every build (a fixture's own
+  // options win): SCRIPTC_WASMGC_KERNEL_DISCOVERY=report|count|lower|shadow and SCRIPTC_WASMGC_TYPED_LOOP_TWINS=1.
+  const envDiscovery = process.env["SCRIPTC_WASMGC_KERNEL_DISCOVERY"];
+  if (opts.experimentalKernelDiscovery === undefined && (envDiscovery === "report" || envDiscovery === "count" || envDiscovery === "lower" || envDiscovery === "shadow"))
+    opts = { ...opts, experimentalKernelDiscovery: envDiscovery };
+  if (opts.experimentalTypedLoopTwins === undefined && process.env["SCRIPTC_WASMGC_TYPED_LOOP_TWINS"] === "1") opts = { ...opts, experimentalTypedLoopTwins: true };
   // The kernel library's lane calls become calls into the scriptw:kernels host module (kernel-dispatch.ts).
   mod = bindKernelHostCalls(mod);
   // Kernel discovery (opt-in): the report of every loop, in "count" builds each loop's trip counter, and in "lower"
@@ -1982,7 +1996,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots === true || process.env["SCRIPTC_WASMGC_UNDEFINED_SLOTS"] === "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(opts.experimentalHostMath === true && opts.browser === true ? { hostTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };

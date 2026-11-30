@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsDocTagged, jsSpeculativeReturn, jsTypeIsDescription, surelyKindsFor } from "./js-speculative-types.js";
+import { TYPED_CLONE_SUFFIX, addTypedClone, checkedJsdocPlan, checkedJsdocTrustedParam } from "./checked-jsdoc.js";
 import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { threadsImportOf } from "../threads-import.js";
 import { keyedHelperName } from "./stable-names.js";
@@ -23,7 +24,7 @@ import { lowerGenMethodCall } from "./lower-generators.js";
 import { lowerClassSymbolMethodCall } from "./symbol-methods.js";
 import { errorToStringCall } from "./error-methods.js";
 import { lowerClassPrototypeAssign, lowerClassPrototypeDescriptors } from "./class-prototypes.js";
-import { FORK_BYTES_ELEMENT_NAME, BIGINT_T, BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrParam, type IrStmt, type IrType, JSVAL, NULL_T, STRING, SYMBOL_T, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canBoxFuncIntoDyn, dynHoldable, canDynCheckTo, canMarshalTypedFuncIntoIsland, ffiClassType, ffiSourceParamTypes, funcOf, isDynTypedRefType, isFfiCallbackParam, isFfiContextParam, isFfiReleaseParam, isUnitType, shapeHasAccessorSlots, typeEquals } from "../../ir/ir.js";
+import { RUNTIME_ERROR_CLASSES, FORK_BYTES_ELEMENT_NAME, BIGINT_T, BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrParam, type IrStmt, type IrType, JSVAL, NULL_T, STRING, SYMBOL_T, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canBoxFuncIntoDyn, dynHoldable, canDynCheckTo, canMarshalTypedFuncIntoIsland, ffiClassType, ffiSourceParamTypes, funcOf, isDynTypedRefType, isFfiCallbackParam, isFfiContextParam, isFfiReleaseParam, isUnitType, shapeHasAccessorSlots, typeEquals } from "../../ir/ir.js";
 import type { IrFfiCallbackParam, IrFfiCallbackParamClass, IrFfiImport, IrFfiReleaseParam } from "../../ir/ir.js";
 import { isJsSourceFile, isNodeEsmFile, locOf, requireSpecOf } from "../program.js";
 import { genResultRecord, isGenericCallableMemberType, jsOpenObjectType, typeKey } from "../type-mapper.js";
@@ -328,6 +329,8 @@ export interface GenericInstance {
    * - `...xs: T[]`: the ABI type is the array; call sites pack the surplus.
    */
   export function paramShape(lowerer: Lowerer, param: ts.ParameterDeclaration): ParamShape {
+    // A checked-JSDoc typed clone's trusted parameter: its JSDoc type, which the entry check or the caller proved.
+    if (checkedJsdocTrustedParam(param)) return { type: lowerer.irTypeOf(param.name), mode: "required" };
     if (isJsSourceFile(param.getSourceFile()) && ts.isSetAccessorDeclaration(param.parent)) return { type: DYN, mode: "required" };
     if (isJsSourceFile(param.getSourceFile()) && ts.isConstructorDeclaration(param.parent) && !param.dotDotDotToken) {
       // Reflective JavaScript construction can supply values outside the
@@ -433,6 +436,8 @@ export interface GenericInstance {
         if (restMapped?.kind !== "array") {
           return { type: DYN, mode: "dynRest" };
         }
+        // The JavaScript boundary rule: a JSDoc rest type is a description; the binding is the surplus arguments.
+        if (jsTypeIsDescription(param)) return { type: DYN, mode: "dynRest" };
       }
       // A TypeScript rest parameter annotated `any` (`...args: any`, legal: any is assignable to the rest array): the same
       // variadic dyn form as an unannotated JS rest — the binding is the surplus arguments as a dyn array.
@@ -4551,14 +4556,29 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
           loc,
         };
       }
+      // A class instance whose clone lands in a class-typed slot: the structured clone of an instance is a plain object
+      // of its own data properties, with no prototype link, which a slot of the class cannot hold. (A clone that flows
+      // only to untyped code is that plain object, below.) Errors and DOMExceptions clone by their own serialization.
+      {
+        const resultT = lowerer.mapTypeOf(lowerer.typeOf(expr));
+        const isErrorClass = (name: string): boolean => {
+          for (let info = lowerer.classes.get(name) ?? null; info; info = info.base ?? null) if (RUNTIME_ERROR_CLASSES.has(info.def.name)) return true;
+          return false;
+        };
+        if (valueT?.kind === "object" && resultT?.kind === "object" && lowerer.classes.has(valueT.className) && !isErrorClass(valueT.className) && !resultDiscarded(expr)) {
+          lowerer.unsupported("SC1090", expr,
+            `structuredClone of a '${valueT.className.replace(/^%/, "")}' instance into a slot of its class (the clone is a plain object without the class's prototype: type the result as a plain object shape, or copy the fields)`);
+        }
+      }
       const value = toDynArg(valueNode);
       const cloned: IrExpr = { kind: "libCall", fn: "dyn.structuredClone", args: [value, optsArg], type: DYN, loc };
       // The declared result is the value's own type (the generic's T):
       // validate the dyn copy back into it when the type can be checked;
       // dyn-typed and unmappable results stay dyn values (JS files).
       const resultT = lowerer.mapTypeOf(lowerer.typeOf(expr));
+      // (a discarded result is not checked: the clone's own errors, a DataCloneError, are what the call shows)
       if (
-        resultT !== null && resultT.kind !== "dyn" && resultT.kind !== "void" &&
+        resultT !== null && resultT.kind !== "dyn" && resultT.kind !== "void" && !resultDiscarded(expr) &&
         canDynCheckTo(resultT, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))
       ) {
         return { kind: "dynCheck", value: cloned, type: resultT, loc };
@@ -4794,6 +4814,12 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
           const str = lowerStringMethodCallWithOptionalArgs(lowerer, expr, expr.expression, () => recvProbe);
           if (str) return str;
         }
+        // Likewise an array (an untyped parameter instantiated with arrays): its own method, called directly
+        // (`i.every(cb)`), not the member read as a value.
+        if (recvProbe?.type.kind === "array" && browserTarget()) {
+          const arr = lowerer.lowerArrayMethodCall(expr, expr.expression);
+          if (arr) return arr;
+        }
         if (recvProbe?.type.kind === "dyn") {
           const args = dynCallArgs(lowerer, expr);
           const domInterface = lowerer.domInterfaceName(expr.expression.expression);
@@ -4843,6 +4869,11 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
       // calls the stored member with Node's is-not-a-function TypeError
       // on refusal.
       if (callee.type.kind === "dyn") {
+        // Spread arguments (`container.append(...sections)`): the runtime-arity lane's call, with the member's receiver.
+        if (expr.arguments.some(ts.isSpreadElement)) {
+          const spread = lowerSpreadArgsCall(lowerer, expr, callee, loc);
+          if (spread?.kind === "dynCall") return dynMemberCall(lowerer, spread.callee, (c, receiver) => ({ ...spread, callee: c, ...(receiver ? { receiver } : {}) }), loc);
+        }
         const args = dynCallArgs(lowerer, expr);
         const calleeName = ts.isPropertyAccessExpression(expr.expression)
           ? expr.expression.getText()
@@ -5710,6 +5741,20 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
         if (page) return { kind: "dynInvoke", recv: lowerer.coerceToExpected(page, DYN), method: expr.expression.name.text, calleeName: expr.expression.getText(),
           args: dynCallArgs(lowerer, expr), type: DYN, loc };
       }
+      // Untyped code calling a typed-array method no lowering above took (`new Float64Array(n).fill(v)` when page buffers
+      // stay page views, `.reverse()`): the method on the array as untyped code holds it, as it does through a binding.
+      // (A bundler prints the receiver parenthesized, `(/* @__PURE__ */ new Float64Array(n)).fill(v)`.)
+      let newRecv: ts.Expression = expr.expression.expression;
+      while (ts.isParenthesizedExpression(newRecv)) newRecv = newRecv.expression;
+      if (browserTarget() && isJsSourceFile(expr.getSourceFile()) && !expr.arguments.some(ts.isSpreadElement) &&
+          (TYPED_ARRAY_TYPE.test(lowerer.typeOf(expr.expression.expression).getSymbol()?.name ?? "") ||
+            ts.isNewExpression(newRecv) && ts.isIdentifier(newRecv.expression) && TYPED_ARRAY_TYPE.test(newRecv.expression.text))) {
+        const recv = tryLowerExpression(lowerer, expr.expression.expression);
+        if (recv && recv.type.kind === "bytes" && lowerer.dynConvertible(recv.type)) {
+          return { kind: "dynInvoke", recv: lowerer.coerceToExpected(recv, DYN), method: expr.expression.name.text, calleeName: expr.expression.getText(),
+            args: dynCallArgs(lowerer, expr), type: DYN, loc: locOf(expr) };
+        }
+      }
       // x.toFixed()).
       lowerer.stdlibMemberFence(expr.expression);
       // The npm METHOD-CALL chokepoint: a call on a package-typed receiver
@@ -5728,6 +5773,17 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
             expr,
             `calls through function-with-properties values ('${expr.expression.expression.getText()}' is callable AND carries members — the chalk shape; no hybrid representation exists yet: export the base and the property as separate functions)`,
           );
+        }
+      }
+      // Untyped code calling a method on an array no lowering above took (a literal of records whose fields are untyped,
+      // `[{ side, at: { x, y }, ok }, …].find(cb)`, or such an array through a binding): JavaScript's own method on the
+      // array as untyped code holds it. (Before the generic-method refusal below: every array method is generic.)
+      if (browserTarget() && isJsSourceFile(expr.getSourceFile()) && !expr.arguments.some(ts.isSpreadElement) &&
+          lowerer.checker.isArrayType(lowerer.typeOf(expr.expression.expression))) {
+        const recv = tryLowerExpression(lowerer, expr.expression.expression);
+        if (recv && recv.type.kind === "array" && lowerer.dynConvertible(recv.type)) {
+          return { kind: "dynInvoke", recv: lowerer.coerceToExpected(recv, DYN), method: expr.expression.name.text, calleeName: expr.expression.getText(),
+            args: dynCallArgs(lowerer, expr), type: DYN, loc };
         }
       }
       // A GENERIC method no lowering above claimed — an ambient `declare
@@ -8524,6 +8580,32 @@ function loweredTemplateStrings(
 /** Lifts an arrow function / function expression / nested declaration /
    * object-literal shorthand method to a module-level function and yields
    * the `closure` expression creating it. */
+  /** A TypeScript object-literal method (or a function-expression property value) whose body names its receiver: the
+   * receiver is the call-time `this`, as in JavaScript, held as a checked-dynamic value (any object may be passed by
+   * call/apply/bind or by extracting the method), and arrows inside capture it lexically. */
+  export function objectLiteralReceiverMethod(node: ts.Node): boolean {
+    if (isJsSourceFile(node.getSourceFile())) return false;
+    const owner = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) ? node.parent
+      : ts.isFunctionExpression(node) && ts.isPropertyAssignment(node.parent) && node.parent.initializer === node ? node.parent.parent : undefined;
+    return owner !== undefined && ts.isObjectLiteralExpression(owner) && !!(node as ts.FunctionLikeDeclaration).body && namesOwnThis((node as ts.FunctionLikeDeclaration).body!);
+  }
+
+  function namesOwnThis(node: ts.Node): boolean {
+    if (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isAccessor(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)) return false;
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
+    return ts.forEachChild(node, namesOwnThis) ?? false;
+  }
+
+  /** Whether a call's value is discarded: the expression of an expression statement (through parentheses and `void`). */
+  function resultDiscarded(expr: ts.Expression): boolean {
+    let node: ts.Node = expr;
+    while (ts.isParenthesizedExpression(node.parent) || ts.isVoidExpression(node.parent)) node = node.parent;
+    return ts.isExpressionStatement(node.parent);
+  }
+
+  /** The checker's name of a typed array type. */
+  const TYPED_ARRAY_TYPE = /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float16|Float32|Float64|BigInt64|BigUint64)Array$/;
+
   export function lowerLambda(lowerer: Lowerer, node: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.MethodDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration,): IrExpr {
     const prepared = (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) ? lowerer.preparedClassFactories.get(node) : undefined;
     if (prepared) return prepared;
@@ -8603,7 +8685,7 @@ function loweredTemplateStrings(
       // Checked JavaScript functions take their receiver from the call site.
       // Store it as this function's binding so escaping arrows capture it,
       // and a method nested inside another method never captures its owner.
-      if (isJsSourceFile(node.getSourceFile()) && !ts.isArrowFunction(node)) {
+      if (isJsSourceFile(node.getSourceFile()) && !ts.isArrowFunction(node) || objectLiteralReceiverMethod(node)) {
         const receiver = lowerer.declareThis(DYN);
         prologue.unshift({ kind: "varDecl", localId: receiver.id, init: { kind: "libCall", fn: isGenerator ? "dyn.generatorThis" : "dyn.this", args: [], type: DYN, loc }, loc });
       }
@@ -8897,6 +8979,13 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         type: { kind: "promise", inner: recvT.inner.kind === "void" ? VOID : JSVAL },
         loc,
       };
+    }
+    // An untyped receiver declared a promise (`let r = source(), lost = r.blob()` with `r` untyped; a device's `lost`, a
+    // queue's `onSubmittedWorkDone()`): it may be the page's own promise, whatever payload its declaration names. It takes
+    // PromiseResolve's step (the promise.resolve intrinsic over an untyped value): a compiled promise is itself, the
+    // page's is adopted, and the handlers see the settled value untyped.
+    if (receiver.type.kind === "dyn" && nativeDyn() && browserTarget()) {
+      receiver = { kind: "intrinsic", name: "promise.resolve", args: [receiver], type: { kind: "promise", inner: DYN }, loc };
     }
     if (receiver.type.kind === "dyn" && lowerer.dynConvertible(recvT)) receiver = lowerer.coerceInto(access.expression, receiver, recvT);
     if (receiver.type.kind !== "promise") {
@@ -11490,6 +11579,16 @@ export function lowerFunction(lowerer: Lowerer, decl: ts.FunctionDeclaration): I
     const declSymbol = declSymbolOf(lowerer, decl);
     const sig = declSymbol ? lowerer.fnSigsBySymbol.get(declSymbol) : undefined;
     if (!sig) return null; // signature collection failed
+    const fn = lowerFunctionWith(lowerer, decl, sig);
+    // experimentalCheckedJsdoc: a verified declaration's typed clone, and F's entry check into it (checked-jsdoc.ts).
+    const plan = fn ? checkedJsdocPlan(lowerer, decl) : null;
+    if (fn && plan) addTypedClone(lowerer, decl, fn, plan, false, (params, returnType) =>
+      lowerFunctionWith(lowerer, decl, { ...sig, name: sig.name + TYPED_CLONE_SUFFIX, params, returnType }));
+    return fn;
+  }
+
+function lowerFunctionWith(lowerer: Lowerer, decl: ts.FunctionDeclaration, sig: FnSig): IrFunction | null {
+    const declSymbol = declSymbolOf(lowerer, decl);
 
     const bodyReturn = sig.generator !== undefined
       ? lowerer.genBodyReturnType(sig.returnType)
@@ -11674,20 +11773,23 @@ export function lowerFunction(lowerer: Lowerer, decl: ts.FunctionDeclaration): I
       if (!arms.every((arm) => arm.kind === "record" &&
         lowerer.shapes.get(arm.shapeId)?.fields.some((field) =>
           field.name === access.name.text && field.type.kind === "func"))) return null;
+      // The receiver, when it can be read again without effects (a binding), held before the callee's read of it:
+      // the field's function may read `this`.
+      const receiverValue = ts.isIdentifier(access.expression) ? tryLowerExpression(lowerer, access.expression) : null;
       const callee = lowerer.lowerUnionProperty(access);
       if (callee?.type.kind !== "func") return null;
+      const held = receiverValue ? lowerer.declareHiddenLocal("%callReceiver", receiverValue.type) : null;
       const args = completeFuncValueArgs(lowerer, call, callee.type, locOf(call));
-      return { kind: "callValue", callee, args, type: callee.type.ret, loc: locOf(call) };
+      const result: IrExpr = { kind: "callValue", callee, ...(held ? { receiver: lowerer.coerceToExpected(varRef(held.id, held.type, locOf(call)), DYN) } : {}),
+        args, type: callee.type.ret, loc: locOf(call) };
+      return held && receiverValue ? { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: held.id, init: receiverValue, loc: locOf(call) }], result, type: result.type, loc: locOf(call) } : result;
     }
     const target = lowerer.fieldTarget(access);
     const loc = locOf(call);
-    // JavaScript binds `this` to the receiver of every member call. A TypeScript field declared as a method (an
-    // interface's `addEventListener(...)`, inherited from the page's EventTarget) passes it too: a page-backed
-    // record's method is the page's own function, which needs its object.
-    const fieldSymbol = lowerer.checker.getSymbolAtLocation(access.name);
-    const methodField = !!fieldSymbol && lowerer.checker.declarationsOf(fieldSymbol).some((d) => d.kind === ts.SyntaxKind.MethodSignature || ts.isMethodDeclaration(d));
-    const receiverLocal = target && (isJsSourceFile(call.getSourceFile()) || methodField)
-      ? lowerer.declareHiddenLocal("%callReceiver", target.obj.type) : null;
+    // JavaScript binds `this` to the receiver of every member call, in TypeScript too: a page-backed record's method
+    // is the page's own function, which needs its object, and an object literal's method reads its receiver
+    // (objectLiteralReceiverMethod) whichever field it was copied into (`{ get: counter.get }`).
+    const receiverLocal = target ? lowerer.declareHiddenLocal("%callReceiver", target.obj.type) : null;
     const init: IrStmt | null = target && receiverLocal
       ? { kind: "varDecl", localId: receiverLocal.id, init: target.obj, loc } : null;
     if (target && receiverLocal) target.obj = varRef(receiverLocal.id, receiverLocal.type, loc);

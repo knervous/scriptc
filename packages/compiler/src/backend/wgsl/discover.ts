@@ -878,6 +878,8 @@ class Classifier {
       }
       case "assign": {
         if (s.localId === this.facts.induction) refuse("shape", `the body writes the induction variable '${nameOf(s.localId)}'`);
+        // An inner loop's induction written in its body: its range (literal or not) no longer bounds the indexes.
+        if (this.innerRanges.has(s.localId) || this.innerSymbolic.has(s.localId)) refuse("shape", `the body writes the inner loop's induction variable '${nameOf(s.localId)}'`);
         this.affineDefs.delete(s.localId);
         this.expr(s.value);
         if (this.int32(s.value)) this.intLocals.add(s.localId); else this.intLocals.delete(s.localId);
@@ -906,6 +908,11 @@ class Classifier {
         if (!inner.ok) refuse("control", `an inner loop that is not counted (${inner.reason})`);
         const { induction, start, bound } = inner as CountedOk;
         this.bodyLocals.add(induction);
+        // A literal range is [start, bound - 1] (or [start, bound]) only for integer literals: `k < 2.5` reaches 2, and a
+        // start of 0.5 makes every index the inner induction reaches a non-index.
+        const literal = (x: IrExpr): number | null => x.kind === "numLit" ? (x as IrExpr & { value: number }).value : null;
+        for (const [what, v] of [["starts", literal(start)], ["is bounded", literal(bound)]] as const)
+          if (v !== null && !Number.isInteger(v)) refuse("shape", `an inner loop that ${what} at the non-integer ${v} ('${nameOf(induction)}')`);
         if (start.kind === "numLit" && bound.kind === "numLit") {
           this.innerRanges.set(induction, { min: (start as IrExpr & { value: number }).value, max: (bound as IrExpr & { value: number }).value - ((inner as CountedOk).inclusive ? 0 : 1) });
         } else {
@@ -1030,6 +1037,11 @@ function classify(original: IrStmt, module: ModuleFacts, locals: ReadonlyMap<str
   const numericStart = countable !== null && (countable.start.kind === "numLit" || (countable.start.kind === "varRef" && isNumeric(typeOf(countable.start))));
   const counted: DiscoveredLoop["counted"] = countable !== null && numericStart && rereadable(countable.bound) ? "entry" : "iteration";
   if (!shape.ok) return { verdict: { form, verdict: "refuse", code: DISCOVERY_REFUSAL_CODE, category: shape.category, reason: shape.reason, ...blank, counted } };
+  // A non-integer literal start makes every index the induction reaches a non-index (JavaScript reads undefined there).
+  // A non-integer literal bound never passes the kernel host's int32 bound guard, so a kernel for it would never run.
+  for (const [what, e] of [["starts", shape.start], ["is bounded", shape.bound]] as const)
+    if (e.kind === "numLit" && !Number.isInteger((e as IrExpr & { value: number }).value))
+      return { verdict: { form, verdict: "refuse", code: DISCOVERY_REFUSAL_CODE, category: "shape", reason: `the induction variable '${nameOf(shape.induction)}' ${what} at the non-integer ${(e as IrExpr & { value: number }).value}`, ...blank, counted } };
   const body = writesOf(s.body);
   const outerWrites = new Set([...body.locals].filter((id) => !body.declared.has(id)));
   outerWrites.delete(shape.induction);

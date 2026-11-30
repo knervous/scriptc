@@ -87,6 +87,14 @@ const REFUSED: [string, string, string, string][] = [
   ["a while loop", "shape", "a while loop", "let i = 0; while (i < n) { out[i] = 0; i++; }"],
   ["a break", "control", "leaves the loop early", "for (let i = 0; i < n; i++) { if (a[i]! < 0) break; out[i] = a[i]!; }"],
   ["a step that is not a constant", "shape", "is not 'i++' or 'i += k' with a constant k", "for (let i = 0; i < n; i += Math.floor(a[0]!)) out[i] = 0;"],
+  // An inner loop's literal range bounds its indexes only for integer literals: `k < 2.5` reaches 2, past [0, 1.5].
+  ["an inner loop with a non-integer literal bound", "shape", "is bounded at the non-integer 2.5", "for (let i = 0; i < n; i++) for (let k = 0; k < 2.5; k++) out[i * 3 + k] = a[i * 3 + k]!;"],
+  ["an inner loop with a non-integer literal start", "shape", "starts at the non-integer 0.5", "for (let i = 0; i < n; i++) for (let k = 0.5; k < 3; k++) out[i] = a[i * 3 + k]!;"],
+  // An inner induction its body writes leaves its range behind.
+  ["an inner induction the body writes", "shape", "writes the inner loop's induction variable 'k'", "for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { out[i * 3 + k] = a[i * 3 + k]!; k = k + 1; }"],
+  // The analyzed loop itself: a non-integer literal start (every index a non-index) or bound (the host's int32 guard).
+  ["a non-integer literal start", "shape", "the induction variable 'i' starts at the non-integer 0.5", "for (let i = 0.5; i < n; i++) out[0] = a[i]!;"],
+  ["a non-integer literal bound", "shape", "the induction variable 'i' is bounded at the non-integer 2.5", "for (let i = 0; i < 2.5; i++) out[i] = a[i]!;"],
 ];
 
 describe("kernel discovery: one refusal per reason", () => {

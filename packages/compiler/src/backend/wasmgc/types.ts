@@ -59,6 +59,9 @@ export interface ClosureInfo { ref: number; sig: number; params: number[]; resul
 
 const TYPE_KINDS = new Set(["regex", "date", "jsval", "bytes", "f64", "bool", "string", "void", "array", "record", "object", "union", "func", "undefinedT", "nullT", "dyn", "caught", "map", "set", "promise", "symbol", "bigint", "classval", "generator"]);
 export const PROMISE_STATE = 0, PROMISE_VALUE = 1, PROMISE_REACTIONS = 2, PROMISE_HANDLED = 3;
+/** Bits of a promise's PROMISE_HANDLED field besides 1 (a reaction is subscribed): it has a page mirror ($promise.page),
+ * and that mirror has been told the promise is handled. */
+export const PROMISE_MIRRORED = 2, PROMISE_MIRROR_TOLD = 4;
 export const JOB_CODE = 0, JOB_ENV = 1, JOB_VALUE = 2, JOB_REJECTED = 3, JOB_NEXT = 4;
 /** A generator object { frame, resume, status, out }: the resumable frame of its function behind one uniform type. */
 export const GEN_FRAME = 0, GEN_RESUME = 1, GEN_STATUS = 2, GEN_OUT = 3, GEN_TYPE = 4;
@@ -252,6 +255,9 @@ export class GcTypes {
    * instance holding the captured variables that scope declares, keyed by
    * the member types; set by the emitter before collect(). */
   readonly scopeGroups = new Map<string, readonly IrType[]>();
+  /** Chained scopes (scope-env.ts): a scope struct's trailing immutable `up` field, the
+   * type of its function's root (a scope struct by key, a cell, or the function's environment struct). */
+  readonly scopeGroupUps = new Map<string, { group: string } | { box: IrType } | { env: string }>();
   private readonly groupInfos = new Map<string, StructInfo>();
   /** Closure environments over carriers (emitter scopeGroups): per lifted
    * function, the distinct boxes and scope groups its captures live in.
@@ -441,7 +447,10 @@ export class GcTypes {
     for (const g of this.mod.globals ?? []) visit(g.type);
     for (const [key, members] of this.scopeGroups) {
       for (const t of members) this.require(t);
-      this.slot(`group:${key}`, (b, i) => b.setStructType(i, members.map(t => ({ type: this.temp(b, t), packedType: binaryen.notPacked, mutable: true }))));
+      const up = this.scopeGroupUps.get(key);
+      if (up && "box" in up) this.box(up.box);
+      this.slot(`group:${key}`, (b, i) => b.setStructType(i, [...members.map(t => ({ type: this.temp(b, t), packedType: binaryen.notPacked, mutable: true })),
+        ...(up ? [{ type: b.getTempRefType(this.htIndex(b, this.slots.get("group" in up ? `group:${up.group}` : "box" in up ? `box:${GcTypes.typeKey(up.box)}` : `env:${up.env}`)!), true), packedType: binaryen.notPacked, mutable: false }] : [])]));
     }
     for (const f of reachable) {
       visit(f.params); visit(f.returnType); visit(f.locals); visit(f.body);

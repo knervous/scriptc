@@ -1,6 +1,6 @@
 import { keyedHelperName } from "./stable-names.js";
 import { BOOL, DYN, F64, STRING, VOID, canDynCheckTo, isUnitType, shapeHasAccessorSlots, typeKey, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
-import { numLit, varRef } from "../../ir/build.js";
+import { countedFor, numLit, varRef } from "../../ir/build.js";
 import type { Lowerer } from "./lowerer.js";
 import { dynUndefinedExpr } from "./lowerer.js";
 import { nativeDyn } from "../browser-target.js";
@@ -31,6 +31,9 @@ function cloneable(lowerer: Lowerer, t: IrType, seen: Set<string>): boolean {
       if (shape.indexValue !== undefined) return shape.fields.length === 0 && !shape.tuple && cloneable(lowerer, shape.indexValue, seen);
       return shape.fields.every((f) => cloneable(lowerer, f.type, seen));
     }
+    // A Map or Set is cloned only as the value itself (deepCloneValue): a collection reached through another value could
+    // be reached twice, and the clone has no identity memo for collections.
+    case "map": case "set": return false;
     case "union": {
       const def = lowerer.unions.get(t.unionId);
       // A class-instance arm (interface class arms) clones by the structured clone algorithm itself (a plain object of
@@ -62,6 +65,7 @@ function memoTypesOf(lowerer: Lowerer, t: IrType, out: IrType[], seen: Set<strin
       return;
     }
     case "union": for (const a of lowerer.unions.get(t.unionId)?.arms ?? []) if (a.kind !== "object") memoTypesOf(lowerer, a, out, seen); return;
+    case "map": memoTypesOf(lowerer, t.value, out, seen); return;
     default: return;
   }
 }
@@ -72,7 +76,10 @@ const memoParam = (i: number): string => `m.${i}`;
 /** The IR expression for the clone of `value`, or null when not cloneable. */
 export function deepCloneValue(lowerer: Lowerer, value: IrExpr, loc: SrcLoc): IrExpr | null {
   if (isScalar(value.type)) return value;
-  if (!cloneable(lowerer, value.type, new Set())) return null;
+  // The value itself a Map with scalar keys (they are their own copies) and cloneable values, or a Set of scalars.
+  const rootCollection = value.type.kind === "map" ? isScalar(value.type.key) && (isScalar(value.type.value) || cloneable(lowerer, value.type.value, new Set()))
+    : value.type.kind === "set" ? isScalar(value.type.elem) : false;
+  if (!rootCollection && !cloneable(lowerer, value.type, new Set())) return null;
   const memoTypes: IrType[] = [];
   memoTypesOf(lowerer, value.type, memoTypes, new Set());
   const root: CloneRoot = { key: typeKey(value.type), memoTypes, index: new Map(memoTypes.map((m, i) => [typeKey(m), i])) };
@@ -201,6 +208,22 @@ function helperFor(lowerer: Lowerer, root: CloneRoot, t: IrType, loc: SrcLoc): s
       ...record(out()),
       ...shape.fields.filter((f) => !isScalar(f.type)).map((f): IrStmt => ({ kind: "recordSet", obj: out(), shapeId: t.shapeId, field: f.name, value: cloneInner(lowerer, root, read(f), loc), loc })),
       { kind: "return", value: out(), loc }];
+  } else if (t.kind === "map" || t.kind === "set") {
+    // A fresh collection with the same entries in insertion order (the shallow copy), recorded; then, for a Map whose
+    // values are not scalars, each live entry's value replaced by its clone.
+    const out = (): IrExpr => varRef("out.0", t, loc);
+    locals.push({ id: "out.0", name: "out", type: t, mutable: false }, { id: "i.0", name: "i", type: F64, mutable: true });
+    const copy: IrExpr = t.kind === "map"
+      ? { kind: "mapIntrinsic", method: "clone", receiver: arg(), args: [], type: t, loc }
+      : { kind: "setIntrinsic", method: "clone", receiver: arg(), args: [], type: t, loc };
+    const values: IrStmt[] = t.kind === "map" && !isScalar(t.value) ? [countedFor(loc, { kind: "mapIntrinsic", method: "iterCount", receiver: arg(), args: [], type: F64, loc }, (i) => [{
+      kind: "if", loc, else_: null,
+      cond: { kind: "mapIntrinsic", method: "iterLive", receiver: arg(), args: [i], type: BOOL, loc },
+      then: [{ kind: "exprStmt", loc, expr: { kind: "mapIntrinsic", method: "set", receiver: out(), type: VOID, loc, args: [
+        { kind: "mapIntrinsic", method: "iterKey", receiver: arg(), args: [i], type: t.key, loc },
+        cloneInner(lowerer, root, { kind: "mapIntrinsic", method: "iterValue", receiver: arg(), args: [i], type: t.value, loc }, loc)] } }],
+    }])] : [];
+    body = [...seenFirst, { kind: "varDecl", localId: "out.0", init: copy, loc }, ...record(out()), ...values, { kind: "return", value: out(), loc }];
   } else if (t.kind === "union") {
     const def = lowerer.unions.get(t.unionId)!;
     // Unit arms are the shared interned values: the argument itself is their copy.

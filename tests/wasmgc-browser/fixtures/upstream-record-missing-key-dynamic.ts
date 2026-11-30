@@ -1,4 +1,4 @@
-// @known-defect(engine,native,native-any): a missing key read through `unknown as Record<string, string>` (and number, boolean, record values) traps at the checked boundary ("expected string") where Node reads undefined. Open profile question for the owner: does a checked cast's dictionary keep an undefined arm, or is this a declared @profile divergence?
+// @known-defect(native,native-any): a missing key read through `unknown as Record<string, string>` (and number, boolean, record values) traps at the checked boundary ("expected string") where Node reads undefined. Open profile question for the owner: does a checked cast's dictionary keep an undefined arm, or is this a declared @profile divergence?
 // @known-defect-expect: run: exit:1 expected string
 // From upstream scriptc's corpus (commit c9da75e33), where it pins the fixed behavior.
 // A dictionary whose value is checked-dynamic (typed by an assertion from

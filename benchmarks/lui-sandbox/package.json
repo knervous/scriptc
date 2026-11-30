@@ -1,0 +1,20 @@
+{
+  "name": "lui-sandbox-bench",
+  "private": true,
+  "type": "module",
+  "description": "LUI next to React on the same three workloads: LUI alone, React alone, React hosting LUI and LUI hosting React islands, as JavaScript, and LUI compiled to WasmGC",
+  "scripts": {
+    "dev": "node bench/serve.mjs",
+    "build:wasm": "node bench/build-wasm.mjs",
+    "bench": "node bench/run.mjs",
+    "bench:quick": "node bench/run.mjs --quick",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  }
+}

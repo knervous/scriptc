@@ -607,7 +607,10 @@ function analyzePass(mod: IrModule, opts: PointsToOptions): PointsTo {
       // A page value's element, read or written by the page (browser target): a page value out, the stored value to the page.
       case "dyn.pageIndexGet": fromPage(out); return out;
       case "dyn.pageIndexSet": edge(a[2]!, ESC); return prim(out, "undef");
-      case "dyn.isPageIndexTarget": return prim(out, "bool");
+      case "dyn.isPageIndexTarget": case "dyn.pageLoopOk": case "dyn.pageViewsAlias": case "dyn.pageLoopIsKind": return prim(out, "bool");
+      // A page view loop's copy (ir/page-view-loops-wasmgc.ts): the receiver itself, or a fresh compiled typed array.
+      case "dyn.pageLoopCopyIn": edge(a[0]!, out); return prim(out, "obj");
+      case "dyn.pageLoopCopyOut": return prim(out, "undef");
       case "dyn.stringIndexGet": case "dyn.stringConstructor": return prim(out, "str");
       case "dyn.forInKeys": { const o = `arr:${fn}#${sid(x)}`; add(out, o); prim(field(o, ANY), "str"); return out; }
       case "dyn.copyDataProperties": edge(a[0]!, out); copyFields(a[1]!, a[0]!); return out;

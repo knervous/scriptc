@@ -22,11 +22,13 @@
 import * as ts from "../ts7/adapter.js";
 import { isJsSourceFile } from "../program.js";
 import { DYN, type IrType } from "../../ir/ir.js";
+import { checkedJsdocEnabled } from "../browser-target.js";
 
 let flag: boolean | undefined;
-/** Whether the JavaScript boundary rule is on (SCRIPTC_JS_SPECULATIVE_TYPES=1). */
+/** Whether the JavaScript boundary rule is on: SCRIPTC_JS_SPECULATIVE_TYPES=1, or experimentalCheckedJsdoc, whose
+ * untyped compile it is (checked-jsdoc.ts). */
 export function jsSpeculativeTypes(): boolean {
-  return flag ??= process.env["SCRIPTC_JS_SPECULATIVE_TYPES"] === "1";
+  return (flag ??= process.env["SCRIPTC_JS_SPECULATIVE_TYPES"] === "1") || checkedJsdocEnabled();
 }
 
 export type ScalarKind = "number" | "string" | "boolean" | "unit";
@@ -84,7 +86,9 @@ export class SurelyKinds {
   private readonly inProgress = new Map<unknown, Kinds>();
   private assumed = 0;
 
-  constructor(private readonly checker: ts.TypeChecker) {}
+  /** roots: bindings proved by the caller (a checked-JSDoc typed clone's trusted parameters, checked-jsdoc.ts), with
+   * their kinds. A proof with roots is its own instance, so its results never reach the rootless proof. */
+  constructor(private readonly checker: ts.TypeChecker, private readonly roots: ReadonlyMap<ts.Symbol, Kinds> | null = null) {}
 
   /** Whether every value `decl` returns is of one of `allowed`'s kinds. */
   returnsWithin(decl: ts.SignatureDeclaration, allowed: Kinds): boolean {
@@ -214,6 +218,8 @@ export class SurelyKinds {
   }
 
   private bindingKinds(sym: ts.Symbol, hint: Kinds): Kinds | null {
+    const root = this.roots?.get(sym);
+    if (root !== undefined) return root;
     if (this.bindingMemo.has(sym) && !this.trusted.has(sym)) return this.bindingMemo.get(sym)!;
     const pending = this.inProgress.get(sym);
     if (pending) { this.assumed++; return pending; }
@@ -323,11 +329,20 @@ export function jsSpeculativeReturn(
 }
 
 const proofs = new WeakMap<ts.TypeChecker, SurelyKinds>();
-/** The proof for a checker (one per program). */
+let rootedProof: SurelyKinds | null = null;
+/** The proof for a checker (one per program), or the rooted proof of the checked-JSDoc typed clone lowering now. */
 export function surelyKindsFor(checker: ts.TypeChecker): SurelyKinds {
+  if (rootedProof !== null) return rootedProof;
   let p = proofs.get(checker);
   if (!p) proofs.set(checker, p = new SurelyKinds(checker));
   return p;
+}
+
+/** Runs `body` with a proof whose roots are `roots` (checked-jsdoc.ts: a typed clone's trusted parameters). */
+export function withRootedProof<T>(checker: ts.TypeChecker, roots: ReadonlyMap<ts.Symbol, ScalarKind>, body: () => T): T {
+  const was = rootedProof;
+  rootedProof = new SurelyKinds(checker, new Map([...roots].map(([sym, kind]) => [sym, new Set([kind]) as Kinds])));
+  try { return body(); } finally { rootedProof = was; }
 }
 
 /** The JavaScript bindings rule: a JavaScript variable keeps a scalar representation only when its initializer's lowered

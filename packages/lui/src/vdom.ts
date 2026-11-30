@@ -311,7 +311,6 @@ function flattenChild(child: Child, out: VNode[]): void {
 
 /** The hole a null or boolean child leaves (an empty text node of its own). */
 const isHole = (v: VNode): boolean => v.kind === 'text' && v.hole;
-const isKeyed = (v: VNode): boolean => v.kind === 'element' && (v.key !== null || !Number.isNaN(v.numKey));
 
 function addLeaf(leaf: Leaf, out: VNode[]): void {
   if (leaf === null || leaf === undefined || typeof leaf === 'boolean') {

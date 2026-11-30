@@ -102,6 +102,7 @@ So the same doubles come out on every target:
 - **Native:** the generated bodies compile with the word accesses as `bitcast`. LLVM fuses a multiply and an add only when an instruction carries the `contract` flag or calls `llvm.fmuladd`, and this path emits neither, so no part of it depends on `-ffp-contract`. The C port in the runtime (`scr_ieee754.c`) serves `Math.*` and is not used here.
 - **`pow`:** this is the library's own: fdlibm's front end with a double-double exponential, correctly rounded in all but about 2 results in 10000. It is the same on every target. It is not V8's `Math.pow`, which calls the platform's libm.
 - **NaN results:** always the canonical quiet NaN (`0x7ff8000000000000`), so a NaN stored as bits is the same everywhere.
+- **`Math.sin` itself:** under the experimental option `experimentalHostMath`, a WasmGC browser build calls the host's `Math.sin`, `Math.cos` and `Math.tan` (imports bound to what the loader finds when it loads) instead of the in-module routines. A compiled call then matches the page's JavaScript bit for bit. Calls to this library's own functions are unaffected (npm/wasmgc/README.md).
 
 ### Why a library, and the `math` mode
 
@@ -444,6 +445,9 @@ A loop is accepted when all of these hold:
 - **Shape.** It is `for (let i = start; i < bound; i++)` (or `<=`, or `i += k` with a constant k > 0), and the body doesn't write `i`.
 - **Body.** It is typed number locals, `if`, `continue`, inner counted loops, typed-array element stores, and numbers: literals, locals, arithmetic, comparisons, pure `Math` functions, and loop-invariant numeric fields.
   - An inner loop's range may be literal or set by the loop's values (an invariant bound, a start from the outer index). Each invocation runs it, but a write its variable moves is refused when the range isn't literal.
+    - A literal range is integer literals. `k < 2.5` (k reaches 2) and a start of 0.5 (every index a non-index) are refused.
+    - A body that writes an inner loop's variable is refused: the range no longer bounds it.
+    - The loop's own start and bound, when literals, are integers too: a start of 0.5 or a bound of 2.5 is refused (the kernel generator also refuses a non-integer start).
   - **Small calls.** A call of a small function or method is read as its body: one `return <value>` or one statement, no loop, at most 80 nodes, not async, three deep. Each parameter is bound to its argument. View accessors (`ps.getVy(i)`) and wrappers (`sqrt(v)`) are seen through this way.
   - **DataView records.** `view.getFloat32(offset, true)` and `setFloat32` (Int32, Uint32 too) are 32-bit word accesses of the view's bytes. The offset must be affine in `i` and a multiple of 4, and the access little-endian.
 - **Reads.** Typed arrays the loop doesn't reassign, at indices affine in `i` or at a stride set by an invariant number (`src[y * width + k]`). Anything else is a gather.
@@ -550,6 +554,7 @@ if (!ok) <the loop as written>
   - a loop whose arrays are typed already;
   - and loops kernel discovery refuses, including 8- and 16-bit writes (a GPU limit a CPU twin would not need).
 - **Where it applies:** after the auto lowering, so the loop an upload site keeps for the CPU gets a twin too. `<out>.loop-twins.json` lists each accepted loop with `twinned`, or the reason it has none.
+- **For a whole test run:** `SCRIPTC_WASMGC_TYPED_LOOP_TWINS=1` turns the option on for every WasmGC build that doesn't set it. `SCRIPTC_WASMGC_KERNEL_DISCOVERY=report|count|lower|shadow` does the same for `experimentalKernelDiscovery`. A build's own options win.
 - **Babylon Lite compiled in:** `uploadBillboardInstances` gets a twin; `uploadSortedBillboardInstances` (a gather through the sort order) does not.
 
 ## Later items

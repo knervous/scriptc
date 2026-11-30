@@ -2,6 +2,15 @@
 
 LUI is a small UI library in TypeScript, in the Elm style: a program is a model, a message type, a pure `update`, and a `view` that returns virtual nodes. A keyed patcher brings the DOM in line with each new view. It is written to compile to WasmGC with this repository's compiler, as well as to run as ordinary JavaScript. Its types are closed records, its views are plain function calls, and the DOM is behind one small module.
 
+```console
+$ npm install @scriptw/lui
+```
+
+- **[Guide](docs/guide.md)**: how a program runs, then views, commands, subscriptions, forms, composition, routing, testing and performance.
+- **[API reference](docs/api.md)**: every export.
+- **[Examples](examples/README.md)**: a counter, a todo list and a stopwatch, each tested as JavaScript and compiled.
+- **[`@scriptw/lui-react`](../lui-react)**: LUI programs inside React, and React components inside LUI.
+
 ```ts
 // counter.ts
 import { h, only, program, type Next } from "@scriptw/lui";
@@ -70,7 +79,12 @@ await program.main();
 
 ## Tests
 
-In the source repository, `npx vitest run packages/lui` bundles `test/scenarios.ts` with the runtime and runs each scenario in a fresh page of headless Chromium. `test/patcher.ts` runs in three lanes (JavaScript, and compiled to WasmGC per call and over the DOM stream), which must agree. Changes are listed in `CHANGELOG.md`.
+In the source repository, `npx vitest run packages/lui` runs three suites in headless Chromium:
+- `test/scenarios.ts`, bundled with the runtime, each scenario in a fresh page;
+- `test/patcher.ts`, in three lanes (JavaScript, and compiled to WasmGC per call and over the DOM stream), which must agree;
+- `test/examples.test.ts`, which builds every example in the same three ways and drives it as a person would.
+
+Changes are listed in `CHANGELOG.md`.
 
 ## License
 

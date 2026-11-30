@@ -351,7 +351,7 @@ export function lowerDynObjectLiteral(
     try {
       const lowerValue = (): IrExpr =>
         ts.isMethodDeclaration(prop)
-          ? (isJsSourceFile(expr.getSourceFile()) ? lowerer.lowerLambda(prop) : (lowerer.rejectThisInObjectMethod(prop.body ?? prop), lowerer.lowerLambda(prop)))
+          ? lowerer.lowerLambda(prop)
           : !boxValue && ts.isObjectLiteralExpression(valueExpr)
             ? lowerer.lowerExprExpecting(valueExpr, DYN)
             : lowerer.lowerExpr(valueExpr as ts.Expression);
@@ -781,12 +781,9 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
     ) {
       lowerer.unsupported("SC1090", prop, "non-identifier property names");
     }
-    // Shorthand methods are just closure-valued fields — but their `this`
-    // is dynamically bound (typed as the literal by tsc, so noImplicitThis
-    // lets it through) and records don't model it; the generic
-    // lexical-this walk would silently capture an ENCLOSING method's
-    // `this`, so any `this` in the body is rejected up front.
-    if (ts.isMethodDeclaration(prop)) lowerer.rejectThisInObjectMethod(prop.body ?? prop);
+    // Shorthand methods are closure-valued fields whose `this` is the
+    // call-time receiver (objectLiteralReceiverMethod binds it, never an
+    // enclosing method's `this`; record field calls pass the receiver).
   }
 
   let tsType = lowerer.checker.getContextualType(expr) ?? lowerer.typeOf(expr);

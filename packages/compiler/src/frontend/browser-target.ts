@@ -21,12 +21,13 @@ export const browserTarget = (): boolean => browser;
 let native = false;
 export const setNativeDyn = (on: boolean): void => { native = on; };
 export const nativeDyn = (): boolean => native;
-/** Undefined slots (SCRIPTC_WASMGC_UNDEFINED_SLOTS=1, opt-in while it is measured): on the WasmGC lanes, JavaScript's
- * undefined reaching a slot declared `number` (an element read past the end, a missing dictionary key, a checked value
- * from untyped code) is held there as the reserved undefined NaN, as JavaScript holds it, instead of trapping. */
-let undefinedSlotsOption = false;
+/** Undefined slots (on by default; experimentalUndefinedSlots: false or SCRIPTC_NO_UNDEFINED_SLOTS=1 turns them off): on
+ * the WasmGC lanes, JavaScript's undefined reaching a slot declared `number` or `string` (an element or character read
+ * past the end, a checked value from untyped code) is held there as JavaScript holds it (the reserved undefined NaN,
+ * the null string) instead of trapping. The LLVM lanes are unaffected. */
+let undefinedSlotsOption = true;
 export const setUndefinedSlots = (on: boolean): void => { undefinedSlotsOption = on; };
-export const undefinedSlots = (): boolean => undefinedSlotsOption || process.env["SCRIPTC_WASMGC_UNDEFINED_SLOTS"] === "1";
+export const undefinedSlots = (): boolean => undefinedSlotsOption && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1" && wasmGcLaneTarget();
 /** Typed JavaScript class instances (browser target with native dyn): a JS class instance held by a never-reassigned
  * `const x = new C(…)` keeps its class type where it is used as a method uses `this`. On by default;
  * SCRIPTC_NO_JS_TYPED_OBJECTS=1 turns it off (A/B measurement). */
@@ -37,6 +38,11 @@ export const jsTypedObjectsEnabled = (): boolean => browser && native && process
 let pageBuffersStayPage = false;
 export const setPageBuffersStayPage = (on: boolean): void => { pageBuffersStayPage = on; };
 export const pageBuffersStayPageEnabled = (): boolean => pageBuffersStayPage;
+/** experimentalCheckedJsdoc (browser target): JSDoc types are descriptions except where checkJs verifies a function's body
+ * (frontend/lowering/checked-jsdoc.ts). */
+let checkedJsdoc = false;
+export const setCheckedJsdoc = (on: boolean): void => { checkedJsdoc = on; };
+export const checkedJsdocEnabled = (): boolean => checkedJsdoc;
 /** Opt-in browser/native TS any values use checked Wasm storage, including host references. */
 let nativeAny = false;
 export const setNativeAny = (on: boolean): void => { nativeAny = on; };

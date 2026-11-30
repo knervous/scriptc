@@ -1,0 +1,16 @@
+:root { font: 16px/1.5 system-ui, sans-serif; color-scheme: light dark; }
+body { margin: 0; display: grid; place-items: start center; padding: 3rem 1rem; }
+main { width: min(28rem, 100%); }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+button { font: inherit; padding: 0.3rem 0.8rem; border-radius: 0.4rem; border: 1px solid #8886; background: #8881; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.on, a.on { font-weight: 600; text-decoration: underline; }
+.row { display: flex; gap: 0.6rem; align-items: center; }
+output { font: 600 2rem/1 ui-monospace, monospace; min-width: 4ch; text-align: center; }
+form { display: flex; gap: 0.5rem; }
+input:not([type]) { flex: 1; font: inherit; padding: 0.3rem 0.5rem; }
+.items { list-style: none; padding: 0; }
+.items li { display: flex; justify-content: space-between; padding: 0.3rem 0; border-bottom: 1px solid #8883; }
+.items li.done span { text-decoration: line-through; opacity: 0.6; }
+footer, nav { display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }
+.hint, .notice { opacity: 0.7; font-size: 0.9rem; }

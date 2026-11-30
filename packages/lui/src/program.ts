@@ -3,7 +3,7 @@
 // message sent in the same task (flush() runs them now; a handled DOM event flushes before it returns). Like React's
 // batching, the DOM is current before the next paint, and a background tab (no animation frames) still updates.
 
-import { appendChild, contains, mountPoint, parentOf, removeChild, type LElement } from '#dom';
+import { appendChild, contains, isReleased, mountPoint, parentOf, removeChild, type LElement } from '#dom';
 import { adopt as adoptInto, afterCurrentCommit, commit, CommitStep, create, diagnostics, disposeTree, onAfterEvent, patch, release, type Attrs, type VElement } from './vdom';
 import { runtimeWarning, type Sub, SubRunner } from './sub';
 
@@ -492,6 +492,13 @@ export class Program<Model, Msg> {
     this.scope.dispose();
     // A commit like any other change to the DOM, so it ends the way every commit does (`#dom`'s committed).
     commit(() => {
+      // A root removed with an ancestor (the host element of an embedded program, which its parent's patch removed):
+      // its nodes left with it, and under the DOM stream they are no longer the bridge's, so only the hooks run.
+      if (isReleased(this.root)) {
+        if (this.adopt) for (const c of this.tree.children) disposeTree(c);
+        else disposeTree(this.tree);
+        return;
+      }
       if (this.adopt) {
         for (const c of this.tree.children) {
           const node = c.dom;
@@ -634,5 +641,9 @@ export interface Mounted {
 
 /** Mounts a program into `root`. */
 export function program<Model, Msg>(spec: ProgramSpec<Model, Msg>, root: Element, schedule?: Scheduler): Program<Model, Msg> {
+  // `document.getElementById(...)!` with an id the page lacks: say so here, not later from deep in the first patch.
+  if ((root as Element | null) === null || (root as Element | undefined) === undefined) {
+    throw new TypeError(`program(${spec.name !== undefined ? JSON.stringify(spec.name) : "spec"}, root): root is ${String(root)}, not an element to mount into`);
+  }
   return new Program<Model, Msg>(spec, mountPoint(root), schedule);
 }

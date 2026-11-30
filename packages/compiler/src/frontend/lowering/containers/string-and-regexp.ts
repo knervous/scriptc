@@ -8,6 +8,7 @@ import { locOf } from "../../program.js";
 import type { Lowerer } from "../lowerer.js";
 import { nodeThrowExpr, own } from "../lowerer.js";
 import { isRequireMainFilename } from "../expressions/optional-chains.js";
+import { templateSpanString } from "../lower-exprs.js";
 import { STRING_INDEX_METHODS, STRING_REPLACE_METHODS, STR_METHODS } from "../surfaces.js";
 import { lowerStringReplacement } from "./string-replacement.js";
 import { coerceStringSearchValue, defaultAfterUndefined, lowerOptionalArgument, lowerPositionArgument, lowerStaticallyUndefinedArgument, lowerStringSearchArgument, positionNumber } from "../optional-arguments.js";
@@ -551,6 +552,24 @@ export function lowerRegexMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   return null;
 }
 
+/** `s.concat(a, b, …)`: the receiver joined with each argument's ToString, the conversion a template span takes (a
+ * down-levelled template literal is a concat chain, `"<".concat(v, "|")`). The arguments convert in order, as the spans
+ * of the template literal it stands for do. Null for a spread argument or a receiver that is not a string. */
+function lowerStringConcatCall(lowerer: Lowerer, call: ts.CallExpression, access: ts.PropertyAccessExpression,
+  dynReceiver: (() => IrExpr) | undefined, argumentNodes: readonly ts.Expression[]): IrExpr | null {
+  if (argumentNodes.some((node) => ts.isSpreadElement(node))) return null;
+  if (dynReceiver === undefined) {
+    const receiverIr = lowerer.mapTypeOf(lowerer.typeOf(access.expression));
+    const nullableString = receiverIr?.kind === "union" &&
+      (lowerer.unions.get(receiverIr.unionId)?.arms.some((arm) => arm.kind === "string") ?? false) &&
+      (lowerer.unions.get(receiverIr.unionId)?.arms.every((arm) => arm.kind === "string" || isUnitType(arm)) ?? false);
+    if ((receiverIr?.kind !== "string" && !nullableString) || !lowerer.isStdlibMember(access)) return null;
+  }
+  const receiver = dynReceiver ? dynReceiver() : lowerMethodReceiver(lowerer, access.expression, STRING, "concat");
+  const loc = locOf(call);
+  return argumentNodes.reduce<IrExpr>((acc, node) => ({ kind: "strConcat", left: acc, right: templateSpanString(lowerer, node), type: STRING, loc }), receiver);
+}
+
 /** `s.slice(1, 4)` and friends → strIntrinsic. Null when this isn't an
  * ambient string method call (caller keeps its generic rejection).
  * Complete position defaults and conversions here before code generation. */
@@ -561,6 +580,7 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
 ): IrExpr | null {
   if (lowerer.chainBlocked(access, call)) return null;
   if (dynReceiver === undefined && access.name.text === "localeCompare") return lowerLocaleCompareCall(lowerer, call, access);
+  if (access.name.text === "concat") return lowerStringConcatCall(lowerer, call, access, dynReceiver, argumentNodes);
   const entry = own(STR_METHODS, access.name.text);
   const indexMethod = STRING_INDEX_METHODS.has(access.name.text) ? access.name.text as "at" | "codePointAt" : null;
   const replaceMethod = STRING_REPLACE_METHODS.has(access.name.text) ? access.name.text as "replace" | "replaceAll" : null;

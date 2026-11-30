@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "types": [],
+    "paths": {
+      "@scriptw/lui": ["../lui/src/index.ts"],
+      "react": ["./node_modules/@types/react", "../../benchmarks/lui-sandbox/node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime", "../../benchmarks/lui-sandbox/node_modules/@types/react/jsx-runtime"],
+      "react-dom": ["./node_modules/@types/react-dom", "../../benchmarks/lui-sandbox/node_modules/@types/react-dom"],
+      "react-dom/client": ["./node_modules/@types/react-dom/client", "../../benchmarks/lui-sandbox/node_modules/@types/react-dom/client"]
+    }
+  },
+  "include": ["src", "test/scenarios.tsx"]
+}

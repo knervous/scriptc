@@ -237,6 +237,15 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     setUrlResolver(null);
     return { plain, before, resolved, latest, errors };
   },
+  async missingRoot() {
+    try {
+      program<number, number>({ init: only(0), update: (_msg: number, m: number) => only(m), view: () => h("p", null, "x"), name: "app" },
+        document.getElementById("no-such-element")!);
+      return "mounted";
+    } catch (e) {
+      return [e instanceof TypeError, (e as Error).message];
+    }
+  },
 };
 
 export function run(name: string): Promise<unknown> {

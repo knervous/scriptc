@@ -3,6 +3,7 @@ import { jsDescribedStorage, jsDocTagged, jsSpeculativeBindingIsDyn, jsTypeIsDes
 import { numberBindingTainted } from "./js-number-taint.js";
 import { lowerConstructorReturn } from "./constructor-returns.js";
 import { browserTarget, nativeAnyEnabled, nativeDyn, pageBuffersStayPageEnabled, wasmGcLaneTarget } from "../browser-target.js";
+import { boundaryDecidedGlobals } from "./checked-jsdoc.js";
 import { lowerDynObjectLiteral } from "./expressions/object-literals.js";
 import { importMetaBindingSource } from "./import-meta.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -4201,7 +4202,9 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
       if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) && raw.type.kind === "dyn" &&
           (g.type.kind === "record" || g.type.kind === "object")) g.type = DYN;
       g.type = inferredOptionalRecordType(lowerer, decl, g.type, raw.type);
-      if (jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, g.type, raw.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
+      // checkedJsdoc: registration (collectGlobals) already applied the binding rule to every write, and bodies lowered
+      // since then read the global at that answer; it is not decided again here.
+      if (!boundaryDecidedGlobals.has(g) && jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), decl.name, g.type, raw.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
       if (ts.isIdentifier(decl.name) && !hasJsTypeAnnotation(decl) && numberBindingTainted(lowerer.checker, decl.name, g.type, (id) => lowerer.unions.get(id)?.arms)) g.type = DYN;
       const arithmetic = raw.type.kind === "union"
         ? lowerer.unions.get(raw.type.unionId)?.arms

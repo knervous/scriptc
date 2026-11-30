@@ -478,7 +478,7 @@ export function buildKernel(opts: { site: number; mode: "upload" | "shadow"; fnN
   const { plan, site } = opts;
   let next = opts.firstBinding;
   const start = unwrap(plan.start);
-  if (start.kind !== "numLit") notLowered("the loop's start is not a literal");
+  if (start.kind !== "numLit" || !Number.isInteger((start as IrExpr & { value: number }).value)) notLowered("the loop's start is not an integer literal");
   const name = `auto_${site}`, uniform = `P_${name}`;
   const params = next++;
   const bound = new Map<string, Bound>();

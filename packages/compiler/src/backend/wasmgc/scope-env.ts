@@ -32,7 +32,15 @@
  * function by its environment type, so the functions a call profile names
  * keep an environment struct of their own.
  *
- * SCRIPTC_WASMGC_NO_SCOPE_GROUPS=1 turns the whole layout off (A/B). */
+ * SCRIPTC_WASMGC_NO_SCOPE_GROUPS=1 turns the whole layout off (A/B).
+ *
+ * Chained scopes (on by default; SCRIPTC_NO_WASMGC_SHARED_ENVS=1 turns them off): V8 gives each scope context a parent pointer, and a closure holds
+ * only its innermost context. Here a scope struct may end in an immutable `up` field holding its function's own
+ * incoming environment (the function's root), written by the struct.new that makes it. A closure whose captures are
+ * members of one scope struct of its creator plus captures of the creator itself runs on that scope struct (walking
+ * `up` for the rest); one that captures only its creator's captures runs on the creator's root. Neither allocates
+ * an environment struct. Single-member scopes are scope structs too, so they can carry `up`. The callee loads each
+ * carrier once at entry by its path of hops from its root; `up` never changes, so the loads are exact. */
 import type { IrExpr, IrFunction, IrLocal, IrStmt, IrType } from "../../ir/ir.js";
 import type { SiteProfileIndex } from "./site-profile.js";
 import { numberValueOf } from "./number-shadows.js";
@@ -49,11 +57,19 @@ export interface ScopeGroup {
   types: IrType[];
   /** The body's top list: allocated by the prologue (with the parameters' values). */
   top: boolean;
+  /** The statement list declaring the members (the body for the top group). */
+  list: readonly IrStmt[];
   params: Set<string>;
   /** Number shadows (number paths, ir/js-number-paths.ts): per shadowed member's field, its f64 and state companions' fields
    * (appended after the members, so `types` is longer than `members`). */
   shadows?: Map<number, GroupShadow>;
+  /** Chained scopes: the type slot of the declaring function's root, held in a trailing immutable field (after
+   * `types`); set when a closure laid over this struct also needs the function's captures. */
+  up?: UpRef;
 }
+
+/** The type of a scope struct's `up` field: a scope struct (by key), a cell, or a function's environment struct. */
+export type UpRef = { kind: "group"; key: string } | { kind: "box"; type: IrType } | { kind: "env"; fn: string };
 
 /** A captured dyn binding's number companions in its scope struct: `num` holds the number while the state `st` is 1
  * (the dyn field is stale) or 2 (the dyn field caches its box); 0, the struct's default, means the dyn field holds the
@@ -61,6 +77,10 @@ export interface ScopeGroup {
 export interface GroupShadow { num: number; st: number }
 
 export type Carrier = { kind: "box"; type: IrType } | { kind: "group"; group: ScopeGroup };
+
+/** One step from a value toward a carrier: a scope struct's `up` field (to its function's root), or a field of a
+ * function's environment struct (one carrier per field). */
+export type Hop = { kind: "up"; group: ScopeGroup } | { kind: "env"; fn: string; field: number };
 
 export interface EnvLayout {
   /** Distinct carriers, in environment field order. */
@@ -70,6 +90,9 @@ export interface EnvLayout {
   field: number[];
   /** One carrier, which is the environment itself. */
   direct: boolean;
+  /** Chained scopes: the environment is `root` (a scope struct of the creator), or the creator's own root when
+   * null; carrier k is reached from it by paths[k]. No environment struct of the function's own. */
+  chain?: { root: Carrier | null; creator: string; paths: Hop[][] };
 }
 
 export interface ScopeEnvironments {
@@ -94,8 +117,28 @@ function walk(root: unknown, visit: (node: Record<string, unknown>, container: u
 }
 
 export function scopeEnvironments(emitted: readonly IrFunction[], functions: ReadonlyMap<string, IrFunction>, profile?: SiteProfileIndex, numberShadows = false): ScopeEnvironments {
+  const chained = sharedEnvsOn();
+  if (!chained) return layoutPass(emitted, functions, profile, numberShadows, null, true);
+  // Chained scopes: a single captured variable becomes a scope struct only where a closure runs on it (its chain's
+  // root); elsewhere it keeps its cell, as without chaining. The first pass finds those roots.
+  const first = layoutPass(emitted, functions, profile, numberShadows, "all", false);
+  const roots = new Set<string>();
+  for (const l of first.layouts.values()) if (l.chain?.root?.kind === "group" && l.chain.root.group.members.length === 1) roots.add(singleKey(l.chain.root.group.fn, l.chain.root.group.members[0]!));
+  return layoutPass(emitted, functions, profile, numberShadows, roots, true);
+}
+
+/** Chained scopes are on unless SCRIPTC_NO_WASMGC_SHARED_ENVS=1. */
+export const sharedEnvsOn = (): boolean => !(typeof process !== "undefined" && process.env?.["SCRIPTC_NO_WASMGC_SHARED_ENVS"] === "1");
+
+const singleKey = (fn: string, id: string): string => `${fn}\0${id}`;
+
+/** One layout: `single` says which single-variable scopes become scope structs (null: none, "all", or by
+ * singleKey); `report` prints SCRIPTC_WASMGC_SCOPE_REPORT. */
+function layoutPass(emitted: readonly IrFunction[], functions: ReadonlyMap<string, IrFunction>, profile: SiteProfileIndex | undefined, numberShadows: boolean,
+  single: ReadonlySet<string> | "all" | null, report: boolean): ScopeEnvironments {
   const out: ScopeEnvironments = { groups: [], members: new Map(), layouts: new Map() };
   if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_SCOPE_GROUPS"] === "1") return out;
+  const chained = single !== null;
   const emittedNames = new Set(emitted.map(f => f.name));
   // Closure creation sites: the creating function and the creator's ids of the captures.
   const sites = new Map<string, { parent: string; captures: string[] }[]>();
@@ -171,9 +214,9 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
       const order = new Map((list as IrStmt[]).map((s, i) => [s.kind === "varDecl" ? s.localId : "", i]));
       ids.sort((a, b) => order.get(a)! - order.get(b)!);
       const members = [...(top ? params.map(p => p.id) : []), ...ids];
-      if (members.length < 2) continue;
+      if (members.length < 2 && !(members.length === 1 && single && (single === "all" || single.has(singleKey(f.name, members[0]!))))) continue;
       const types = members.map(id => locals.get(id)!.type);
-      const group: ScopeGroup = { key: types.map(typeKey).join(","), fn: f.name, members, types, top, params: new Set(top ? params.map(p => p.id) : []) };
+      const group: ScopeGroup = { key: types.map(typeKey).join(","), fn: f.name, members, types, top, list: list as IrStmt[], params: new Set(top ? params.map(p => p.id) : []) };
       out.groups.push(group);
       const map = out.members.get(f.name) ?? new Map();
       members.forEach((id, field) => map.set(id, { group, field }));
@@ -181,13 +224,15 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
     }
   }
   // Environment layouts, creators first.
+  type Source = { kind: "group"; group: ScopeGroup } | { kind: "outer"; slot: number } | { kind: "cell" };
+  const needsUp = new Set<ScopeGroup>();
   const layoutOf = (name: string, depth = 0): EnvLayout | null => {
     if (out.layouts.has(name)) return out.layouts.get(name)!;
     const g = functions.get(name);
     if (!g?.captures?.length || !laidOut(g) || depth > 64) return null;
     const site = sites.get(name)![0]!, parent = functions.get(site.parent)!;
     const parentLayout = parent.captures?.length ? layoutOf(parent.name, depth + 1) : null;
-    const carriers: Carrier[] = [], keys: string[] = [], slot: number[] = [], field: number[] = [];
+    const carriers: Carrier[] = [], keys: string[] = [], slot: number[] = [], field: number[] = [], sources: Source[] = [];
     site.captures.forEach((id, i) => {
       let key: string, carrier: Carrier, at = 0;
       const member = out.members.get(parent.name)?.get(id), j = captureIndex(parent, id);
@@ -195,12 +240,36 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
       else if (j >= 0 && parentLayout) { key = `e\0${parentLayout.slot[j]}`; carrier = parentLayout.carriers[parentLayout.slot[j]!]!; at = parentLayout.field[j]!; }
       else { key = `b\0${id}`; carrier = { kind: "box", type: (parent.locals.find(l => l.id === id) ?? parent.captures?.[j])?.type ?? g.captures![i]!.type }; }
       let k = keys.indexOf(key);
-      if (k < 0) { k = keys.length; keys.push(key); carriers.push(carrier); }
+      if (k < 0) {
+        k = keys.length; keys.push(key); carriers.push(carrier);
+        sources.push(member ? { kind: "group", group: member.group } : j >= 0 && parentLayout ? { kind: "outer", slot: parentLayout.slot[j]! } : { kind: "cell" });
+      }
       slot.push(k); field.push(at);
     });
     const layout: EnvLayout = { carriers, slot, field, direct: carriers.length === 1 && !identity.has(name) };
+    if (chained && !layout.direct && !identity.has(name)) {
+      const chain = chainOf(sources, parent, parentLayout);
+      if (chain) layout.chain = chain;
+    }
     out.layouts.set(name, layout);
     return layout;
+  };
+  /** A function's path to its carrier k from its root (its environment as passed). */
+  const pathIn = (fnName: string, layout: EnvLayout, k: number): Hop[] =>
+    layout.chain ? layout.chain.paths[k]! : layout.direct ? [] : [{ kind: "env", fn: fnName, field: k }];
+  /** Chained scopes: the closure's root and paths, when its carriers are at most one scope struct of the creator
+   * plus carriers of the creator's own (laid out) environment; null otherwise (a cell of the creator, two scope
+   * structs, or a creator without a layout). */
+  const chainOf = (sources: readonly Source[], parent: IrFunction, parentLayout: EnvLayout | null): EnvLayout["chain"] | null => {
+    let root: ScopeGroup | null = null, outer = false;
+    for (const s of sources) {
+      if (s.kind === "group") { if (root && root !== s.group) return null; root = s.group; }
+      else if (s.kind === "outer" && parentLayout) outer = true;
+      else return null;
+    }
+    const paths = sources.map((s): Hop[] => s.kind === "group" ? [] : [...(root ? [{ kind: "up" as const, group: root }] : []), ...pathIn(parent.name, parentLayout!, (s as { slot: number }).slot)]);
+    if (root && outer) needsUp.add(root);
+    return { root: root ? { kind: "group", group: root } : null, creator: parent.name, paths };
   };
   for (const f of emitted) if (f.captures?.length && !f.name.endsWith(CLONE_SUFFIX)) layoutOf(f.name);
   // A closure's number clone runs with its function's environment: the same layout.
@@ -209,11 +278,31 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
     if (base) out.layouts.set(f.name, base);
   }
   if (numberShadows) planGroupShadows(out, emitted);
+  // Chained scopes: the `up` field's type is the declaring function's root; keys are final once the root's are.
+  const done = new Set<ScopeGroup>();
+  const finalize = (g: ScopeGroup, depth = 0): void => {
+    if (done.has(g) || !needsUp.has(g) || depth > 64) return;
+    done.add(g);
+    g.up = rootSlot(g.fn, depth + 1);
+    g.key += `;up:${JSON.stringify(g.up)}`;
+  };
+  const carrierSlot = (c: Carrier, depth: number): UpRef => {
+    if (c.kind === "box") return { kind: "box", type: c.type };
+    finalize(c.group, depth);
+    return { kind: "group", key: c.group.key };
+  };
+  const rootSlot = (fnName: string, depth: number): UpRef => {
+    const l = out.layouts.get(fnName)!;
+    if (l.chain) return l.chain.root ? carrierSlot(l.chain.root, depth) : rootSlot(l.chain.creator, depth + 1);
+    return l.direct ? carrierSlot(l.carriers[0]!, depth) : { kind: "env", fn: fnName };
+  };
+  for (const g of needsUp) finalize(g);
   // SCRIPTC_WASMGC_SCOPE_REPORT=1: what the layout grouped (debugging).
-  if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_SCOPE_REPORT"]) {
+  if (report && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_SCOPE_REPORT"]) {
     const layouts = [...out.layouts.values()], lifted = emitted.filter(f => f.captures?.length).length;
     console.error(`scope-env: ${out.groups.length} groups (${out.groups.reduce((n, g) => n + g.members.length, 0)} variables) in ${out.members.size} functions; ` +
-      `${layouts.length}/${lifted} capturing functions laid out, ${layouts.filter(l => l.direct).length} with the carrier as environment; ${pinned.size} variables pinned to cells`);
+      `${layouts.length}/${lifted} capturing functions laid out, ${layouts.filter(l => l.direct).length} with the carrier as environment, ${layouts.filter(l => l.chain).length} chained ` +
+      `(${layouts.filter(l => l.chain && !l.chain.root).length} on the creator's root), ${needsUp.size} scope structs with up; ${pinned.size} variables pinned to cells`);
     if (process.env["SCRIPTC_WASMGC_SCOPE_REPORT"] === "2") for (const g of out.groups) console.error(`  group ${g.fn}: ${g.members.join(", ")}${g.top ? " (top)" : ""}`);
   }
   return out;

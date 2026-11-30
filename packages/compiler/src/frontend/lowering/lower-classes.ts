@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsNumberPathsEnabled } from "../../ir/js-number-paths.js";
-import { jsDescribedStorage, jsDocTagged, jsTypeIsDescription } from "./js-speculative-types.js";
+import { jsDescribedStorage, jsDocTagged, jsSpeculativeTypes, jsTypeIsDescription } from "./js-speculative-types.js";
 import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { lowerPageWorkerNew } from "./builtins/page-workers.js";
 import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
@@ -8,7 +8,9 @@ import { isWorkerHandleType } from "../type-mapper.js";
 import { constructedFromValue, constructedValue, refuseSuperIntoResultSlot } from "./constructor-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { constructionExposesThis, exposedFields } from "./construction-exposure.js";
-import { browserTarget, nativeDyn } from "../browser-target.js";
+import { browserTarget, checkedJsdocEnabled, nativeDyn } from "../browser-target.js";
+import { TYPED_CLONE_SUFFIX, addTypedClone, checkedJsdocPlan } from "./checked-jsdoc.js";
+import { pageIdentityGlobal } from "./lower-exprs.js";
 import { definedFieldSlots } from "./class-defined-fields.js";
 import { openedIterable } from "./dyn-open.js";
 import { lowerFunctionReturnThis } from "./lower-global-value.js";
@@ -2232,7 +2234,9 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
             if (base?.fields.get(member.name.text)?.kind === "dyn") type = DYN;
             if (base && !fields.has(member.name.text) && lowerer.dynConvertible(type)) type = DYN;
           }
-          type = jsSpeculativeFieldType(lowerer, member, type);
+          // checkedJsdoc: a redeclared inherited field writes the base class's slot, which keeps the base's type.
+          const inheritedSlot = checkedJsdocEnabled() && fields.has(member.name.text) && typeEquals(fields.get(member.name.text)!, type);
+          if (!inheritedSlot) type = jsSpeculativeFieldType(lowerer, member, type);
           if (type.kind === "void") lowerer.badType(member.name, lowerer.typeOf(member.name));
           if (!member.type && !fields.has(member.name.text)) type = jsInferredFieldType(lowerer, member, jsNumberPathFieldType(lowerer, member, type));
           // Bundled JS declares fields without annotations before assigning
@@ -2609,6 +2613,11 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           ) {
             shapes.push(...overridden.sig.params.slice(shapes.length).map((p): ParamShape => ({ type: p.type, mode: "omittable" })));
           }
+          // The JavaScript boundary rule: a base method whose return it could not prove is dyn; a JavaScript override
+          // returns into that dyn slot (its own returns convert), whatever it proves of its own values.
+          if (overridden && jsSpeculativeTypes() && isJsSourceFile(member.getSourceFile()) && overridden.sig.ret.kind === "dyn" &&
+              ft.ret.kind !== "dyn" && lowerer.dynConvertible(ft.ret) && member.asteriskToken === undefined &&
+              !member.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) ft.ret = DYN;
           if (
             overridden &&
             member.asteriskToken === undefined &&
@@ -5791,11 +5800,12 @@ export function lowerClassMembers(lowerer: Lowerer, info: ClassInfo): IrFunction
     // yields ride ctx.generator, and direct calls enter through the emitted
     // gen-spawn wrapper with `this` in the argument pack.
     const genCh = sig.gen !== undefined && sig.ret.kind === "generator" ? sig.gen : null;
+    const build = (sigParams: readonly ParamShape[], sigRet: IrType, fnName: string): IrFunction => {
     const bodyReturn = genCh !== null
-      ? lowerer.genBodyReturnType(sig.ret)
-      : isAsync && sig.ret.kind === "promise"
-        ? sig.ret.inner
-        : sig.ret;
+      ? lowerer.genBodyReturnType(sigRet)
+      : isAsync && sigRet.kind === "promise"
+        ? sigRet.inner
+        : sigRet;
     const fnCtx = newFnCtx(info.localClass !== undefined, null, null, bodyReturn);
     fnCtx.isAsync = isAsync;
     if (genCh !== null) fnCtx.generator = genCh;
@@ -5805,20 +5815,20 @@ export function lowerClassMembers(lowerer: Lowerer, info: ClassInfo): IrFunction
       const params: IrParam[] = [{ localId: thisLocal.id, name: "this", type: thisType }];
       // `this` is declared first, so method parameter DEFAULTS may use it
       // (JS allows this in method defaults; it is param 0 here).
-      const declared = lowerer.declareParams(fnLike.parameters, sig.params);
+      const declared = lowerer.declareParams(fnLike.parameters, sigParams);
       params.push(...declared.params);
       // A shorter JS override still implements every inherited ABI slot.
       // These tail parameters have no source binding or default prologue.
-      for (const shape of sig.params.slice(declared.params.length)) {
+      for (const shape of sigParams.slice(declared.params.length)) {
         const name = shape.mode === "arguments" ? "%arguments" : "%ignored";
         const local = lowerer.declareHiddenLocal(name, shape.type);
         params.push({ localId: local.id, name, type: shape.type });
         if (shape.mode === "arguments") fnCtx.argumentsLocal = local;
       }
-      const body = [...declared.prologue, ...lowerer.lowerStmts(fnLike.body.statements)];
+      const body = [...declared.prologue, ...lowerer.lowerStmts(fnLike.body!.statements)];
       appendImplicitUndefinedReturn(lowerer, body, bodyReturn, locOf(fnLike));
       const fn: IrFunction = {
-        name: `%${className}.${mName}`,
+        name: fnName,
         params,
         returnType: bodyReturn,
         locals: lowerer.ctx.locals,
@@ -5828,10 +5838,19 @@ export function lowerClassMembers(lowerer: Lowerer, info: ClassInfo): IrFunction
       };
       if (isAsync) fn.async = true;
       if (genCh !== null) fn.generator = genCh;
-      if (params.length === sig.params.length + 1) fn.paramModes = sig.params.map((shape) => shape.mode);
+      if (params.length === sigParams.length + 1) fn.paramModes = sigParams.map((shape) => shape.mode);
       return fn;
     } finally {
       lowerer.fnStack.pop();
+    }
+    };
+    try {
+      const fn = build(sig.params, sig.ret, `%${className}.${mName}`);
+      // experimentalCheckedJsdoc: a verified instance method's typed clone and its entry check (checked-jsdoc.ts).
+      const plan = ts.isMethodDeclaration(fnLike) && !isAsync && genCh === null && info.localClass === undefined ? checkedJsdocPlan(lowerer, fnLike) : null;
+      if (plan) addTypedClone(lowerer, fnLike as ts.MethodDeclaration, fn, plan, true, (params, ret) => build(params, ret, fn.name + TYPED_CLONE_SUFFIX));
+      return fn;
+    } finally {
       lowerer.currentClass = prevClass;
     }
   }
@@ -6603,6 +6622,9 @@ function assignedThisFieldType(lowerer: Lowerer, expr: ts.NewExpression): IrType
   }
   return lowerer.currentClass?.fields.get(parent.left.name.text) ?? null;
 }
+
+/** Builtin constructors untyped code builds through the global's value when no compiled lowering exists. */
+const PAGE_CONSTRUCTED = new Set(["AggregateError", "BigInt64Array", "BigUint64Array"]);
 
 export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
     const loc = locOf(expr);
@@ -7430,6 +7452,18 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
           Proxy: "native Proxy construction requires checked-native plain targets and handlers",
           Function: "runtime code generation cannot be compiled ahead of time (the eval stance) — write the function",
         };
+        // Untyped code constructing a builtin the compiled program has no lowering of (AggregateError, the 64-bit
+        // integer arrays): JavaScript's own construction through the global's value (the compiled AggregateError
+        // constructor, else the page's), as `new C(...)` on that value already is.
+        if (browserTarget() && isJsSourceFile(expr.getSourceFile()) && ts.isIdentifier(expr.expression) &&
+            PAGE_CONSTRUCTED.has(expr.expression.text) && !(expr.arguments ?? []).some(ts.isSpreadElement)) {
+          const ctor = pageIdentityGlobal(expr.expression, expr.expression.text, loc);
+          if (ctor) {
+            const args = (expr.arguments ?? []).map((a) => lowerer.coerceToExpected(lowerer.lowerExpr(a), DYN));
+            return { kind: "libCall", fn: "dyn.construct", args: [lowerer.coerceToExpected(ctor, DYN), { kind: "dynArrLit", elems: args, type: DYN, loc },
+              { kind: "strLit", value: expr.expression.text, type: STRING, loc }], type: DYN, loc };
+          }
+        }
         lowerer.noLowering(
           `new ${expr.expression.text}`,
           expr,

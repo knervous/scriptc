@@ -9,7 +9,7 @@ import { intrinsicPragma } from "../../ir/intrinsic-libraries.js";
 import { checkContracts } from "../../contracts/check.js";
 import { collectContractAnnotations } from "../contract-types.js";
 import { HEADER_PLACEHOLDER_CODE, objectModuleHash, objectModuleTag, type ObjectUnit } from "../../link/module-tag.js";
-import { nativeAnyEnabled, undefinedSlots, browserTarget, jsTypedObjectsEnabled, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, pageBuffersStayPageEnabled, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath } from "../browser-target.js";
+import { nativeAnyEnabled, undefinedSlots, browserTarget, jsTypedObjectsEnabled, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, pageBuffersStayPageEnabled, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath, checkedJsdocEnabled } from "../browser-target.js";
 import { trapUnimplementedVirtualCalls } from "./unimplemented-virtual.js";
 import { ensureArrayConstructorValue, ensureObjectConstructorValue, ensurePrimitiveCtorValues, ensureSymbolCtorValue, lowerReflectValue, lowerUtilTypeValue, pathModuleValue, utilTypesModuleValue } from "./lower-builtin-values.js";
 import { everyExprChild, everyStmtChild, transformStmtList } from "../../ir/traverse.js";
@@ -151,6 +151,7 @@ import { type ClassInfo, type ClassMethodSignature, type ClassIteratorInfo, type
 import { type MixinFnShape, mixinCallClassInfoOf, mixinIntersectionInstanceType } from "./lower-mixins.js";
 import { implicitAnyParamSymbolsOf } from "./lower-calls.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
+import { boundaryDecidedGlobals, rewriteCheckedJsdocCalls, typedClonesOf } from "./checked-jsdoc.js";
 import { type ParamShape, type FnSig, type GenericFnInfo, type GenericInstance, bindingNeverReassigned, bodyReadsArguments, funcTypeFromParamShapes, implicitMonoFile, isThisParameter, paramShape, paramShapes, checkDefaultParamBodyType, completeArgs, wrappedUndefined, undefinedArgFor, requireExactArityValue, bodyReturnType, declaredReturnType, collectSignature, collectSignatureInner, collectGenericSignature, genericFnOf, lowerGenericCall, lowerGenericFnValue, inferTypeParamBindings, lowerGenericInstance, lowerCall, lowerFfiCall, lowerTimersMemberCall, lowerPromiseMethodCall, lowerFilterNarrowCall, isTopLevelFnSymbol, lowerNestedFunctionDecl, lambdaSignature, lowerLambda, lowerFunction, validateFfiImports } from "./lower-calls.js";
 import { lowerArrayMethodCall, lowerMapMethodCall, lowerMapForEachCall, buildMapForEachFn, lowerRecordOvfCaptureHelper, lowerEnvToPairsHelper, lowerSetMethodCall, lowerSetForEachCall, buildSetForEachFn } from "./lower-containers.js";
 import { isFreshPageArrayBuffer, isPageArrayBufferType, lowerBufferStaticCall, lowerBytesMethodCall, lowerBytesNew } from "./containers/bytes.js";
@@ -5146,8 +5147,11 @@ export class Lowerer {
           }
         }
         if (!typeEquals(promoted, current)) {
-          this.runtimeOptionalBindingTypes.set(symbol, promoted);
           const global = ts.isIdentifier(node.name) ? this.globalOf(node.name) : this.globalsBySymbol.get(symbol);
+          // checkedJsdoc: a global the JavaScript boundary rule made dyn already holds undefined; the checker's type
+          // would narrow it again.
+          if (global && global.type.kind === "dyn" && boundaryDecidedGlobals.has(global)) return;
+          this.runtimeOptionalBindingTypes.set(symbol, promoted);
           if (global) {
             global.type = promoted;
             this.runtimeOptionalGlobals.add(global);
@@ -5326,6 +5330,8 @@ export class Lowerer {
   /** Final retention, pruning, and module assembly shared by ordinary emit
    * and the retained reachability worklist. */
   finishModule(functions: IrFunction[]): LowerResult {
+    // experimentalCheckedJsdoc: calls whose trusted arguments are held at their types take the typed clones.
+    if (checkedJsdocEnabled()) rewriteCheckedJsdocCalls(functions, typedClonesOf(this));
     finalizeClassMethodValues(this, functions);
     trackClassFieldCreation(this, functions);
 

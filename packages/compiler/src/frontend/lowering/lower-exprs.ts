@@ -1,12 +1,12 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { jsContextualDescription, jsDocTagged, jsScalarArray, jsTypeIsDescription } from "./js-speculative-types.js";
+import { jsContextualDescription, jsDocTagged, jsScalarArray, jsSpeculativeTypes, jsTypeIsDescription } from "./js-speculative-types.js";
 import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { threadsImportOf } from "../threads-import.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, undefinedSlots, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
+import { browserTarget, undefinedSlots, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget, checkedJsdocEnabled } from "../browser-target.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
 import { literalValues } from "../literal-values.js";
@@ -3209,7 +3209,13 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     if (!symbol) return false;
     const declared = lowerer.mapTypeOf(lowerer.checker.getTypeOfSymbol(symbol));
     const narrowed = lowerer.mapTypeOf(lowerer.typeOf(node));
-    return declared === null || narrowed === null || !typeEquals(declared, narrowed);
+    if (declared === null || narrowed === null) return true;
+    if (typeEquals(declared, narrowed)) return false;
+    // checkedJsdoc: a description that already names the narrowed kind (`number | undefined` after `x !== undefined`)
+    // was narrowed by removing other arms, which proves nothing about the value; a typeof test over an untyped binding
+    // still counts.
+    if (checkedJsdocEnabled() && declared.kind === "union" && (lowerer.unions.get(declared.unionId)?.arms ?? []).some((arm) => typeEquals(arm, narrowed))) return false;
+    return true;
   }
 
   export function maybeNarrow(lowerer: Lowerer, expr: IrExpr, node: ts.Node): IrExpr {
@@ -3873,7 +3879,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     if (other.type.kind === "void") return null;
     // A number can hold JS's undefined when it came from an out-of-range
     // typed-array read: test the slot instead of folding.
-    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget())) && unit.unit === "undefined" && (wasmGcLaneTarget() || llvmLaneTarget())) {
+    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget() && stringSlotMayBeUndefined(other))) && unit.unit === "undefined" && (wasmGcLaneTarget() || llvmLaneTarget())) {
       const test: IrExpr = { kind: "libCall", fn: other.type.kind === "string" ? "str.isUndefined" : "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
@@ -3960,7 +3966,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // `null == null`, `undefined == null`: units are mutually loose-equal.
       return decidedAfter(other, !negated, loc);
     }
-    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget())) && (wasmGcLaneTarget() || llvmLaneTarget())) {
+    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget() && stringSlotMayBeUndefined(other))) && (wasmGcLaneTarget() || llvmLaneTarget())) {
       const test: IrExpr = { kind: "libCall", fn: other.type.kind === "string" ? "str.isUndefined" : "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
@@ -4082,6 +4088,13 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     }
     return result;
   }
+
+/** Undefined slots: whether a `string`-typed value may hold JavaScript's undefined (the null string). A slot may (a
+ * local, a field, an element, a call's result); a library call's string result never does, except `str.undefined`
+ * itself (`err.stack !== undefined` keeps its fold, and needs no read of the stack on the engine lane). */
+function stringSlotMayBeUndefined(e: IrExpr): boolean {
+  return e.kind !== "libCall" || e.fn === "str.undefined";
+}
 
 /** Whether `expr`'s value is itself the left operand of an enclosing `??` (through parentheses). */
 function isNullishTestedOperand(expr: ts.Expression): boolean {
@@ -5084,6 +5097,8 @@ function lowerPromiseThenPresence(
           loc: locOf(expr),
         };
         if (expr.questionDotToken) return read;
+        // The JavaScript boundary rule (js-speculative-types.ts): a JavaScript receiver's `length` is whatever it holds.
+        if (jsSpeculativeTypes() && isJsSourceFile(expr.getSourceFile())) return read;
         return { kind: "dynCheck", value: read, type: F64, loc: locOf(expr) };
       }
       return kind === "string"
@@ -5307,6 +5322,10 @@ function lowerPromiseThenPresence(
     if (!expected && (jsTypeIsDescription(expr) || jsContextualDescription(lowerer.checker, expr)) && mapped &&
         !expr.elements.some((el) => ts.isOmittedExpression(el)) &&
         jsScalarArray(mapped, (id) => lowerer.unions.get(id)?.arms)) mapped = DYN;
+    // ... and so is a callable element type: its parameter types come from JSDoc (a typed signature would check every
+    // function stored in the array against it).
+    if (!expected && jsTypeIsDescription(expr) && mapped?.kind === "array" && !expr.elements.some((el) => ts.isOmittedExpression(el)) &&
+        (mapped.elem.kind === "func" || mapped.elem.kind === "union" && (lowerer.unions.get(mapped.elem.unionId)?.arms ?? []).some((arm) => arm.kind === "func"))) mapped = DYN;
     // Every mode: an element untyped arithmetic produced may be a BigInt the checker calls a number (js-number-taint.ts).
     if (!expected && isJsSourceFile(expr.getSourceFile()) && mapped?.kind === "array" && hasNumberArm(mapped.elem, (id) => lowerer.unions.get(id)?.arms) &&
         !expr.elements.some((el) => ts.isOmittedExpression(el)) && numberTaintFor(lowerer.checker).elementsMaybe(expr)) mapped = DYN;
@@ -5410,9 +5429,14 @@ function lowerPromiseThenPresence(
           spreads.push(i);
           return picked;
         }
+        // A conditional with an untyped arm (`...(d ? [d.a, d.c] : rows[0])`, `rows` held untyped) spreads as the untyped
+        // value it is, through the checked iterator protocol below: its arm may be any iterable, a typed array held through
+        // an untyped binding included, which a check against the literal's own array type would refuse.
+        const untypedArm = ts.isConditionalExpression(srcNode) && nativeDyn() && browserTarget() &&
+          [srcNode.whenTrue, srcNode.whenFalse].some((arm) => tryLowerExpression(lowerer, arm)?.type.kind === "dyn");
         let src = lowerer.lowerDynamicHeadersSpread(el.expression, type) ??
           (ts.isConditionalExpression(srcNode)
-            ? lowerTernary(lowerer, srcNode, type)
+            ? lowerTernary(lowerer, srcNode, untypedArm ? DYN : type)
             : lowerer.lowerExpr(el.expression));
         src = lowerCollectionSpread(lowerer, src, el.expression) ?? src;
         // `[...new SymbolIterator]`: a CLASS ITERABLE drains through its
@@ -6029,7 +6053,8 @@ export function lowerOptionalNumber(
     // unknown-rooted chain `any`); a non-dyn lowering falls through to
     // the fences below (re-lowering is pure IR construction).
     if (receiverIr?.kind === "dyn" || receiverIr?.kind === "union" || receiverIr === null) {
-      const obj = lowerer.lowerExpr(expr.expression);
+      const lowered = lowerer.lowerExpr(expr.expression);
+      const obj = (receiverIr?.kind === "dyn" ? pageValueReceiver(lowerer, expr.expression, lowered) : null) ?? lowered;
       // A generic mapped type can stay unresolved at this body use even
       // though its instantiated parameter has a concrete record ABI.
       // Dispatch from that stored shape, as the array fallback below does.
@@ -6174,14 +6199,21 @@ export function lowerOptionalNumber(
         // A receiver the checker narrowed past its undefined arm (`if (!words[0]) return;
         // words[0][0]`) lowers as the stored union: narrow it to the string it is here.
         const recv = lowerer.maybeNarrow(lowerer.lowerExpr(expr.expression), expr.expression);
-        const index = lowerer.lowerExpr(expr.argumentExpression);
+        const rawIndex = lowerer.lowerExpr(expr.argumentExpression);
         const resultType = lowerer.mapTypeOf(lowerer.typeOf(expr));
+        // A `number` index that may hold JavaScript's undefined (a parameter the runtime-optional analysis widened,
+        // because a call passes it an element read: `kind(s, xs[i])`, an array method's callback): ToNumber gives NaN,
+        // which is no index, so the read is undefined, as `s[undefined]` is. charAt would read NaN as 0: the read
+        // takes the exact form whatever the option.
+        const optionalIndex = rawIndex.type.kind === "union" &&
+          (lowerer.unions.get(rawIndex.type.unionId)?.arms ?? []).every((a) => a.kind === "f64" || a.kind === "undefinedT");
+        const index = optionalIndex ? lowerOptionalNumber(lowerer, rawIndex, locOf(expr.argumentExpression)) : rawIndex;
         if (index.type.kind === "f64" && recv.type.kind === "string") {
           if (resultType?.kind === "string") {
             // Undefined slots (opt-in): the read keeps its undefined arm. Off, charAt's "" stands for it (in-range
             // integer reads are exact, and the code-unit rewrites of char-unit-locals keep lexer loops on numbers);
             // the union form's comparisons go through dyn.compare, so it stays opt-in until they have a fast path.
-            if (!undefinedSlots()) return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+            if (!undefinedSlots() && !optionalIndex) return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
             const optional: IrType = { kind: "union", unionId: lowerer.unions.intern([STRING, UNDEFINED_T]) };
             return lowerOptionalStringIndex(lowerer, recv, index, optional, locOf(expr));
           }
@@ -6905,6 +6937,14 @@ function typedArrayStoreReceiver(lowerer: Lowerer, node: ts.Expression, value: I
   return lowerer.coerceInto(node, value, mapped);
 }
 
+/** A receiver the checker reads untyped whose value lowered as a page value, as its untyped value; null for any other.
+ * With experimentalPageBuffersStayPage a typed array in JavaScript reads untyped, while one a page call answers
+ * (`await blob.bytes()`) lowers as the page's own value: its element reads and writes are the untyped keyed ones. */
+export function pageValueReceiver(lowerer: Lowerer, node: ts.Expression, value: IrExpr): IrExpr | null {
+  if (value.type.kind !== "jsval" || lowerer.mapTypeOf(lowerer.typeOf(node))?.kind !== "dyn") return null;
+  return lowerer.coerceToExpected(value, DYN);
+}
+
 /** `a[i] op= rhs` over native arrays and byte views. A compound assignment
  * evaluates the receiver and index, reads the old element, evaluates rhs,
  * then writes. Capture each stage so a call in the index or rhs cannot
@@ -6914,7 +6954,8 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
   const target = targetOverride ?? expr.left as ts.ElementAccessExpression;
   fenceNodeModuleMutation(lowerer, target, "assignment");
   const loc = locOf(expr);
-  const checked = lowerer.lowerExpr(target.expression);
+  const lowered = lowerer.lowerExpr(target.expression);
+  const checked = pageValueReceiver(lowerer, target.expression, lowered) ?? lowered;
   if (checked?.type.kind === "dyn" && (isJsSourceFile(expr.getSourceFile()) || nativeAnyEnabled())) {
     const stmts: IrStmt[] = [];
     const save = (value: IrExpr, name: string): IrExpr => {
@@ -7548,7 +7589,8 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
     // probes the receiver's own lowered world: a dyn value takes the same
     // write, anything else falls through to the fences.
     if (receiverIr?.kind === "dyn" || receiverIr?.kind === "object" || receiverIr === null) {
-      const obj = receiverIr !== null ? lowerer.lowerExpr(target.expression) : tryLowerExpression(lowerer, target.expression);
+      const lowered = receiverIr !== null ? lowerer.lowerExpr(target.expression) : tryLowerExpression(lowerer, target.expression);
+      const obj = lowered !== null && receiverIr?.kind === "dyn" ? pageValueReceiver(lowerer, target.expression, lowered) ?? lowered : lowered;
       if (obj !== null && (obj.type.kind === "dyn" || obj.type.kind === "object" && obj.type.className === "%Error" || isDynTypedRefType(obj.type))) {
         const loc = locOf(expr);
         const litKey = recordKeyLiteralText(target.argumentExpression);
@@ -7819,6 +7861,12 @@ function templateString(lowerer: Lowerer, e: IrExpr, node: ts.Node): IrExpr {
   return lowerer.ensureString(e, node);
 }
 
+/** A value's ToString as a template span takes it. String.prototype.concat converts its arguments the same way (a
+ * down-levelled template literal is a concat chain). */
+export function templateSpanString(lowerer: Lowerer, node: ts.Expression): IrExpr {
+  return stringWrapperToString(lowerer, node) ?? lowerer.caughtToString(node) ?? templateString(lowerer, lowerer.lowerExpr(node), node);
+}
+
 export function lowerTemplate(lowerer: Lowerer, expr: ts.TemplateExpression): IrExpr {
     const loc = locOf(expr);
     const pieces: IrExpr[] = [];
@@ -7826,11 +7874,7 @@ export function lowerTemplate(lowerer: Lowerer, expr: ts.TemplateExpression): Ir
       pieces.push({ kind: "strLit", value: expr.head.text, type: STRING, loc });
     }
     for (const span of expr.templateSpans) {
-      pieces.push(
-        stringWrapperToString(lowerer, span.expression) ??
-          lowerer.caughtToString(span.expression) ??
-          templateString(lowerer, lowerer.lowerExpr(span.expression), span.expression),
-      );
+      pieces.push(templateSpanString(lowerer, span.expression));
       if (span.literal.text !== "") {
         pieces.push({ kind: "strLit", value: span.literal.text, type: STRING, loc: locOf(span.literal) });
       }
@@ -9928,13 +9972,15 @@ function lowerLogicalPair(lowerer: Lowerer, expr: ts.BinaryExpression, left: IrE
    * what `err instanceof Error && "code" in err` narrows a catch binding
    * to; the refinement parts are type-level decoration, the VALUE is the
    * error object). */
+  /** Whether `m` is a compiled class whose chain reaches a builtin error class. */
+  function errorRootedClass(lowerer: Lowerer, m: IrType | null): m is IrType & { kind: "object" } {
+    if (m?.kind !== "object") return false;
+    for (let info = lowerer.classes.get(m.className) ?? null; info; info = info.base ?? null) if (RUNTIME_ERROR_CLASSES.has(info.def.name)) return true;
+    return false;
+  }
+
   function errorRootedObjectOf(lowerer: Lowerer, t: ts.Type): IrType | null {
-    const rooted = (m: IrType | null): m is IrType & { kind: "object" } => {
-      if (m?.kind !== "object") return false;
-      let info = lowerer.classes.get(m.className) ?? null;
-      while (info && info.base) info = info.base;
-      return info?.def.name === "%Error";
-    };
+    const rooted = (m: IrType | null): m is IrType & { kind: "object" } => errorRootedClass(lowerer, m);
     const direct = lowerer.mapTypeOf(t);
     if (rooted(direct)) return direct;
     if (t.isIntersectionType()) {
@@ -13722,7 +13768,10 @@ function representedClassFieldTarget(
     // Promise<never> reading (promise<void>) is the honest type.
     const resultType: IrType =
       type?.kind === "promise" ? type : { kind: "promise", inner: VOID };
-    if (type?.kind !== "promise" && !errorRootedObjectOf(lowerer, lowerer.typeOf(reasonNode))) {
+    // An Error-rooted reason by its checker type, or by the class it lowered to (a JavaScript subclass of a builtin
+    // error class, which the checker may type loosely).
+    const errorRooted = errorRootedObjectOf(lowerer, lowerer.typeOf(reasonNode)) !== null || errorRootedClass(lowerer, reason.type);
+    if (type?.kind !== "promise" && !errorRooted) {
       lowerer.noLowering(
         "Promise.reject outside a position that names a concrete promise type",
         call,
@@ -13730,7 +13779,7 @@ function representedClassFieldTarget(
           "annotation (const p: Promise<T> = Promise.reject(...)) names the result",
       );
     }
-    if (!errorRootedObjectOf(lowerer, lowerer.typeOf(reasonNode))) {
+    if (!errorRooted) {
       lowerer.unsupported(
         "SC1090",
         reasonNode,

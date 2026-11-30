@@ -150,6 +150,11 @@ export function nextSiblingOf(n: LNode): LNode | null {
 export function isConnected(e: LElement): boolean {
   return e.isConnected;
 }
+/** Whether a removal let the element go (its nodes are no longer the module's to operate on): never, for the page's own
+ * nodes. (The DOM stream releases a removed subtree's nodes at once.) */
+export function isReleased(_e: LElement): boolean {
+  return false;
+}
 export function contains(outer: LElement, inner: LElement): boolean {
   return outer.contains(inner);
 }

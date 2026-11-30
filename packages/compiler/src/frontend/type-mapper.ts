@@ -1295,7 +1295,11 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // (object literals, function expressions, JS classes) are engine values,
   // so identity and in-place mutation survive every crossing.
   if (browserTarget() && (type.flags & ts.TypeFlags.Object) !== 0) {
-    const sym = type.getAliasSymbol() ?? intrinsic;
+    // The standard library's Readonly<T> (Object.freeze's result) is T at run time: it is the same object.
+    const alias = type.getAliasSymbol();
+    const readonlyOf = alias?.name === "Readonly" && type.getAliasTypeArguments().length === 1 &&
+      checker.declarationsOf(alias).some((d) => ctx.isStdlibFile(d.getSourceFile())) ? type.getAliasTypeArguments()[0]! : null;
+    const sym = readonlyOf ? readonlyOf.getAliasSymbol() ?? readonlyOf.getSymbol() : alias ?? intrinsic;
     if (sym && checker.declarationsOf(sym).some((d) => isJsSourceFile(d.getSourceFile()))) return DYN;
   }
   // Browser target: a program module's namespace is the compiled module's

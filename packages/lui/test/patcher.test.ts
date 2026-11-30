@@ -29,6 +29,7 @@ const EXPECTED = [
   "untemplated: same clones=0",
   "events: nested[inner0:ct,outer0:ct] stop[inner1:ct] stopImmediate[inner2:ct] textTarget[inner3:ct,outer3:ct] unbubbled[inner3:ct] input[input,input] focus[focus,blur] removeOuter[inner4:ct,outerGone:true,outer4:no-ct] addAndClick[inner5:ct,added,outer6:ct,outer6:ct] changeOuter[inner6:ct,outer16:ct] after[inner16:ct,outer16:ct] capture[capture7,inner7:ct,outer7:ct] captureStops[capture8] captureGone[inner9:ct,outer9:ct]",
   "nullChildren: same first=0",
+  "embeddedRemoval: <div ><div ><section ><span class=p>'7'</></></></> <div ><div ></></> stopped=1 <div ><div ><section ><span class=p>'7'</></></></> stopped=2 left=0",
 ];
 
 let browser: { newPage(): Promise<any>; close(): Promise<void> };
@@ -42,7 +43,8 @@ beforeAll(async () => {
     const url = new URL(req.url ?? "/", "http://x");
     const roots = url.pathname.startsWith("/stage/") ? [stage, url.pathname.slice("/stage/".length)] : [repo, url.pathname.slice(1)];
     const file = path.join(roots[0]!, decodeURIComponent(roots[1]!));
-    if (url.pathname === "/") { res.writeHead(200, { "content-type": "text/html" }); res.end("<!doctype html><body></body>"); return; }
+    // An icon of its own, so the page asks the server for no /favicon.ico (a 404 the console would report).
+    if (url.pathname === "/") { res.writeHead(200, { "content-type": "text/html" }); res.end('<!doctype html><link rel="icon" href="data:,"><body></body>'); return; }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
     const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
     res.writeHead(200, { "content-type": type });

@@ -693,6 +693,35 @@ function nullChildren(): string {
 }
 
 /** Every scenario's findings, as one string (the same in every lane). */
+type Shown = { show: boolean };
+
+/** An embedded program whose host element its parent removes, then draws again, then the parent's own dispose: each
+ * removal stops the embedded program (its subscription's stop runs) without touching nodes the removal let go. */
+function embeddedRemoval(): string {
+  const root = host();
+  let stopped = 0;
+  const panel = new Embedded<number, number>(() => ({
+    init: only(0),
+    update: (msg: number, _m: number) => only(msg),
+    view: (m: number) => contents([h("span", { class: "p" }, String(m))]),
+    subscriptions: () => [{ key: "life", start: () => () => { stopped++; } }],
+  }));
+  const view = (m: Shown): VElement => h("div", null, m.show ? h("section", panel.host(7), null) : null);
+  const app = program<Shown, Shown>({ init: only({ show: true }), update: (m: Shown, _o: Shown) => only(m), view }, root);
+  flushSync();
+  const out: string[] = [canon(root)];
+  app.send({ show: false });
+  flushSync();
+  out.push(canon(root), `stopped=${stopped}`);
+  app.send({ show: true });
+  flushSync();
+  out.push(canon(root));
+  app.dispose();
+  out.push(`stopped=${stopped}`, `left=${root.childNodes.length}`);
+  root.remove();
+  return out.join(" ");
+}
+
 export function runAll(): string {
   return [
     `keyedRounds(num): ${keyedRounds(true)}`,
@@ -707,5 +736,6 @@ export function runAll(): string {
     `untemplated: ${untemplated()}`,
     `events: ${events()}`,
     `nullChildren: ${nullChildren()}`,
+    `embeddedRemoval: ${embeddedRemoval()}`,
   ].join("\n");
 }

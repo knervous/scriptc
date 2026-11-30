@@ -53,3 +53,6 @@ wgc-scratch/
 packages/dom-stream/test/.stage/
 tests/harness/.for-types/
 
+# Harness build outputs (rebuilt by build-wasm.mjs, build-js.mjs and pagebuf-bench/run.mjs); never committed
+/private/experiments/*/out/
+/private/experiments/*/*/out/
