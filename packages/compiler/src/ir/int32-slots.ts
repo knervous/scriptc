@@ -525,6 +525,8 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   // enterWith keeps the store's value in a new context table and drops the
   // table it replaces.
   "als.enterWith",
+  "arrayBuffer.adopt",
+  "arrayBuffer.isCompiled",
   "arrayBuffer.new",
   "arrayBuffer.viewF16",
   "arrayBuffer.viewF32",

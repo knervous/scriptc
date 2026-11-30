@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { BOOL, BYTES_U8, bytesOf, DYN, F64, VOID } from "../ir.js";
 import { defineLibFnSignatures } from "./shared.js";
 
@@ -5,6 +6,9 @@ import { defineLibFnSignatures } from "./shared.js";
 export const arrayBufferSignatures = defineLibFnSignatures({
   "arrayBuffer.constructor": { argTypes: [], result: DYN },
   "arrayBuffer.new": { argTypes: [DYN], result: DYN },
+  /** A page ArrayBuffer held as dyn as its compiled copy, made once per buffer; any other value as itself
+   * (experimentalPageBuffersStayPage: a place where typed code needs the buffer's compiled storage). */
+  "arrayBuffer.adopt": { argTypes: [DYN], result: DYN },
   /** `new ArrayBuffer(len, { maxByteLength })` in a JavaScript source
    * (t262-dc C2): the maxByteLength reserved up front, the visible length
    * len. */
@@ -13,6 +17,9 @@ export const arrayBufferSignatures = defineLibFnSignatures({
    * (buffers.ts): never throws, never answers. */
   "arrayBuffer.armMutable": { argTypes: [], result: VOID },
   "arrayBuffer.is": { argTypes: [DYN], result: BOOL },
+  /** Whether a dyn value is a compiled ArrayBuffer (its storage's whole-buffer value), never asking the page
+   * (experimentalPageBuffersStayPage: a JavaScript view's run-time choice, containers/bytes.ts pageBufferViewOf). */
+  "arrayBuffer.isCompiled": { argTypes: [DYN], result: BOOL },
   "arrayBuffer.isView": { argTypes: [DYN], result: BOOL },
   "arrayBuffer.byteLengthGetter": { argTypes: [], result: F64 },
   "arrayBuffer.byteLengthDescriptor": { argTypes: [DYN], result: DYN },

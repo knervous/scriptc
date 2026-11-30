@@ -149,13 +149,20 @@ export class NumberTaint {
     return this.writesOf(sym).some((w) => this.state(w) === "maybe");
   }
   private program: ts.Program | null = null;
+  /** The source files this compile lowers (its entry and module order): the calls and untyped writes the analysis
+   * sees. A batched program (the gate's, one TypeScript program for many entries) holds other compiles' files too,
+   * whose writes must not decide this module's types. */
+  private files: readonly ts.SourceFile[] = [];
+  /** The scope this instance was made for (numberTaintFor replaces it when the scope changes). */
+  scopeKey: string | null = null;
   private calls: Map<ts.Node, (ts.CallExpression | ts.NewExpression)[]> | null = null;
-  /** The program whose JavaScript calls paramMaybe looks at (set once, before any type is mapped). */
-  setProgram(program: ts.Program): void { if (!this.program) this.program = program; }
+  /** The program and the compile's own files whose JavaScript calls and writes the analysis looks at (set once,
+   * before any type is mapped). */
+  setProgram(program: ts.Program, files: readonly ts.SourceFile[]): void { if (!this.program) { this.program = program; this.files = files; } }
   private callsOf(fn: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
     if (!this.calls) {
       const index = new Map<ts.Node, (ts.CallExpression | ts.NewExpression)[]>();
-      for (const sf of this.program!.getSourceFiles()) {
+      for (const sf of this.files) {
         if (sf.isDeclarationFile) continue;
         const visit = (n: ts.Node): void => {
           if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
@@ -184,7 +191,7 @@ export class NumberTaint {
   private untypedWritesOf(): Map<string, ts.Expression[]> {
     if (this.untypedWrites) return this.untypedWrites;
     const index = new Map<string, ts.Expression[]>();
-    for (const sf of this.program!.getSourceFiles()) {
+    for (const sf of this.files) {
       if (sf.isDeclarationFile) continue;
       const visit = (n: ts.Node): void => {
         if (ts.isBinaryExpression(n)) {
@@ -419,4 +426,13 @@ export function numberTaintFor(checker: ts.TypeChecker): NumberTaint {
   let t = taints.get(checker);
   if (!t) taints.set(checker, t = new NumberTaint(checker));
   return t;
+}
+/** The analysis for one compile: the checker's instance, made afresh when the compile's files differ from the ones it
+ * was made for (a batched program's next entry), so no cached answer crosses from one module to another. */
+export function scopeNumberTaint(checker: ts.TypeChecker, program: ts.Program, files: readonly ts.SourceFile[]): void {
+  const key = files.map((sf) => sf.fileName).join("\n");
+  let t = taints.get(checker);
+  if (!t || (t.scopeKey !== null && t.scopeKey !== key)) taints.set(checker, t = new NumberTaint(checker));
+  t.scopeKey = key;
+  t.setProgram(program, files);
 }

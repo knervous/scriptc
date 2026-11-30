@@ -74,6 +74,8 @@ const dp_l: f64[] = [0.0, 1.35003920212974897128e-08];
 /* The reduction's two outputs. */
 let red0: f64 = 0.0;
 let red1: f64 = 0.0;
+let sc_sin: f64 = 0.0;
+let sc_cos: f64 = 1.0;
 
 function scalbn(x: f64, n: i32): f64 {
   let hx: i32 = hi(x);
@@ -99,7 +101,7 @@ function scalbn(x: f64, n: i32): f64 {
   return x * twom54;
 }
 
-function k_sin(x: f64, y: f64, iy: i32): f64 {
+inline function k_sin(x: f64, y: f64, iy: i32): f64 {
   const S1 = -1.66666666666666324348e-01;
   const S2 = 8.33333333332248946124e-03;
   const S3 = -1.98412698298579493134e-04;
@@ -117,7 +119,7 @@ function k_sin(x: f64, y: f64, iy: i32): f64 {
   return x - ((z * (0.5 * y - v * r) - y) - v * S1);
 }
 
-function k_cos(x: f64, y: f64): f64 {
+inline function k_cos(x: f64, y: f64): f64 {
   const C1 = 4.16666666666666019037e-02;
   const C2 = -1.38888888888741095749e-03;
   const C3 = 2.48015872894767294178e-05;
@@ -339,7 +341,9 @@ function kernel_rem_pio2(x: f64[], e0: i32, nx: i32): i32 {
   return n & 7;
 }
 
-function rem_pio2(x: f64): i32 {
+/* The argument reduction: x - n*pi/2 as y0 + y1 (|y0 + y1| <= pi/4), returning n. Inline: y0 and y1 are the caller's
+ * locals. Arguments of 2^20*pi/2 and above take rem_pio2_large's call. */
+inline function rem_pio2(x: f64, out y0: f64, out y1: f64): i32 {
   const invpio2 = 6.36619772367581382433e-01;
   const pio2_1 = 1.57079632673412561417e+00;
   const pio2_1t = 6.07710050650619224932e-11;
@@ -358,31 +362,31 @@ function rem_pio2(x: f64): i32 {
   let i: i32;
   let j: i32;
   if (ix <= 0x3fe921fb) {
-    red0 = x;
-    red1 = 0.0;
+    y0 = x;
+    y1 = 0.0;
     return 0;
   }
   if (ix < 0x4002d97c) {
     if (hx > 0) {
       z = x - pio2_1;
       if (ix != 0x3ff921fb) {
-        red0 = z - pio2_1t;
-        red1 = (z - red0) - pio2_1t;
+        y0 = z - pio2_1t;
+        y1 = (z - y0) - pio2_1t;
       } else {
         z -= pio2_2;
-        red0 = z - pio2_2t;
-        red1 = (z - red0) - pio2_2t;
+        y0 = z - pio2_2t;
+        y1 = (z - y0) - pio2_2t;
       }
       return 1;
     } else {
       z = x + pio2_1;
       if (ix != 0x3ff921fb) {
-        red0 = z + pio2_1t;
-        red1 = (z - red0) + pio2_1t;
+        y0 = z + pio2_1t;
+        y1 = (z - y0) + pio2_1t;
       } else {
         z += pio2_2;
-        red0 = z + pio2_2t;
-        red1 = (z - red0) + pio2_2t;
+        y0 = z + pio2_2t;
+        y1 = (z - y0) + pio2_2t;
       }
       return -1;
     }
@@ -394,40 +398,51 @@ function rem_pio2(x: f64): i32 {
     r = t - fn * pio2_1;
     w = fn * pio2_1t;
     if (n < 32 && ix != npio2_hw[n - 1]) {
-      red0 = r - w;
+      y0 = r - w;
     } else {
       j = ix >> 20;
-      red0 = r - w;
-      i = j - ((hi(red0) >> 20) & 0x7ff);
+      y0 = r - w;
+      i = j - ((hi(y0) >> 20) & 0x7ff);
       if (i > 16) {
         t = r;
         w = fn * pio2_2;
         r = t - w;
         w = fn * pio2_2t - ((t - r) - w);
-        red0 = r - w;
-        i = j - ((hi(red0) >> 20) & 0x7ff);
+        y0 = r - w;
+        i = j - ((hi(y0) >> 20) & 0x7ff);
         if (i > 49) {
           t = r;
           w = fn * pio2_3;
           r = t - w;
           w = fn * pio2_3t - ((t - r) - w);
-          red0 = r - w;
+          y0 = r - w;
         }
       }
     }
-    red1 = (r - red0) - w;
+    y1 = (r - y0) - w;
     if (hx < 0) {
-      red0 = -red0;
-      red1 = -red1;
+      y0 = -y0;
+      y1 = -y1;
       return -n;
     }
     return n;
   }
   if (ix >= 0x7ff00000) {
-    red0 = x - x;
-    red1 = red0;
+    y0 = x - x;
+    y1 = y0;
     return 0;
   }
+  n = rem_pio2_large(x, hx, ix);
+  y0 = red0;
+  y1 = red1;
+  return n;
+}
+
+/* rem_pio2 for |x| >= 2^20*pi/2 (finite): the reduced value lands in red0/red1. */
+function rem_pio2_large(x: f64, hx: i32, ix: i32): i32 {
+  let z: f64;
+  let n: i32;
+  let i: i32;
   let e0: i32 = (ix >> 20) - 1046;
   z = setHi(x, ix - (e0 << 20));
   let tx: f64[] = newF(3);
@@ -447,41 +462,86 @@ function rem_pio2(x: f64): i32 {
   return n;
 }
 
+/* sin and cos: the reduction and each kernel expand once in place. iy = 0 on the unreduced path, as k_sin(x, 0.0, 0). */
 function sin(x: f64): f64 {
   let ix: i32 = hi(x) & 0x7fffffff;
-  if (ix <= 0x3fe921fb) return k_sin(x, 0.0, 0);
-  if (ix >= 0x7ff00000) return x - x;
-  let n: i32 = rem_pio2(x);
-  let a: f64 = red0;
-  let b: f64 = red1;
-  n = n & 3;
-  if (n == 0) return k_sin(a, b, 1);
-  if (n == 1) return k_cos(a, b);
-  if (n == 2) return -k_sin(a, b, 1);
-  return -k_cos(a, b);
+  let a: f64 = x;
+  let b: f64 = 0.0;
+  let n: i32 = 0;
+  let iy: i32 = 0;
+  if (ix > 0x3fe921fb) {
+    if (ix >= 0x7ff00000) return x - x;
+    n = rem_pio2(x, a, b) & 3;
+    iy = 1;
+  }
+  let r: f64;
+  if ((n & 1) == 0) {
+    r = k_sin(a, b, iy);
+  } else {
+    r = k_cos(a, b);
+  }
+  if ((n & 2) != 0) return -r;
+  return r;
 }
 
 function cos(x: f64): f64 {
   let ix: i32 = hi(x) & 0x7fffffff;
-  if (ix <= 0x3fe921fb) return k_cos(x, 0.0);
-  if (ix >= 0x7ff00000) return x - x;
-  let n: i32 = rem_pio2(x);
-  let a: f64 = red0;
-  let b: f64 = red1;
-  n = n & 3;
-  if (n == 0) return k_cos(a, b);
-  if (n == 1) return -k_sin(a, b, 1);
-  if (n == 2) return -k_cos(a, b);
-  return k_sin(a, b, 1);
+  let a: f64 = x;
+  let b: f64 = 0.0;
+  let n: i32 = 0;
+  if (ix > 0x3fe921fb) {
+    if (ix >= 0x7ff00000) return x - x;
+    n = rem_pio2(x, a, b) & 3;
+  }
+  let r: f64;
+  if ((n & 1) == 0) {
+    r = k_cos(a, b);
+  } else {
+    r = k_sin(a, b, 1);
+  }
+  if (((n + 1) & 2) != 0) return -r;
+  return r;
+}
+
+/* Both of x at once (one reduction), into sc_sin and sc_cos: exactly sin(x) and cos(x). */
+function sincos(x: f64): f64 {
+  let ix: i32 = hi(x) & 0x7fffffff;
+  let a: f64 = x;
+  let b: f64 = 0.0;
+  let n: i32 = 0;
+  let iy: i32 = 0;
+  if (ix > 0x3fe921fb) {
+    if (ix >= 0x7ff00000) {
+      sc_sin = x - x;
+      sc_cos = sc_sin;
+      return 0.0;
+    }
+    n = rem_pio2(x, a, b) & 3;
+    iy = 1;
+  }
+  let s: f64;
+  let c: f64;
+  if ((n & 1) == 0) {
+    s = k_sin(a, b, iy);
+    c = k_cos(a, b);
+  } else {
+    s = k_cos(a, b);
+    c = k_sin(a, b, 1);
+  }
+  if ((n & 2) != 0) s = -s;
+  if (((n + 1) & 2) != 0) c = -c;
+  sc_sin = s;
+  sc_cos = c;
+  return 0.0;
 }
 
 function tan(x: f64): f64 {
   let ix: i32 = hi(x) & 0x7fffffff;
   if (ix <= 0x3fe921fb) return k_tan(x, 0.0, 1);
   if (ix >= 0x7ff00000) return x - x;
-  let n: i32 = rem_pio2(x);
-  let a: f64 = red0;
-  let b: f64 = red1;
+  let a: f64 = 0.0;
+  let b: f64 = 0.0;
+  let n: i32 = rem_pio2(x, a, b);
   return k_tan(a, b, 1 - ((n & 1) << 1));
 }
 

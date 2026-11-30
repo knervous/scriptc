@@ -4,7 +4,7 @@ import { BUF_NUM_METHODS } from "./buffer-numeric-methods.js";
 import * as ts from "../../ts7/adapter.js";
 import { FORK_BYTES_ELEMENT_SIZE, BIGINT_T, BOOL, BYTES_U8, DYN, F64, JSVAL, type IrBytesElem, type IrBytesIntrinsicMethod, type IrExpr, type IrStmt, type IrType, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, bytesOf, isUnitType, typeEquals, typeKey } from "../../../ir/ir.js";
 import { isJsSourceFile, isNodeTypesPath, locOf } from "../../program.js";
-import { browserTarget, isDomLibFile, nativeDyn, wasmGcLaneTarget } from "../../browser-target.js";
+import { browserTarget, isDomLibFile, nativeDyn, pageBuffersStayPageEnabled, wasmGcLaneTarget } from "../../browser-target.js";
 import type { Lowerer } from "../lowerer.js";
 import { dynUndefinedExpr, newFnCtx, own } from "../lowerer.js";
 import { buildBytesSortFn } from "../lower-array-sort.js";
@@ -151,6 +151,7 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
     return { kind: "libCall", fn: "sharedArrayBuffer.new", args: [length], type: DYN, loc: locOf(expr) };
   }
   if (symbol && symbol.name === "DataView" && lowerer.isStdlibSymbol(symbol)) {
+    if (pageBuffersStayPageEnabled() && isJsSourceFile(expr.getSourceFile()) && mayBePageBuffer(lowerer, expr.arguments ?? [])) return pageBufferViewOf(lowerer, expr, "DataView");
     return lowerDataViewNew(lowerer, expr);
   }
   // The global constructor, or a const alias of it (`new F32(n)` over
@@ -168,6 +169,12 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
     const aliasArgs = expr.arguments ?? [];
     const lengthOnly = aliasArgs.length === 0 || aliasArgs.length === 1 && !ts.isSpreadElement(aliasArgs[0]!) &&
       ((lowerer.typeOf(aliasArgs[0]!).flags & ts.TypeFlags.NumberLike) !== 0 || ts.isArrayLiteralExpression(aliasArgs[0]!) && !aliasArgs[0]!.elements.some(ts.isSpreadElement));
+    // experimentalPageBuffersStayPage: a view through the alias over a buffer the checker cannot prove compiled is
+    // decided at run time (pageBufferViewOf).
+    if (!lengthOnly && pageBuffersStayPageEnabled() && mayBePageBuffer(lowerer, aliasArgs)) {
+      const viewAlias = typedArrayAliasOf(lowerer, expr.expression);
+      if (viewAlias) return pageBufferViewOf(lowerer, expr, viewAlias.ctor);
+    }
     const alias = nativeDyn() && lengthOnly ? typedArrayAliasOf(lowerer, expr.expression) : null;
     if (!alias) return null;
     const built = lowerBytesNewOf(lowerer, expr, alias.ctor);
@@ -180,7 +187,46 @@ export function lowerBytesNew(lowerer: Lowerer, expr: ts.NewExpression, symbol: 
     ], else_: null, loc };
     return { kind: "seqExpr", stmts: [uninitialized], result: built, type: built.type, loc };
   }
+  if (pageBuffersStayPageEnabled() && isJsSourceFile(expr.getSourceFile()) && mayBePageBuffer(lowerer, expr.arguments ?? [])) return pageBufferViewOf(lowerer, expr, name);
   return lowerBytesNewOf(lowerer, expr, name);
+}
+
+/** The arguments of a typed-array construction that may view a page ArrayBuffer: one to three, no spread, the first
+ * typed by the checker as an ArrayBuffer (ArrayBufferLike, SharedArrayBuffer) or not at all (any, unknown). */
+function mayBePageBuffer(lowerer: Lowerer, args: readonly ts.Expression[]): boolean {
+  if (args.length < 1 || args.length > 3 || args.some(ts.isSpreadElement)) return false;
+  const t = lowerer.typeOf(args[0]!);
+  if ((t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) return true;
+  const names = ((t.flags & ts.TypeFlags.Union) !== 0 ? t.getTypes() ?? [] : [t]).map((m) => m.getSymbol()?.name);
+  return names.length > 0 && names.every((n) => n === "ArrayBuffer" || n === "SharedArrayBuffer" || n === "ArrayBufferLike");
+}
+
+/** experimentalPageBuffersStayPage, in JavaScript: `new T(buffer, offset?, length?)` over a buffer the checker cannot
+ * prove compiled, decided at run time. A page ArrayBuffer gets the page's constructor, so the view is the page's own
+ * view of the page's bytes (a dyn page value: writes reach the page buffer). Anything else, a compiled buffer
+ * included, takes the typed construction, a compiled view of a compiled buffer (or the copy or error it gives for
+ * other sources). The arguments are evaluated once, in order. The result is dyn. */
+function pageBufferViewOf(lowerer: Lowerer, expr: ts.NewExpression, name: string): IrExpr {
+  const elem: IrBytesElem | "dv" = name === "DataView" ? "dv" : own(BYTES_CTORS, name)!;
+  const loc = locOf(expr);
+  const args = expr.arguments ?? [];
+  // An offset or length the checker types a number is held as one (the typed views take static numeric forms).
+  const numeric = (a: ts.Expression, i: number) => i > 0 && (lowerer.typeOf(a).flags & ts.TypeFlags.NumberLike) !== 0;
+  const held = args.map((a, i) => numeric(a, i)
+    ? { node: a, local: lowerer.declareHiddenLocal(`%pageView${i}`, F64), value: lowerer.lowerExprExpecting(a, F64), type: F64 }
+    : { node: a, local: lowerer.declareHiddenLocal(`%pageView${i}`, DYN), value: lowerer.coerceInto(a, lowerer.lowerExpr(a), DYN), type: DYN });
+  const ref = (i: number): IrExpr => held[i]!.type === F64
+    ? { kind: "dynFrom", value: varRef(held[i]!.local.id, F64, loc), type: DYN, loc } : varRef(held[i]!.local.id, DYN, loc);
+  const views = { u8c: "arrayBuffer.viewU8C", i8: "arrayBuffer.viewI8", u16: "arrayBuffer.viewU16", i16: "arrayBuffer.viewI16", u8: "arrayBuffer.viewU8", u32: "arrayBuffer.viewU32", i32: "arrayBuffer.viewI32", f32: "arrayBuffer.viewF32", f64: "arrayBuffer.viewF64", f16: "arrayBuffer.viewF16", dv: "arrayBuffer.viewDV" } as const;
+  const typed: IrExpr = args.length === 1 && elem !== "dv" ? { kind: "bytesNew", source: ref(0), type: bytesOf(elem), loc }
+    : { kind: "libCall", fn: views[elem], args: [0, 1, 2].map((i) => (i < args.length ? ref(i) : dynUndefinedExpr(loc))), type: elem === "dv" ? BYTES_U8 : bytesOf(elem), loc };
+  const compiled: IrExpr = { kind: "dynFrom", value: typed, type: DYN, loc };
+  const page = lowerer.coerceToExpected({ kind: "jsOp", op: "construct", type: JSVAL, loc,
+    args: [{ kind: "jsOp", op: "globalGet", name, args: [], type: JSVAL, loc }, ...held.map((h, i) => lowerer.jsvalIn(ref(i), h.node))] }, DYN);
+  const isPage: IrExpr = { kind: "ternary", cond: { kind: "libCall", fn: "arrayBuffer.isCompiled", args: [ref(0)], type: BOOL, loc }, then: boolLit(false, loc),
+    else_: { kind: "libCall", fn: "arrayBuffer.is", args: [ref(0)], type: BOOL, loc }, type: BOOL, loc };
+  return { kind: "seqExpr", stmts: held.map((h) => ({ kind: "varDecl", localId: h.local.id, init: h.value, loc }) as IrStmt),
+    result: { kind: "ternary", cond: isPage, then: page, else_: compiled, type: DYN, loc }, type: DYN, loc };
 }
 
 /** The typed-array constructor a JavaScript binding aliases: its one declaration is a variable initialized to the

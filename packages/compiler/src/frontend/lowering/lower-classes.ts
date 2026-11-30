@@ -746,6 +746,23 @@ export interface GenericClassInfo {
 
 /** A dictionary lookup may be absent even when its checker type is a
  * required reference. Keep literal nullish fallbacks in inferred JS storage. */
+/** SCRIPTC_JS_NUMBER_PATHS=1 (browser native dyn): a JavaScript class field whose inferred type is a number (or a
+ * number with undefined or null) and carries no JSDoc type is a dyn field, so an untyped write of any value stores it
+ * exactly as JavaScript does; the backend keeps its numbers unboxed beside it (backend/wasmgc/number-shadows.ts).
+ * Without the variable such a field is an f64 slot (or an inline number union) whose untyped writes are checked
+ * conversions. */
+function jsNumberPathFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): IrType {
+  if (process.env["SCRIPTC_JS_NUMBER_PATHS"] !== "1" || !browserTarget() || !nativeDyn() || !isJsSourceFile(node.getSourceFile())) return type;
+  const numeric = type.kind === "f64" || type.kind === "union" &&
+    (lowerer.unions.get(type.unionId)?.arms ?? []).every((arm) => arm.kind === "f64" || arm.kind === "undefinedT" || arm.kind === "nullT") &&
+    (lowerer.unions.get(type.unionId)?.arms ?? []).some((arm) => arm.kind === "f64");
+  if (!numeric) return type;
+  const text = node.getSourceFile().text;
+  let owner: ts.Node = node;
+  while (!ts.isPropertyDeclaration(owner) && !ts.isExpressionStatement(owner) && owner.parent) owner = owner.parent;
+  if (/@type\b/.test(text.slice(owner.pos, owner.getStart()))) return type;
+  return DYN;
+}
 function jsFieldInitializerType(lowerer: Lowerer, type: IrType, expression: ts.Expression): IrType {
   if (ts.isIdentifier(expression)) {
     const symbol = lowerer.checker.getSymbolAtLocation(expression);
@@ -2195,6 +2212,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
           }
           type = jsSpeculativeFieldType(lowerer, member, type);
           if (type.kind === "void") lowerer.badType(member.name, lowerer.typeOf(member.name));
+          if (!member.type && !fields.has(member.name.text)) type = jsNumberPathFieldType(lowerer, member, type);
           // Bundled JS declares fields without annotations before assigning
           // them in the constructor. Use the same native checked-dynamic
           // storage as implicit constructor-assigned JS fields.
@@ -2982,6 +3000,7 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               // super() can invoke a subclass setter or method before its
               // constructor assignments run. These slots start undefined.
               if (base && lowerer.dynConvertible(type)) type = DYN;
+              type = jsNumberPathFieldType(lowerer, assign, type);
               type = jsSpeculativeFieldType(lowerer, assign, type);
               fields.set(name, type);
               fieldOrder.push({ name, type, initializer: undefined });

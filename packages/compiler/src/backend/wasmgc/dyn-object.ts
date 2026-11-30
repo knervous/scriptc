@@ -706,10 +706,57 @@ export function dynObjects(ctx: DynObjectContext) {
     if (!noSlotsDeclared) { noSlotsDeclared = true; m.addGlobal("$obj.noSlots", nn(ANY()), false, m.array.new_fixed(heap(ANY()), [])); }
     return m.global.get("$obj.noSlots", nn(ANY()));
   };
+  /* The chain table (SCRIPTC_WASMGC_CHAIN_GET=1; opt-in): what a read of a key its object does not own found along the
+   * prototype chain, one entry per atom (direct-mapped, CT entries: atom, length, slot in $ct.ints; the object's own
+   * shape and then its prototypes' shapes, nearest first, in $ct.shapes). A shared shape never changes its keys, their
+   * slots or their attributes, so an object of the entry's own shape (which lacks the key) whose prototypes have the
+   * entry's shapes, in order, has the key at the same prototype and slot (a data property: an accessor is never kept),
+   * or (slot -1) lacks it and ends with the default prototype; the value is read live and the links are followed as they
+   * are now. It is asked before the own search, which the own shape decides. A chain with a dictionary or struct shape
+   * (the object's own included) is not kept, and a walk empties the entry before it overwrites the shapes. */
+  const CT = 4096, CTP = 6;
+  const ctOn = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_CHAIN_GET"] === "1";
+  let ctDeclared = false;
+  const ctInts = () => m.global.get("$ct.ints", I32S()), ctShapes = () => m.global.get("$ct.shapes", SHS());
+  const ctInit = () => {
+    if (!ctDeclared) { ctDeclared = true; m.addGlobal("$ct.ints", I32S(), true, m.ref.null(I32S())); m.addGlobal("$ct.shapes", SHS(), true, m.ref.null(SHS())); }
+    return m.if(m.ref.is_null(ctInts()), m.block(null, [
+      m.global.set("$ct.ints", m.array.new_default(heap(I32S()), c(CT * 3))),
+      m.global.set("$ct.shapes", m.array.new_default(heap(SHS()), c(CT * CTP)))]));
+  };
   /** Generic get with an optional inline cache: own data, then the prototype chain. */
-  const getAt = () => helper("$obj.getAt", [OB(), I, IC()], A, [SH(), I, A, OB()], () => {
+  const getAt = () => helper("$obj.getAt", [OB(), I, IC()], A, ctOn ? [SH(), I, A, OB(), I, I, I, I] : [SH(), I, A, OB()], () => {
     const o = () => L(0, OB()), a = () => L(1, I), ic = () => L(2, IC()), s = () => L(3, SH()), k = () => L(4, I), cur = () => L(5, A), co = () => L(6, OB());
     const n = loops++;
+    // The chain table's entry (e3: its ints, e5: its shapes), the prototypes walked and whether the chain may be kept.
+    const e3 = () => L(7, I), e5 = () => L(8, I), d = () => L(9, I), ok = () => L(10, I);
+    const ints = (i: number) => m.array.get(ctInts(), m.i32.add(e3(), c(i)), I, false);
+    const setInts = (atom: number, len: number, slot: number) => m.block(null, [
+      m.array.set(ctInts(), m.i32.add(e3(), c(1)), len), m.array.set(ctInts(), m.i32.add(e3(), c(2)), slot), m.array.set(ctInts(), e3(), atom)]);
+    const coN = () => m.ref.as_non_null(co());
+    const tableProbe = (): number[] => !ctOn ? [] : [
+      ctInit(),
+      S(7, m.i32.mul(m.i32.and(a(), c(CT - 1)), c(3))), S(8, m.i32.mul(m.i32.and(a(), c(CT - 1)), c(CTP))),
+      m.block(`ct.miss.${n}`, [
+        m.br(`ct.miss.${n}`, m.i32.ne(ints(0), a())),
+        m.br(`ct.miss.${n}`, m.i32.eqz(m.ref.eq(s(), m.array.get(ctShapes(), e5(), SH(), false)))),
+        S(9, c(1)), S(6, o()),
+        m.loop(`ct.hit.${n}`, m.block(null, [
+          S(5, protoOf(coN())),
+          m.br(`ct.miss.${n}`, m.i32.eqz(m.ref.test(cur(), OBN()))),
+          S(6, m.ref.cast(cur(), OBN())),
+          m.br(`ct.miss.${n}`, m.i32.eqz(m.ref.eq(shapeOf(coN()), m.array.get(ctShapes(), m.i32.add(e5(), d()), SH(), false)))),
+          m.br(`ct.hit.${n}`, m.i32.lt_s(m.block(null, [inc(9), d()], I), m.i32.add(ints(1), c(1))))])),
+        m.if(m.i32.ge_s(ints(2), c(0)), m.return(slotGet(coN(), ints(2)))),
+        m.if(m.ref.is_null(protoOf(coN())), m.return(ctx.objectProto(a()))),
+      ]),
+    ];
+    // A walk: the entry emptied first (the shapes are overwritten as it goes), the own shape kept when shared.
+    const tableStart = (): number[] => !ctOn ? [] : [
+      m.array.set(ctInts(), e3(), c(-1)), S(9, c(0)),
+      S(10, m.i32.eqz(shapeGet(SHAPE_DICT, s(), I))),
+      m.array.set(ctShapes(), e5(), s()),
+    ];
     return m.block(null, [
       S(3, shapeOf(o())),
       // The site's cached accessor slot: the object's own getter runs (no search). Slot -1: the key is not
@@ -718,6 +765,7 @@ export function dynObjects(ctx: DynObjectContext) {
         m.if(m.i32.ge_s(m.struct.get(IC_ASLOT, ic(), I, false), c(0)),
           m.return(m.call(resolve(), [slotGet(o(), m.struct.get(IC_ASLOT, ic(), I, false)), o()], A)),
           m.if(m.ref.is_null(protoOf(o())), m.return(ctx.objectProto(a())))))),
+      ...tableProbe(),
       S(4, m.call(find(), [s(), a()], I)),
       m.if(m.i32.ge_s(k(), c(0)), m.block(null, [
         // A struct object: the field (plain data, never an accessor).
@@ -732,14 +780,29 @@ export function dynObjects(ctx: DynObjectContext) {
       // Absent from a shared shape whose object has the default prototype: the site remembers it (slot -1).
       m.if(m.i32.and(m.ref.is_null(cur()), m.i32.eqz(m.ref.is_null(ic()))), m.if(m.i32.eqz(shapeGet(SHAPE_DICT, s(), I)),
         m.block(null, [m.struct.set(IC_ASHAPE, ic(), s()), m.struct.set(IC_ASLOT, ic(), c(-1))]))),
+      ...tableStart(),
       m.loop(`proto.${n}`, m.block(null, [
         // A null proto field is the default Object.prototype (its builtin
         // methods); the explicit null box (or anything else) ends the chain.
-        m.if(m.ref.is_null(cur()), m.return(ctx.objectProto(a()))),
+        m.if(m.ref.is_null(cur()), ctOn ? m.block(null, [
+          m.if(m.i32.and(ok(), m.i32.and(m.i32.ge_s(d(), c(1)), m.i32.lt_s(d(), c(CTP)))), setInts(a(), d(), c(-1))),
+          m.return(ctx.objectProto(a()))]) : m.return(ctx.objectProto(a()))),
         m.if(m.i32.eqz(m.ref.test(cur(), OBN())), m.return(m.ref.null(A))),
         S(6, m.ref.cast(cur(), OBN())),
-        S(4, m.call(find(), [shapeOf(co()), a()], I)),
-        m.if(m.i32.ge_s(k(), c(0)), m.return(m.call(resolve(), [slotAt(co(), k()), o()], A))),
+        ...(ctOn ? [
+          S(3, shapeOf(co())),
+          m.if(shapeGet(SHAPE_DICT, s(), I), S(10, c(0))),
+          inc(9),
+          m.if(m.i32.lt_s(d(), c(CTP)), m.array.set(ctShapes(), m.i32.add(e5(), d()), s())),
+          S(4, m.call(find(), [s(), a()], I)),
+          m.if(m.i32.ge_s(k(), c(0)), m.block(null, [
+            m.if(m.i32.and(m.i32.and(ok(), m.i32.lt_s(d(), c(CTP))), m.i32.eqz(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_ACCESSOR)))),
+              setInts(a(), d(), k())),
+            m.return(m.call(resolve(), [slotAt(co(), k()), o()], A))])),
+        ] : [
+          S(4, m.call(find(), [shapeOf(co()), a()], I)),
+          m.if(m.i32.ge_s(k(), c(0)), m.return(m.call(resolve(), [slotAt(co(), k()), o()], A))),
+        ]),
         S(5, protoOf(co())), m.br(`proto.${n}`)])),
       m.unreachable(),
     ], A);
@@ -758,6 +821,88 @@ export function dynObjects(ctx: DynObjectContext) {
       m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_ACCESSOR)), none()),
       m.if(m.i32.eqz(shapeGet(SHAPE_DICT, s(), I)), m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())])),
       k()], I);
+  });
+  /** The IC fields a chain cache (absentChain) keeps its shapes in, nearest object first, and its length in IC_TSLOT. */
+  const CHAIN = [IC_SHAPE, IC_TFROM, IC_TTO, IC_ASHAPE, IC_TPROTO];
+  /** 1 when `a` is a property of no object on `o`'s chain, which ends without reaching an object (the default prototype or
+   * null; the caller excludes Object.prototype's builtin names); 0 when some object has it or a struct object is on the
+   * chain. Cache `ic` (a site's own) keeps the shapes of a chain of up to five shared shapes that lack it: a shared shape
+   * never gains a key, so a chain whose objects have those shapes, in order, and ends there lacks it too (whatever the
+   * prototypes are now). A chain with a dictionary shape is not kept. */
+  const absentChain = () => helper("$obj.absentChain", [OBN(), I, nn(IC())], I, [A, OB(), I, SH()], () => {
+    const o = () => L(0, OBN()), a = () => L(1, I), ic = () => L(2, nn(IC())), cur = () => L(3, A), co = () => m.ref.as_non_null(L(4, OB()));
+    const n = () => L(5, I), s = () => L(6, SH()), len = () => m.struct.get(IC_TSLOT, ic(), I, false);
+    const field = (f: number) => m.struct.get(f, ic(), f === IC_TPROTO ? binaryen.eqref : SH(), false);
+    const fast: number[] = [S(4, o())];
+    CHAIN.forEach((f, i) => {
+      fast.push(m.br("chain.slow", m.i32.eqz(m.ref.eq(shapeOf(co()), field(f)))), S(3, protoOf(co())));
+      fast.push(m.if(m.i32.eq(len(), c(i + 1)), m.if(m.ref.test(cur(), OBN()), m.br("chain.slow"), m.return(c(1)))));
+      if (i + 1 < CHAIN.length) fast.push(m.br("chain.slow", m.i32.eqz(m.ref.test(cur(), OBN()))), S(4, m.ref.cast(cur(), OBN())));
+    });
+    return m.block(null, [
+      m.block("chain.slow", [m.br("chain.slow", m.i32.eqz(len())), ...fast]),
+      S(5, c(0)), S(4, o()),
+      m.loop("chain.walk", m.block(null, [
+        S(6, shapeOf(co())),
+        ...(structOn ? [m.if(isStruct(s()), m.return(c(0)))] : []),
+        m.if(m.i32.ge_s(m.call(find(), [s(), a()], I), c(0)), m.return(c(0))),
+        // A dictionary shape changes in place: such a chain is answered, not kept.
+        m.if(shapeGet(SHAPE_DICT, s(), I), S(5, c(1000))),
+        ...CHAIN.map((f, i) => m.if(m.i32.eq(n(), c(i)), m.struct.set(f, ic(), s()))),
+        S(5, m.i32.add(n(), c(1))),
+        S(3, protoOf(co())),
+        m.if(m.i32.eqz(m.ref.test(cur(), OBN())), m.block(null, [
+          m.struct.set(IC_TSLOT, ic(), m.select(m.i32.le_s(n(), c(CHAIN.length)), n(), c(0))),
+          m.return(c(1))])),
+        S(4, m.ref.cast(cur(), OBN())),
+        m.br("chain.walk")])),
+      m.unreachable()], I);
+  });
+  /** absentChain's read: 2 when an object on `o`'s chain has `a` as a data property, its value then in global
+   * `$obj.chainValue`; 1 when no object on the chain has it (the chain ends without reaching an object, as for
+   * absentChain; the caller excludes Object.prototype's builtin names); 0 when not decided (an accessor, a struct object).
+   * Cache `ic` (a site's own) keeps the shapes of the chain's objects up to the holder (or to the end), all shared, in
+   * CHAIN, their count in IC_TSLOT and the holder's slot in IC_SLOT (-1: none holds it). A shared shape never changes
+   * its keys or their slots and attributes, so a chain whose objects have those shapes, in order, has the key at the
+   * same object and slot (a data property still), or lacks it when the chain ends there; the value is read live. A walk
+   * empties the cache first: it overwrites the shapes as it goes. */
+  const chainGet = () => helper("$obj.chainGet", [OBN(), I, nn(IC())], I, [A, OB(), I, SH(), I], () => {
+    m.addGlobal("$obj.chainValue", A, true, m.ref.null(A));
+    const o = () => L(0, OBN()), a = () => L(1, I), ic = () => L(2, nn(IC())), cur = () => L(3, A), co = () => m.ref.as_non_null(L(4, OB()));
+    const n = () => L(5, I), s = () => L(6, SH()), k = () => L(7, I), len = () => m.struct.get(IC_TSLOT, ic(), I, false);
+    const held = () => m.struct.get(IC_SLOT, ic(), I, false);
+    const field = (f: number) => m.struct.get(f, ic(), f === IC_TPROTO ? binaryen.eqref : SH(), false);
+    const value = (j: number) => m.block(null, [m.global.set("$obj.chainValue", slotAt(co(), j)), m.return(c(2))]);
+    const fast: number[] = [S(4, o())];
+    CHAIN.forEach((f, i) => {
+      fast.push(m.br("cget.slow", m.i32.eqz(m.ref.eq(shapeOf(co()), field(f)))));
+      fast.push(m.if(m.i32.eq(len(), c(i + 1)), m.if(m.i32.ge_s(held(), c(0)), value(held()),
+        m.block(null, [S(3, protoOf(co())), m.if(m.ref.test(cur(), OBN()), m.br("cget.slow"), m.return(c(1)))]))));
+      if (i + 1 < CHAIN.length) fast.push(S(3, protoOf(co())), m.br("cget.slow", m.i32.eqz(m.ref.test(cur(), OBN()))), S(4, m.ref.cast(cur(), OBN())));
+    });
+    // Kept when the chain so far has shared shapes and fits.
+    const keep = (count: number) => m.if(m.i32.le_s(count, c(CHAIN.length)), m.struct.set(IC_TSLOT, ic(), count));
+    return m.block(null, [
+      m.block("cget.slow", [m.br("cget.slow", m.i32.eqz(len())), ...fast]),
+      m.struct.set(IC_TSLOT, ic(), c(0)),
+      S(5, c(0)), S(4, o()),
+      m.loop("cget.walk", m.block(null, [
+        S(6, shapeOf(co())),
+        ...(structOn ? [m.if(isStruct(s()), m.return(c(0)))] : []),
+        S(7, m.call(find(), [s(), a()], I)),
+        // A dictionary shape changes in place: such a chain is answered, not kept.
+        m.if(shapeGet(SHAPE_DICT, s(), I), S(5, c(1000))),
+        ...CHAIN.map((f, i) => m.if(m.i32.eq(n(), c(i)), m.struct.set(f, ic(), s()))),
+        S(5, m.i32.add(n(), c(1))),
+        m.if(m.i32.ge_s(k(), c(0)), m.block(null, [
+          m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_ACCESSOR)), m.return(c(0))),
+          m.struct.set(IC_SLOT, ic(), k()), keep(n()),
+          value(k())])),
+        S(3, protoOf(co())),
+        m.if(m.i32.eqz(m.ref.test(cur(), OBN())), m.block(null, [m.struct.set(IC_SLOT, ic(), c(-1)), keep(n()), m.return(c(1))])),
+        S(4, m.ref.cast(cur(), OBN())),
+        m.br("cget.walk")])),
+      m.unreachable()], I);
   });
   /** Generic own-data set (adds through a transition), with an optional cache for existing slots. */
   /** A slot's value as read through property access: an accessor runs its getter on `recv`. */
@@ -1421,12 +1566,41 @@ export function dynObjects(ctx: DynObjectContext) {
     }
   };
 
+  /** Cached own-key test of constant key `name` on dyn value `v` (evaluated once): one call of a shared helper with the
+   * key's cache; a value that is no object takes `missFn` there. `missFn` (anyref, atom) -> i32 answers it the long way. The cache holds the
+   * last ordinary shape seen and its answer: an ordinary shape is shared and never changes in place (a key added or
+   * deleted moves the object to another shape), so the same shape has the same own keys. Dictionary and
+   * constructor-struct shapes are never cached. */
+  const hasOwnICs = new Map<string, string>();
+  const hasOwnCached = (v: number, name: string, missFn: string): number => {
+    // One cache per key, shared by its sites (they mostly meet the same class's bag; another shape is a miss, never a
+    // wrong answer): a cache per site cost a global at each of a large program's many sites.
+    let ic = hasOwnICs.get(name);
+    if (ic === undefined) hasOwnICs.set(name, ic = newIC());
+    const fn = helper(`$obj.hasOwnIC.${missFn}`, [A, I, nn(IC())], I, [OB(), I], () => {
+      const v = () => L(0, A), ob = () => L(3, OB()), icv = () => L(2, nn(IC())), r = () => L(4, I);
+      return m.block(null, [
+        m.if(m.i32.eqz(m.ref.test(v(), nn(OB()))), m.return(m.call(missFn, [v(), L(1, I)], I))),
+        S(3, m.ref.cast(v(), nn(OB()))),
+        m.if(m.ref.eq(shapeOf(ob()), m.struct.get(IC_SHAPE, icv(), SH(), false)), m.return(m.struct.get(IC_SLOT, icv(), I, false))),
+        S(4, m.call(missFn, [v(), L(1, I)], I)),
+        m.if(m.i32.eqz(shapeGet(SHAPE_DICT, shapeOf(ob()), I)), m.block(null, [
+          m.struct.set(IC_SHAPE, icv(), shapeOf(ob())), m.struct.set(IC_SLOT, icv(), r())])),
+        r()], I);
+    });
+    return m.call(fn, [v, c(atom(name)), m.global.get(ic, nn(IC()))], I);
+  };
   return {
-    atom, create, literal, getCached, getCachedWith, readCache, cacheHit, cachedSlot, setCached, setCachedWith, finalize,
+    atom, create, literal, getCached, getCachedWith, hasOwnCached, readCache, cacheHit, cachedSlot, setCached, setCachedWith, finalize,
     /** Whether `o`'s shape is the one cache `ic` holds as lacking an own data property (ownDataAt). */
     cacheMiss: (o: number, ic: number) => m.ref.eq(shapeOf(o), m.struct.get(IC_ASHAPE, ic, SH(), false)),
     /** The slot of own data property `atom` of object `o`, or -1, filling cache `ic` both ways (see ownData). */
     ownDataAt: (o: number, atomExpr: number, ic: number) => m.call(ownData(), [o, atomExpr, ic], I),
+    /** 1 when no object on non-null object `o`'s chain has property `atom` (see absentChain), through a site cache of its own. */
+    absentInChain: (o: number, atomExpr: number, ic: number) => m.call(absentChain(), [o, atomExpr, ic], I),
+    /** 2 (the value in global `$obj.chainValue`), 1 (absent) or 0 (not decided) for property `atom` read along non-null
+     * object `o`'s chain (see chainGet), through a site cache of its own. */
+    chainGet: (o: number, atomExpr: number, ic: number) => m.call(chainGet(), [o, atomExpr, ic], I),
     /** 1 when the atom (a constant) has never been a key of any compiled object's shape, so no compiled object has it as an
      * own or inherited property (a read of it walks to Object.prototype's builtins, which a caller excludes). */
     keyUnseen: (a: number) => { declareGlobals(); return m.call(unseen(), [a], I); },

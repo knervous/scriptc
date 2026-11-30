@@ -254,6 +254,8 @@ export class GcTypes {
    * `direct`: the one carrier is the environment itself (no env struct).
    * Functions absent here keep one box reference per capture. */
   readonly envLayouts = new Map<string, { carriers: readonly ({ box: IrType } | { group: string })[]; direct: boolean }>();
+  /** Functions that run with another function's closure environment (a closure's number clone): clone -> function. */
+  readonly envAliases = new Map<string, string>();
   readonly maps = new Map<string, MapInfo>();
   readonly frameLocals = new Map<string, string[]>();
   private readonly unionIds = new Set<string>();
@@ -1196,6 +1198,7 @@ export class GcTypes {
 
   private env(f: IrFunction): void {
     for (const c of f.captures!) this.box(c.type);
+    if (this.envAliases.has(f.name)) { for (const c of this.envLayouts.get(f.name)?.carriers ?? []) if ("box" in c) this.box(c.box); return; }
     const layout = this.envLayouts.get(f.name);
     if (layout) {
       for (const c of layout.carriers) if ("box" in c) this.box(c.box);
@@ -1421,7 +1424,7 @@ export class GcTypes {
   closureFinal(): number | null { const i = this.slots.get("closure"); return i === undefined ? null : binaryen.getTypeFromHeapType(this.heaps[i]!, false); }
   fnBase(): number | null { const i = this.slots.get("fnbase"); return i === undefined ? null : binaryen.getTypeFromHeapType(this.heaps[i]!, false); }
   boxOf(t: IrType): number { return this.boxes.get(GcTypes.typeKey(t)) ?? this.unsupported(`box of ${t.kind}`); }
-  envOf(fn: string): StructInfo { return this.envs.get(fn) ?? this.unsupported(`closure environment ${fn}`); }
+  envOf(fn: string): StructInfo { return this.envs.get(this.envAliases.get(fn) ?? fn) ?? this.unsupported(`closure environment ${fn}`); }
   /** A shared scope environment's struct (see scopeGroups). */
   groupOf(key: string): StructInfo { return this.groupInfos.get(key) ?? this.unsupported(`scope group ${key}`); }
   closureOf(t: IrType & { kind: "func" }): ClosureInfo {

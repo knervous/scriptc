@@ -6,7 +6,7 @@ import { intrinsicModule } from "./ir/intrinsic-libraries.js";
 import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
 import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
-import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
+import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend } from "./frontend/browser-target.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
 import { prepareExecutableModule } from "./executable/prepare.js";
@@ -248,6 +248,7 @@ export function analyze(entryPath: string, opts: AnalyzeOptions = {}): AnalyzeRe
   setHostModuleSchemes(undefined);
   setNativeDyn(browser && opts.dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
+  setPageBuffersStayPage(browser && opts.dynModel === "native" && (opts as { experimentalPageBuffersStayPage?: boolean }).experimentalPageBuffersStayPage === true);
   setInterfaceClassArms(opts.interfaceClassArms ?? browser);
   setStrictFrontend(opts.strictFrontend ?? strictFrontendFromEnv());
   setCompileConditions(opts.conditions ?? []);
@@ -360,6 +361,7 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   setHostModules((opts as { hostModules?: readonly string[] }).hostModules ?? []);
   setNativeDyn(browser && (opts as { dynModel?: string }).dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
+  setPageBuffersStayPage(browser && opts.dynModel === "native" && opts.experimentalPageBuffersStayPage === true);
   setHostHandles(browser && opts.dynModel === "native" && opts.hostHandles === true);
   setStripSourceSites(opts.stripSourceSites === true);
   setSourcePathPrefixMap(opts.sourcePathPrefixMap ?? []);
@@ -401,6 +403,8 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalDynInlineSlots needs browser native WasmGC and an integer 0..16", entryPath)], sourceTexts: new Map() };
   if (opts.experimentalDomMirror && (!browser || opts.dynModel !== "native" || opts.outputKind !== "wasmgc" || (opts as { wasmLink?: WasmGcLink }).wasmLink?.sharedRuntime))
     return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalDomMirror requires browser native WasmGC without a shared runtime", entryPath)], sourceTexts: new Map() };
+  if (opts.experimentalPageBuffersStayPage && (!browser || opts.dynModel !== "native" || opts.outputKind !== "wasmgc" || opts.hostHandles))
+    return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalPageBuffersStayPage requires browser native WasmGC without hostHandles", entryPath)], sourceTexts: new Map() };
   // The mirror's "is a compiled value" test knows only the module's own types; the native host's own types (host strings, node handles)
   // would be misclassified as compiled values, a silent wrong-result path.
   if (opts.experimentalDomMirror && opts.hostHandles)
@@ -1929,7 +1933,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -2072,6 +2076,7 @@ function wasmGcManifest(mod: IrModule, emitted: WasmGcEmitResult, opts: CompileR
     ...(opts.experimentalRelaxedSimd ? { experimentalRelaxedSimd: true } : {}),
     ...(opts.experimentalDynI31 ? { experimentalDynI31: true } : {}),
     ...(opts.experimentalDomMirror ? { experimentalDomMirror: true } : {}),
+    ...(opts.experimentalPageBuffersStayPage ? { experimentalPageBuffersStayPage: true } : {}),
     ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}),
     ...(emitted.functionEffects ? { functionEffects: emitted.functionEffects, pureCallElisions: emitted.pureCallElisions } : {}),
     asyncLiveness: emitted.asyncLiveness,

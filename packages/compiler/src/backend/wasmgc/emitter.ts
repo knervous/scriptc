@@ -36,7 +36,7 @@ import { specializeNumericCalls } from "../../ir/numeric-call-specialization-was
 import { versionUnionArmLoops } from "../../ir/union-arm-loops-wasmgc.js";
 import { provenInBounds, versionTypedArrayBounds } from "../../ir/typed-array-bounds.js";
 import { analyzeIntegerRanges, type IntegerRange } from "../../ir/integer-ranges-wasmgc.js";
-import { scopeEnvironments, type Carrier, type ScopeGroup } from "./scope-env.js";
+import { scopeEnvironments, type Carrier, type GroupShadow, type ScopeGroup } from "./scope-env.js";
 import { hasOptionalNumbers, unboxOptionalNumbers } from "./optional-number.js";
 import { countAllocations } from "./alloc-counts.js";
 import { findMapFusions, type MapFusion } from "./map-fusion.js";
@@ -46,6 +46,8 @@ import { ATTR_FIXED, ATTR_HIDDEN, ATTR_INTERNAL, ATTR_READONLY, CTOR_FIELD0, KEY
 import { DATE_HOST_MEMBERS, DATE_LOCALE_METHODS } from "../../ir/date-host.js";
 import { serializeModule } from "../../ir/serialize.js";
 import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE, DYN_CLASS_PROPERTIES, accessorSlotProp, shapeHasAccessorSlots, canDynCheckTo, RUNTIME_ERROR_CLASSES, isUnitType, typeEquals, typeKey as irTypeKey, type IrBytesElem, type IrExpr, type IrFunction, type IrModule, type IrRecordField, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+/** The page's typed-array and DataView constructors, by global name. */
+const VIEW_CONSTRUCTORS = new Set<string>([...Object.values(FORK_BYTES_ELEMENT_NAME), "DataView"]);
 import { bytesRuntime } from "./bytes.js";
 import { findSimdModule, simdLowering } from "./simd.js";
 import { vectorizeLoop } from "./loop-simd.js";
@@ -64,7 +66,9 @@ import { domDirectImport, gpuDirectImport } from "./host.js";
 import { pageCodeFree, PN_EXT, PN_TYPE, PN_FLAGS, PN_EPOCH, PN_PARENT, PN_FIRST, PN_LAST, PN_NEXT, PN_PREV, PN_DOC, PN_DOC_EPOCH, PN_DOC_ID, PN_PROPS, PN_NPROPS, PNF_INERT, PNF_SUBTREE_INERT, PNF_KNOWN_CHILDREN, PNF_KNOWN_PARENT, UNSAFE_TAGS } from "./dom-mirror.js";
 import { dynEngine, DYN_THIS } from "./dyn-engine.js";
 import { EXECUTED_SPECIALIZABLE, type ProfileSite, type SiteProfileIndex } from "./site-profile.js";
-import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, DYN_ARR_NUMS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, CLASSOBJ_CAPS, FN_CLASS } from "./types.js";
+import { numberShadowsEnabled, numberValueOf, planNumberShadows, type NumberShadow } from "./number-shadows.js";
+import { closureCloneParams, dispatcherCloneName, dispatcherCloneParams, dispatcherNumberArg, NUMBER_CLONE_SUFFIX, planNumberClones } from "../../ir/number-clones-wasmgc.js";
+import { callCode, configureFnTables, TYPED_TABLE_BUDGET, finishFnTables, fnSlotConst, slotHasSig, CLOSURE_CODE, CLOSURE_ENV, CLOSURE_INVOKE, CLOSURE_JS, CLOSURE_PROPS, DYN_ARR_JS, OBJ_JS, OBJ_SHAPE, OBJ_SLOTS, OBJ_PROTO as OBJ_PROTO_FIELD, ARRAY_DATA, ARRAY_LEN, ARRAY_STATES, MATCH_INDEX, MATCH_INPUT, MATCH_DGROUPS, BYTES_BASE, BYTES_CAP, BYTES_LEN, BYTES_OWNER, BYTES_BUFFER, BYTES_TOKEN, FRAME_CAUGHT, FRAME_ENV, FRAME_GEN, FRAME_HANDLER, FRAME_PROMISE, FRAME_STATE, GEN_DONE, GEN_FRAME, GEN_OUT, GEN_RESUME, GEN_RUNNING, GEN_START, GEN_STATUS, GEN_TYPE, GEN_SUSPENDED, JOB_CODE, JOB_ENV, JOB_NEXT, JOB_REJECTED, JOB_VALUE, PROMISE_HANDLED, PROMISE_REACTIONS, PROMISE_STATE, PROMISE_VALUE, DYN_ARR_ITEMS, DYN_ARR_LEN, DYN_ARR_PROPS, DYN_ARR_NUMS, MAP_BUCKETS, MAP_COUNT, MAP_DEPTH, MAP_HASH, MAP_KEYS, MAP_LIVE, MAP_NEXT, MAP_SIZE, MAP_VALS, GcTypes, UNION_NUM, UNION_REF, UNION_STR, UNION_TAG, INLINE_NULL_BITS, INLINE_DEFAULT_BITS, type InlineField, type ArrayInfo, type NarrowKind, closureMeta, CLOSURE_ORIGIN, FNMETA_FLAGS, FNMETA_LENGTH, FNMETA_NAME, FN_FORWARD, FN_OWNS_PROTOTYPE, DYNCOLL_ID, DYNCOLL_JS, DYNCOLL_LOG, ITER_SRC, ITER_IDX, ITER_KIND, ITER_NODE, ITER_PAGE, ITER_DONE, ITER_LEN, ITER_LAST, ITER_HAS, ITERLOG_MODE, ITERLOG_LIVE, ITERLOG_NEXT, PEER_OPS, PEER_VALTYPE, CLASSOBJ_CID, CLASSOBJ_PROTO, CLASSOBJ_CAPS, FN_CLASS } from "./types.js";
 import { findConstructorStructs, isInt32, keySetDispatcherKey, type CtorPut, type CtorFieldKind } from "./ctor-structs.js";
 import { computeIntShadows } from "./int-shadow.js";
 import { computeNumShadows, numberKeyedRead } from "./num-shadow.js";
@@ -124,6 +128,8 @@ export interface WasmGcEmitOptions {
   experimentalDynI31?: boolean;
   /** Browser native dyn: a Wasm-side mirror of the DOM nodes compiled code creates (dom-mirror.ts). */
   experimentalDomMirror?: boolean;
+  /** compile-types.ts experimentalPageBuffersStayPage: no copy-in of page ArrayBuffers at the dyn crossing; views copy lazily. */
+  experimentalPageBuffersStayPage?: boolean;
   /** Host-ABI §5/§7 (docs/HOST_IMPORT_ABI.md): the host hands page nodes over as its
    * own GC struct `(struct (field (ref extern)) (field (mut anyref)))` (final, its own
    * rec group) crossed as externref; compiled-value tests must treat it as a page value.
@@ -580,7 +586,7 @@ const STATE_LABEL = "@state:";
  * branch to `exit`, outside the protected region, where the finally runs
  * once and then re-dispatches the completion. */
 interface Finally { depth: number; exit: string; kind: number; ret: number | null; returns: boolean; jumps: { code: number; label: string; index: number }[] }
-interface FnState { ir: IrFunction; locals: Map<string, number>; boxed: Map<string, IrType>; prealloc: Set<string>; /** Captured variables kept in a shared scope struct (scope-env.ts): the local holding the struct, the variable's field, the struct's ref type, and (declared here) its group. */ cells?: Map<string, { slot: number; field: number; ref: number; group?: ScopeGroup }>; localTypes: number[]; paramCount: number; labels: Loop[]; finallies: Finally[]; f32?: Set<string>; ints?: Map<string, number>; i32?: Map<string, "s" | "u">; /** String locals held as i32 atom ids (computeAtomLocals): every write is a literal or another such local. */ atoms?: Set<string>; fieldCache?: Map<string, number>; /** String locals carrying a dyn box of their current value (a for-in key holds its atom's shared box); every write through localSet clears it. */ strBoxes?: Map<string, number>; /** Receiver slot caches (profile guards): per receiver local and profiled shape, a local holding the receiver's slots array while it is known to have that shape; see applyReceiverCaches. */ rcaches?: Map<string, { cache: number; receiver: number; type: number; ctor?: boolean }> | undefined; rcGets?: number[]; /** try expressions whose handlers start with an rcBarrier. */ rcSafeTrys?: Set<number>; thisLocal?: number; /** A constructor struct's body: its index, `this` as that struct (or null), whether the struct puts apply, and the accessor epoch at entry. */ ctor?: { index: number; self: number; sm: number; epoch: number }; /** Int shadows (int-shadow.ts): per shadowed dyn local, its i32 value, "holds an int" flag and "dyn local stale" flag. */ shadows?: Map<string, { i: number; k: number; ds: number }>; /** Number shadows (num-shadow.ts): per shadowed dyn local, its f64 value, "holds a number" flag and "dyn local stale" flag. */ nshadows?: Map<string, { n: number; k: number; ds: number }>; /** The i32 call ABI returns this function's result as an i32 (computeI32Abi). */ resultI32?: boolean; /** The atom ABI returns this function's string result as its i32 atom (computeI32Abi). */ resultAtom?: boolean; asyncReturn?: (value: number | null) => number; gotoState?: (id: number, index: number) => number; /** Active for-in loops whose body reads may use the walk position (forInFusion). */ forIn?: ForInFrame[]; /** A JavaScript-source function under jsFences: what this backend cannot emit becomes a runtime fence. */ fence?: boolean; /** Class-value locals nothing reads (deadClassvals): no slot, declarations emit nothing. */ deadClassvals?: Set<string>; /** Source map: the expressions of this function with the source location each came from. */ srcLocs?: [number, SrcLoc][]; /** Fused Map get-then-set pairs (map-fusion.ts). */ mapFuse?: MapFusion }
+interface FnState { ir: IrFunction; locals: Map<string, number>; boxed: Map<string, IrType>; prealloc: Set<string>; /** Captured variables kept in a shared scope struct (scope-env.ts): the local holding the struct, the variable's field, the struct's ref type, and (declared here) its group. */ cells?: Map<string, { slot: number; field: number; ref: number; group?: ScopeGroup; /** Its number shadow in the struct (scope-env.ts GroupShadow). */ sh?: GroupShadow | undefined }>; localTypes: number[]; paramCount: number; labels: Loop[]; finallies: Finally[]; f32?: Set<string>; ints?: Map<string, number>; i32?: Map<string, "s" | "u">; /** String locals held as i32 atom ids (computeAtomLocals): every write is a literal or another such local. */ atoms?: Set<string>; fieldCache?: Map<string, number>; /** String locals carrying a dyn box of their current value (a for-in key holds its atom's shared box); every write through localSet clears it. */ strBoxes?: Map<string, number>; /** Receiver slot caches (profile guards): per receiver local and profiled shape, a local holding the receiver's slots array while it is known to have that shape; see applyReceiverCaches. */ rcaches?: Map<string, { cache: number; receiver: number; type: number; ctor?: boolean }> | undefined; rcGets?: number[]; /** try expressions whose handlers start with an rcBarrier. */ rcSafeTrys?: Set<number>; thisLocal?: number; /** A constructor struct's body: its index, `this` as that struct (or null), whether the struct puts apply, and the accessor epoch at entry. */ ctor?: { index: number; self: number; sm: number; epoch: number }; /** Int shadows (int-shadow.ts): per shadowed dyn local, its i32 value, "holds an int" flag and "dyn local stale" flag. */ shadows?: Map<string, { i: number; k: number; ds: number }>; /** Number shadows (num-shadow.ts): per shadowed dyn local, its f64 value, "holds a number" flag and "dyn local stale" flag. */ nshadows?: Map<string, { n: number; k: number; ds: number }>; /** The i32 call ABI returns this function's result as an i32 (computeI32Abi). */ resultI32?: boolean; /** The atom ABI returns this function's string result as its i32 atom (computeI32Abi). */ resultAtom?: boolean; asyncReturn?: (value: number | null) => number; gotoState?: (id: number, index: number) => number; /** Active for-in loops whose body reads may use the walk position (forInFusion). */ forIn?: ForInFrame[]; /** A JavaScript-source function under jsFences: what this backend cannot emit becomes a runtime fence. */ fence?: boolean; /** Class-value locals nothing reads (deadClassvals): no slot, declarations emit nothing. */ deadClassvals?: Set<string>; /** Source map: the expressions of this function with the source location each came from. */ srcLocs?: [number, SrcLoc][]; /** Fused Map get-then-set pairs (map-fusion.ts). */ mapFuse?: MapFusion }
 /** A for-in loop over a native object's shape keys, as body expressions see it: `objs` are the locals holding the walked object (unchanged in the body), `key` the local holding the current key (assigned once per iteration from the walk, else null), `kin` the walk's own key local; `recv`, `shape0`, `i` and `noHop` are wasm locals: the object, its shape when the walk started (null when the walk is not over a shape's keys), the position, and whether that shape lacks an own `hasOwnProperty`. */
 interface ForInFrame { objs: Set<string>; key: string | null; kin: string; recv: number; shape0: number; i: number; noHop: number }
 
@@ -718,11 +724,31 @@ export function emitWasmGcModule(mod: IrModule, opts: WasmGcEmitOptions = {}): W
   }
 }
 
+/** SCRIPTC_NO_HASOWN_IC=1: constant-key own-key tests without their per-site shape cache (A/B). */
+const HASOWN_IC_OFF = typeof process !== "undefined" && process.env?.["SCRIPTC_NO_HASOWN_IC"] === "1";
+/** SCRIPTC_NO_DYN_RAW_TYPED=1: compiled typed arrays enter dyn as their page views, as before raw typed arrays (A/B). */
+const RAW_TYPED_OFF = typeof process !== "undefined" && process.env?.["SCRIPTC_NO_DYN_RAW_TYPED"] === "1";
+/** SCRIPTC_DYN_RAW_TYPED_OUTLINE=1: a loop site's raw typed array takes the index dispatcher's arm, out of line,
+ * instead of its own inline arm (A/B: three.js -14 KB, Babylon Lite billboards at 10,000 about 1.3x slower). */
+const RAW_TYPED_INLINE = !(typeof process !== "undefined" && process.env?.["SCRIPTC_DYN_RAW_TYPED_OUTLINE"] === "1");
+/** The element kinds a compiled typed array keeps in dyn as its own $Bytes (rawTyped): every kind. A u8 $Bytes that
+ * is its storage's whole-buffer value is that storage's ArrayBuffer instead (isRawBuffer). */
+const RAW_TYPED_ELEMS: readonly IrBytesElem[] = (Object.keys(FORK_BYTES_ELEMENT_NAME) as IrBytesElem[]).filter((e) => e !== "f16");
+
 function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: string) => void): WasmGcEmitResult {
   // The caller's IR is never changed: the backend rewrites some functions (deferred initialisers removed, trap stubs,
   // awaits and yields hoisted), so it works on its own function records, and deep-copies a body before rewriting it
   // in place (async-hoist). A cached or linked module emits the same twice.
-  const mod: IrModule = { ...given, functions: given.functions.map(f => ({ ...f })) };
+  const copied: IrModule = { ...given, functions: given.functions.map(f => ({ ...f })) };
+  // SCRIPTC_JS_NUMBER_PATHS=1 (browser native dyn): dyn class fields some write gives an f64 hold a number shadow
+  // beside them (number-shadows.ts); the plan adds the hidden companions to the class layouts.
+  const numberPaths = numberShadowsEnabled() && opts.browser === true && opts.engineDyn !== true && !opts.link?.sharedRuntime;
+  // With them, call statements of a function that stores untyped parameters into fields call its number clone when every
+  // such argument is a number (ir/number-clones-wasmgc.ts), so those stores are f64 writes. SCRIPTC_NO_NUMBER_CLONES=1 off.
+  const cloned = numberPaths && process.env?.["SCRIPTC_NO_NUMBER_CLONES"] !== "1" ? planNumberClones(copied) : copied;
+  const shadowPlan = numberPaths ? planNumberShadows(cloned) : null;
+  const mod: IrModule = shadowPlan?.mod ?? cloned;
+  const fieldShadows: ReadonlyMap<string, NumberShadow> = shadowPlan?.shadows ?? new Map();
   // SCRIPTC_WASMGC_IR_DUMP=<path>: write the IR module the backend receives (debugging).
   // SCRIPTC_WASMGC_IR_DUMP_MATCH=<regex>: only the functions whose names match (a large program's few functions), with
   // every class's fields and the globals.
@@ -1080,6 +1106,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const owner = rtaMethodOwner.get(name);
     if (owner !== undefined && !rtaLive.has(owner)) { (rtaDeferred.get(owner) ?? rtaDeferred.set(owner, []).get(owner)!).push(name); return; }
     pending.push(name);
+    // A closure's number clone (ir/number-clones-wasmgc.ts) is called only from the backend's known-target calls of it.
+    if (functions.get(name + NUMBER_CLONE_SUFFIX)?.captures?.length) visit(name + NUMBER_CLONE_SUFFIX);
+    // A dispatcher's number clone: the backend calls it in the dispatcher's place (dispatcherNumberCall).
+    if (name.startsWith("%dyn.class.") && functions.has(dispatcherCloneName(name))) visit(dispatcherCloneName(name));
     const ctor = rtaCtorOwner.get(name);
     if (ctor !== undefined) {
       if (process.env["SCRIPTC_WASMGC_RTA_WHY"] && ctor.includes(process.env["SCRIPTC_WASMGC_RTA_WHY"]) && !rtaLive.has(ctor)) {
@@ -1322,7 +1352,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     else if (sites.length) throw new WasmGcUnsupportedError(`${sites.length} typed view(s) of an \`any\` value that would copy it while the original binding is still used (TypeScript aliases the two; a write through either would not reach the other). Type the source, or convert once and use only the typed value afterwards: ${sites.slice(0, 20).join("; ")}${sites.length > 20 ? `; and ${sites.length - 20} more` : ""}`);
   }
   setPhase("scope environments");
-  const scopes = scopeEnvironments(emitted, functions, opts.profileSites);
+  const scopes = scopeEnvironments(emitted, functions, opts.profileSites, numberPaths);
+  for (const f of emitted) if (f.captures?.length && f.name.endsWith(NUMBER_CLONE_SUFFIX)) types.envAliases.set(f.name, f.name.slice(0, -NUMBER_CLONE_SUFFIX.length));
   for (const g of scopes.groups) types.scopeGroups.set(g.key, g.types);
   for (const [name, layout] of scopes.layouts) types.envLayouts.set(name, { carriers: layout.carriers.map(c => c.kind === "box" ? { box: c.type } : { group: c.group.key }), direct: layout.direct });
   setPhase("type collection");
@@ -2278,15 +2309,155 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const bumps = [...(domMirror ? [domBump()] : []), ...(pageEpochOn ? [m.global.set(PAGE_EPOCH, m.i64.add(m.global.get(PAGE_EPOCH, binaryen.i64), m.i64.const(1n as unknown as number)))] : [])];
     return bumps.length === 1 ? bumps[0]! : m.block(null, bumps);
   }
+  /* ── raw typed arrays in dyn ───────────────────────────────────────────
+   * Browser native dyn: a compiled typed array of a RAW_TYPED_ELEMS kind is held in a dyn slot as its own $Bytes (its
+   * identity is the reference; its kind is its $Bytes subtype), not as a page view of module memory. To every generic
+   * path it is a page value: compiledRef answers false and pageExt / pageRaw answer its page view (made once, kept in
+   * the $Bytes token field, which the web host leaves null), so whatever is not specialised behaves exactly as the page
+   * view did. Element reads and writes, length, byteLength and byteOffset have arms of their own. The host maps our own
+   * views of these kinds back to their $Bytes on every entry (host.ts ourObject, under the dynRawTyped export), so one
+   * array is one dyn value however it crossed. */
+  const rawTypedOn = (): boolean => !RAW_TYPED_OFF && !opts.engineDyn && browser && types.nativeDyn && !opts.hostHandles && !opts.link?.sharedRuntime && types.hasBytes();
+  /** Whether a $Bytes (non-null, any kind) is its storage's whole-buffer value: the one its owner (itself, for an
+   * owner) keeps in its buffer field. Only a u8 one can be. */
+  const wholeBufferBody = (b: () => number): number => {
+    const owner = () => m.struct.get(BYTES_OWNER, b(), binaryen.anyref, false);
+    return m.ref.eq(m.ref.cast(m.struct.get(BYTES_BUFFER, m.ref.cast(m.if(m.ref.is_null(owner()), b(), owner()), nonNull(types.bytesRef())), binaryen.anyref, false), binaryen.eqref), b());
+  };
+  /** Whether a dyn value is a raw typed array (rawTypedOn only): a $Bytes that is not its storage's ArrayBuffer. */
+  const isRawTyped = (v: number): number => m.call(defineHelper("$dyn.rawTyped.is", () => {
+    const x = () => m.local.get(0, binaryen.anyref), b = () => m.ref.cast(x(), nonNull(types.bytesRef()));
+    m.addFunction("$dyn.rawTyped.is", binaryen.anyref, i32, [], m.if(m.ref.test(x(), nonNull(types.bytesRef())),
+      m.if(m.ref.test(x(), nonNull(types.bytesElemRef("u8"))), m.i32.eqz(wholeBufferBody(b)), m.i32.const(1)), m.i32.const(0)));
+  }), [v], i32);
+  /** A raw ArrayBuffer in dyn (its storage's whole-buffer u8 $Bytes). Without raw typed arrays every $Bytes in dyn is one. */
+  const isRawBuffer = (v: number): number => !rawTypedOn() ? m.ref.test(v, nonNull(types.bytesRef())) : m.call(defineHelper("$dyn.rawBuffer.is", () => {
+    const x = () => m.local.get(0, binaryen.anyref), b = () => m.ref.cast(x(), nonNull(types.bytesRef()));
+    m.addFunction("$dyn.rawBuffer.is", binaryen.anyref, i32, [], m.if(m.ref.test(x(), nonNull(types.bytesElemRef("u8"))), wholeBufferBody(b), m.i32.const(0)));
+  }), [v], i32);
+  /** A raw typed array's page view (bytes.toJs of its kind), made once and kept in its token field. */
+  const rawTypedView = (v: number): number => m.call(defineHelper("$dyn.rawTyped.view", () => {
+    const x = () => m.local.get(0, binaryen.anyref), b = () => m.local.get(1, types.bytesRef()), t = () => m.local.get(2, binaryen.externref);
+    m.addFunction("$dyn.rawTyped.view", binaryen.anyref, binaryen.externref, [types.bytesRef(), binaryen.externref], m.block(null, [
+      m.local.set(1, m.ref.cast(x(), types.bytesRef())),
+      m.local.set(2, m.struct.get(BYTES_TOKEN, b(), binaryen.externref, false)),
+      m.if(m.i32.eqz(m.ref.is_null(t())), m.return(t())),
+      ...RAW_TYPED_ELEMS.map((elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.local.set(2, bytes.toJs(b(), elem)))),
+      m.struct.set(BYTES_TOKEN, b(), t()),
+      t()], binaryen.externref));
+  }), [v], binaryen.externref);
+  /** `v[k]` of a raw typed array `v` and a number key: the element at an integer index in range (-0 is 0), else
+   * undefined (every number key is the typed array's own: no prototype lookup). */
+  const rawTypedGet = (v: number, k: number): number => m.call(defineHelper("$dyn.rawTyped.get", () => {
+    bytes.memory();
+    const x = () => m.local.get(0, binaryen.anyref), K = () => m.local.get(1, f64), I = () => m.local.get(2, i32), b = () => m.local.get(3, types.bytesRef());
+    const B = () => m.ref.as_non_null(b());
+    m.addFunction("$dyn.rawTyped.get", binaryen.createType([binaryen.anyref, f64]), binaryen.anyref, [i32, types.bytesRef()], m.block(null, [
+      m.local.set(3, m.ref.cast(x(), types.bytesRef())),
+      m.local.set(2, m.i32.trunc_s_sat.f64(K())),
+      m.if(m.i32.eqz(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, B(), i32, false)))), m.return(m.ref.null(binaryen.anyref))),
+      ...RAW_TYPED_ELEMS.map((elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.return(f64ToDyn(canonF64(bytes.loadNumber(elem, B(), I())))))),
+      m.unreachable()], binaryen.anyref));
+  }), [v, k], binaryen.anyref);
+  /** The number `v[k]` of a raw typed array as an f64, or the reserved undefined NaN (rawTypedGet unboxed). */
+  const rawTypedGetNum = (v: number, k: number): number => m.call(defineHelper("$dyn.rawTyped.getNum", () => {
+    bytes.memory();
+    const x = () => m.local.get(0, binaryen.anyref), K = () => m.local.get(1, f64), I = () => m.local.get(2, i32), b = () => m.local.get(3, types.bytesRef());
+    const B = () => m.ref.as_non_null(b());
+    m.addFunction("$dyn.rawTyped.getNum", binaryen.createType([binaryen.anyref, f64]), f64, [i32, types.bytesRef()], m.block(null, [
+      m.local.set(3, m.ref.cast(x(), types.bytesRef())),
+      m.local.set(2, m.i32.trunc_s_sat.f64(K())),
+      m.if(m.i32.eqz(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, B(), i32, false)))), m.return(undefNaN())),
+      ...RAW_TYPED_ELEMS.map((elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.return(canonF64(bytes.loadNumber(elem, B(), I()))))),
+      m.unreachable()], f64));
+  }), [v, k], f64);
+  /** `v[k] = n` of a raw typed array with the number n already converted (ToNumber ran): stored at an integer index in
+   * range by the kind's conversion; any other number key stores nothing. */
+  const rawTypedSetNum = (v: number, k: number, n: number): number => m.call(defineHelper("$dyn.rawTyped.setNum", () => {
+    bytes.memory();
+    const x = () => m.local.get(0, binaryen.anyref), K = () => m.local.get(1, f64), N = () => m.local.get(2, f64), I = () => m.local.get(3, i32), b = () => m.local.get(4, types.bytesRef());
+    const B = () => m.ref.as_non_null(b());
+    m.addFunction("$dyn.rawTyped.setNum", binaryen.createType([binaryen.anyref, f64, f64]), binaryen.none, [i32, types.bytesRef()], m.block(null, [
+      m.local.set(4, m.ref.cast(x(), types.bytesRef())),
+      m.local.set(3, m.i32.trunc_s_sat.f64(K())),
+      m.if(m.i32.eqz(m.i32.and(m.f64.eq(m.f64.convert_s.i32(I()), K()), m.i32.lt_u(I(), m.struct.get(BYTES_LEN, B(), i32, false)))), m.return()),
+      ...RAW_TYPED_ELEMS.map((elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.block(null, [bytes.storeNumber(elem, B(), I(), N), m.return()]))),
+      m.unreachable()], binaryen.none));
+  }), [v, k, n], binaryen.none);
+  /** A named member read of a raw typed array (getAtom): length, byteLength, byteOffset and buffer, or a canonical index
+   * (its element, or undefined). The caller sends every other key to the page view. */
+  const rawTypedMember = () => defineHelper("$dyn.rawTyped.member", () => {
+    const x = () => m.local.get(0, binaryen.anyref), a = () => m.local.get(1, i32), b = () => m.local.get(2, types.bytesRef()), idx = () => m.local.get(3, i32);
+    const B = () => m.ref.as_non_null(b()), len = () => m.struct.get(BYTES_LEN, B(), i32, false);
+    const owner = () => m.struct.get(BYTES_OWNER, B(), binaryen.anyref, false);
+    const shiftOf = () => RAW_TYPED_ELEMS.reduceRight((acc, elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.i32.const(Math.log2(FORK_BYTES_ELEMENT_SIZE[elem])), acc), m.i32.const(0) as number);
+    m.addFunction("$dyn.rawTyped.member", binaryen.createType([binaryen.anyref, i32]), binaryen.anyref, [types.bytesRef(), i32], m.block(null, [
+      m.local.set(2, m.ref.cast(x(), types.bytesRef())),
+      m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.return(boxDyn("dyn:num", m.f64.convert_u.i32(len())))),
+      m.if(m.i32.eq(a(), m.i32.const(dobj.atom("byteLength"))), m.return(boxDyn("dyn:num", m.f64.convert_u.i32(m.i32.shl(len(), shiftOf()))))),
+      m.if(m.i32.eq(a(), m.i32.const(dobj.atom("byteOffset"))), m.return(boxDyn("dyn:num", m.f64.convert_u.i32(m.if(m.ref.is_null(owner()), m.i32.const(0),
+        m.i32.sub(m.struct.get(BYTES_BASE, B(), i32, false), m.struct.get(BYTES_BASE, m.ref.cast(owner(), nonNull(types.bytesRef())), i32, false))))))),
+      m.if(m.i32.eq(a(), m.i32.const(dobj.atom("buffer"))), m.return(m.call(rawTypedBuffer(), [B()], A))),
+      m.local.set(3, dobj.index(a())),
+      rawTypedGet(x(), m.f64.convert_u.i32(idx()))], A));
+  });
+  /** A raw typed array's `.buffer`: its storage's whole-buffer value (an ArrayBuffer in dyn), one per storage, as typed
+   * code's `x.buffer` answers it (bytes.ts "buffer"), so every view of the storage answers the same buffer. */
+  const rawTypedBuffer = () => defineHelper("$dyn.rawTyped.buffer", () => {
+    const BR = types.bytesRef(), E = binaryen.externref;
+    const b = () => m.ref.as_non_null(m.local.get(0, BR)), o = () => m.local.get(1, A), c = () => m.local.get(2, E), nb = () => m.local.get(3, BR);
+    const owner = () => m.struct.get(BYTES_OWNER, b(), A, false);
+    m.addFunction("$dyn.rawTyped.buffer", BR, A, [A, E, BR], m.block(null, [
+      m.local.set(1, m.if(m.ref.is_null(owner()), b(), owner())),
+      m.local.set(2, m.call(bytes.bufferOf(), [externConvertAny(m, o())], E)),
+      m.if(m.i32.eqz(m.ref.is_null(c())), m.return(anyConvertExtern(m, c()))),
+      m.local.set(3, m.struct.new([m.struct.get(BYTES_BASE, m.ref.cast(o(), nonNull(BR)), i32, false), m.struct.get(BYTES_CAP, b(), i32, false), o(),
+        m.struct.get(BYTES_CAP, b(), i32, false), m.ref.null(A), m.ref.null(E)], binaryen.getHeapType(types.bytesElemRef("u8")))),
+      m.call(bytes.keepBuffer(), [externConvertAny(m, o()), externConvertAny(m, nb())], binaryen.none),
+      nb()], A));
+  });
+  /** `v.subarray(begin, end)` of a raw typed array: JavaScript's relative indices (ToIntegerOrInfinity, negative from the
+   * end, clamped; an undefined end is the length), a view of the same storage and kind (its owner the storage's). */
+  const rawTypedSubarray = () => defineHelper("$dyn.rawTyped.subarray", () => {
+    const BR = types.bytesRef(), x = () => m.local.get(0, A), b = () => m.ref.cast(x(), nonNull(BR));
+    const len = () => m.local.get(3, f64), start = () => m.local.get(4, f64), end = () => m.local.get(5, f64), t = () => m.local.get(6, f64), owner = () => m.local.get(7, A);
+    const relative = (v: number, dflt: () => number): number => m.if(m.ref.is_null(v), dflt(), m.block(null, [
+      m.local.set(6, m.f64.trunc(m.call(dynToNumberHelper(NaN), [v], f64))),
+      m.if(m.f64.ne(t(), t()), m.local.set(6, m.f64.const(0))),
+      m.if(m.f64.lt(t(), m.f64.const(0)), m.f64.max(m.f64.add(len(), t()), m.f64.const(0)), m.f64.min(t(), len()))], f64));
+    const view = (elem: IrBytesElem) => m.struct.new([
+      m.i32.add(m.struct.get(BYTES_BASE, b(), i32, false), m.i32.shl(m.i32.trunc_u.f64(start()), m.i32.const(Math.log2(FORK_BYTES_ELEMENT_SIZE[elem])))),
+      m.i32.trunc_u.f64(m.f64.max(m.f64.sub(end(), start()), m.f64.const(0))), owner(), m.struct.get(BYTES_CAP, b(), i32, false), m.ref.null(A), m.ref.null(binaryen.externref)],
+      binaryen.getHeapType(types.bytesElemRef(elem)));
+    m.addFunction("$dyn.rawTyped.subarray", binaryen.createType([A, A, A]), A, [f64, f64, f64, f64, A], m.block(null, [
+      m.local.set(3, m.f64.convert_u.i32(m.struct.get(BYTES_LEN, b(), i32, false))),
+      m.local.set(4, relative(m.local.get(1, A), () => m.f64.const(0))),
+      m.local.set(5, relative(m.local.get(2, A), len)),
+      m.local.set(7, m.if(m.ref.is_null(m.struct.get(BYTES_OWNER, b(), A, false)), x(), m.struct.get(BYTES_OWNER, b(), A, false))),
+      ...RAW_TYPED_ELEMS.map((elem) => m.if(m.ref.test(x(), nonNull(types.bytesElemRef(elem))), m.return(view(elem)))),
+      m.unreachable()], A));
+  });
+  /** `v[k] = x` of a raw typed array and a dyn value: ToNumber(x) first (it may run valueOf, even for a key out of range), then the store. */
+  const rawTypedSet = (v: number, k: number, x: number): number => m.call(defineHelper("$dyn.rawTyped.set", () => {
+    const V = () => m.local.get(0, binaryen.anyref), K = () => m.local.get(1, f64), X = () => m.local.get(2, binaryen.anyref);
+    m.addFunction("$dyn.rawTyped.set", binaryen.createType([binaryen.anyref, f64, binaryen.anyref]), binaryen.none, [],
+      rawTypedSetNum(V(), K(), m.call(dynToNumberHelper(NaN), [X()], f64)));
+  }), [v, k, x], binaryen.none);
   /** A dyn value as the page sees it: a mirror's node, any other value as itself (extern.convert_any). */
-  const pageExt = (v: number): number => !domMirror ? externConvertAny(m, v) : m.call(defineHelper("$page.ext", () => {
+  const pageExt = (v: number): number => !domMirror && !rawTypedOn() ? externConvertAny(m, v) : m.call(defineHelper("$page.ext", () => {
     const x = () => m.local.get(0, binaryen.anyref);
-    m.addFunction("$page.ext", binaryen.anyref, binaryen.externref, [], m.if(isPN(x()), m.struct.get(PN_EXT, pnCast(x()), binaryen.externref, false), externConvertAny(m, x())));
+    const raw = (other: number) => rawTypedOn() ? m.if(isRawTyped(x()), rawTypedView(x()), other) : other;
+    m.addFunction("$page.ext", binaryen.anyref, binaryen.externref, [], domMirror
+      ? m.if(isPN(x()), m.struct.get(PN_EXT, pnCast(x()), binaryen.externref, false), raw(externConvertAny(m, x())))
+      : raw(externConvertAny(m, x())));
   }), [v], binaryen.externref);
   /** A dyn value with a mirror replaced by its node (a page value held as dyn), for a place that keeps it as the page's. */
-  const pageRaw = (v: number): number => !domMirror ? v : m.call(defineHelper("$page.raw", () => {
+  const pageRaw = (v: number): number => !domMirror && !rawTypedOn() ? v : m.call(defineHelper("$page.raw", () => {
     const x = () => m.local.get(0, binaryen.anyref);
-    m.addFunction("$page.raw", binaryen.anyref, binaryen.anyref, [], m.if(isPN(x()), anyConvertExtern(m, m.struct.get(PN_EXT, pnCast(x()), binaryen.externref, false)), x()));
+    const raw = (other: number) => rawTypedOn() ? m.if(isRawTyped(x()), anyConvertExtern(m, rawTypedView(x())), other) : other;
+    m.addFunction("$page.raw", binaryen.anyref, binaryen.anyref, [], domMirror
+      ? m.if(isPN(x()), anyConvertExtern(m, m.struct.get(PN_EXT, pnCast(x()), binaryen.externref, false)), raw(x()))
+      : raw(x()));
   }), [v], binaryen.anyref);
   /** `ref.test eq` that answers "a compiled value" (a mirror is a page value
    * held in Wasm: it takes the page paths). `nullable`: null passes too. */
@@ -2339,17 +2510,45 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const own = ownEqBody(x(), true);
       m.addFunction(`$page.compiledH.${nullable ? 1 : 0}`, binaryen.anyref, i32, [], nullable ? m.i32.or(m.ref.is_null(x()), own) : own);
     }), [v], i32)
-    : !domMirror ? m.ref.test(v, nullable ? binaryen.eqref : nonNull(binaryen.eqref))
+    : !domMirror && !rawTypedOn() ? m.ref.test(v, nullable ? binaryen.eqref : nonNull(binaryen.eqref))
     : m.call(defineHelper(`$page.compiled.${nullable ? 1 : 0}`, () => {
       const x = () => m.local.get(0, binaryen.anyref);
-      const own = m.i32.and(m.ref.test(x(), nonNull(binaryen.eqref)), m.i32.eqz(isPN(x())));
+      // A mirror and a raw typed array are page values held in Wasm.
+      const notPage = domMirror && rawTypedOn() ? m.i32.eqz(m.i32.or(isPN(x()), isRawTyped(x()))) : domMirror ? m.i32.eqz(isPN(x())) : m.i32.eqz(isRawTyped(x()));
+      const own = m.i32.and(m.ref.test(x(), nonNull(binaryen.eqref)), notPage);
       m.addFunction(`$page.compiled.${nullable ? 1 : 0}`, binaryen.anyref, i32, [], nullable ? m.i32.or(m.ref.is_null(x()), own) : own);
     }), [v], i32);
   /** A Math transcendental (`math.<name>`) of f64 operands: the module's own fdlibm routine, else the host's member. */
   const inModuleMath = opts.inModuleMath !== false && !(typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_HOST_MATH"] === "1");
-  const mathCall = (name: string, args: number[]): number => inModuleMath && IN_MODULE_MATH.has(name)
-    ? m.call(fdlibmFor({ m, defineHelper, program: (fdlibmProgram ??= parseFdlibm(FDLIBM_SOURCE)) }).routine(name.slice("math.".length)), args, f64)
+  const mathCall = (name: string, args: number[], paired = false): number => inModuleMath && IN_MODULE_MATH.has(name)
+    ? m.call(paired
+      ? fdlibmFor({ m, defineHelper, program: (fdlibmProgram ??= parseFdlibm(FDLIBM_SOURCE)) }).pairedRoutine(name === "math.sin" ? "sin" : "cos")
+      : fdlibmFor({ m, defineHelper, program: (fdlibmProgram ??= parseFdlibm(FDLIBM_SOURCE)) }).routine(name.slice("math.".length)), args, f64)
     : hostCall(name, args, args.map(() => f64), f64);
+  /** The argument lists of Math.sin / Math.cos calls whose function also calls the other with a structurally equal
+   * argument (`Math.cos(rx * .5), Math.sin(rx * .5)`): they take the paired routines, which share one evaluation through
+   * a cache keyed by the argument's bits, so the pairing is only a choice of routine and never changes a result.
+   * SCRIPTC_NO_PAIRED_TRIG=1 turns it off. */
+  let pairedTrig: WeakSet<object> | undefined;
+  const pairedTrigArgs = (): WeakSet<object> => {
+    if (pairedTrig) return pairedTrig;
+    pairedTrig = new WeakSet();
+    if (typeof process !== "undefined" && process.env?.["SCRIPTC_NO_PAIRED_TRIG"] === "1") return pairedTrig;
+    const keyOf = (e: unknown): string => JSON.stringify(e, (k, v) => k === "loc" ? undefined : v);
+    for (const f of mod.functions) {
+      const groups = new Map<string, { sin: boolean; cos: boolean; args: object[] }>();
+      walkObjects(f.body, (v: any) => {
+        if (v?.kind !== "libCall" || (v.fn !== "math.sin" && v.fn !== "math.cos") || v.args?.length !== 1) return;
+        const key = keyOf(v.args[0]);
+        let g = groups.get(key);
+        if (!g) groups.set(key, g = { sin: false, cos: false, args: [] });
+        if (v.fn === "math.sin") g.sin = true; else g.cos = true;
+        g.args.push(v.args);
+      });
+      for (const g of groups.values()) if (g.sin && g.cos) for (const a of g.args) pairedTrig.add(a);
+    }
+    return pairedTrig;
+  };
   /** JS `%` on two f64 expressions: the exact IEEE remainder of truncated
    * division (C fmod), with the sign of the dividend. A program linked with
    * a Rust std runtime that provides the kernel (wasmLink.kernels.fmod, Rust's
@@ -3145,6 +3344,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const localGet = (id: string, type: IrType) => {
     const index = fn.locals.get(id);
     const cell = fn.cells?.get(id);
+    if (cell?.sh) return cellShadowGet(cell.ref, cell.field, cell.sh, m.local.get(cell.slot, cell.ref));
     if (cell) return m.struct.get(cell.field, m.local.get(cell.slot, cell.ref), valueType(type), false);
     if (index !== undefined) {
       const boxedType = fn.boxed.get(id);
@@ -3194,6 +3394,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const localSet = (id: string, value: number) => {
     const index = fn.locals.get(id);
     const cell = fn.cells?.get(id);
+    if (cell?.sh) return m.block(null, [m.struct.set(cell.field, m.local.get(cell.slot, cell.ref), value), m.struct.set(cell.sh.st, m.local.get(cell.slot, cell.ref), m.i32.const(0))]);
     if (cell) return m.struct.set(cell.field, m.local.get(cell.slot, cell.ref), value);
     if (index !== undefined) {
       const boxedType = fn.boxed.get(id);
@@ -3636,7 +3837,271 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const s = recordInline(shapeId, field);
     return s ? inlineOutAs(s, m.struct.get(types.recordField(shapeId, field), ref, inlineStorage(s), false), t) : m.struct.get(types.recordField(shapeId, field), ref, valueType(t), false);
   };
+  /* ── number shadows (number-shadows.ts) ─────────────────────────────
+   * A shadowed dyn field keeps numbers in its %num companion while its %st state is 1 or 2 (2: the dyn slot caches
+   * the number's box). Every read and write of the field goes through these helpers. */
+  const shadowOf = (className: string, field: string): NumberShadow | null => fieldShadows.size ? fieldShadows.get(`${className}.${field}`) ?? null : null;
+  const shadowName = (what: string, className: string, field: string) => `$shadow.${what}.${symbol(className)}.${symbol(field)}`;
+  /** The field's value as dyn: in state 1 the number, boxed once (the box is kept in the dyn slot: state 2). */
+  const shadowGet = (className: string, field: string, sh: NumberShadow, ref: number): number => {
+    const R = types.classOf(className).ref;
+    return m.call(defineOwn(shadowName("get", className, field), [R], A, () => {
+      const o = () => m.local.get(0, R), F = types.classField(className, field), N = types.classField(className, sh.num), S = types.classField(className, sh.st);
+      const b = temp(A);
+      return m.block(null, [
+        m.if(m.i32.eq(m.struct.get(S, o(), i32, false), m.i32.const(1)), m.block(null, [
+          m.local.set(b, f64ToDyn(m.struct.get(N, o(), f64, false))),
+          m.struct.set(F, o(), m.local.get(b, A)), m.struct.set(S, o(), m.i32.const(2)),
+          m.return(m.local.get(b, A))])),
+        m.struct.get(F, o(), A, false)], A);
+    }), [ref], A);
+  };
+  /** A write of a dyn value: the dyn slot holds it (state 0). */
+  const shadowSetDyn = (className: string, field: string, sh: NumberShadow, ref: number, value: number): number => {
+    const R = types.classOf(className).ref;
+    return m.call(defineOwn(shadowName("set", className, field), [R, A], binaryen.none, () => {
+      const o = () => m.local.get(0, R);
+      return m.block(null, [m.struct.set(types.classField(className, field), o(), m.local.get(1, A)),
+        m.struct.set(types.classField(className, sh.st), o(), m.i32.const(0))]);
+    }), [ref, value], binaryen.none);
+  };
+  /** A write of an f64: the number (state 1); nothing allocates. */
+  const shadowSetNum = (className: string, field: string, sh: NumberShadow, ref: number, value: number): number => {
+    const R = types.classOf(className).ref;
+    return m.call(defineOwn(shadowName("setn", className, field), [R, f64], binaryen.none, () => {
+      const o = () => m.local.get(0, R);
+      return m.block(null, [m.struct.set(types.classField(className, sh.num), o(), m.local.get(1, f64)),
+        m.struct.set(types.classField(className, sh.st), o(), m.i32.const(1))]);
+    }), [ref, value], binaryen.none);
+  };
+  /* Captured bindings' number shadows (scope-env.ts planGroupShadows): the same states in a scope struct. */
+  const cellShadowIds = new Map<number, number>();
+  /** The binding's value as dyn: in state 1 the number, boxed once and cached in the dyn field (state 2). */
+  const cellShadowGet = (ref: number, field: number, sh: GroupShadow, carrier: number): number => {
+    let id = cellShadowIds.get(ref);
+    if (id === undefined) cellShadowIds.set(ref, id = cellShadowIds.size);
+    return m.call(defineOwn(`$scope.shadow.get.${id}.${field}`, [ref], A, () => {
+      const o = () => m.local.get(0, ref), b = temp(A);
+      return m.block(null, [
+        m.if(m.i32.eq(m.struct.get(sh.st, o(), i32, false), m.i32.const(1)), m.block(null, [
+          m.local.set(b, f64ToDyn(m.struct.get(sh.num, o(), f64, false))),
+          m.struct.set(field, o(), m.local.get(b, A)), m.struct.set(sh.st, o(), m.i32.const(2)),
+          m.return(m.local.get(b, A))])),
+        m.struct.get(field, o(), A, false)], A);
+    }), [carrier], A);
+  };
+  /** `L = value` for a shadowed captured binding L when the value is a number the compiler holds as an f64: the number
+   * (state 1), nothing allocated. Null otherwise. */
+  const cellNumberSet = (id: string, value: IrExpr): number | null => {
+    const cell = fn.cells?.get(id), n = cell?.sh ? numberValueOf(value) : null;
+    if (!cell?.sh || n === null) return null;
+    const c = () => m.local.get(cell.slot, cell.ref);
+    return m.block(null, [m.struct.set(cell.sh.num, c(), expr(n)), m.struct.set(cell.sh.st, c(), m.i32.const(1))]);
+  };
+  /** A shadowed field read (`fieldGet` of a shadowed field), or null. */
+  const shadowRead = (e: IrExpr): { className: string; field: string; sh: NumberShadow; obj: IrExpr } | null => {
+    if (e.kind !== "fieldGet" || e.type.kind !== "dyn") return null;
+    const sh = shadowOf(e.className, e.field);
+    return sh ? { className: e.className, field: e.field, sh, obj: e.obj } : null;
+  };
+  /** A read a number context can take as a number: a shadowed field read, or a read of a forwarding getter (`get x() {
+   * return this._x; }` of a class nothing extends, whose field is shadowed) through the class property dispatcher on a
+   * receiver typed as that class. `R` holds the evaluated receiver `obj`; while `valid` (the field holds a number and,
+   * for a getter, the instance has no own-property bag that could shadow it) the value is `num`, otherwise `slot` (the
+   * dyn slot, or the dispatcher's answer). `dyn` is the value as dyn. Null for any other expression. */
+  type NumberRead = { R: number; recv: () => number; valid: (o: number) => number; num: (o: () => number) => number; slot: (o: () => number) => number; dyn: (o: () => number) => number };
+  const forwardingGetters = new Map<string, { className: string; field: string; sh: NumberShadow; key: string } | null>();
+  const forwardingGetterOf = (dispatcher: string, className: string): { className: string; field: string; sh: NumberShadow; key: string } | null => {
+    const key = `${dispatcher}\0${className}`;
+    if (forwardingGetters.has(key)) return forwardingGetters.get(key)!;
+    let out: { className: string; field: string; sh: NumberShadow; key: string } | null = null;
+    const d = functions.get(dispatcher);
+    // The dispatcher's key: its plain-receiver fallback reads it with a constant key.
+    let name: string | null = null;
+    if (d && d.returnType.kind === "dyn" && d.params.length === 1) walkObjects(d.body, (v: any) => { if (name === null && v?.kind === "dynKeyGet" && v.key?.kind === "strLit") name = v.key.value; });
+    const def = classDefs.get(className);
+    const extended = [...classDefs.values()].some(c => c.base === className);
+    const getter = name !== null ? functions.get(`%${className}.get:${name}`) : undefined;
+    const body = getter?.body;
+    if (def && !extended && def.fields.some(f => f.name === DYN_CLASS_PROPERTIES) && body?.length === 1 && body[0]!.kind === "return") {
+      const v = (body[0] as IrStmt & { kind: "return" }).value;
+      if (v?.kind === "fieldGet" && v.obj.kind === "varRef" && v.obj.localId === getter!.params[0]?.localId && v.className === className) {
+        const sh = shadowOf(className, v.field);
+        if (sh) out = { className, field: v.field, sh, key: name! };
+      }
+    }
+    forwardingGetters.set(key, out);
+    return out;
+  };
+  /* Number returns through a method-call dispatcher (`planes[i].distanceToPoint(center)`, `this.normal.dot(point)` in a
+   * number context): the class subtrees the dispatcher's call front sends to one arm helper (callFront's roots) whose
+   * helper is `return dynFrom(<the method's f64 call>)` over the dispatcher's own parameters call the method and take its
+   * number, without the box; for any other receiver the helper calls the dispatcher (numreadMiss). The arguments are
+   * evaluated once, in order, before the receiver's class is tested, and the call runs once on either path.
+   * `$numcall.<dispatcher>` answers the number and sets `$numread.ok`. Opt-in within number paths
+   * (SCRIPTC_WASMGC_NUMBER_CALLS=1): neutral on three.js (30.81 ms at 10,000 meshes beside 30.20 with number paths). */
+  const NO_NUMBER_CALLS = typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_NUMBER_CALLS"] !== "1";
+  const numberCallers = new Map<string, string | null>();
+  const numberCallerOf = (dispatcher: string): string | null => {
+    if (numberCallers.has(dispatcher)) return numberCallers.get(dispatcher)!;
+    let out: string | null = null;
+    const f = functions.get(dispatcher), roots = f ? callFront(f) : null;
+    const arms = (roots ?? []).flatMap(({ cls, arm }) => {
+      const h = functions.get(arm), st = h?.body.length === 1 ? h.body[0] : undefined;
+      const v = st?.kind === "return" && st.value?.kind === "dynFrom" ? st.value.value : null;
+      if (!h || !v || v.kind !== "call" || v.type.kind !== "f64" || h.params.length !== f!.params.length) return [];
+      const method = functions.get(v.callee), self = method?.params[0]?.type;
+      if (!method || method.returnType.kind !== "f64" || self?.kind !== "object" || !types.classes.has(self.className) || !isOrExtends(cls, self.className)) return [];
+      const [first, ...rest] = v.args;
+      if (first?.kind !== "dynCheck" || first.value.kind !== "varRef" || first.value.localId !== h.params[0]!.localId) return [];
+      const index = rest.map((a) => a.kind === "varRef" && a.type.kind === "dyn" ? h.params.findIndex((p) => p.localId === a.localId) : -1);
+      if (index.some((k) => k <= 0)) return [];
+      return [{ cls, method: v.callee, self: self.className, index }];
+    });
+    if (arms.length > 0) {
+      out = `$numcall.${symbol(dispatcher)}`;
+      const ok = numreadOkGlobal(), P = f!.params.map((p) => valueType(p.type)), o = () => m.local.get(0, A);
+      // The method's answer first, then the flag: the method may ask other number helpers, which set it too.
+      const r = P.length;
+      m.addFunction(out, binaryen.createType(P), f64, [f64], m.block(null, [
+        ...arms.map(({ cls, method, self, index }) => m.if(m.ref.test(o(), nonNull(types.classOf(cls).ref)), m.block(null, [
+          m.local.set(r, m.call(symbol(method), [m.ref.cast(o(), nonNull(types.classOf(self).ref)), ...index.map((k) => m.local.get(k, P[k]!))], f64)),
+          m.global.set(ok, m.i32.const(1)), m.return(m.local.get(r, f64))]))),
+        numreadMiss(m.call(symbol(dispatcher), P.map((t, k) => m.local.get(k, t)), A)), m.unreachable()], f64));
+    }
+    numberCallers.set(dispatcher, out);
+    return out;
+  };
+  const numberCallRead = (e: IrExpr): NumberRead | null => {
+    if (NO_NUMBER_CALLS || !types.nativeDyn || !numberPaths) return null;
+    const stmts = e.kind === "seqExpr" ? e.stmts : [];
+    const call = e.kind === "seqExpr" ? e.result : e;
+    if (call.kind !== "call" || !call.callee.startsWith("%dyn.class.call.") || call.type.kind !== "dyn" || call.args.length === 0) return null;
+    const helper = numberCallerOf(call.callee);
+    if (!helper) return null;
+    const ts = call.args.map((a) => temp(valueType(a.type))), n = temp(f64);
+    const rest = () => call.args.slice(1).map((a, k) => m.local.get(ts[k + 1]!, valueType(a.type)));
+    const first: IrExpr = stmts.length ? { kind: "seqExpr", stmts, result: call.args[0]!, type: call.args[0]!.type, loc: e.loc } as IrExpr : call.args[0]!;
+    return { R: A,
+      recv: () => m.block(null, [m.local.set(ts[0]!, expr(first)), ...call.args.slice(1).map((a, k) => m.local.set(ts[k + 1]!, expr(a))), m.local.get(ts[0]!, A)], A),
+      valid: (o) => m.block(null, [m.local.set(n, m.call(helper, [o, ...rest()], f64)), m.global.get(numreadOkGlobal(), i32)], i32),
+      num: () => m.local.get(n, f64), slot: numreadTake, dyn: numreadTake };
+  };
+  const numberRead = (e: IrExpr): NumberRead | null => {
+    if (e.kind === "seqExpr" || (e.kind === "call" && e.callee.startsWith("%dyn.class.call."))) return numberCallRead(e);
+    // A captured binding with a number shadow in its scope struct (scope-env.ts).
+    const cell = e.kind === "varRef" && e.type.kind === "dyn" ? fn.cells?.get(e.localId) : undefined;
+    if (cell?.sh) {
+      const { ref: R, field, sh } = cell, slot = cell.slot;
+      return { R, recv: () => m.local.get(slot, R), valid: (o) => m.struct.get(sh.st, o, i32, false),
+        num: (o) => m.struct.get(sh.num, o(), f64, false), slot: (o) => m.struct.get(field, o(), A, false),
+        dyn: (o) => cellShadowGet(R, field, sh, o()) };
+    }
+    if (!fieldShadows.size) return null;
+    const plain = shadowRead(e);
+    if (plain) {
+      const { className, field, sh } = plain, R = types.classOf(className).ref;
+      return { R, recv: () => expr(plain.obj), valid: (o) => m.struct.get(types.classField(className, sh.st), o, i32, false),
+        num: (o) => m.struct.get(types.classField(className, sh.num), o(), f64, false),
+        slot: (o) => m.struct.get(types.classField(className, field), o(), A, false),
+        dyn: (o) => shadowGet(className, field, sh, o()) };
+    }
+    if (e.kind !== "call" || !e.callee.startsWith("%dyn.class.property.") || e.args.length !== 1 || e.type.kind !== "dyn") return null;
+    const arg = e.args[0]!;
+    if (arg.type.kind === "dyn" && !(arg.kind === "dynFrom" && arg.value.type.kind === "object")) return untypedNumberRead(e.callee, arg);
+    if (arg.kind !== "dynFrom" || arg.value.type.kind !== "object") return null;
+    const fwd = forwardingGetterOf(e.callee, arg.value.type.className);
+    if (!fwd) return null;
+    const { className, sh, key } = fwd, R = types.classOf(className).ref, callee = e.callee;
+    const answer = (o: () => number) => m.call(symbol(callee), [toDynValue(o(), arg.value.type)], A);
+    // No own property of the getter's name shadows it: no bag, or a bag without that key (a tracked class's bag holds
+    // its fields' presence; the shape cache makes the test a compare).
+    const unshadowed = (o: number): number => {
+      const bag = temp(A);
+      return m.block(null, [m.local.set(bag, m.struct.get(types.classField(className, DYN_CLASS_PROPERTIES), o, A, false)),
+        m.if(m.ref.is_null(m.local.get(bag, A)), m.i32.const(1),
+          m.i32.eqz(dobj.hasOwnCached(m.local.get(bag, A), key, dynHasOwnAtom())))], i32);
+    };
+    return { R, recv: () => expr(arg.value),
+      valid: (o) => m.i32.and(unshadowed(o),
+        m.i32.ne(m.struct.get(types.classField(className, sh.st), m.copyExpression(o), i32, false), m.i32.const(0))),
+      num: (o) => m.struct.get(types.classField(className, sh.num), o(), f64, false), slot: answer, dyn: answer };
+  };
+  /* Number reads through a property dispatcher on an untyped receiver (`quaternion._x`, `v.x` with the receiver a
+   * parameter nothing types): the class subtrees the dispatcher's reader front reads one field of (propertyFront's
+   * roots) whose field has a number shadow answer the number from the shadow while no property delete has run and the
+   * shadow holds the value; any other receiver, or a shadow in state 0 (the dyn slot holds the value), asks the
+   * dispatcher, whose answer is the number when it is one (numreadMiss). `$numread.<dispatcher>` answers the number and
+   * sets `$numread.ok`; the NumberRead's `valid` calls it and `num` takes its answer, which every consumer asks for
+   * right after `valid`, or `slot` the value a miss left.
+   * Opt-in within number paths (SCRIPTC_WASMGC_UNTYPED_NUMBER_READS=1): neutral on three.js (10,000 meshes, interleaved:
+   * 30.20 ms with number paths, 30.07 ms with these reads) for +44 KB, so number paths' own output stays as it was. */
+  const NO_UNTYPED_NUMBER_READS = typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_UNTYPED_NUMBER_READS"] !== "1";
+  let numreadOk: string | null = null, numreadDyn: string | null = null;
+  const numreadOkGlobal = (): string => {
+    if (numreadOk === null) { numreadOk = "$numread.ok"; m.addGlobal(numreadOk, i32, true, m.i32.const(0)); }
+    return numreadOk;
+  };
+  /** The value a number helper's miss left (`$numread.d`), taken (and cleared) by the read that asked. */
+  const numreadDynGlobal = (): string => {
+    if (numreadDyn === null) { numreadDyn = "$numread.d"; m.addGlobal(numreadDyn, A, true, m.ref.null(binaryen.anyref)); }
+    return numreadDyn;
+  };
+  /** A number helper's miss: the dispatcher's own answer `d`, a number as the number, anything else left in
+   * `$numread.d` (not valid). One call at the site either way, so the caller stays small enough to inline into. */
+  const numreadMiss = (d: number): number => {
+    const ok = numreadOkGlobal(), D = numreadDynGlobal();
+    return m.block(null, [m.global.set(D, d),
+      m.if(isNum(m.global.get(D, A)), m.block(null, [m.global.set(ok, m.i32.const(1)), m.return(numOf(m.global.get(D, A)))])),
+      m.global.set(ok, m.i32.const(0)), m.return(m.f64.const(0))]);
+  };
+  const numreadTake = (): number => {
+    const D = numreadDynGlobal(), t = temp(A);
+    return m.block(null, [m.local.set(t, m.global.get(D, A)), m.global.set(D, m.ref.null(binaryen.anyref)), m.local.get(t, A)], A);
+  };
+  const numberReaders = new Map<string, string | null>();
+  const numberReaderOf = (dispatcher: string): string | null => {
+    if (numberReaders.has(dispatcher)) return numberReaders.get(dispatcher)!;
+    let out: string | null = null;
+    const f = functions.get(dispatcher), front = f ? propertyFront(f) : null;
+    const roots = (front?.roots ?? []).flatMap(({ cls, arm }) => {
+      const sh = !arm.boxed && arm.type.kind === "dyn" ? shadowOf(cls, arm.field) : null;
+      return sh ? [{ cls, sh }] : [];
+    });
+    if (roots.length > 0) {
+      out = `$numread.${symbol(dispatcher)}`;
+      const ok = numreadOkGlobal(), o = () => m.local.get(0, A);
+      const miss = () => numreadMiss(m.call(symbol(dispatcher), [o()], A));
+      const arms = roots.map(({ cls, sh }) => {
+        const R = nonNull(types.classOf(cls).ref), c = () => m.ref.cast(o(), R);
+        return m.if(m.ref.test(o(), R), m.block(null, [
+          m.if(m.struct.get(types.classField(cls, sh.st), c(), i32, false),
+            m.block(null, [m.global.set(ok, m.i32.const(1)), m.return(m.struct.get(types.classField(cls, sh.num), c(), f64, false))])),
+          miss()]));
+      });
+      m.addFunction(out, A, f64, [], m.block(null, [
+        m.if(m.i32.eqz(m.global.get(bagDeletedGlobal(), i32)), m.block(null, arms)),
+        miss(), m.unreachable()], f64));
+    }
+    numberReaders.set(dispatcher, out);
+    return out;
+  };
+  const untypedNumberRead = (dispatcher: string, recv: IrExpr): NumberRead | null => {
+    if (NO_UNTYPED_NUMBER_READS || !types.nativeDyn || !fieldShadows.size) return null;
+    const helper = numberReaderOf(dispatcher);
+    if (!helper) return null;
+    const n = temp(f64);
+    return { R: A, recv: () => expr(recv),
+      valid: (o) => m.block(null, [m.local.set(n, m.call(helper, [o], f64)), m.global.get(numreadOkGlobal(), i32)], i32),
+      num: () => m.local.get(n, f64), slot: numreadTake, dyn: numreadTake };
+  };
+  /** A number read (numberRead) in a number context: `num` while valid, else `other` of `slot`. `obj` re-reads the
+   * evaluated receiver. */
+  const shadowNumOr = (r: NumberRead, obj: () => number, other: (dyn: number) => number): number =>
+    m.if(r.valid(obj()), r.num(obj), other(r.slot(obj)));
   const clsGet = (className: string, field: string, ref: number, t: IrType): number => {
+    const sh = shadowOf(className, field);
+    if (sh) { const v = shadowGet(className, field, sh, ref); return t.kind === "dyn" ? v : surfaceAs(t, v, { kind: "dyn" }); }
     const narrow = types.narrowField({ cls: className }, field);
     if (narrow) {
       const raw = m.struct.get(types.classField(className, field), ref, i32, narrow === "Int8" || narrow === "Int16");
@@ -3657,7 +4122,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     return ops.map((o, i) => i < names.length ? atomRec(shapeId, names[i]!) ? atomIn(o) : storeAs(recordInline(shapeId, names[i]!), o) : o);
   };
   const recSet = (shapeId: string, field: string, ref: number, value: number): number => m.struct.set(types.recordField(shapeId, field), ref, atomRec(shapeId, field) ? atomIn(value) : storeAs(recordInline(shapeId, field), value));
-  const clsSet = (className: string, field: string, ref: number, value: number): number => m.struct.set(types.classField(className, field), ref,
+  const clsSet = (className: string, field: string, ref: number, value: number): number => shadowOf(className, field) ? shadowSetDyn(className, field, shadowOf(className, field)!, ref, value) : m.struct.set(types.classField(className, field), ref,
     types.narrowField({ cls: className }, field) ? toInt32(value) : atomCls(className, field) ? atomIn(value) : storeAs(classInline(className, field), value));
   /** A value already computed (of the field's IR type `fieldType`) as a field's storage. */
   const storeAs = (s: InlineField | null, value: number): number => s ? inlineIn(s, value) : value;
@@ -4357,6 +4822,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // are): it stays the raw $Bytes in dyn, one representation on every conversion path. Any other typed
       // array crosses as its page view.
       case "bytes": if (types.nativeDyn) {
+        // A typed array of a raw kind is itself (rawTypedOn).
+        if (rawTypedOn() && RAW_TYPED_ELEMS.includes(t.elem)) return value;
         if (t.elem !== "u8" || !types.hasBytes()) return fromJsC([valueToJs(value, t)], binaryen.anyref);
         const E = binaryen.externref, BR = types.bytesRef();
         const name = defineHelper("$bytes.toDyn.u8", () => {
@@ -5801,7 +6268,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // Functions, Errors, ArrayBuffers and promises: the page's algorithm decides (a function or promise throws its DataCloneError).
       ...(types.fnBase() ? [m.if(fnTest(v()), viaPage())] : []),
       ...(types.classes.has("%Error") ? [m.if(m.ref.test(v(), nonNull(types.classOf("%Error").ref)), viaPage())] : []),
-      ...(browser && types.hasBytes() ? [m.if(m.ref.test(v(), nonNull(types.bytesRef())), viaPage())] : []),
+      ...(browser && types.hasBytes() ? [m.if(isRawBuffer(v()), viaPage())] : []),
       ...(types.nativeDyn && browser && types.hasPromises() ? [m.if(m.ref.test(v(), nonNull(types.promiseRef())), viaPage())] : []),
       // Any other compiled value has no structured form: the page's DataCloneError.
       hostCall("js.cloneUnsupported", [], [], binaryen.none),
@@ -6126,7 +6593,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ...(types.hasPromises() ? [pick(m.ref.test(v(), nonNull(types.promiseRef())), "Promise")] : []),
       // A typed array's .buffer held by untyped code (the only raw $Bytes in dyn): its
       // byteLength; any other ArrayBuffer member is refused rather than read as undefined.
-      ...(types.hasBytes() ? [m.if(m.ref.test(v(), nonNull(types.bytesRef())), m.return(m.if(m.i32.eq(a(), m.i32.const(dobj.atom("byteLength"))),
+      ...(types.hasBytes() ? [m.if(isRawBuffer(v()), m.return(m.if(m.i32.eq(a(), m.i32.const(dobj.atom("byteLength"))),
         boxDyn("dyn:num", m.f64.convert_u.i32(m.struct.get(BYTES_CAP, m.ref.cast(v(), nonNull(types.bytesRef())), i32, false))),
         // An ArrayBuffer has no `length` (typed arrays do): undefined, as in JS.
         m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.ref.null(A),
@@ -6207,6 +6674,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           ...(types.matchArr() && types.nativeDyn ? [m.if(matchHas(v, a), m.return(matchGet(v, a)))] : []),
           m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.return(boxDyn("dyn:num", m.f64.convert_u.i32(m.call("$tarr.len", [v()], i32))))),
           m.return(m.if(m.i32.ne(dobj.index(a()), m.i32.const(-1)), m.call("$tarr.get", [v(), dobj.index(a())], A), m.call(dynInherited(), [v(), a()], A)))]))] : []),
+      // A raw typed array: length, byteLength, byteOffset (from the start of its buffer), buffer and its indices read here;
+      // every other key reads its page view below.
+      ...(rawTypedOn() ? [m.if(m.if(m.i32.or(m.i32.or(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.i32.eq(a(), m.i32.const(dobj.atom("byteLength")))),
+        m.i32.or(m.i32.or(m.i32.eq(a(), m.i32.const(dobj.atom("byteOffset"))), m.i32.eq(a(), m.i32.const(dobj.atom("buffer")))), m.i32.ne(dobj.index(a()), m.i32.const(-1)))), isRawTyped(v()), m.i32.const(0)),
+        m.return(m.call(rawTypedMember(), [v(), a()], A)))] : []),
       nullishThrow(v, "read", a),
       m.if(isA(v(), "dyn:arr"), m.block(null, [
         m.if(m.i32.eq(a(), m.i32.const(dobj.atom("length"))), m.return(boxDyn("dyn:num", m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(v(), "dyn:arr"), i32, false))))),
@@ -6567,7 +7039,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       } finally { computedKeyGetBody = false; }
     });
   const constKeyGetSlowFor = (key: string, optional: boolean): string => defineOwn(`$dyn.keyGet.slow.${keySymbol(key)}.${optional ? 1 : 0}.cold`, [A], A, () => {
-    const slow = m.call(constKeyGetSlow(), [m.local.get(0, A), m.i32.const(dobj.atom(key)), stringConst(m, key), m.i32.const(optional ? 1 : 0)], A);
+    const general = m.call(constKeyGetSlow(), [m.local.get(0, A), m.i32.const(dobj.atom(key)), stringConst(m, key), m.i32.const(optional ? 1 : 0)], A);
+    // A raw typed array's length, byteLength and byteOffset (rawTypedMember).
+    const slow = rawTypedOn() && (key === "length" || key === "byteLength" || key === "byteOffset" || key === "buffer")
+      ? m.if(isRawTyped(m.local.get(0, A)), m.call(rawTypedMember(), [m.local.get(0, A), m.i32.const(dobj.atom(key))], A), general) : general;
     // A DOM member (DOM_DIRECT) of a page value: its own named read.
     const dom = browser && types.nativeDyn ? domDirectImport("get", key) : null;
     if (dom === null) return slow;
@@ -7104,7 +7579,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const r = temp(A);
       return m.block(null, [m.local.set(r, expr(recv)),
         m.if(isA(m.local.get(r, A), "dyn:arr"), boxDyn("dyn:num", m.f64.convert_s.i32(m.struct.get(DYN_ARR_LEN, asA(m.local.get(r, A), "dyn:arr"), i32, false))),
-          m.call(symbol(e.callee), [m.local.get(r, A)], A))], A);
+          // A raw typed array's length (rawTypedMember).
+          rawTypedOn() ? m.if(isRawTyped(m.local.get(r, A)), m.call(rawTypedMember(), [m.local.get(r, A), m.i32.const(dobj.atom("length"))], A), m.call(symbol(e.callee), [m.local.get(r, A)], A))
+            : m.call(symbol(e.callee), [m.local.get(r, A)], A))], A);
     }
     if (e.args.length === 1 && e.type.kind === "dyn") {
       const key = readDispatcherKey(e.callee), h = hintedArms(e, key === null ? [] : ctorsByKey.get(key) ?? []), arms = h.arms;
@@ -7636,6 +8113,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const V = () => m.local.get(0, A), K = () => m.local.get(1, f64);
     return m.block(done, [
       m.if(isA(V(), "dyn:arr"), dynArrIndexRead(() => asA(V(), "dyn:arr"), K, i, done)),
+      ...(rawTypedOn() ? [m.if(isRawTyped(V()), m.br(done, undefined, rawTypedGet(V(), K())))] : []),
       m.call(symbol(callee), [V(), K()], A)], A);
   });
   const indexGetAtSite = (e: IrExpr & { kind: "call" }): number | null => {
@@ -7653,6 +8131,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     return m.block(done, [
       m.local.set(v, expr(e.args[0]!)), m.local.set(k, expr(e.args[1]!)),
       m.if(isA(V(), "dyn:arr"), dynArrIndexRead(() => asA(V(), "dyn:arr"), K, i, done)),
+      ...(rawTypedOn() && RAW_TYPED_INLINE ? [m.if(isRawTyped(V()), m.br(done, undefined, rawTypedGet(V(), K())))] : []),
       m.call(symbol(e.callee), [V(), K()], A)], A);
   };
   /* ── element view caches ───────────────────────────────────────────────
@@ -7715,6 +8194,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.local.set(x, m.array.get(m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false), I(), A, false)),
             m.if(isHole(X()), m.local.set(x, m.ref.null(A))),
             general()]))])),
+        // A raw typed array's element is a number, or undefined out of range (the checker's for `number`).
+        ...(rawTypedOn() ? [m.if(isRawTyped(V()), m.block(null, [
+          m.local.set(y, rawTypedGetNum(V(), K())),
+          orUndefined ? m.br(done, undefined, m.local.get(y, f64))
+            : m.if(m.i32.eqz(isUndefNaN(m.local.get(y, f64))), m.br(done, undefined, m.local.get(y, f64)), m.block(null, [m.local.set(x, m.ref.null(A)), general()]))]))] : []),
         m.local.set(x, m.call(symbol(callee), [V(), K()], A)),
         general(),
         m.unreachable()], f64);
@@ -7794,7 +8278,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // A boxed number stored unboxed: its value, the reserved undefined NaN read back as an ordinary NaN.
       const t = temp(f64), boxedNumber = () => m.block(null, [m.local.set(t, m.struct.get(0, m.ref.cast(X(), box), f64, false)),
         m.select(isUndefNaN(m.local.get(t, f64)), m.f64.const(NaN), m.local.get(t, f64))], f64);
-      const rest = inLoopBody() ? indexSetBody(e.callee, c.V, () => m.local.get(k, f64), y, rawNumber ? -1 : x)
+      const rest = inLoopBody() ? indexSetBody(e.callee, c.V, () => m.local.get(k, f64), y, rawNumber ? -1 : x, true)
         : m.call(rawNumber
           ? defineOwn(`$dyn.index.setNum.near.${symbol(e.callee)}`, [A, f64, f64], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), 2, -1))
           : defineOwn(`$dyn.index.set.near.${symbol(e.callee)}`, [A, f64, A], binaryen.none, () => indexSetBody(e.callee, () => m.local.get(0, A), () => m.local.get(1, f64), -1, 2)),
@@ -7815,11 +8299,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const v = temp(A), k = temp(f64), y = rawNumber ? temp(f64) : -1, x = temp(A);
     return m.block(null, [
       m.local.set(v, expr(e.args[0]!)), m.local.set(k, expr(e.args[1]!)), rawNumber ? m.local.set(y, expr(rawNumber)) : m.local.set(x, expr(value)),
-      indexSetBody(e.callee, () => m.local.get(v, A), () => m.local.get(k, f64), y, rawNumber ? -1 : x)]);
+      indexSetBody(e.callee, () => m.local.get(v, A), () => m.local.get(k, f64), y, rawNumber ? -1 : x, true)]);
   };
   /** The write `v[k] = value` of indexSetAtSite with the receiver and key read by `V` and `K`, and the value in local
    * `yLocal` (an f64, boxed only where needed) or `xLocal` (a dyn value). */
-  const indexSetBody = (callee: string, V: () => number, K: () => number, yLocal: number, xLocal: number): number => {
+  const indexSetBody = (callee: string, V: () => number, K: () => number, yLocal: number, xLocal: number, atSite = false): number => {
     const raw = yLocal >= 0, i = temp(i32), x = xLocal >= 0 ? xLocal : temp(A), y = raw ? yLocal : temp(f64), done = `idxw${labelSeq++}`;
     const I = () => m.local.get(i, i32), X = () => m.local.get(x, A), Y = () => m.local.get(y, f64), arr = () => asA(V(), "dyn:arr");
     const len = () => m.struct.get(DYN_ARR_LEN, arr(), i32, false), items = () => m.struct.get(DYN_ARR_ITEMS, arr(), types.anyArray(), false);
@@ -7844,6 +8328,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             // path, which first moves the numbers into boxed items. Element view caches rely on that.)
             m.if(raw ? m.i32.const(1) : m.ref.test(X(), box),
               m.if(m.i32.lt_u(I(), len()), m.block(null, [m.array.set(NS(), I(), numberOf()), m.br(done)]))))]))])),
+      // A raw typed array: the number stored by its kind (a dyn value's ToNumber first).
+      // (At a loop site unless SCRIPTC_DYN_RAW_TYPED_OUTLINE=1: then the dispatcher's arm, out of line.)
+      ...(rawTypedOn() && (!atSite || RAW_TYPED_INLINE) ? [m.if(isRawTyped(V()), m.block(null, [raw ? rawTypedSetNum(V(), K(), canonF64(Y())) : rawTypedSet(V(), K(), X()), m.br(done)]))] : []),
       ...boxed(),
       m.call(symbol(callee), [V(), K(), X()], binaryen.none)]);
   };
@@ -8936,7 +9423,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const has = functions.has("%dyn.class.properties");
     m.addFunction("$class.bagFor", binaryen.createType([A, i32]), dynObj().ref, [A], m.block(null, [
       ...bridgeClasses().filter(c => c.bag >= 0 && has).map(c => m.if(m.ref.test(v(), c.ref), m.block(null, [
-        m.if(c.all.reduce((acc, n) => m.i32.or(acc, m.i32.eq(a(), m.i32.const(dobj.atom(n)))), m.i32.const(0) as number), m.return(m.ref.null(dynObj().ref))),
+        // A declared field lives in its slot, never in the bag (a definition of it writes the slot: $class.setKey).
+        m.if([...c.all, ...c.own].reduce((acc, n) => m.i32.or(acc, m.i32.eq(a(), m.i32.const(dobj.atom(n)))), m.i32.const(0) as number), m.return(m.ref.null(dynObj().ref))),
         m.local.set(2, m.call(symbol("%dyn.class.properties"), [v()], A)),
         m.return(m.if(isA(bag(), "dyn:obj"), asA(bag(), "dyn:obj"), m.ref.null(dynObj().ref)))]))),
       m.ref.null(dynObj().ref)], dynObj().ref));
@@ -9045,6 +9533,21 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     m.addFunction("$class.is", A, i32, [], m.block(null, [
       ...bridgeClasses().map(c => m.if(m.ref.test(m.local.get(0, A), c.ref), m.return(m.i32.const(1)))),
       m.i32.const(0)], i32));
+  });
+  /** After `delete v[atom]` removed a declared field of a bridged class instance from its bag: the field's slot holds
+   * undefined, so the class's own reads of it (`this.f`) see what JavaScript sees. A field whose type cannot hold
+   * undefined keeps its slot (its reads through the instance's bag still answer undefined). */
+  const classFieldDeleted = () => defineHelper("$class.fieldDeleted", () => {
+    const v = () => m.local.get(0, A), a = () => m.local.get(1, i32);
+    const recordOf = new Map((mod.records ?? []).map((r) => [r.id, r])), unionOf = new Map((mod.unions ?? []).map((u) => [u.id, u]));
+    const undef = (t: IrType): number | null => t.kind === "dyn" ? m.ref.null(A)
+      : t.kind === "union" && unionOf.get(t.unionId)?.arms.some(x => x.kind === "undefinedT") && canDynCheckTo(t, (id) => recordOf.get(id), (id) => unionOf.get(id))
+        ? m.call(dynChecker(t), [m.ref.null(A), stringConst(m, "value")], valueType(t)) : null;
+    m.addFunction("$class.fieldDeleted", binaryen.createType([A, i32]), binaryen.none, [], m.block(null,
+      bridgeClasses().filter(c => c.bag >= 0).map(c => m.if(m.ref.test(v(), c.ref), m.block(null, [
+        ...c.fields.flatMap(f => { const u = undef(f.type); return u === null ? [] : [m.if(m.i32.eq(a(), m.i32.const(dobj.atom(f.name))),
+          m.block(null, [clsSet(c.name, f.name, m.ref.cast(v(), c.ref), u), m.return()]))]; }),
+        m.return()])))));
   });
   /** An own property of a bridged class instance: a public field from its
    * native slot (a tracked field once created), else the bag's own entry;
@@ -10239,10 +10742,21 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     ], A));
   });
   /** Object.getPrototypeOf: a compiled object's prototype; the default ones are the page's real prototypes. */
+  /** The page's `<ctor>.prototype` as a dyn value, asked of the host once and kept (the realm's intrinsic: a compiled
+   * object's [[Prototype]] does not follow a later reassignment of the global constructor binding). A facade's
+   * missing-key read asks for it every time: a page dictionary conversion of a compiled object reads each absent
+   * member that way. */
+  const cachedPageProto = (ctor: string): number => {
+    const g = `$pageProto.${ctor}`, E = binaryen.externref;
+    defineHelper(g, () => { m.addGlobal(g, A, true, m.ref.null(A)); });
+    return m.block(null, [
+      m.if(m.ref.is_null(m.global.get(g, A)), m.global.set(g, fromJsC([hostCall("js.protoOf", [stringConst(m, ctor)], [E], E)], A))),
+      m.global.get(g, A)], A);
+  };
   const dynGetPrototype = () => defineHelper("$dyn.getPrototype", () => {
     const v = () => m.local.get(0, A), p = () => m.local.get(1, A), E = binaryen.externref;
     const pageProto = (ctor: string) => opts.hostHandles && ctor === "Array" ? arrayProtoObject() : opts.hostHandles && ctor === "Object" ? objectProtoObject() : opts.hostHandles && ctor === "Function" ? functionProtoObject()
-      : opts.hostHandles && (ctor === "Map" || ctor === "Set") ? collProtoObject(ctor) : fromJsC([hostCall("js.protoOf", [stringConst(m, ctor)], [E], E)], A);
+      : opts.hostHandles && (ctor === "Map" || ctor === "Set") ? collProtoObject(ctor) : shared ? fromJsC([hostCall("js.protoOf", [stringConst(m, ctor)], [E], E)], A) : cachedPageProto(ctor);
     m.addFunction("$dyn.getPrototype", A, A, [A, i32], m.block(null, [
       nullishThrow(v, "convert"),
       m.if(isA(v(), "dyn:obj"), m.block(null, [
@@ -10937,7 +11451,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         ...(usesCollections ? (["map", "set"] as const).map(k => m.if(isColl(self(), k), tag(collCtor(k)))) : []),
         ...(types.hasPromises() ? [m.if(m.ref.test(self(), nonNull(types.promiseRef())), tag("Promise"))] : []),
         ...(types.hasGenerators() ? [m.if(m.ref.test(self(), nonNull(types.generatorRef())), m.if(syncGenerator(self), tag("Generator"), tag("AsyncGenerator")))] : []),
-        ...(types.hasBytes() ? [m.if(m.ref.test(self(), nonNull(types.bytesRef())), tag("ArrayBuffer"))] : []),
+        ...(types.hasBytes() ? [m.if(isRawBuffer(self()), tag("ArrayBuffer"))] : []),
         m.if(m.i32.eqz(compiledRef(self())),
           m.return(fromJsC([hostCall("js.objectTag", [pageExt(self())], [binaryen.externref], binaryen.externref)], A))),
         // A compiled object's own or inherited Symbol.toStringTag (a string) names it.
@@ -11114,6 +11628,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** A page value held as dyn: a non-null, non-eq host reference. */
   const isPageValue = (v: () => number) => browser && types.nativeDyn
     ? m.if(m.ref.is_null(v()), m.i32.const(0), m.i32.eqz(compiledRef(v()))) : m.i32.const(0);
+  /** experimentalPageBuffersStayPage: a page ArrayBuffer stays a page value in dyn and is copied in where compiled code
+   * builds a view over it. */
+  const pageBuffersStayPage = opts.experimentalPageBuffersStayPage === true && browser && types.nativeDyn && !opts.hostHandles;
+  /** A dyn value that is a page ArrayBuffer as the compiled buffer the host copied it into (bytes.adoptPage: once per
+   * page buffer, so every compiled view of it shares one copy); any other value, a resizable buffer included, as itself. */
+  const adoptPageDyn = (v: number): number => m.call(defineHelper("$bytes.adoptDyn", () => {
+    const x = () => m.local.get(0, A), r = () => m.local.get(1, A), E = binaryen.externref;
+    m.addFunction("$bytes.adoptDyn", A, A, [A], m.block(null, [
+      m.if(m.i32.eqz(isPageValue(x)), m.return(x())),
+      m.local.set(1, anyConvertExtern(m, hostCall("bytes.adoptPage", [pageExt(x())], [E], E))),
+      m.if(m.ref.is_null(r()), x(), r())], A));
+  }), [v], A);
   /** User classes whose instances convert through their own members
    * (valueOf, toString, Symbol.toPrimitive/toStringTag, symbol-keyed fields,
    * or an Error's name/message accessors). Native ToPrimitive cannot run
@@ -11488,6 +12014,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       v.pre.push(m.local.set(v.ok, m.local.get(nsh.k, i32)), m.local.set(v.n, m.local.get(nsh.n, f64)), m.local.set(v.d, m.local.get(fn.locals.get((x as IrExpr & { kind: "varRef" }).localId)!, A)));
       return v;
     }
+    // A number read (numberRead: a shadowed field, a forwarding getter of one, a shadowed captured binding): its
+    // receiver evaluated once, then the number while the shadow is valid, else the dyn value the read gives.
+    const sh = numberRead(x);
+    if (sh) {
+      const t = temp(sh.R), o = () => m.local.get(t, sh.R);
+      v.pre.push(m.local.set(t, sh.recv()), m.local.set(v.ok, sh.valid(o())),
+        m.if(arithOK(v), m.local.set(v.n, sh.num(o)), m.block(null, [m.local.set(v.d, sh.slot(o)), arithNumberOf(v)])));
+      return v;
+    }
     const c = x.kind === "call" && (x.callee === "%dyn.class.index.get" || x.callee === "%dyn.class.index.getOptional") && x.args.length === 2 &&
       x.args[1]!.type.kind === "f64" && !typedReceiver(x.args[0]!) ? numsCacheFor(x.args[0]!, [x.args[1]!]) : null;
     if (!c || x.kind !== "call") { v.pre.push(m.local.set(v.d, expr(x)), arithNumberOf(v)); return v; }
@@ -11619,7 +12154,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // view.byteOffset, n)) read exactly that storage at the same byte
       // offsets, zero-copy. It is a Uint8Array to the page, not an ArrayBuffer:
       // no page ArrayBuffer can alias part of Wasm memory.
-      ...(browser && types.hasBytes() ? [m.if(m.ref.test(v(), nonNull(types.bytesRef())), m.return(m.call(compiledBufferToJs(), [v()], E)))] : []),
+      ...(browser && types.hasBytes() ? [m.if(isRawBuffer(v()), m.return(m.call(compiledBufferToJs(), [v()], E)))] : []),
       pageExt(v()),
     ], E));
   });
@@ -11709,7 +12244,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   const dynToJsStored = () => defineHelper("$dyn.toJs.stored", () => {
     const x = () => m.local.get(0, A);
     m.addFunction("$dyn.toJs.stored", A, binaryen.externref, [], types.hasBytes()
-      ? m.if(m.ref.test(x(), nonNull(types.bytesRef())), throwError("%TypeError", "a compiled ArrayBuffer (a typed array's .buffer) cannot be stored in a page-typed `any` without native-any: it would arrive as a Uint8Array view (isView, length, set() differ from an ArrayBuffer); pass it directly to a page function, or keep it in a typed binding"), m.call(dynToJs(), [x()], binaryen.externref))
+      ? m.if(isRawBuffer(x()), throwError("%TypeError", "a compiled ArrayBuffer (a typed array's .buffer) cannot be stored in a page-typed `any` without native-any: it would arrive as a Uint8Array view (isView, length, set() differ from an ArrayBuffer); pass it directly to a page function, or keep it in a typed binding"), m.call(dynToJs(), [x()], binaryen.externref))
       : m.call(dynToJs(), [x()], binaryen.externref));
   });
   /** The first crossing of a compiled object (kind 0) or dyn array (1) as a
@@ -12281,8 +12816,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // (`Float32Array | Float64Array`) gets its turn instead of a host TypeError escaping the arm try.
     if (t.kind === "bytes" && types.nativeDyn) return defineOwn(name, [A, ST], valueType(t), () => {
       const page = () => m.call(dynToJs(), [m.local.get(0, A)], binaryen.externref), fail = () => m.block(null, [checkFail(want(t), m.local.get(1, ST), m.local.get(0, A)), m.unreachable()], valueType(t));
-      return m.if(m.ref.is_null(m.local.get(0, A)), fail(),
+      const general = m.if(m.ref.is_null(m.local.get(0, A)), fail(),
         m.if(hostCall("bytes.isKind", [page(), m.i32.const(Object.keys(FORK_BYTES_ELEMENT_NAME).indexOf(t.elem))], [binaryen.externref, i32], i32), bytes.fromJs(page(), t.elem), fail()));
+      // A raw typed array of this kind is the array itself.
+      const own = nonNull(types.bytesElemRef(t.elem));
+      // (A u8 storage's ArrayBuffer is not a Uint8Array: it takes the general check, as its page form did.)
+      const ownTest = t.elem === "u8" ? m.i32.and(m.ref.test(m.local.get(0, A), own), isRawTyped(m.local.get(0, A))) : m.ref.test(m.local.get(0, A), own);
+      return rawTypedOn() && RAW_TYPED_ELEMS.includes(t.elem) ? m.if(ownTest, m.ref.cast(m.local.get(0, A), own), general) : general;
     });
     if (t.kind === "record" && types.nativeDyn && recordsById.get(t.shapeId)?.tuple) return defineOwn(name, [A, ST], valueType(t), () => {
       const info = types.recordOf(t.shapeId), v = () => m.local.get(0, A);
@@ -13924,6 +14464,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (safeRead !== null) return safeRead;
         const indexed = indexGetAtSite(e) ?? indexSetAtSite(e);
         if (indexed !== null) return indexed;
+        // A dispatcher whose number clone takes the f64s this call holds (ir/number-clones-wasmgc.ts dispatcher clones).
+        const viaClone = dispatcherNumberCall(e, callee);
+        if (viaClone !== null) return viaClone;
         const tail = callee.body[callee.body.length - 1];
         const fallback = tail?.kind === "return" ? tail.value : null;
         const read = fallback?.kind === "ternary" && fallback.then.kind === "dynKeyGet" ? fallback.then
@@ -14013,9 +14556,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.br(done, m.i32.ge_u(m.local.get(k, i32), m.local.get(n, i32))),
             bytes.storeNumber(elem, m.local.get(dst, B_), m.local.get(k, i32), () => m.call(dynToNumberHelper(NaN), [at(m.local.get(k, i32))], f64)),
             m.local.set(k, m.i32.add(m.local.get(k, i32), m.i32.const(1))), m.br(next)]))])]);
-        return m.block(null, [m.local.set(v, expr(e.source)),
+        return m.block(null, [m.local.set(v, pageBuffersStayPage ? adoptPageDyn(expr(e.source)) : expr(e.source)),
           m.if(primitive, m.local.set(dst, bytes.fromLength(m.call(dynToNumberHelper(NaN), [vv()], f64), elem)),
-            m.if(m.ref.test(vv(), nonNull(B_)),
+            m.if(isRawBuffer(vv()),
               m.if(wholeBuffer, m.local.set(dst, bytes.view(`arrayBuffer.${viewName}`, [], e.loc, () => bv())!),
                 throwError("%TypeError", `new ${FORK_BYTES_ELEMENT_NAME[elem]} over a compiled typed array held untyped is not supported yet`)),
               // A page typed array: its elements in one host TypedArray set (each converted by this kind), not Array.from.
@@ -14051,6 +14594,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           ? hostCall("bytes.unshared", [marshaled], [binaryen.externref], binaryen.externref) : marshaled;
       }
       case "jsExit": {
+        // experimentalPageBuffersStayPage: `new Uint8Array(buffer)` built by the page's constructor and taken as typed
+        // bytes (the plain native lane's lowering of a one-argument view over an untyped buffer) needs compiled
+        // storage: the buffer is copied in first, so the view is a view of the buffer's one copy, as other compiled
+        // views of it are, not a copy of its own.
+        if (pageBuffersStayPage && e.type.kind === "bytes" && e.value.kind === "jsOp" && e.value.op === "construct" && e.value.args.length === 2) {
+          const [ctor, arg] = e.value.args as [IrExpr, IrExpr];
+          if (ctor.kind === "jsOp" && ctor.op === "globalGet" && VIEW_CONSTRUCTORS.has(ctor.name ?? "") && arg.kind === "jsMarshal" && arg.value.type.kind === "dyn"
+            && !(arg.value.kind === "libCall" && arg.value.fn === "arrayBuffer.adopt")) {
+            const adopted: IrExpr = { kind: "libCall", fn: "arrayBuffer.adopt", args: [arg.value], type: arg.value.type, loc: e.loc };
+            return expr({ ...e, value: { ...e.value, args: [ctor, { ...arg, value: adopted }] } } as IrExpr);
+          }
+        }
         // Native host (hostHandles): performance.now() on a statically typed Performance is the
         // typed Performance -> f64 member (no boxed number crosses).
         if (opts.hostHandles && browser && e.type.kind === "f64" && e.value.kind === "jsOp" && e.value.op === "callMethod" && e.value.name === "now"
@@ -14466,6 +15021,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             return expr({ ...e, left: ul, right: ur } as IrExpr);
           }
         }
+        // A number-shadowed field against a number or a dyn value: the numbers while the field holds one (NaN and
+        // -0 as f64.eq has them), else the dyn slot's value as before; no box either way.
+        const shL = numberRead(e.left), shR = shL ? null : numberRead(e.right);
+        const shOther = shL ? e.right : e.left;
+        if (!e.identity && (shL || shR) && (shOther.type.kind === "f64" || shOther.type.kind === "dyn")) {
+          const r = (shL ?? shR)!, R = r.R, o = temp(R), ov = temp(valueType(shOther.type));
+          const other = () => m.local.get(ov, valueType(shOther.type)), recv = () => m.local.get(o, R);
+          const sets = [m.local.set(o, r.recv()), m.local.set(ov, expr(shOther))];
+          if (shR) sets.reverse();
+          const withNumber = (n: number) => shOther.type.kind === "f64" ? m.f64.eq(n, other()) : m.if(isNum(other()), m.f64.eq(n, numOf(other())), m.i32.const(0));
+          const dv = temp(A);
+          const ofDyn = shOther.type.kind === "f64" ? m.block(null, [m.local.set(dv, r.slot(recv)),
+            m.if(isNum(m.local.get(dv, A)), m.f64.eq(numOf(m.local.get(dv, A)), other()), m.i32.const(0))], i32)
+            : m.call(dynStrictEq(), shR ? [other(), r.slot(recv)] : [r.slot(recv), other()], i32);
+          const eq = m.block(null, [...sets, m.if(r.valid(recv()), withNumber(r.num(recv)), ofDyn)], i32);
+          return e.negated ? m.i32.eqz(eq) : eq;
+        }
         if (!e.identity && types.nativeDyn) {
           const ints = intEq(e);
           if (ints !== null) return ints;
@@ -14598,6 +15170,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             m.if(m.i32.or(isA(m.local.get(v, A), "dyn:obj"), isA(m.local.get(v, A), "dyn:arr")),
               throwError("%TypeError", `a typed view of the dynamic object in \`${noCopy}\` would copy it while \`${noCopy}\` is still used (TypeScript aliases the two). Convert it once and use only the typed value, or type the source`)),
             m.call(dynChecker(e.type), [m.local.get(v, A), stringConst(m, "$")], vt)], vt);
+        }
+        // A number-shadowed field read as a number: the number while it holds one.
+        if (e.type.kind === "f64" && !e.refOnly && numberRead(e.value)) {
+          const r = numberRead(e.value)!, R = r.R, o = temp(R), t = e.type;
+          return m.block(null, [m.local.set(o, r.recv()), shadowNumOr(r, () => m.local.get(o, R),
+            (x) => m.call(dynChecker(t), [x, stringConst(m, CHECK_LOCS && e.loc?.file ? `$ (${e.loc.file.replace(/.*node_modules\//, "")}:${e.loc.start})` : "$")], f64))], f64);
         }
         // An int-shadowed local holding an int: that number.
         // A number-shadowed local checked as a number: its number while it holds one, else the checker on its dyn value.
@@ -15682,6 +16260,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       // A constructor: atom parameters only (atomCtorCandidate), every site a `new` or a super call.
       if (atomCtorCandidate(f, count)) { const { atoms } = atomAbiSeed(f); if (atoms.size) cands.set(f.name, { f, params: new Set(), ret: false, atoms, aret: false }); continue; }
       const method = i32MethodCandidate(f);
+      // A number clone (ir/number-clones-wasmgc.ts) keeps its f64 parameters: its call sites are built from them.
+      if (f.name.endsWith(NUMBER_CLONE_SUFFIX)) continue;
       if (count.get(f.name) !== 1 || (f.name.startsWith("%") && !isModuleFunction(f) && !method) || f.name === mod.entry || f.async || f.generator || f.captures?.length || f.classCaptures?.length
         || readsThis.has(f.name) || linkExports.has(f.name) || closureTargets.has(f.name) || noSignature().has(f.name) || rtaStubs.has(f.name)) continue;
       // `arguments` (sloppy mode aliases the parameters) and rest forms keep the double ABI.
@@ -16483,10 +17063,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           const shift = Math.log2(FORK_BYTES_ELEMENT_SIZE[elem]);
           chain = m.if(hostCall("bytes.isKind", [m.local.get(page, E), m.i32.const(kindsOrdered.indexOf(elem))], [E, i32], i32), u8Over(bytes.fromJs(m.local.get(page, E), elem), shift), chain);
         }
-        return m.block(null, [m.local.set(v, expr(args[0]!)),
-          m.if(m.ref.test(m.local.get(v, A), heapOf(BR)), m.ref.cast(m.local.get(v, A), BR),
+        return m.block(null, [m.local.set(v, pageBuffersStayPage ? adoptPageDyn(expr(args[0]!)) : expr(args[0]!)),
+          m.if(isRawBuffer(m.local.get(v, A)), m.ref.cast(m.local.get(v, A), BR),
             m.block(null, [m.local.set(page, m.call(dynToJs(), [m.local.get(v, A)], E)), m.local.set(out, chain), m.local.get(out, BR)], BR))], BR);
       } break;
+      // A dyn value that is a page ArrayBuffer as its compiled copy (experimentalPageBuffersStayPage), else itself: for a
+      // place where typed code needs the buffer's compiled storage.
+      case "arrayBuffer.adopt": return pageBuffersStayPage ? adoptPageDyn(expr(args[0]!)) : expr(args[0]!);
+      // A compiled ArrayBuffer (a whole-buffer u8 $Bytes in dyn), never asking the page.
+      case "arrayBuffer.isCompiled": return types.nativeDyn && types.hasBytes() ? isRawBuffer(expr(args[0]!)) : m.block(null, [m.drop(expr(args[0]!)), m.i32.const(0)], i32);
       case "arrayBuffer.new": if (types.nativeDyn && !dyn && types.hasBytes() && args[0]?.kind === "dynFrom" && (args[0] as IrExpr & { value: IrExpr }).value.type.kind === "f64") {
         return bytes.freshBuffer((args[0] as IrExpr & { value: IrExpr }).value, loc);
       } if (types.nativeDyn || dyn) {
@@ -16494,13 +17079,13 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const made = hostCall("js.construct", [hostCall("js.global.ArrayBuffer", [], [], S), m.local.get(a, E)], [E, E], E);
         return m.block(null, [m.local.set(a, hostCall("js.arrLit.0", [], [], E)),
           hostCall("js.push", [m.local.get(a, E), dyn ? expr(args[0]!) : m.call(dynToJs(), [expr(args[0]!)], E)], [E, E], binaryen.none),
-          dyn ? made : fromJsC([made], A)], dyn ? E : A);
+          dyn ? made : pageBuffersStayPage ? adoptPageDyn(fromJsC([made], A)) : fromJsC([made], A)], dyn ? E : A);
       } break;
       case "arrayBuffer.is": if (dyn) return hostCall("js.instanceOf", [expr(args[0]!), hostCall("js.global.ArrayBuffer", [], [], S)], [binaryen.externref, binaryen.externref], i32);
       if (types.nativeDyn) {
         // A typed array's .buffer (a raw $Bytes in dyn) is an ArrayBuffer; anything else asks the page.
         const x = temp(A);
-        return m.block(null, [m.local.set(x, expr(args[0]!)), types.hasBytes() ? m.if(m.ref.test(m.local.get(x, A), nonNull(types.bytesRef())), m.i32.const(1),
+        return m.block(null, [m.local.set(x, expr(args[0]!)), types.hasBytes() ? m.if(isRawBuffer(m.local.get(x, A)), m.i32.const(1),
           hostCall("js.instanceOf", [m.call(dynToJs(), [m.local.get(x, A)], binaryen.externref), hostCall("js.global.ArrayBuffer", [], [], S)], [binaryen.externref, binaryen.externref], i32))
           : hostCall("js.instanceOf", [m.call(dynToJs(), [m.local.get(x, A)], binaryen.externref), hostCall("js.global.ArrayBuffer", [], [], S)], [binaryen.externref, binaryen.externref], i32)], i32);
       } break;
@@ -16879,6 +17464,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         return fromJsC([hostCall("js.jsonStringifyAll", args.map(x => m.call(dynToJs(), [expr(x)], E)), [E, E, E], E)], A);
       } break;
       case "dyn.hasOwn": if (types.nativeDyn) { const o = temp(A); const k = args[1]!;
+        // A constant key on an object: the site's shape cache answers it (dyn-object.ts hasOwnCached). A class
+        // instance's property bag holds the same keys in every instance its construction seeded, so the getter
+        // dispatchers' own-shadow test is a shape compare.
+        if (k.kind === "strLit" && !HASOWN_IC_OFF) {
+          return dobj.hasOwnCached(expr(args[0]!), k.value, dynHasOwnAtom());
+        }
         return m.block(null, [m.local.set(o, expr(args[0]!)), m.call(dynHasOwnAtom(), [m.local.get(o, A), k.kind === "strLit" ? m.i32.const(dobj.atom(k.value)) : (k.type.kind === "string" ? stringKeyAtom(k, expr(k)) : keyAtomOf(toDyn(k)))], i32)], i32); } break;
       // A symbol key (a page value) has two homes: native storage under its atom (class symbol fields,
       // stable module symbols) and, on a dyn object, its facade (a symbol-keyed expando). Either answers;
@@ -16984,7 +17575,19 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.call(dynProtoSet(), [m.local.get(o, A), m.local.get(v, A)], binaryen.none)]);
         const domSet = browser && types.nativeDyn ? domDirectImport("set", key.value) : null;
         const put = ctorsByKey.has(key.value) ? `ctorset${labelSeq++}` : null;
-        const literalSetter = literalAccessor("set", key.value);
+        const literalSetter = literalAccessor("set", key.value, numberValueOf(args[2]!) !== null);
+        // A number written to a literal setter with a number clone: kept as an f64; every other path boxes it where it
+        // takes the value.
+        const setNum = literalSetter !== null && closureCloneFor(literalSetter)?.params.join() === "0" ? numberValueOf(args[2]!) : null;
+        if (setNum !== null) {
+          const n = temp(f64), boxed = () => f64ToDyn(m.local.get(n, f64));
+          return m.block(put, [m.local.set(o, expr(args[0]!)), m.local.set(n, expr(setNum)), ...recv,
+            ...(put ? ctorWriteArms(key.value, () => m.local.get(o, A), boxed, () => m.br(put)) : []),
+            ifCastTo(m.local.get(o, A), nonNull(types.dynBox("dyn:obj").ref), ob, [dobj.setCachedWith(() => m.local.get(ob, dynObj().ref), key.value, boxed,
+              (acc) => knownAccessorCall(literalSetter!, "set", acc, () => m.local.get(ob, dynObj().ref), boxed, () => m.local.get(n, f64)))],
+              domSet === null ? m.call(dynSetKey(), [m.local.get(o, A), m.i32.const(dobj.atom(key.value)), boxed()], binaryen.none)
+                : m.call(dynDomSet(key.value, domSet), [m.local.get(o, A), boxed()], binaryen.none), binaryen.none)]);
+        }
         return m.block(put, [m.local.set(o, expr(args[0]!)), m.local.set(v, expr(args[2]!)), ...recv,
           ...(put ? ctorWriteArms(key.value, () => m.local.get(o, A), () => m.local.get(v, A), () => m.br(put)) : []),
           ifCastTo(m.local.get(o, A), nonNull(types.dynBox("dyn:obj").ref), ob, [literalSetter !== null
@@ -17047,16 +17650,27 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "dyn.isTypedArrayIndex": {
         if (!types.nativeDyn) return unsupported(name, loc);
         const v = temp(A), n = temp(f64), num = () => m.local.get(n, f64);
+        const tarr = m.if(m.i32.and(m.i32.and(m.f64.ge(num(), m.f64.const(0)), m.f64.lt(num(), m.f64.const(2 ** 31))), m.f64.eq(m.f64.floor(num()), num())),
+          tarrIs(m.local.get(v, A)), m.i32.const(0));
+        // A raw typed array answers every number key itself (rawTypedGet / rawTypedSet).
         return m.block(null, [m.local.set(v, expr(args[0]!)), m.local.set(n, expr(args[1]!)),
-          m.if(m.i32.and(m.i32.and(m.f64.ge(num(), m.f64.const(0)), m.f64.lt(num(), m.f64.const(2 ** 31))), m.f64.eq(m.f64.floor(num()), num())),
-            tarrIs(m.local.get(v, A)), m.i32.const(0))], i32);
+          rawTypedOn() ? m.if(isRawTyped(m.local.get(v, A)), m.i32.const(1), tarr) : tarr], i32);
       }
-      case "dyn.typedArrayIndexGet":
+      case "dyn.typedArrayIndexGet": {
         if (!types.nativeDyn) return unsupported(name, loc);
-        return m.call("$tarr.get", [expr(args[0]!), m.i32.trunc_s_sat.f64(expr(args[1]!))], A);
-      case "dyn.typedArrayIndexSet":
+        if (!rawTypedOn()) return m.call("$tarr.get", [expr(args[0]!), m.i32.trunc_s_sat.f64(expr(args[1]!))], A);
+        const v = temp(A), n = temp(f64);
+        return m.block(null, [m.local.set(v, expr(args[0]!)), m.local.set(n, expr(args[1]!)),
+          m.if(isRawTyped(m.local.get(v, A)), rawTypedGet(m.local.get(v, A), m.local.get(n, f64)), m.call("$tarr.get", [m.local.get(v, A), m.i32.trunc_s_sat.f64(m.local.get(n, f64))], A))], A);
+      }
+      case "dyn.typedArrayIndexSet": {
         if (!types.nativeDyn) return unsupported(name, loc);
-        return m.call("$tarr.set", [expr(args[0]!), m.i32.trunc_s_sat.f64(expr(args[1]!)), expr(args[2]!)], binaryen.none);
+        if (!rawTypedOn()) return m.call("$tarr.set", [expr(args[0]!), m.i32.trunc_s_sat.f64(expr(args[1]!)), expr(args[2]!)], binaryen.none);
+        const v = temp(A), n = temp(f64), x = temp(A);
+        return m.block(null, [m.local.set(v, expr(args[0]!)), m.local.set(n, expr(args[1]!)), m.local.set(x, expr(args[2]!)),
+          m.if(isRawTyped(m.local.get(v, A)), rawTypedSet(m.local.get(v, A), m.local.get(n, f64), m.local.get(x, A)),
+            m.call("$tarr.set", [m.local.get(v, A), m.i32.trunc_s_sat.f64(m.local.get(n, f64)), m.local.get(x, A)], binaryen.none))]);
+      }
       case "dyn.isStringIndex": {
         if (!types.nativeDyn) return unsupported(name, loc);
         const v = temp(A), n = temp(f64), num = () => m.local.get(n, f64);
@@ -17153,10 +17767,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // experimentalDomMirror: a string key a mirror holds as an expando is deleted there.
         const mirrorDelete = () => m.if(m.i32.and(isPN(obj()), computed ? isA(m.local.get(k, A), "dyn:str") : m.i32.const(1)),
           withExpando(obj, atomOf, () => m.drop(domExpandoHas(obj(), atomOf(), true)), pageDelete), pageDelete());
-        return m.block(null, [m.local.set(o, expr(args[0]!)), m.local.set(k, expr(key)), m.local.set(strict, expr(args[2]!)),
+        // A class instance's bag (`%dyn.class.properties(v)`): a declared field the delete removed also leaves its slot.
+        const props = types.nativeDyn && args[0]!.kind === "call" && args[0]!.callee === "%dyn.class.properties" && args[0]!.args.length === 1 && functions.has("%dyn.class.properties") ? args[0]! as IrExpr & { kind: "call" } : null;
+        const inst = props ? temp(A) : -1;
+        const first = props ? [m.local.set(inst, expr(props.args[0]!)), m.local.set(o, m.call(symbol("%dyn.class.properties"), [m.local.get(inst, A)], A))] : [m.local.set(o, expr(args[0]!))];
+        const cleared = props ? [m.if(m.i32.and(m.i32.eqz(m.ref.is_null(m.local.get(inst, A))), m.i32.eqz(m.call(dynHasOwnAtom(), [obj(), atomOf()], i32))),
+          m.call(classFieldDeleted(), [m.local.get(inst, A), atomOf()], binaryen.none))] : [];
+        return m.block(null, [...first, m.local.set(k, expr(key)), m.local.set(strict, expr(args[2]!)),
           browser && types.nativeDyn
             ? m.if(m.i32.or(m.ref.is_null(obj()), compiledRef(obj())), remove, domMirror ? mirrorDelete() : pageDelete())
-            : remove]);
+            : remove, ...cleared]);
       }
       // Object.keys/values/entries: ToObject throws on null and undefined (the
       // shared helpers serve spreads and Object.assign too, which skip them).
@@ -17471,7 +18091,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         hostCall(name, [m.local.get(value, f64), m.local.get(radix, f64)], [f64, f64], binaryen.externref),
       ], binaryen.externref);
     }
-    if (inModuleMath && IN_MODULE_MATH.has(name)) return mathCall(name, args.map(expr));
+    if (inModuleMath && IN_MODULE_MATH.has(name)) return mathCall(name, args.map(expr), (name === "math.sin" || name === "math.cos") && pairedTrigArgs().has(args));
     if (HOST_MATH.has(name) || name === "num.toFixed" || name === "num.toExponential") {
       return hostCall(name, args.map(expr), args.map(a => valueType(a.type)), valueType(type));
     }
@@ -17527,10 +18147,12 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     rangeErrorText: (message: string) => throwError("%RangeError", message),
     typeErrorText: (message: string) => throwError("%TypeError", message),
     nativeDyn: types.nativeDyn,
+    ...(pageBuffersStayPage ? { adoptPageBuffer: adoptPageDyn } : {}),
     toInt32, i32Value: (e: IrExpr) => i32Value(e), f32Value: (e: IrExpr) => isExactF32(e) ? f32Value(e) : m.f32.demote(expr(e)), indexOf: (e: IrExpr) => indexOf(e),
     int64Value: (e: IrExpr) => e.kind === "numLit" || e.kind === "varRef" && !fn.ints?.has(e.localId) || !isIntExpr(e, intTerm) ? null : i64Expr(e), numToString: (v: number) => hostCall("num.toString", [v], [f64], binaryen.externref),
     concat: (a: number, b: number) => stringConcat(m, a, b), stringConst: (v: string) => stringConst(m, v),
-    externConvertAny: (v: number) => pageExt(v), unsupported,
+    // A $Bytes crossing as itself (a host identity key), never its page view (rawTyped).
+    externConvertAny: (v: number) => externConvertAny(m, v), unsupported,
     numberArray: () => { const rt = arrayRuntime({ kind: "f64" }); return { arr: rt.arr, data: rt.data, states: rt.states }; },
     dynType: () => types.engineDyn ? binaryen.externref : binaryen.anyref,
     dynToNumber: (v: number) => m.call(dynToNumberHelper(NaN), [v], f64),
@@ -20930,8 +21552,11 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const cold = () => m.call(dynInvokeCold(method, n), [rv(), ...argv(), name()], A);
     const strMethod = dynStrMethod(method, n), collMethod = dynCollMethod(method, n);
     const rest = () => strMethod === null ? cold() : m.if(isA(rv(), "dyn:str"), m.call(strMethod, [m.struct.get(0, asA(rv(), "dyn:str"), ST, false), ...argv()], A), cold());
-    const body = ifCastTo(rv(), nonNull(types.dynBox("dyn:obj").ref), ob, [dynCallValues(dobj.getCached(() => m.local.get(ob, dynObj().ref), method), rv(), argv(), name)],
+    const general = ifCastTo(rv(), nonNull(types.dynBox("dyn:obj").ref), ob, [dynCallValues(dobj.getCached(() => m.local.get(ob, dynObj().ref), method), rv(), argv(), name)],
       collMethod === null ? rest() : m.if(isCollAny(rv), m.call(collMethod, [rv(), ...argv(), name()], A), rest()), A);
+    // A raw typed array's subarray: a compiled view of the same storage (rawTypedSubarray).
+    const body = rawTypedOn() && method === "subarray" && n <= 2
+      ? m.if(isRawTyped(rv()), m.call(rawTypedSubarray(), [rv(), n > 0 ? argv()[0]! : m.ref.null(A), n > 1 ? argv()[1]! : m.ref.null(A)], A), general) : general;
     // A DOM method (DOM_DIRECT) is called on a page value first: its own
     // host import, a named call instead of js.callMethod.N's keyed one.
     const domOnly = browser && types.nativeDyn ? domDirectImport("call", method, n) : null;
@@ -21758,11 +22383,80 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       : t.ret.kind === "jsval" ? fromJsC([callExpr], A) : toDynValue(callExpr, t.ret);
     const isTarget = m.if(m.ref.test(m.local.get(fv, A), C), m.i32.eq(m.struct.get(CLOSURE_CODE, clo(), i32, false), fnSlot(symbol(target), info.sig)), m.i32.const(0));
     const name = e.calleeNameValue ? () => expr(e.calleeNameValue!) : e.calleeName;
+    const viaClone = closureCloneCall(e, target, t, info, fv, sv, clo, isTarget, name);
+    if (viaClone !== null) return viaClone;
     return m.block(null, [
       m.local.set(fv, toDyn(e.callee)), m.local.set(sv, e.receiver ? toDyn(e.receiver) : m.ref.null(A)),
       ...e.args.map((a, i) => m.local.set(argT[i]!, toDyn(a))),
       m.if(isTarget, m.block(null, [m.global.set(THIS_N, m.local.get(sv, A)), result], A),
         dynCallValues(m.local.get(fv, A), m.local.get(sv, A), argT.map((x) => m.local.get(x, A)), name)),
+    ], A);
+  };
+  /** A call of a class dispatcher with a number clone, when every argument the clone takes as an f64 is a number the
+   * compiler holds: the clone with those numbers, in argument order. Null otherwise. */
+  const dispatcherNumberCall = (e: IrExpr & { kind: "call" }, callee: IrFunction): number | null => {
+    if (!e.callee.startsWith("%dyn.class.") || readsThis.has(e.callee)) return null;
+    const clone = functions.get(dispatcherCloneName(e.callee));
+    if (!clone || !reachable.has(clone.name) || e.args.length !== callee.params.length) return null;
+    const sel = new Set(dispatcherCloneParams(callee, clone));
+    const args = e.args.map((a, i) => sel.has(i) ? dispatcherNumberArg(a) : a);
+    if (sel.size === 0 || args.some(a => a === null)) return null;
+    return m.call(symbol(clone.name), args.map(a => expr(a!)), valueType(e.type));
+  };
+  /** A closure's number clone (ir/number-clones-wasmgc.ts), by its function: the clone and its f64 parameter positions. */
+  const closureClones = new Map<string, { name: string; params: number[] } | null>();
+  const closureCloneFor = (target: string): { name: string; params: number[] } | null => {
+    if (closureClones.has(target)) return closureClones.get(target)!;
+    const f = functions.get(target), c = functions.get(target + NUMBER_CLONE_SUFFIX);
+    const out = f && c?.captures?.length && reachable.has(c.name) ? { name: c.name, params: closureCloneParams(f, c) } : null;
+    closureClones.set(target, out && out.params.length ? out : null);
+    return closureClones.get(target)!;
+  };
+  /** One selected argument of a clone call, evaluated in order: `n` its number while `ok`; `d` its dyn value unless
+   * `need` (then the slow path boxes `n`, the argument having been a number the compiler held unboxed). */
+  type CloneArg = { pre: number[]; ok: () => number; n: () => number; dyn: () => number };
+  const cloneArg = (a: IrExpr): CloneArg => {
+    const n = temp(f64), d = temp(A), ok = temp(i32);
+    const stat = numberValueOf(a);
+    if (stat) return { pre: [m.local.set(n, expr(stat))], ok: () => m.i32.const(1), n: () => m.local.get(n, f64), dyn: () => f64ToDyn(m.local.get(n, f64)) };
+    const fromNum = temp(i32);
+    const number = () => m.if(isNum(m.local.get(d, A)), m.block(null, [m.local.set(n, numOf(m.local.get(d, A))), m.local.set(ok, m.i32.const(1))]), m.local.set(ok, m.i32.const(0)));
+    const r = numberRead(a);
+    const pre = r ? (() => {
+      const o = temp(r.R), recv = () => m.local.get(o, r.R);
+      return [m.local.set(o, r.recv()), m.local.set(fromNum, r.valid(recv())),
+        m.if(m.local.get(fromNum, i32), m.block(null, [m.local.set(n, r.num(recv)), m.local.set(ok, m.i32.const(1))]),
+          m.block(null, [m.local.set(d, r.slot(recv)), number()]))];
+    })() : [m.local.set(d, toDyn(a)), number()];
+    return { pre, ok: () => m.local.get(ok, i32), n: () => m.local.get(n, f64),
+      dyn: () => r ? m.if(m.local.get(fromNum, i32), f64ToDyn(m.local.get(n, f64)), m.local.get(d, A)) : m.local.get(d, A) };
+  };
+  /** knownClosureCall through the target's number clone: the arguments in order (a selected one as a number where the
+   * compiler holds it as one), then, on the target's closure, the clone with the numbers when every selected argument
+   * is a number, else the target with the dyn values; any other callee value takes the generic call. Null when the
+   * target has no clone, or an argument it selects is missing or spread. */
+  const closureCloneCall = (e: IrExpr & { kind: "dynCall" }, target: string, t: IrType & { kind: "func" }, info: ReturnType<typeof types.closureOf>,
+    fv: number, sv: number, clo: () => number, isTarget: number, name: string | (() => number)): number | null => {
+    const clone = closureCloneFor(target);
+    if (!clone || e.spreads?.length || clone.params.some(i => i >= e.args.length)) return null;
+    const selected = new Set(clone.params);
+    const sel = new Map<number, CloneArg>(), plain = new Map<number, number>();
+    const pre: number[] = [m.local.set(fv, toDyn(e.callee)), m.local.set(sv, e.receiver ? toDyn(e.receiver) : m.ref.null(A))];
+    e.args.forEach((a, i) => {
+      if (selected.has(i)) { const c = cloneArg(a); sel.set(i, c); pre.push(...c.pre); }
+      else { const x = temp(A); plain.set(i, x); pre.push(m.local.set(x, toDyn(a))); }
+    });
+    const dynOf = (i: number) => sel.has(i) ? sel.get(i)!.dyn() : m.local.get(plain.get(i)!, A);
+    const env = () => m.struct.get(CLOSURE_ENV, clo(), binaryen.structref, false);
+    const ret = (callExpr: number): number => info.result === binaryen.none || t.ret.kind === "void" || t.ret.kind === "undefinedT"
+      ? m.block(null, [info.result === binaryen.none ? callExpr : m.drop(callExpr), m.ref.null(A)], A)
+      : t.ret.kind === "jsval" ? fromJsC([callExpr], A) : toDynValue(callExpr, t.ret);
+    const fast = ret(m.call(symbol(clone.name), [env(), ...t.params.map((_, i) => i >= e.args.length ? m.ref.null(A) : sel.has(i) ? sel.get(i)!.n() : m.local.get(plain.get(i)!, A))], info.result));
+    const slow = ret(m.call(symbol(target), [env(), ...t.params.map((_, i) => i < e.args.length ? dynOf(i) : m.ref.null(A))], info.result));
+    const allNumbers = [...sel.values()].map(c => c.ok()).reduce((x, y) => m.i32.and(x, y));
+    return m.block(null, [...pre,
+      m.if(isTarget, m.block(null, [m.global.set(THIS_N, m.local.get(sv, A)), m.if(allNumbers, fast, slow)], A),
+        dynCallValues(m.local.get(fv, A), m.local.get(sv, A), e.args.map((_, i) => dynOf(i)), name)),
     ], A);
   };
   /** Literal accessors (experiment, off by default; SCRIPTC_JS_LITERAL_ACCESSORS=1 turns it on): per key, the one
@@ -21772,8 +22466,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
    * `this`, as the accessor call through the uniform invoker would; any other accessor function takes that call. */
   const literalAccessorsOn = typeof process !== "undefined" && process.env?.["SCRIPTC_JS_LITERAL_ACCESSORS"] === "1";
   let literalAccessorMap: { get: Map<string, string | null>; set: Map<string, string | null> } | null = null;
-  const literalAccessor = (kind: "get" | "set", key: string): string | null => {
-    if (!literalAccessorsOn || !types.nativeDyn) return null;
+  const literalAccessor = (kind: "get" | "set", key: string, numberWrite = false): string | null => {
+    // With number paths, a write of a number the compiler holds as an f64 also takes the literal setter (its number clone).
+    if (!(literalAccessorsOn || numberWrite && numberPaths) || !types.nativeDyn) return null;
     if (!literalAccessorMap) {
       const maps = { get: new Map<string, string | null>(), set: new Map<string, string | null>() };
       const unwrap = (e: any): any => { while (e?.kind === "dynFrom") e = e.value; return e; };
@@ -21802,13 +22497,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** An accessor pair's getter (`kind` get, `value` null) or setter run on `recv`: `target`'s function directly when the
    * accessor function is its closure, else the uniform accessor call. A getter that is absent reads undefined; the
    * caller has checked that a setter is present. */
-  const knownAccessorCall = (target: string, kind: "get" | "set", acc: () => number, recv: () => number, value: (() => number) | null): number => {
+  const knownAccessorCall = (target: string, kind: "get" | "set", acc: () => number, recv: () => number, value: (() => number) | null, num?: () => number): number => {
     const t = closureTargets.get(target)!, info = types.closureOf(t), C = nonNull(info.ref);
     const fv = temp(A), clo = () => m.ref.cast(m.local.get(fv, A), C);
     const env = () => m.struct.get(CLOSURE_ENV, clo(), binaryen.structref, false);
     const isTarget = m.if(m.ref.test(m.local.get(fv, A), C), m.i32.eq(m.struct.get(CLOSURE_CODE, clo(), i32, false), fnSlot(symbol(target), info.sig)), m.i32.const(0));
     if (kind === "set") {
-      const callExpr = m.call(symbol(target), [env(), value!()], info.result);
+      // A number the compiler holds as an f64 goes to the setter's number clone unboxed (ir/number-clones-wasmgc.ts).
+      const clone = num ? closureCloneFor(target) : null;
+      const callExpr = clone && clone.params.length === 1 && clone.params[0] === 0
+        ? m.call(symbol(clone.name), [env(), num!()], info.result) : m.call(symbol(target), [env(), value!()], info.result);
       return m.block(null, [m.local.set(fv, m.struct.get(1, acc(), A, false)),
         m.if(isTarget, m.block(null, [m.global.set(THIS_N, recv()), info.result === binaryen.none ? callExpr : m.drop(callExpr)]),
           m.call(accessorSet(), [m.local.get(fv, A), recv(), value!()], binaryen.none))]);
@@ -22075,7 +22773,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       : toNum(m.call(dynGetComputed(), [lv(v, D), boxDyn("dyn:str", stringConst(m, "length"))], A));
     const at = () => types.engineDyn ? hostCall("js.get", [lv(v, D), hostCall("js.fromNum", [m.f64.convert_u.i32(lv(k, i32))], [f64], E)], [E, E], E)
       : m.call(dynGetComputed(), [lv(v, D), boxDyn("dyn:num", m.f64.convert_u.i32(lv(k, i32)))], A);
-    const rawBuffer = types.nativeDyn && types.hasBytes() ? m.ref.test(lv(v, D), nonNull(types.bytesRef())) : m.i32.const(0);
+    const rawBuffer = types.nativeDyn && types.hasBytes() ? isRawBuffer(lv(v, D)) : m.i32.const(0);
     const loop = (body: () => number) => {
       const done = `tset${labelSeq++}`, next = `tsetn${labelSeq++}`;
       return m.block(null, [m.local.set(k, m.i32.const(0)), m.block(done, [m.loop(next, m.block(null, [
@@ -22780,8 +23478,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       const [make, ret] = h.body;
       if (make!.kind !== "if" || make!.then.length !== 1 || ret!.kind !== "return" || ret!.value?.kind !== "fieldGet" || ret!.value.field !== "%dynProperties") return null;
       const set = make!.then[0]!;
+      // The prototype data the bag is made over: the class's, or (a helper a class shares with its subclasses) the
+      // instance's class's, chosen by `instanceof` tests. Either is an ordinary object. The chosen form with the
+      // absent-chain cache only (SCRIPTC_WASMGC_ABSENT_CHAIN=1; opt-in).
+      const chosen = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_ABSENT_CHAIN"] === "1";
+      const protoData = (e: IrExpr | undefined): boolean => e?.kind === "call" ? e.callee.startsWith("%prototype.data.")
+        : chosen && e?.kind === "ternary" && e.cond.kind === "instanceOf" && protoData(e.then) && protoData(e.else_);
       return set.kind === "fieldSet" && set.field === "%dynProperties" && set.value.kind === "libCall" && set.value.fn === "dyn.objCreate" &&
-        set.value.args[0]?.kind === "call" && set.value.args[0].callee.startsWith("%prototype.data.") && types.classes.has(ret!.value.className) ? ret!.value.className : null;
+        protoData(set.value.args[0]) && types.classes.has(ret!.value.className) ? ret!.value.className : null;
     };
     const notInstance = (c: IrExpr): boolean => c.kind === "unary" && c.op === "!" && c.operand.kind === "libCall" && c.operand.fn === "dyn.isClassInstance";
     return plainBagClasses = types.classesByCid().map((name) => {
@@ -22802,12 +23506,16 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (plainBagGlobal !== undefined) return plainBagGlobal;
     plainBagGlobal = null;
     const flags = plainBagOwners().map((c) => c === null ? 0 : 1);
+    // SCRIPTC_WASMGC_FRONT_STATS=1: the classes whose bags are plain (measurement).
+    if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) console.error(`plainbags ${types.classesByCid().filter((_, i) => flags[i]).join(",")}`);
     if (!flags.some(Boolean)) return null;
     plainBagGlobal = "$cls.plainBag";
     m.addGlobal(plainBagGlobal, nonNull(types.i8Array()), false, m.array.new_fixed(heapOf(types.i8Array()), flags.map((f) => m.i32.const(f))));
     return plainBagGlobal;
   };
-  type PropertyFront = { roots: { cls: string; arm: FieldArm }[]; absent: { atom: number; armed: number[] } | null; key: string | null;
+  /** The absent-chain cache and the absent step's covered form (SCRIPTC_WASMGC_ABSENT_CHAIN=1; opt-in). */
+  const absentChainOn = (): boolean => typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_ABSENT_CHAIN"] === "1";
+  type PropertyFront = { roots: { cls: string; arm: FieldArm }[]; absent: { atom: number; armed: number[]; covered: string[] | null } | null; key: string | null;
     bag: { atom: number; fields: string[] } | null };
   const propertyFronts = new Map<string, PropertyFront | null>();
   const propertyFront = (f: IrFunction): PropertyFront | null => {
@@ -22865,8 +23573,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const last = f.body[f.body.length - 1]!;
         const fallback = f.body.length === i + map.count + 1 && last.kind === "return" && last.value?.kind === "ternary" &&
           last.value.else_.kind === "libCall" && last.value.else_.fn === "dyn.bagGet";
-        const absent = key !== null && fallback && !OBJECT_PROTO_MEMBERS.includes(key) && armedCids.length <= 6 && plainBagFlags() !== null ? { atom: dobj.atom(key), armed: armedCids } : null;
         const fronts = roots.length <= FRONT_ROOTS ? roots.map((cls) => ({ cls, arm: armOf.get(cls)! })) : [];
+        // More classes armed than the class-index tests take, all of them the front's roots or their subclasses (three.js's
+        // `object.boundingSphere` on a Mesh, armed for BufferGeometry and its subclasses): an instance of none of the roots
+        // is unarmed. Opt-in with the absent-chain cache (SCRIPTC_WASMGC_ABSENT_CHAIN=1).
+        const rootSet = new Set(fronts.map((r) => r.cls));
+        const coveredBy = (cid: number): boolean => {
+          for (let c: string | undefined = types.classesByCid()[cid] ?? undefined; c !== undefined; c = classBases.get(c)) if (rootSet.has(c)) return true;
+          return false;
+        };
+        const covered = armedCids.length > 6 && fronts.length > 0 && absentChainOn() && armedCids.every(coveredBy) ? fronts.map((r) => r.cls) : null;
+        const absent = key !== null && fallback && !OBJECT_PROTO_MEMBERS.includes(key) && (armedCids.length <= 6 || covered !== null) && plainBagFlags() !== null
+          ? { atom: dobj.atom(key), armed: covered ? [] : armedCids, covered } : null;
         // The fallback's plain read: `!(class instance || class value) ? <the read> : <the bag's>` (its form checked below).
         const plainKey = fallback && last.kind === "return" && last.value?.kind === "ternary" && last.value.then.kind === "dynKeyGet" && !last.value.then.optional &&
           last.value.then.value.kind === "varRef" && last.value.then.value.localId === "p.0" && last.value.then.key.kind === "strLit" ? last.value.then.key.value : null;
@@ -22884,7 +23602,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     }
     propertyFronts.set(f.name, out);
     // SCRIPTC_WASMGC_FRONT_STATS=1: each front and its roots on stderr (measurement).
-    if (out && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) console.error(`front ${classPropertyKey(f.name)} ${out.roots.map((r) => r.cls).join(",")}${out.absent ? " +absent" : ""}${out.bag ? ` +bag(${out.bag.fields.join(",")})` : ""}`);
+    if (out && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) console.error(`front ${classPropertyKey(f.name)} ${f.name.slice("%dyn.class.property.".length)} ${out.roots.map((r) => r.cls).join(",")}${out.absent ? out.absent.covered ? " +absent(covered)" : " +absent" : ""}${out.bag ? ` +bag(${out.bag.fields.join(",")})` : ""}`);
     return out;
   };
   /** A method-call dispatcher's front (`%dyn.class.call.*`): where every class of a subtree takes the same arm helper (the
@@ -22991,7 +23709,23 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       });
       const absent = front.absent;
       const cid = () => m.struct.get(types.cidIndex, m.ref.cast(V(), types.classBaseRef()), i32, false);
-      const unarmed = absent ? absent.armed.reduce((acc: number, k) => m.i32.and(acc, m.i32.ne(cid(), m.i32.const(k))), m.i32.const(1)) : 0;
+      // A name some object has had as a key, on an instance of a class without the member whose bag is created over its
+      // prototype data: absent when no object on the bag's chain has it (a site cache of the chain's shapes). An instance
+      // with no bag yet takes the slow path, which makes one. Opt-in (SCRIPTC_WASMGC_ABSENT_CHAIN=1); without it the global test
+      // alone, as before.
+      const absentInBag = (atom: number): number[] => {
+        if (classBagPeek() === null || !absentChainOn()) return [];
+        const b = temp(A), o = temp(dynObj().ref), site = dobj.siteRef(dobj.newSite());
+        return [
+          m.local.set(b, m.call(classBagPeek()!, [V()], A)),
+          ifCastTo(m.local.get(b, A), nonNull(dynObj().ref), o, [
+            m.if(dobj.absentInChain(m.ref.as_non_null(m.local.get(o, dynObj().ref)), m.i32.const(atom), site), m.return(m.ref.null(A))),
+          ], m.nop(), binaryen.none),
+        ];
+      };
+      const unarmed = !absent ? 0 : absent.covered
+        ? absent.covered.reduce((acc: number, cls) => m.i32.and(acc, m.i32.eqz(m.ref.test(V(), nonNull(types.classOf(cls).ref)))), m.i32.const(1))
+        : absent.armed.reduce((acc: number, k) => m.i32.and(acc, m.i32.ne(cid(), m.i32.const(k))), m.i32.const(1));
       const bagStep = (): number[] => {
         const bag = front.bag;
         if (!bag) return [];
@@ -23007,7 +23741,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         ...(tests.length ? [m.if(m.i32.eqz(m.global.get(bagDeletedGlobal(), i32)), m.block(null, tests))] : []),
         ...bagStep(),
         ...(absent ? [m.if(m.ref.test(V(), types.classBaseRef()), m.if(m.i32.and(unarmed, m.array.get(m.global.get(plainBagFlags()!, nonNull(types.i8Array())), cid(), i32, false)),
-          m.if(dobj.keyUnseen(m.i32.const(absent.atom)), m.return(m.ref.null(A)))))] : []),
+          m.block(null, [m.if(dobj.keyUnseen(m.i32.const(absent.atom)), m.return(m.ref.null(A))), ...absentInBag(absent.atom)])))] : []),
         m.return(m.call(slow, [V()], A))], A);
     });
     m.addFunction(symbol(f.name), binaryen.createType([A]), A, b.locals, b.body);
@@ -23312,6 +24046,44 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       } else if (named || (label === undefined && target.kind !== "block")) return { label: target.breakLabel, index: i };
     }
     return unsupported(`${wantContinue ? "continue" : "break"} target ${label ?? "(innermost)"}`);
+  };
+  /** `if (dyn.hasKey(bag, "k")) return dyn.bagGet(bag, "k", receiver)` (a class arm reading a name along the instance's
+   * property bag): the bag, a call of a class properties helper (which makes the bag on first use and then answers the
+   * same one), evaluated once for the test and the read instead of once for each. With SCRIPTC_WASMGC_CHAIN_GET=1
+   * (opt-in), in a property dispatcher or its class arms, the bag's chain is first read through a site cache of its
+   * shapes (dobj.chainGet: a data property's value, or absent, which skips the test), the test and read as before when
+   * it is not decided. */
+  const chainGetIf = (st: IrStmt & { kind: "if" }): number | null => {
+    if (!types.nativeDyn || st.else_) return null;
+    const cond = st.cond, ret = st.then.length === 1 ? st.then[0]! : null;
+    if (cond.kind !== "libCall" || cond.fn !== "dyn.hasKey" || cond.args[1]?.kind !== "strLit") return null;
+    if (ret?.kind !== "return" || ret.value?.kind !== "libCall" || ret.value.fn !== "dyn.bagGet" || ret.value.args[1]?.kind !== "strLit") return null;
+    const key = cond.args[1].value, bag = cond.args[0]!;
+    if (ret.value.args[1].value !== key || valueType(ret.value.type) !== A) return null;
+    if (bag.kind !== "call" || !(bag.callee.startsWith("%dyn.class.properties") || bag.callee.startsWith("%class.properties"))) return null;
+    const bare = (e: IrExpr): string => JSON.stringify(e, (k, v) => k === "loc" ? undefined : v);
+    if (bare(ret.value.args[0]!) !== bare(bag)) return null;
+    // The chain cache: a class's arm of a property dispatcher (one class, one name: a site whose chains are few); not
+    // the computed-key helpers (`%dyn.class.keys.*`), which test every name a class has, each once per computed read.
+    const cached = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_CHAIN_GET"] === "1" && !OBJECT_PROTO_MEMBERS.includes(key) &&
+      (fn.ir.name.startsWith("%dyn.class.member.") || fn.ir.name.startsWith("%dyn.class.property."));
+    if (cached && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) console.error(`chainget ${key} ${fn.ir.name}`);
+    const b = temp(A), done = `cget${labelSeq++}`;
+    const first = m.local.set(b, expr(bag));
+    const bagRefs = [bag, ret.value.args[0]!];
+    bagRefs.forEach((e) => preEmitted.set(e, () => m.local.get(b, A)));
+    let slow: number;
+    try { slow = m.if(expr(cond), block(st.then)); } finally { bagRefs.forEach((e) => preEmitted.delete(e)); }
+    if (!cached) return m.block(null, [first, slow]);
+    const o = temp(dynObj().ref), r = temp(i32);
+    return m.block(done, [
+      first,
+      ifCastTo(m.local.get(b, A), nonNull(dynObj().ref), o, [
+        m.local.set(r, dobj.chainGet(m.ref.as_non_null(m.local.get(o, dynObj().ref)), m.i32.const(dobj.atom(key)), dobj.siteRef(dobj.newSite()))),
+        m.br(done, m.i32.eq(m.local.get(r, i32), m.i32.const(1))),
+        m.if(m.i32.eq(m.local.get(r, i32), m.i32.const(2)), emitReturn(m.global.get("$obj.chainValue", A), A)),
+      ], m.nop(), binaryen.none),
+      slow]);
   };
   /** `return value`: through the innermost finally region when one is open. */
   const emitReturn = (value: number | null, type: number = binaryen.none): number => {
@@ -23710,6 +24482,62 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   };
 
   /** jsFences: a statement this backend cannot emit (outside any expression) throws instead. */
+  /** `this.f++` / `this.f--` on a number-shadowed field whose value is unused (the frontend's seqExpr: receiver, old =
+   * dyn.toNumeric(field), next = dyn.increment(old), the field write in a block): while the field holds a number, the
+   * number plus or minus one is written as a number (no box); otherwise the statements as they are. Null for any
+   * other expression. */
+  const shadowIncrement = (e: IrExpr): number | null => {
+    if (!fieldShadows.size || e.kind !== "seqExpr" || e.stmts.length !== 4) return null;
+    const [r, o, n, b] = e.stmts as IrStmt[];
+    if (r!.kind !== "varDecl" || o!.kind !== "varDecl" || n!.kind !== "varDecl" || b!.kind !== "block") return null;
+    const old = o!.init, next = n!.init;
+    if (old?.kind !== "libCall" || old.fn !== "dyn.toNumeric" || old.args.length !== 1) return null;
+    const read = shadowRead(old.args[0]!);
+    if (!read || read.obj.kind !== "varRef" || read.obj.localId !== r!.localId) return null;
+    if (next?.kind !== "libCall" || next.fn !== "dyn.increment" || next.args[0]?.kind !== "varRef" || next.args[0].localId !== o!.localId || next.args[1]?.kind !== "boolLit") return null;
+    const step = next.args[1].value ? 1 : -1;
+    const body = b!.body;
+    const at = body.findIndex(x => x.kind === "fieldSet" && x.field === read.field && x.value.kind === "varRef" && x.value.localId === n!.localId);
+    if (at < 0) return null;
+    const write = body[at] as IrStmt & { kind: "fieldSet" };
+    const fsh = shadowOf(write.className, write.field);
+    if (!fsh) return null;
+    const recv = () => expr(read.obj);
+    const fast = m.block(null, body.map((x, i) => i !== at ? stmt(x)
+      : shadowSetNum(write.className, write.field, fsh, expr(write.obj), m.f64.add(m.struct.get(types.classField(read.className, read.sh.num), recv(), f64, false), m.f64.const(step)))));
+    return m.block(null, [stmt(r!), m.if(m.struct.get(types.classField(read.className, read.sh.st), recv(), i32, false), fast, m.block(null, [stmt(o!), stmt(n!), stmt(b!)]))]);
+  };
+  /** `this.f op= rhs` (op + - * /) on a number-shadowed field whose value is unused (the frontend's seqExpr: receiver,
+   * old = the field, rhs, result = dyn.add/dyn.arithmetic(old, rhs), the field write in a block): while the field holds
+   * a number and the right side is one, the f64 result is written as a number. The field is read before the right
+   * side runs, as JavaScript does; any other case runs the statements as they are (the old value boxed from the
+   * number read first). Null for any other expression. */
+  const shadowCompound = (e: IrExpr): number | null => {
+    if (!fieldShadows.size || e.kind !== "seqExpr" || e.stmts.length !== 5) return null;
+    const [r, o, h, q, b] = e.stmts as IrStmt[];
+    if (r!.kind !== "varDecl" || o!.kind !== "varDecl" || h!.kind !== "varDecl" || q!.kind !== "varDecl" || b!.kind !== "block" || !o!.init || !h!.init) return null;
+    const read = shadowRead(o!.init);
+    if (!read || read.obj.kind !== "varRef" || read.obj.localId !== r!.localId) return null;
+    const res = q!.init;
+    if (res?.kind !== "libCall" || res.args.length < 2 || res.args[0]?.kind !== "varRef" || res.args[0].localId !== o!.localId || res.args[1]?.kind !== "varRef" || res.args[1].localId !== h!.localId) return null;
+    const op = res.fn === "dyn.add" ? "+" : res.fn === "dyn.arithmetic" && res.args[2]?.kind === "strLit" ? res.args[2].value : null;
+    const fast = op === null ? undefined : F64_DYN_ARITH[op];
+    if (!fast) return null;
+    const body = b!.body;
+    const at = body.findIndex(x => x.kind === "fieldSet" && x.field === read.field && x.value.kind === "varRef" && x.value.localId === q!.localId);
+    if (at < 0) return null;
+    const write = body[at] as IrStmt & { kind: "fieldSet" };
+    const fsh = shadowOf(write.className, write.field);
+    if (!fsh || h!.init.type.kind !== "dyn") return null;
+    const recv = () => expr(read.obj), n = temp(f64), rhs = () => localGet(h!.localId, h!.init!.type);
+    const numberWrite = m.block(null, body.map((x, i) => i !== at ? stmt(x)
+      : shadowSetNum(write.className, write.field, fsh, expr(write.obj), fast(m.local.get(n, f64), numOf(rhs())))));
+    const boxedOld = m.block(null, [localSet(o!.localId, f64ToDyn(m.local.get(n, f64))), stmt(q!), stmt(b!)]);
+    const numbered = m.block(null, [m.local.set(n, m.struct.get(types.classField(read.className, read.sh.num), recv(), f64, false)), stmt(h!),
+      m.if(isNum(rhs()), numberWrite, boxedOld)]);
+    return m.block(null, [stmt(r!), m.if(m.struct.get(types.classField(read.className, read.sh.st), recv(), i32, false), numbered,
+      m.block(null, [stmt(o!), stmt(h!), stmt(q!), stmt(b!)]))]);
+  };
   const stmt = (s: IrStmt): number => {
     if (!SM) return stmtPlain(s);
     const r = stmtPlain(s);
@@ -23733,7 +24561,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         // A shared scope struct: the list's first grouped declaration allocates it (scope-env.ts).
         const cell = fn.cells?.get(s.localId);
         if (cell?.group) {
-          const g = cell.group, init = s.init ? expr(s.init) : defaultValue(valueType(g.types[cell.field]!));
+          const g = cell.group;
+          // A shadowed binding (scope-env.ts) initialized with a number the compiler holds as an f64: the number, state 1.
+          const n = cell.sh && s.init ? numberValueOf(s.init) : null;
+          const first = !g.top && cell.field === g.members.findIndex(id => !g.params.has(id));
+          if (n !== null && cell.sh) {
+            const nv = expr(n);
+            if (!first) return m.block(null, [m.struct.set(cell.sh.num, m.local.get(cell.slot, cell.ref), nv), m.struct.set(cell.sh.st, m.local.get(cell.slot, cell.ref), m.i32.const(1))]);
+            const sh = cell.sh;
+            return m.local.set(cell.slot, m.struct.new(g.types.map((t, j) => j === sh.num ? nv : j === sh.st ? m.i32.const(1) : defaultValue(valueType(t))), heapOf(cell.ref)));
+          }
+          const init = s.init ? expr(s.init) : defaultValue(valueType(g.types[cell.field]!));
+          if (cell.sh && !first) return localSet(s.localId, init);
           if (g.top || cell.field !== g.members.findIndex(id => !g.params.has(id))) return m.struct.set(cell.field, m.local.get(cell.slot, cell.ref), init);
           return m.local.set(cell.slot, m.struct.new(g.types.map((t, j) => j === cell.field ? init : defaultValue(valueType(t))), heapOf(cell.ref)));
         }
@@ -23778,8 +24617,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         if (fn.f32?.has(s.localId)) return m.local.set(fn.locals.get(s.localId)!, f32Value(s.value));
         // The shadow is computed first: it reads the old shadows, like the f64 value reads the old f64s.
         if (fn.ints?.has(s.localId)) { const sh = temp(binaryen.i64); return m.block(null, [m.local.set(sh, i64Expr(s.value)), localSet(s.localId, expr(s.value)), m.local.set(fn.ints.get(s.localId)!, m.local.get(sh, binaryen.i64))]); }
-        return strBoxCopy(s.localId, s.value) ?? localSet(s.localId, expr(s.value));
+        return cellNumberSet(s.localId, s.value) ?? strBoxCopy(s.localId, s.value) ?? localSet(s.localId, expr(s.value));
       case "exprStmt": {
+        { const inc = shadowIncrement(s.expr) ?? shadowCompound(s.expr); if (inc !== null) return inc; }
         if (effects && s.expr.kind === "call") {
           const target = functions.get(s.expr.callee), summary = effects.get(s.expr.callee);
           if (target && summary && isTotalScalarFunction(target, summary)) {
@@ -23818,7 +24658,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.throw("$exn", [newError("%Error", stringConst(m, s.message), m.i32.const(1), stringConst(m, s.code))])]);
       case "rethrow": return m.throw("$exn", [localGet(s.localId, { kind: "caught" })]);
       case "tryCatch": return tryCatch(s);
-      case "if": return m.if(expr(s.cond), block(s.then), s.else_ ? block(s.else_) : undefined);
+      case "if": return chainGetIf(s) ?? m.if(expr(s.cond), block(s.then), s.else_ ? block(s.else_) : undefined);
       case "block": {
         if (!s.labels?.length) return block(s.body);
         const brk = `blk${labelSeq++}`;
@@ -24061,6 +24901,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         } finally { fn.labels.pop(); }
       }
       case "fieldSet": {
+        const fsh = shadowOf(s.className, s.field);
+        const fnum = fsh ? numberValueOf(s.value) : null;
+        if (fsh && fnum) return shadowSetNum(s.className, s.field, fsh, expr(s.obj), expr(fnum));
+        if (fsh) return clsSet(s.className, s.field, expr(s.obj), expr(s.value));
         if (atomCls(s.className, s.field)) return m.struct.set(types.classField(s.className, s.field), expr(s.obj), atomInIr(s.value));
         const si = classInline(s.className, s.field);
         if (si) {
@@ -25260,14 +26104,18 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       m.call(bytes.keepBuffer(), [externConvertAny(m, m.if(m.ref.is_null(m.struct.get(BYTES_OWNER, b(), A, false)), b(), m.struct.get(BYTES_OWNER, b(), A, false))),
         externConvertAny(m, b())], binaryen.none),
       b()], A));
-    m.addFunctionExport("$bytes.adoptPage", "bytesAdoptPage");
+    // experimentalPageBuffersStayPage: the host copies a page buffer in only when the module asks (bytes.adoptPage), so
+    // the crossing's own copy-in (js.toDyn, js.classify, js.unwrapAny: keyed on bytesAdoptPage) stays off.
+    m.addFunctionExport("$bytes.adoptPage", pageBuffersStayPage ? "bytesAdoptLazy" : "bytesAdoptPage");
   }
+  // The host maps its views of compiled typed arrays back to them (host.ts ourObject) only for a module that holds them raw in dyn.
+  if (rawTypedOn()) { m.addGlobal("$dyn.rawTyped.on", i32, false, m.i32.const(1)); m.addGlobalExport("$dyn.rawTyped.on", "dynRawTyped"); }
   // Link exports: entry functions callable from other modules in the binary
   // (numbers and booleans by value, typed arrays as borrowed pointer+length).
   // Export names the module itself defines (its entry "main", the runtime's exception, settle and facade exports) and the link exports
   // already added: a second export of one name aborts Binaryen, so it is refused here.
   const takenExports = new Set(["main", "exn", "exnText", "drain", "dynCallFromJs", "dynFacadeAdopt", "dynFromNum", "errTwin", "genDone", "jsSettleDyn",
-    "jsSettleF64", "jsSettleI32", "jsSettleStr", "reportUnhandled", "timerFire", "domDocId", "domEpoch", "__pgo_count", "__pgo_sites", "$rt.link", "bytesAdoptPage"]);
+    "jsSettleF64", "jsSettleI32", "jsSettleStr", "reportUnhandled", "timerFire", "domDocId", "domEpoch", "__pgo_count", "__pgo_sites", "$rt.link", "bytesAdoptPage", "bytesAdoptLazy", "dynRawTyped"]);
   const exportTaken = (n: string): boolean => takenExports.has(n);
   for (const name of opts.link?.exports ?? []) {
     const f = functions.get(name);
@@ -25332,7 +26180,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (f.async || f.generator) unsupported(`${f.async ? "async" : "generator"} function ${f.name}`, f.loc);
     const capturing = Boolean(f.captures?.length);
     const closureType = closureTargets.get(f.name);
-    if (capturing && !closureType) unsupported(`capturing function ${f.name} without a closure site`, f.loc);
+    // A closure's number clone (ir/number-clones-wasmgc.ts) is never a closure value: a plain function over its
+    // function's environment, called directly.
+    const envClone = capturing && !closureType && types.envAliases.has(f.name);
+    if (capturing && !closureType && !envClone) unsupported(`capturing function ${f.name} without a closure site`, f.loc);
     // `wide`: a dual method's double-ABI copy (I32Abi.dual), emitted as if the function had no i32 ABI.
     const abi = capturing || wide ? undefined : i32Abi.get(f.name);
     const params = [...(capturing ? [binaryen.structref] : []), ...f.params.map((p, i) => abi?.params[i] || abi?.atoms[i] ? i32 : valueType(p.type))];
@@ -25367,7 +26218,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         let slot = groupSlots.get(member.group);
         if (slot === undefined) { slot = params.length + fn.localTypes.length; fn.localTypes.push(ref); groupSlots.set(member.group, slot); }
         if (member.group.params.has(local.id)) paramValues.set(local.id, fn.locals.get(local.id)!);
-        (fn.cells ??= new Map()).set(local.id, { slot, field: member.field, ref, group: member.group });
+        (fn.cells ??= new Map()).set(local.id, { slot, field: member.field, ref, group: member.group, sh: member.group.shadows?.get(member.field) });
         fn.locals.set(local.id, slot);
         fn.boxed.set(local.id, local.type);
         continue;
@@ -25389,8 +26240,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       else fn.localTypes.push(fn.i32!.has(local.id) || fn.atoms?.has(local.id) ? i32 : fn.f32!.has(local.id) ? binaryen.f32 : valueType(local.type));
     }
     // The body's top group: the prologue allocates it with the boxed parameters' values.
-    for (const [g, slot] of groupSlots) if (g.top) prologue.push(m.local.set(slot, m.struct.new(g.members.map((id, j) => g.params.has(id)
-      ? m.local.get(paramValues.get(id)!, valueType(g.types[j]!)) : defaultValue(valueType(g.types[j]!))), heapOf(types.groupOf(g.key).ref))));
+    for (const [g, slot] of groupSlots) if (g.top) prologue.push(m.local.set(slot, m.struct.new(g.types.map((t, j) => j < g.members.length && g.params.has(g.members[j]!)
+      ? m.local.get(paramValues.get(g.members[j]!)!, valueType(t)) : defaultValue(valueType(t))), heapOf(types.groupOf(g.key).ref))));
     for (const id of computeIntLocals(f, new Set([...fn.f32!, ...fn.i32!.keys()]), new Set([...fn.i32!.keys()].filter((id) => fn.locals.has(id) && !fn.boxed.has(id) && !fn.cells?.has(id))))) if ( fn.locals.has(id) && !fn.boxed.has(id)) { fn.ints!.set(id, params.length + fn.localTypes.length); fn.localTypes.push(binaryen.i64); }
     // Int shadows (int-shadow.ts): an i32 beside dyn locals that mostly hold ints.
     if (types.nativeDyn && !SHADOWS_OFF) for (const [id, info] of computeIntShadows(f, intShadowHooks)) {
@@ -25448,7 +26299,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         const k = layout.slot[i]!, carrier = layout.carriers[k]!;
         fn.locals.set(c.localId, carrierSlots[k]!);
         fn.boxed.set(c.localId, c.type);
-        if (carrier.kind === "group") (fn.cells ??= new Map()).set(c.localId, { slot: carrierSlots[k]!, field: layout.field[i]!, ref: carrierRef(carrier) });
+        if (carrier.kind === "group") (fn.cells ??= new Map()).set(c.localId, { slot: carrierSlots[k]!, field: layout.field[i]!, ref: carrierRef(carrier), sh: carrier.group.shadows?.get(layout.field[i]!) });
       });
     } else if (capturing) {
       const env = types.envOf(f.name), envLocal = params.length + fn.localTypes.length;
@@ -25488,7 +26339,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (self && !JSON.stringify(f.body).includes(`"localId":"${self.localId}","value"`)) {
       const reads = new Map<string, { className: string; field: string; type: IrType }>();
       walkObjects(f.body, (v: any) => {
-        if (v?.kind === "fieldGet" && v.obj?.kind === "varRef" && v.obj.localId === self.localId && !mutableFields.has(v.field) && !classInline(v.className, v.field) && !atomCls(v.className, v.field) && !types.narrowField({ cls: v.className }, v.field)) reads.set(v.field, v); });
+        if (v?.kind === "fieldGet" && v.obj?.kind === "varRef" && v.obj.localId === self.localId && !mutableFields.has(v.field) && !classInline(v.className, v.field) && !shadowOf(v.className, v.field) && !atomCls(v.className, v.field) && !types.narrowField({ cls: v.className }, v.field)) reads.set(v.field, v); });
       for (const [field, r] of reads) {
         const slot = params.length + fn.localTypes.length;
         fn.localTypes.push(valueType(r.type));
@@ -25532,7 +26383,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     if (result !== binaryen.none) body.push(m.unreachable());
     const bodyExpr = m.block(null, body, binaryen.none);
     if (fn.rcaches?.size) applyReceiverCaches(bodyExpr);
-    if (capturing) GcTypes.addFunctionWithHeapType(m, symbol(f.name), types.closureOf(closureType!).sig, fn.localTypes, bodyExpr);
+    if (capturing && !envClone) GcTypes.addFunctionWithHeapType(m, symbol(f.name), types.closureOf(closureType!).sig, fn.localTypes, bodyExpr);
+    else if (envClone) m.addFunction(symbol(f.name), binaryen.createType(params), result, fn.localTypes, bodyExpr);
     else if (abi) {
       // The i32 entry holds the body; the ordinary symbol converts and forwards (every reach but a direct call).
       m.addFunction(i32Entry(f.name), binaryen.createType(params), result, fn.localTypes, bodyExpr);
@@ -25566,6 +26418,19 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         attachLocs(slow);
         emitPropertyFront(f, front, slow);
         return;
+      }
+      // SCRIPTC_WASMGC_FRONT_STATS=1: a class property dispatcher without a front, its key and arity (measurement).
+      if (f.name.startsWith("%dyn.class.property.") && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_FRONT_STATS"]) {
+        const keys = new Set<string>();
+        const scan = (x: unknown): void => {
+          if (x === null || typeof x !== "object") return;
+          if (Array.isArray(x)) { x.forEach(scan); return; }
+          const n = x as Record<string, any>;
+          if (n["key"]?.kind === "strLit") keys.add(n["key"].value);
+          for (const k of Object.keys(n)) if (k !== "loc") scan(n[k]);
+        };
+        scan(f.body);
+        console.error(`nofront ${f.name.slice("%dyn.class.property.".length)} ${f.params.length} ${[...keys].join(",")}`);
       }
       m.addFunction(symbol(f.name), binaryen.createType(params), result, fn.localTypes, bodyExpr);
     }

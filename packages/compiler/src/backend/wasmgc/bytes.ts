@@ -53,6 +53,8 @@ export interface BytesContext {
   typeErrorText(message: string): number;
   /** Native dyn: a compiled ArrayBuffer is a u8 $Bytes held in a dyn slot. */
   nativeDyn: boolean;
+  /** experimentalPageBuffersStayPage: a dyn value that is a page ArrayBuffer as its compiled copy, any other as itself. */
+  adoptPageBuffer?(v: number): number;
   toInt32(value: number): number;
   /** ToInt32 of an IR number expression as an i32, natively when it is int-valued (no f64 round trip). */
   i32Value?(e: IrExpr): number;
@@ -876,7 +878,7 @@ export function bytesRuntime(ctx: BytesContext) {
       if (wholeBuffer) return wholeBuffer();
       if (!dynBuffer) return ctx.expr(buf!);
       const x = ctx.temp(binaryen.anyref);
-      return m.block(null, [m.local.set(x, ctx.expr(a0)),
+      return m.block(null, [m.local.set(x, ctx.adoptPageBuffer ? ctx.adoptPageBuffer(ctx.expr(a0)) : ctx.expr(a0)),
         m.if(m.ref.test(m.local.get(x, binaryen.anyref), heapOf(B())), m.ref.cast(m.local.get(x, binaryen.anyref), B()),
           ctx.typeErrorText("a compiled typed array cannot view a page ArrayBuffer; copy it first (buffer.slice(0))"))], B());
     };

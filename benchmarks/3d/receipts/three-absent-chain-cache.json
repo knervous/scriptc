@@ -1,0 +1,94 @@
+{
+ "date": "2026-11-29T22:05:47.585Z",
+ "browser": "158.0.8127.36",
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 10,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "three",
+  "three.default",
+  "three.absent",
+  "three.both",
+  "three.np",
+  "three.np-absent",
+  "three.np-both"
+ ],
+ "counts": {
+  "1000": {
+   "three": {
+    "median": 0.9249999970197678,
+    "p95": 1.604999989271164,
+    "checksum": 982
+   },
+   "three.default": {
+    "median": 9.995000004768372,
+    "p95": 15.75,
+    "checksum": 982
+   },
+   "three.absent": {
+    "median": 9.394999995827675,
+    "p95": 11.479999989271164,
+    "checksum": 982
+   },
+   "three.both": {
+    "median": 9.474999994039536,
+    "p95": 12.564999997615814,
+    "checksum": 982
+   },
+   "three.np": {
+    "median": 9.775000005960464,
+    "p95": 11.394999995827675,
+    "checksum": 982
+   },
+   "three.np-absent": {
+    "median": 9.209999993443489,
+    "p95": 10.495000004768372,
+    "checksum": 982
+   },
+   "three.np-both": {
+    "median": 9.299999997019768,
+    "p95": 10.730000004172325,
+    "checksum": 982
+   }
+  },
+  "10000": {
+   "three": {
+    "median": 5.232500001788139,
+    "p95": 6.6099999994039536,
+    "checksum": 1791
+   },
+   "three.default": {
+    "median": 30.622500002384186,
+    "p95": 33.95999999344349,
+    "checksum": 1791
+   },
+   "three.absent": {
+    "median": 28.50000000745058,
+    "p95": 36.6499999910593,
+    "checksum": 1791
+   },
+   "three.both": {
+    "median": 28.24500000476837,
+    "p95": 33.38000001013279,
+    "checksum": 1791
+   },
+   "three.np": {
+    "median": 29.635000005364418,
+    "p95": 34.5,
+    "checksum": 1791
+   },
+   "three.np-absent": {
+    "median": 27.832500010728836,
+    "p95": 33.03499999642372,
+    "checksum": 1791
+   },
+   "three.np-both": {
+    "median": 27.842500001192093,
+    "p95": 33.21999999880791,
+    "checksum": 1791
+   }
+  }
+ },
+ "errors": []
+}

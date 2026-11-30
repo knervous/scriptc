@@ -246,6 +246,13 @@ export interface CompileBaseOptions {
    * code's own: such expandos live in Wasm, page JavaScript no longer sees
    * them, and compiled code no longer sees page-set properties of such keys. */
   experimentalDomMirror?: boolean;
+  /** Browser native dyn: a page ArrayBuffer (a WebGPU mapped range, a fetch body) stays the page's own value when
+   * it enters untyped code, instead of being copied into compiled memory at the crossing. It is copied in, once
+   * per page buffer, only where compiled code builds a view over it (`new Float32Array(buf)`, `new DataView(buf)`,
+   * a buffer source), and every such view shares that one copy, as views of a crossed buffer do by default. The
+   * variable keeps the page's buffer: the page gets its own buffer back, and later views see the page's writes
+   * made before them, but writes through a compiled view stay in the copy. */
+  experimentalPageBuffersStayPage?: boolean;
   /** Native-host builds (docs/HOST_IMPORT_ABI.md §5/§7): page nodes arrive as the host's
    * handle struct; compiled-value tests treat it as a page value. */
   hostHandles?: boolean;

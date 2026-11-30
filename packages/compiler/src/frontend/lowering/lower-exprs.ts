@@ -6,7 +6,7 @@ import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
+import { browserTarget, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
 import { literalValues } from "../literal-values.js";
@@ -289,14 +289,14 @@ export function lowerExpr(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     }
   }
 
-/** EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1, browser target with native dyn only): a JavaScript class instance a
+/** Typed JS class instances (jsTypedObjectsEnabled: browser target with native dyn, on by default): a JavaScript class instance a
  * JavaScript binding holds typed keeps its type only where it is used as a class method uses `this`: a declared field or
  * accessor read or written (not deleted, and a field not called), a declared method called, or the value passed on (an
  * argument, an initializer, a return). Any other use (`in`, equality, a spread, a computed key, an object literal's
  * value) converts it to a dynamic value there, the same object, and takes the dynamic path it took before. Other
  * targets always type JavaScript class instances and keep their own rules (descriptor and copy refusals among them). */
 function jsTypedObjectUse(lowerer: Lowerer, expr: ts.Expression, lowered: IrExpr): IrExpr {
-  if (process.env["SCRIPTC_JS_TYPED_OBJECTS"] !== "1" || !browserTarget() || !nativeDyn() || lowered.type.kind !== "object" || !ts.isIdentifier(expr)) return lowered;
+  if (!jsTypedObjectsEnabled() || lowered.type.kind !== "object" || !ts.isIdentifier(expr)) return lowered;
   if (!isJsSourceFile(expr.getSourceFile())) return lowered;
   const info = lowerer.classes.get(lowered.type.className);
   if (!info?.decl || !isJsSourceFile(info.decl.getSourceFile())) return lowered;

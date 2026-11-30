@@ -81,6 +81,8 @@ const render = (prog: FdProgram, fuse: boolean): string => {
   const out: string[] = [];
   const fn = (f: FdFunction): string => {
     const types = new Map<string, string>(f.params.map(p => [p.name, p.ty]));
+    // An `out` parameter is a module variable `<function>$<name>`; a call copies them into its argument locals.
+    const outs = new Set(f.params.filter(p => p.out).map(p => p.name));
     const consts = new Map<string, { float: boolean }>(prog.consts);
     const scan = (s: FdStmt | undefined): void => {
       if (!s) return;
@@ -109,11 +111,17 @@ const render = (prog: FdProgram, fuse: boolean): string => {
     const ex = (e: FdExpr): string => {
       switch (e.k) {
         case "num": return e.float || e.v >= 0 ? String(e.v) : `(${e.v})`;
-        case "id": return e.name;
+        case "id": return outs.has(e.name) ? `${f.name}$${e.name}` : e.name;
         case "un": return `(${e.op}${ex(e.e)})`;
         case "cond": return `(${ex(e.c)} ? ${ex(e.a)} : ${ex(e.b)})`;
         case "idx": return `${e.arr}[${ex(e.i)}]`;
-        case "call": return `${e.name}(${e.args.map(ex).join(", ")})`;
+        case "call": {
+          const g = prog.functions.get(e.name);
+          if (!g?.params.some(p => p.out)) return `${e.name}(${e.args.map(ex).join(", ")})`;
+          const ins = e.args.filter((_, i) => !g.params[i]!.out).map(ex).join(", ");
+          const copies = g.params.flatMap((p, i) => p.out ? [`${ex(e.args[i]!)} = ${g.name}$${p.name}`] : []);
+          return `(${g.name}$r = ${e.name}(${ins}), ${copies.join(", ")}, ${g.name}$r)`;
+        }
         case "bin": {
           if (fuse && isF(e) && (e.op === "+" || e.op === "-")) {
             const mul = (x: FdExpr): x is Extract<FdExpr, { k: "bin" }> => x.k === "bin" && x.op === "*" && isF(x);
@@ -143,7 +151,8 @@ const render = (prog: FdProgram, fuse: boolean): string => {
         case "expr": return `${pad}${ex(s.e)};\n`;
       }
     };
-    return `function ${f.name}(${f.params.map(p => p.name).join(", ")}) {\n${f.body.map(s => st(s, " ")).join("")}}\n`;
+    const decl = f.params.some(p => p.out) ? `let ${[f.name + "$r", ...[...outs].map(n => `${f.name}$${n}`)].map(n => `${n} = 0`).join(", ")};\n` : "";
+    return `${decl}function ${f.name}(${f.params.filter(p => !p.out).map(p => p.name).join(", ")}) {\n${f.body.map(s => st(s, " ")).join("")}}\n`;
   };
   for (const [n, v] of prog.consts) out.push(`const ${n} = ${v.v};\n`);
   for (const [n, t] of prog.tables) out.push(`const ${n} = new ${t.ty === "f64[]" ? "Float64Array" : "Int32Array"}([${t.values.join(", ")}]);\n`);
@@ -246,4 +255,79 @@ describe("in-module math: against V8", () => {
     expect(bad).toBeUndefined();
     expect(miss / total).toBeLessThan(0.003);
   });
+});
+
+/* Math.sin and Math.cos at call sites that take both of one argument share one `sincos` evaluation through a one-entry cache
+ * keyed by the argument's bits (pairedRoutine). Every answer must be the routine's own, whatever came before it. */
+/** The compiler's feature set (emitter.ts FEATURES), the one its optimizer runs under. */
+const FEATURES = binaryen.Features.GC | binaryen.Features.ReferenceTypes | binaryen.Features.ExceptionHandling | binaryen.Features.BulkMemory
+  | binaryen.Features.SignExt | binaryen.Features.NontrappingFPToInt | binaryen.Features.Multivalue | binaryen.Features.TailCall
+  | binaryen.Features.MutableGlobals | binaryen.Features.SIMD128 | binaryen.Features.BulkMemoryOpt | binaryen.Features.ExtendedConst;
+const buildPaired = (): Record<string, (x: number) => number> => {
+  const m = new binaryen.Module();
+  m.setFeatures(FEATURES);
+  const helpers = new Set<string>();
+  const defineHelper = (name: string, define: () => void): string => { if (!helpers.has(name)) { helpers.add(name); define(); } return name; };
+  const fd = fdlibmFor({ m, defineHelper, program });
+  for (const [name, routine] of [["ps", fd.pairedRoutine("sin")], ["pc", fd.pairedRoutine("cos")], ["s", fd.routine("sin")], ["c", fd.routine("cos")]] as const) {
+    m.addFunction(`w.${name}`, binaryen.f64, binaryen.f64, [], m.call(routine, [m.local.get(0, binaryen.f64)], binaryen.f64));
+    m.addFunctionExport(`w.${name}`, name);
+  }
+  expect(m.validate()).toBeTruthy();
+  binaryen.setOptimizeLevel(2); binaryen.setShrinkLevel(0); m.optimize();
+  expect(m.validate()).toBeTruthy();
+  const bin = m.emitBinary();
+  m.dispose();
+  return new engine.Instance(new engine.Module(bin), {}).exports as Record<string, (x: number) => number>;
+};
+
+describe("in-module math: sin and cos pairs", () => {
+  const p = buildPaired();
+  test("a fresh cache answers +0 exactly, and -0 is a different argument", () => {
+    const q = buildPaired();
+    expect(Object.is(q["pc"]!(0), 1)).toBe(true);
+    expect(Object.is(q["ps"]!(0), 0)).toBe(true);
+    expect(Object.is(q["ps"]!(-0), -0)).toBe(true);
+    expect(Object.is(q["pc"]!(-0), 1)).toBe(true);
+  });
+  test("paired answers equal the routines bit for bit, in either order and with arguments changing between calls", () => {
+    let bad: string | undefined;
+    const check = (x: number, got: number, want: number, what: string): void => { if (!bad && !same(got, want)) bad = `${what}(${x}): ${got} vs ${want}`; };
+    let prev = 0.25;
+    sweep("sin", (x) => {
+      check(x, p["ps"]!(x), p["s"]!(x), "sin");
+      check(x, p["pc"]!(x), p["c"]!(x), "cos");
+      check(x, p["pc"]!(prev), p["c"]!(prev), "cos after another");
+      check(x, p["ps"]!(x), p["s"]!(x), "sin again");
+      prev = x;
+    });
+    for (const x of [NaN, -NaN, fromBits(0x7ff80000, 1), Infinity, -Infinity]) { check(x, p["ps"]!(x), p["s"]!(x), "sin"); check(x, p["pc"]!(x), p["c"]!(x), "cos"); }
+    expect(bad).toBeUndefined();
+  });
+});
+
+/* Node-side differential over millions of arguments: sin, cos and the paired routines against V8's Math (bit for bit where V8
+ * evaluates fdlibm plainly, as on x64; against the multiply-add-fused evaluation of the source on arm64, which the tests above
+ * tie to V8). The ranges are the reduction's: below pi/4, the medium path (to 2^20 * pi/2), the large path, random bits. */
+describe("in-module math: sin and cos over millions of arguments", () => {
+  const p = buildPaired();
+  const oracle = V8_ARM ? { sin: fused["sin"]!, cos: fused["cos"]! } : { sin: Math.sin, cos: Math.cos };
+  const ranges: [string, () => number, number][] = [
+    ["below pi/4", () => (rand() - 0.5) * (PI / 2), 400000],
+    ["transform half angles", () => (rand() - 0.5) * 60, 600000],
+    ["to 10^4", () => (rand() - 0.5) * 2e4, 400000],
+    ["medium path", () => (rand() - 0.5) * 2 ** 21 * PI, 300000],
+    ["large path", () => (rand() - 0.5) * 1e18, 150000],
+    ["any bits", () => fromBits(rand() * 2 ** 32, rand() * 2 ** 32), 300000],
+  ];
+  for (const [label, gen, count] of ranges) {
+    test(`${label}: ${count} arguments`, () => {
+      let bad: string | undefined;
+      for (let i = 0; i < count && !bad; i++) {
+        const x = gen(), s = oracle.sin(x), c = oracle.cos(x);
+        if (!same(p["s"]!(x), s) || !same(p["c"]!(x), c) || !same(p["pc"]!(x), c) || !same(p["ps"]!(x), s)) bad = `${x}: sin ${p["s"]!(x)} vs ${s}, cos ${p["c"]!(x)} vs ${c}`;
+      }
+      expect(bad).toBeUndefined();
+    });
+  }
 });

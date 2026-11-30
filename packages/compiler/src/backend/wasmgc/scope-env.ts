@@ -35,6 +35,10 @@
  * SCRIPTC_WASMGC_NO_SCOPE_GROUPS=1 turns the whole layout off (A/B). */
 import type { IrExpr, IrFunction, IrLocal, IrStmt, IrType } from "../../ir/ir.js";
 import type { SiteProfileIndex } from "./site-profile.js";
+import { numberValueOf } from "./number-shadows.js";
+
+/** The suffix of a closure's number clone (ir/number-clones-wasmgc.ts): it runs with its function's environment. */
+const CLONE_SUFFIX = "%num";
 
 export interface ScopeGroup {
   /** The struct type's key: the member types (groups with the same member types share a type). */
@@ -46,7 +50,15 @@ export interface ScopeGroup {
   /** The body's top list: allocated by the prologue (with the parameters' values). */
   top: boolean;
   params: Set<string>;
+  /** Number shadows (SCRIPTC_JS_NUMBER_PATHS=1): per shadowed member's field, its f64 and state companions' fields
+   * (appended after the members, so `types` is longer than `members`). */
+  shadows?: Map<number, GroupShadow>;
 }
+
+/** A captured dyn binding's number companions in its scope struct: `num` holds the number while the state `st` is 1
+ * (the dyn field is stale) or 2 (the dyn field caches its box); 0, the struct's default, means the dyn field holds the
+ * value. The same protocol as class fields' number shadows (number-shadows.ts). */
+export interface GroupShadow { num: number; st: number }
 
 export type Carrier = { kind: "box"; type: IrType } | { kind: "group"; group: ScopeGroup };
 
@@ -81,7 +93,7 @@ function walk(root: unknown, visit: (node: Record<string, unknown>, container: u
   go(root, null);
 }
 
-export function scopeEnvironments(emitted: readonly IrFunction[], functions: ReadonlyMap<string, IrFunction>, profile?: SiteProfileIndex): ScopeEnvironments {
+export function scopeEnvironments(emitted: readonly IrFunction[], functions: ReadonlyMap<string, IrFunction>, profile?: SiteProfileIndex, numberShadows = false): ScopeEnvironments {
   const out: ScopeEnvironments = { groups: [], members: new Map(), layouts: new Map() };
   if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_SCOPE_GROUPS"] === "1") return out;
   const emittedNames = new Set(emitted.map(f => f.name));
@@ -190,7 +202,13 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
     out.layouts.set(name, layout);
     return layout;
   };
-  for (const f of emitted) if (f.captures?.length) layoutOf(f.name);
+  for (const f of emitted) if (f.captures?.length && !f.name.endsWith(CLONE_SUFFIX)) layoutOf(f.name);
+  // A closure's number clone runs with its function's environment: the same layout.
+  for (const f of emitted) if (f.captures?.length && f.name.endsWith(CLONE_SUFFIX)) {
+    const base = out.layouts.get(f.name.slice(0, -CLONE_SUFFIX.length));
+    if (base) out.layouts.set(f.name, base);
+  }
+  if (numberShadows) planGroupShadows(out, emitted);
   // SCRIPTC_WASMGC_SCOPE_REPORT=1: what the layout grouped (debugging).
   if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_SCOPE_REPORT"]) {
     const layouts = [...out.layouts.values()], lifted = emitted.filter(f => f.captures?.length).length;
@@ -199,4 +217,40 @@ export function scopeEnvironments(emitted: readonly IrFunction[], functions: Rea
     if (process.env["SCRIPTC_WASMGC_SCOPE_REPORT"] === "2") for (const g of out.groups) console.error(`  group ${g.fn}: ${g.members.join(", ")}${g.top ? " (top)" : ""}`);
   }
   return out;
+}
+
+/** Number shadows for the captured dyn bindings of scope structs that some write (in the declaring function or a
+ * closure laid out over the struct) gives a value the compiler holds as an f64. Each gets an f64 and a state field
+ * appended to its group's struct; the group's key changes with them (groups that share a struct type still agree). */
+function planGroupShadows(out: ScopeEnvironments, emitted: readonly IrFunction[]): void {
+  const numberWrites = new Map<ScopeGroup, Set<number>>();
+  const note = (g: ScopeGroup, field: number) => { let s = numberWrites.get(g); if (!s) numberWrites.set(g, s = new Set()); s.add(field); };
+  for (const f of emitted) {
+    const ids = new Map<string, { group: ScopeGroup; field: number }>(out.members.get(f.name) ?? []);
+    const layout = out.layouts.get(f.name);
+    if (layout) f.captures?.forEach((c, i) => {
+      const carrier = layout.carriers[layout.slot[i]!]!;
+      if (carrier.kind === "group") ids.set(c.localId, { group: carrier.group, field: layout.field[i]! });
+    });
+    if (!ids.size) continue;
+    walk(f.body, node => {
+      const id = node["localId"];
+      if (typeof id !== "string") return;
+      const m = ids.get(id);
+      if (!m || m.group.types[m.field]?.kind !== "dyn") return;
+      const value = node["kind"] === "assign" ? node["value"] : node["kind"] === "varDecl" ? node["init"] : null;
+      if (value && numberValueOf(value as IrExpr) !== null) note(m.group, m.field);
+    });
+  }
+  for (const [g, fields] of numberWrites) {
+    const shadows = new Map<number, GroupShadow>();
+    const types = [...g.types];
+    for (const field of [...fields].sort((a, b) => a - b)) {
+      shadows.set(field, { num: types.length, st: types.length + 1 });
+      types.push({ kind: "f64" }, { kind: "bool" });
+    }
+    g.shadows = shadows;
+    g.types = types;
+    g.key = types.map(typeKey).join(",") + `;shadow:${[...shadows.keys()].join(",")}`;
+  }
 }

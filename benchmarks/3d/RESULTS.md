@@ -608,3 +608,112 @@ Neither moves these scenes, because neither is on their frame path. No compiled-
 ### three.js
 
 `recipes/three.intrinsics.json` maps `Matrix4.prototype.multiplyMatrices` (0.187.0) through `recipes/three-math.ts` onto `mat4MulElements`. Its equivalence check passes against the method in three.js itself (512 rounds, with `this` as either or both operands). three.js now compiles into the module (the section above); this recipe was checked against the method under Node but has not been measured compiled in, where untyped member reads dominate the frame. `Matrix4.elements` is a plain array, which compiles to a GC array that has no vector loads, so this recipe gives a scalar kernel with typed element access, not SIMD.
+
+### Number paths: number reads through property dispatchers on untyped receivers
+
+With `SCRIPTC_JS_NUMBER_PATHS=1`, a number-shadowed field read in a number context through a receiver nothing types (`quaternion._x` in `Matrix4.compose`, `v.x` in `Vector3.dot`) now takes the shadow's number through a number form of the property dispatcher; it boxed the number there before, once per write (the box moved from the write to the read). Interleaved, checksums equal (`receipts/three-np-untyped-reads.json`, 8 pages; `lite-np-untyped-reads.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,874,486 B | 10.015 ms | 31.897 ms |
+| three.js, number paths | 8,975,214 B | 9.955 ms | 30.808 ms |
+| three.js, number paths and untyped number reads | 9,008,887 B | 9.920 ms | 31.527 ms |
+| Babylon Lite, default | 554,555 B | 0.697 ms | 4.727 ms |
+| Babylon Lite, number paths | 568,930 B | 0.580 ms | 3.595 ms |
+| Babylon Lite, number paths and untyped number reads | 569,053 B | 0.575 ms | 3.712 ms |
+
+Within the runs' spread on both. A profile of three.js at 10,000 meshes shows the reads cheaper (`Matrix4.compose` 6.2% → 3.7% inclusive) but `$box.num` unchanged (3.1% → 3.0%): the boxes it removes are few; most of the rest are numbers that method-call dispatchers return and the scene's own property writes.
+
+### Number paths: number returns through method-call dispatchers (first form, slower)
+
+A call through a method-call dispatcher in a number context (`planes[i].distanceToPoint(center)`) took the method's f64 result boxed by the class arm. The first form asked a number helper at the site and, on a miss, called the dispatcher there too. Interleaved, checksums equal (`receipts/three-np-number-calls.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, number paths | 8,975,214 B | 9.682 ms | 29.573 ms |
+| three.js, number paths and untyped number reads | 9,008,887 B | 10.045 ms | 29.942 ms |
+| three.js, number paths, untyped number reads and number calls | 9,013,626 B | 10.355 ms | 32.165 ms |
+
+Slower: with two calls at each site the larger callers lost inlining (`Frustum.intersectsSphere` 3.5% → 8.0% inclusive at 10,000 meshes, `Vector3.dot` and `Plane.distanceToPoint` frames of their own). The form that followed makes one call at the site (the helper calls the dispatcher on a miss).
+
+### Number paths: one call at the site (both extensions opt-in)
+
+Each number helper now calls the dispatcher itself on a miss, so a site holds one call; the call helper also sets its flag after the method returns (a method that made number calls of its own could otherwise be run twice). Interleaved, checksums equal (`receipts/three-np-single-call-sites.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, number paths | 8,975,214 B | 9.787 ms | 30.195 ms |
+| three.js, number paths and untyped number reads (two calls a site) | 9,008,887 B | 9.875 ms | 30.152 ms |
+| three.js, number paths and untyped number reads | 9,019,396 B | 9.978 ms | 30.065 ms |
+| three.js, number paths, untyped number reads and number calls | 9,023,941 B | 9.965 ms | 30.805 ms |
+
+Neither moves three.js: the boxes they remove (up to about 20 per mesh and frame) and the dispatch they shorten are not where its frame time goes. Both stay available within number paths as `SCRIPTC_WASMGC_UNTYPED_NUMBER_READS=1` and `SCRIPTC_WASMGC_NUMBER_CALLS=1`; with number paths alone, modules are byte-identical to those before them.
+
+### Absent names on class instances through a cache of chain shapes (opt-in)
+
+`camera.isArrayCamera` on a PerspectiveCamera and `object.boundingSphere` on a Mesh read names the receiver's class does not have, but some object does, so each read took the property dispatcher's slow path and walked the instance's property bag and its prototype chain (a shape search per object). With `SCRIPTC_WASMGC_ABSENT_CHAIN=1` the reader front asks a cache of the chain's shapes first (up to five objects, the bag first, read along the objects' current prototype links): a shared shape never changes its keys, so a chain whose objects have the cached shapes, in order, still lacks the name. Two changes widen where the front has that step: a name armed for more than six classes takes it when the front's roots cover all of them (`boundingSphere`, armed for BufferGeometry and its subclasses), and a class whose bag is made over a prototype chosen by `instanceof` tests (a bag helper shared with constructed subclasses: PerspectiveCamera with ArrayCamera) counts as having a plain bag, as one made over its own prototype does.
+
+`SCRIPTC_WASMGC_CHAIN_GET=1` adds the same cache, with the value, to a class arm that reads a name along the bag (`if (hasKey(bag, k)) return bagGet(bag, k)`: a method some code also assigns on an instance), and evaluates the bag once there instead of three times. Interleaved, checksums equal (`receipts/three-absent-chain-cache.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,486,337 B | 9.995 ms | 30.623 ms |
+| three.js, absent-chain cache | 8,576,963 B | 9.395 ms | 28.500 ms |
+| three.js, absent-chain cache and chain reads | 8,526,595 B | 9.475 ms | 28.245 ms |
+| three.js, number paths | 8,587,064 B | 9.775 ms | 29.635 ms |
+| three.js, number paths and absent-chain cache | 8,677,689 B | 9.210 ms | 27.833 ms |
+| three.js, number paths, absent-chain cache and chain reads | 8,626,078 B | 9.300 ms | 27.843 ms |
+
+The absent-chain cache: −6.0% at 1,000 meshes and −6.9% at 10,000 by default, −5.8% and −6.1% with number paths, for +90.6 KB (a cache at each of three.js's 1,278 reader fronts with an absent step). The chain reads do not move the frame: three.js's hot method read along a bag (`this.updateMatrix()` in `updateMatrixWorld`, which reads the method from the bag because some code assigns the name) is a plain read of the bag, not a class arm; the bag evaluated once takes 50 KB off. The Babylon Lite module is byte-identical with both variables (550,405 B): no reader front or class arm of it takes either. Without them, modules are byte-identical to those before.
+
+### Inherited reads through a table of chain shapes (opt-in)
+
+`this.updateMatrix()` in three.js's `updateMatrixWorld` reads the method from the instance's property bag (some code assigns the name, so an own property may shadow it): a plain read of the bag, whose inline cache keeps own keys only, so each read searched the bag's own keys and walked to Object3D's prototype data. With `SCRIPTC_WASMGC_CHAIN_GET=1` the generic read (`$obj.getAt`) asks a table first, one entry per key: the object's own shape, its prototypes' shapes in order (up to five) and the slot of the prototype holding the key, or that none does. An object of the entry's own shape whose prototypes have the entry's shapes along their current links reads the slot (a data property) at once, or the key's absence; any other read walks as before and refills the entry when every shape on the way is shared. The read's dispatcher fell from 99 ms to 40 ms of a 10,000-mesh profile. Interleaved, checksums equal (`receipts/three-chain-table.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,486,337 B | 9.580 ms | 30.518 ms |
+| three.js, absent-chain cache | 8,576,963 B | 9.235 ms | 28.245 ms |
+| three.js, absent-chain cache and chain reads | 8,527,033 B | 9.227 ms | 27.917 ms |
+| three.js, number paths | 8,587,064 B | 9.630 ms | 29.860 ms |
+| three.js, number paths and absent-chain cache | 8,677,689 B | 9.043 ms | 27.798 ms |
+| three.js, number paths, absent-chain cache and chain reads | 8,626,516 B | 9.120 ms | 27.267 ms |
+
+The table adds −1.2% at 10,000 meshes by default and −1.9% with number paths, and nothing at 1,000. It is in a helper every dynamic read reaches, so the Babylon Lite module changes with it (two interleaved runs, `receipts/lite-chain-table.json` and `receipts/lite-chain-table-2.json`, checksums equal):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| Babylon Lite, default (first run) | 550,405 B | 0.655 ms | 4.665 ms |
+| Babylon Lite, absent-chain cache and chain reads (first run) | 550,837 B | 0.587 ms | 4.810 ms |
+| Babylon Lite, default (second run) | 550,405 B | 0.590 ms | 4.380 ms |
+| Babylon Lite, absent-chain cache and chain reads (second run) | 550,837 B | 0.545 ms | 4.468 ms |
+
+Faster at 1,000 meshes and slower at 10,000 (+3.1% and +2.0%) in both runs: a read the table cannot answer now asks it first.
+
+### Inline object slots without a profile (a measurement, not a change)
+
+The bag reads left at the top of three.js's profile (`this._onChangeCallback` in Euler's setters, `position` and the other defined properties of Object3D) walk object → slots array → value through memory a frame touches once per mesh. `experimentalDynInlineSlots` (`build-wasm.mjs --inline-slots N`; off unless a profile guides the build) keeps an object's first slots in the object itself, one allocation and one load fewer. Interleaved, checksums equal (`receipts/three-inline-slots.json`, `receipts/lite-inline-slots.json`, 10 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,486,337 B | 9.370 ms | 29.780 ms |
+| three.js, five inline slots | 8,442,277 B | 9.635 ms | 30.050 ms |
+| three.js, number paths, absent-chain cache and chain reads | 8,626,516 B | 9.035 ms | 26.477 ms |
+| three.js, the same and five inline slots | 8,582,338 B | 9.520 ms | 27.145 ms |
+| Babylon Lite, default | 550,405 B | 0.532 ms | 4.663 ms |
+| Babylon Lite, five inline slots | 546,741 B | 0.530 ms | 4.647 ms |
+
+Slower on three.js (+0.9% and +2.5% at 10,000 meshes, more at 1,000) and neutral on Babylon Lite. An inline-cached read's slot is a run-time index, which an inline field answers only through a branch table, and that costs more than the load it saves. It stays off.
+
+### A class arm's bag evaluated once (default)
+
+A class arm that reads a name along the instance's property bag (`if (hasKey(bag, k)) return bagGet(bag, k)`) evaluated the bag (a call of the class's properties helper on the receiver, behind its checked cast) once for the test and once for the read. It is now evaluated once, for every such arm: in property dispatchers, their class arms and the computed-key helpers. The helper makes the bag on first use and answers the same one after, so nothing observable changes. Interleaved, checksums equal (`receipts/three-bag-once.json`, `receipts/lite-bag-once.json`, 10 pages; the Babylon Lite run without the post-run pixel check, whose WebGPU read-back fails in this container's SwiftShader):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, before | 8,494,235 B | 9.432 ms | 27.730 ms |
+| three.js, bag evaluated once | 8,430,005 B | 9.270 ms | 27.907 ms |
+| Babylon Lite, before | 555,761 B | 0.655 ms | 4.420 ms |
+| Babylon Lite, bag evaluated once | 555,785 B | 0.645 ms | 4.435 ms |
+
+Level on both, and three.js's module is 64 KB (0.76%) smaller.

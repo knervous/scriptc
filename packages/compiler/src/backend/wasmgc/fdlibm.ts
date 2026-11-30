@@ -32,7 +32,11 @@ export type FdStmt =
   | { k: "continue" }
   | { k: "block"; body: FdStmt[] }
   | { k: "expr"; e: FdExpr };
-export interface FdFunction { name: string; params: { name: string; ty: FdTy }[]; ret: FdTy; body: FdStmt[] }
+/** `inline`: every call expands the body in place (fresh locals; a `return` leaves the expansion with its value), so the
+ * routine costs no call and its arithmetic is the same instructions in the same order. An `out` parameter (inline functions
+ * only) names a caller local: the argument must be a local's name, and the body reads and writes that local directly, which
+ * gives an inline routine more than one result without globals. */
+export interface FdFunction { name: string; params: { name: string; ty: FdTy; out?: boolean }[]; ret: FdTy; body: FdStmt[]; inline?: boolean }
 export interface FdProgram {
   consts: Map<string, { v: number; float: boolean }>;
   tables: Map<string, { ty: "f64[]" | "i32[]"; values: number[] }>;
@@ -179,17 +183,26 @@ export const parseFdlibm = (src: string): FdProgram => {
   };
   const program: FdProgram = { consts: new Map(), tables: new Map(), globals: new Map(), functions: new Map() };
   while (peek().t !== "eof") {
+    const inline = isId("inline") && toks[p + 1]?.t === "id" && toks[p + 1]!.s === "function";
+    if (inline) p++;
     if (isId("function")) {
       p++;
       const name = ident();
       eat("(");
-      const params: { name: string; ty: FdTy }[] = [];
-      while (!isP(")")) { const n = ident(); eat(":"); params.push({ name: n, ty: type() }); if (isP(",")) p++; }
+      const params: { name: string; ty: FdTy; out?: boolean }[] = [];
+      while (!isP(")")) {
+        const out = isId("out") && toks[p + 1]?.t === "id";
+        if (out) p++;
+        const n = ident(); eat(":");
+        params.push({ name: n, ty: type(), ...(out ? { out: true } : {}) });
+        if (isP(",")) p++;
+      }
       p++;
       eat(":");
       const ret = type();
       const body = block();
-      program.functions.set(name, { name, params, ret, body: (body as { body: FdStmt[] }).body });
+      if (!inline && params.some(q => q.out)) throw new Error(`fdlibm source: ${name} has an out parameter but is not inline`);
+      program.functions.set(name, { name, params, ret, body: (body as { body: FdStmt[] }).body, ...(inline ? { inline: true } : {}) });
     } else if (isId("const") || isId("let")) {
       const mutable = next().s === "let";
       const name = ident();
@@ -219,10 +232,15 @@ export const parseFdlibm = (src: string): FdProgram => {
 type Ref = { e: number; ty: FdTy };
 interface FnCtx {
   locals: Map<string, { idx: number; ty: FdTy }>;
+  /** The Wasm function's declared locals (shared by the inline expansions in it). */
   localTypes: number[];
+  /** The Wasm function's parameter count (local indices start after it). */
+  nparams: number;
   consts: Map<string, { v: number; float: boolean }>;
   ret: FdTy;
   loops: { brk: string; cont: string }[];
+  /** In an inline expansion: the block label a `return` leaves with its value. */
+  inlineExit?: string;
 }
 
 /** The routines a program may reach, by Math name. */
@@ -279,13 +297,37 @@ class FdlibmEmitter {
   /** The internal function implementing Math.<fn>. */
   routine(fn: string): string { return this.fn(fn); }
 
+  /** Math.sin or Math.cos for a call site whose function also takes the other of an equal argument: both come from one
+   * `sincos` evaluation, kept with the argument's bits in a one-entry cache, so the second of a pair reads the first's
+   * result. A different argument (any bit) recomputes, so the result is always exactly the routine's. */
+  pairedRoutine(fn: "sin" | "cos"): string {
+    const internal = `$fdlibm.${fn}.paired`;
+    return this.host.defineHelper(internal, () => {
+      const m = this.m, f64 = binaryen.f64, i64 = binaryen.i64;
+      const sincos = this.fn("sincos");
+      const sinG = this.global("sc_sin", "f64", this.host.program.globals.get("sc_sin")!.init);
+      const cosG = this.global("sc_cos", "f64", this.host.program.globals.get("sc_cos")!.init);
+      // The cache starts as the bits of +0, whose sin and cos the two globals start with.
+      const argG = this.host.defineHelper("$fdlibm.sc_arg", () => { m.addGlobal("$fdlibm.sc_arg", i64, true, m.i64.const(0n as unknown as number)); });
+      const x = () => m.local.get(0, f64);
+      m.addFunction(internal, f64, f64, [], m.block(null, [
+        m.if(m.i64.ne(m.i64.reinterpret(x()), m.global.get(argG, i64)), m.block(null, [
+          m.drop(m.call(sincos, [x()], f64)),
+          m.global.set(argG, m.i64.reinterpret(x())),
+        ], binaryen.none)),
+        m.global.get(fn === "sin" ? sinG : cosG, f64),
+      ], f64));
+    });
+  }
+
   private fn(name: string): string {
     const f = this.host.program.functions.get(name);
     if (!f) throw new Error(`fdlibm source: no function ${name}`);
     const internal = `$fdlibm.${name}`;
     return this.host.defineHelper(internal, () => {
       const m = this.m;
-      const ctx: FnCtx = { locals: new Map(), localTypes: [], consts: new Map(), ret: f.ret, loops: [] };
+      if (f.params.some(q => q.out)) throw new Error(`fdlibm source: ${name} has out parameters and cannot be a routine`);
+      const ctx: FnCtx = { locals: new Map(), localTypes: [], nparams: f.params.length, consts: new Map(), ret: f.ret, loops: [] };
       const paramTypes: number[] = [];
       f.params.forEach((q, idx) => { ctx.locals.set(q.name, { idx, ty: q.ty }); paramTypes.push(this.wasmType(q.ty)); });
       const body = f.body.map(s => this.stmt(s, ctx));
@@ -480,16 +522,38 @@ class FdlibmEmitter {
     }
     const f = this.host.program.functions.get(e.name);
     if (!f) throw new Error(`fdlibm source: unknown function ${e.name}`);
+    if (f.inline) return this.expand(f, e.args, ctx);
     const name = this.fn(e.name);
     return { e: m.call(name, f.params.map((q, i) => this.value(e.args[i]!, ctx, q.ty).e), this.wasmType(f.ret)), ty: f.ret };
   }
 
   private declare(ctx: FnCtx, name: string, ty: FdTy): number {
     if (ctx.locals.has(name)) throw new Error(`fdlibm source: ${name} is declared twice`);
-    const idx = [...ctx.locals.values()].length;
+    const idx = ctx.nparams + ctx.localTypes.length;
     ctx.locals.set(name, { idx, ty });
     ctx.localTypes.push(this.wasmType(ty));
     return idx;
+  }
+
+  /** An inline function's body in place of a call: its parameters become fresh locals of the calling function, set from
+   * the arguments in order (an `out` parameter is the caller's local itself), and a `return` leaves the block. */
+  private expand(f: FdFunction, args: FdExpr[], ctx: FnCtx): Ref {
+    const m = this.m, exit = `fi${this.labels++}`;
+    const sub: FnCtx = { locals: new Map(), localTypes: ctx.localTypes, nparams: ctx.nparams, consts: new Map(), ret: f.ret, loops: [], inlineExit: exit };
+    const sets: number[] = [];
+    f.params.forEach((q, i) => {
+      const arg = args[i]!;
+      if (q.out) {
+        const target = arg.k === "id" ? ctx.locals.get(arg.name) : undefined;
+        if (!target || target.ty !== q.ty) throw new Error(`fdlibm source: out argument ${i} of ${f.name} must be a ${q.ty} local`);
+        sub.locals.set(q.name, target);
+        return;
+      }
+      const value = this.value(arg, ctx, q.ty).e;
+      sets.push(m.local.set(this.declare(sub, q.name, q.ty), value));
+    });
+    const body = f.body.map(s => this.stmt(s, sub));
+    return { e: m.block(exit, [...sets, ...body, m.unreachable()], this.wasmType(f.ret)), ty: f.ret };
   }
   private zero(ty: FdTy): number {
     const m = this.m;
@@ -532,7 +596,9 @@ class FdlibmEmitter {
       }
       case "incr": return this.assignTo(s.target, (cur) => ({ e: cur.ty === "f64" ? m.f64.add(cur.e, m.f64.const(s.delta)) : m.i32.add(cur.e, m.i32.const(s.delta)), ty: cur.ty }), ctx);
       case "if": return m.if(this.value(s.c, ctx, "i32").e, this.stmt(s.then, ctx), s.else ? this.stmt(s.else, ctx) : undefined);
-      case "return": return s.e ? m.return(this.value(s.e, ctx, ctx.ret).e) : m.return();
+      case "return":
+        if (ctx.inlineExit) { if (!s.e) throw new Error("fdlibm source: an inline function returns a value"); return m.br(ctx.inlineExit, undefined, this.value(s.e, ctx, ctx.ret).e); }
+        return s.e ? m.return(this.value(s.e, ctx, ctx.ret).e) : m.return();
       case "expr": { const r = this.value(s.e, ctx); return m.drop(r.e); }
       case "break": return m.br(ctx.loops[ctx.loops.length - 1]!.brk);
       case "continue": return m.br(ctx.loops[ctx.loops.length - 1]!.cont);

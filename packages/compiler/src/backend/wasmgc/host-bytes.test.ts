@@ -101,3 +101,52 @@ describe("bytes.unshared: a shared view copied by exactly its range, as its own 
     expect(bytesOf(b)).toEqual([1, 2]);
   });
 });
+
+// experimentalPageBuffersStayPage: a module that exports its page-buffer copy as bytesAdoptLazy keeps a page
+// ArrayBuffer the page's at the crossing (js.toDyn, js.classify, js.unwrapAny), and copies it in only when it asks
+// (bytes.adoptPage), once per page buffer. A module exporting bytesAdoptPage gets the copy at the crossing.
+describe("page ArrayBuffers: copied at the crossing, or on request", () => {
+  const copies = () => {
+    const made: ArrayBuffer[] = [];
+    return { made, adopt: (b: ArrayBuffer) => { made.push(b); return { copyOf: b }; } };
+  };
+  const hostWith = (exports: Record<string, unknown>) => wasmGcHostImports({}, { exports: exports as never }).host as Record<string, (...a: unknown[]) => unknown>;
+  test("bytesAdoptLazy: the crossing keeps the page's buffer; bytes.adoptPage copies once", () => {
+    const c = copies(), h = hostWith({ bytesAdoptLazy: c.adopt });
+    const page = new ArrayBuffer(8);
+    expect(h["js.toDyn"]!(page)).toBe(page);
+    expect(h["js.classify"]!(page)).toBe(5);
+    expect(h["js.unwrapAny"]!(page)).toBe(null);
+    const first = h["bytes.adoptPage"]!(page);
+    expect(first).toEqual({ copyOf: page });
+    expect(h["bytes.adoptPage"]!(page)).toBe(first);
+    expect(c.made).toEqual([page]);
+  });
+  test("bytes.adoptPage: null for anything but a fixed-length page ArrayBuffer", () => {
+    const c = copies(), h = hostWith({ bytesAdoptLazy: c.adopt });
+    for (const v of [null, 3, "x", new Uint8Array(4), new DataView(new ArrayBuffer(2)), new (ArrayBuffer as unknown as new (n: number, o: { maxByteLength: number }) => ArrayBuffer)(4, { maxByteLength: 8 }), {}])
+      expect(h["bytes.adoptPage"]!(v)).toBe(null);
+    expect(c.made).toEqual([]);
+  });
+  test("bytes.adoptPage: a detached buffer is JavaScript's TypeError, before or after its copy", () => {
+    const c = copies(), h = hostWith({ bytesAdoptLazy: c.adopt });
+    const early = new ArrayBuffer(4), late = new ArrayBuffer(4);
+    h["bytes.adoptPage"]!(early);
+    (early as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+    (late as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+    expect(() => h["bytes.adoptPage"]!(early)).toThrow(new TypeError("Cannot perform Construct on a detached ArrayBuffer"));
+    expect(() => h["bytes.adoptPage"]!(late)).toThrow(TypeError);
+    expect(c.made).toEqual([early]);
+  });
+  test("bytesAdoptPage: copied at the crossing, the same copy each time", () => {
+    const c = copies(), h = hostWith({ bytesAdoptPage: c.adopt });
+    const page = new ArrayBuffer(8);
+    expect(h["js.classify"]!(page)).toBe(4);
+    const crossed = h["js.unwrapAny"]!(page);
+    expect(crossed).toEqual({ copyOf: page });
+    expect(h["js.toDyn"]!(page)).toBe(crossed);
+    // Without a lazy export the module never asks; the host answers null rather than a second copy.
+    expect(h["bytes.adoptPage"]!(new ArrayBuffer(2))).toBe(null);
+    expect(c.made).toEqual([page]);
+  });
+});

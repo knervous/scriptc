@@ -1195,17 +1195,28 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // experimentalDomMirror (dom-mirror.ts): a node compiled code created is
   // stamped with its struct, which every entry into compiled code returns.
   let mirroring = false;
-  const ourObject = (v: object): object | undefined => (mirroring ? NodeBrand.of(v) : undefined) ?? FacadeBrand.structOf(v) ?? facadeStructs.get(v);
+  // A module that holds its typed arrays raw in dyn (the dynRawTyped export): our own view of one enters as the
+  // compiled array it views, so one array is one value.
+  let rawTyped: boolean | undefined;
+  const rawTypedOf = (v: object): object | undefined => {
+    if (rawTyped === undefined) { if (!state.exports) return undefined; rawTyped = state.exports["dynRawTyped"] !== undefined; }
+    if (!rawTyped) return undefined;
+    const owner = viewOwners.get(v);
+    return owner;
+  };
+  const ourObject = (v: object): object | undefined => (mirroring ? NodeBrand.of(v) : undefined) ?? FacadeBrand.structOf(v) ?? facadeStructs.get(v) ?? rawTypedOf(v);
   /** A page ArrayBuffer entering compiled code: copied in (the module's bytesAdoptPage). The module memory's own
    * buffer (shared, or resizable when not) is never one: compiled storage crosses out as views over it. */
   // Once per page buffer: every later crossing of the same page ArrayBuffer answers the same compiled buffer, so
   // views over it alias and `===` holds, as in JS.
+  // A module built with experimentalPageBuffersStayPage exports the copy as bytesAdoptLazy instead: the crossing keeps the
+  // page's buffer, and the module asks for the copy (bytes.adoptPage) where it builds a view over it.
   const adoptedBuffers = new WeakMap<ArrayBuffer, object>();
-  const adoptPageBuffer = (v: object): object | undefined => {
+  const adoptPageBuffer = (v: object, exportName = "bytesAdoptPage"): object | undefined => {
     if (!(v instanceof ArrayBuffer) || (v as ArrayBuffer & { resizable?: boolean }).resizable === true) return undefined;
     const held = adoptedBuffers.get(v);
     if (held) return held;
-    const adopt = state.exports?.["bytesAdoptPage"] as ((b: ArrayBuffer) => object) | undefined;
+    const adopt = state.exports?.[exportName] as ((b: ArrayBuffer) => object) | undefined;
     if (!adopt) return undefined;
     const adopted = adopt(v);
     adoptedBuffers.set(v, adopted);
@@ -1405,6 +1416,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // values (the module's exported singletons, dynFromNum's box); one of our
     // wrappers becomes its compiled value (as js.unwrapAny).
     "js.toDyn": toDyn,
+    // experimentalPageBuffersStayPage: a page ArrayBuffer's compiled copy (made once), or null for any other value. A
+    // view over a detached buffer is JavaScript's TypeError (a DataView's message names its constructor instead), also
+    // when the copy was made before the buffer was detached: views made before then keep the copy.
+    "bytes.adoptPage": (v: any) => {
+      if (typeof v !== "object" || v === null) return null;
+      if (v instanceof ArrayBuffer && (v as ArrayBuffer & { detached?: boolean }).detached === true) throw new TypeError("Cannot perform Construct on a detached ArrayBuffer");
+      return adoptPageBuffer(v, "bytesAdoptLazy") ?? null;
+    },
     // experimentalDomMirror (dom-mirror.ts): the module decides when these run page code.
     "js.domm.create.createElement": (doc: any, arg: unknown, h: object) => domCreate("createElement", doc, arg, h),
     "js.domm.create.createTextNode": (doc: any, arg: unknown, h: object) => domCreate("createTextNode", doc, arg, h),

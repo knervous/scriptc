@@ -2,7 +2,7 @@
 // (npm/wasmgc/lib/compile.mjs: what `scriptw build --browser --release` passes).
 //
 //   node benchmarks/3d/build-wasm.mjs <three|lite|lite-tree|lite-mat|core> [out.wasm] [--compile-packages <list> [--no-native-any]]
-//     [--intrinsics <manifest>] [--options <json>] [--dev | --fenced]
+//     [--intrinsics <manifest>] [--options <json>] [--dev | --fenced] [--inline-slots N]
 //
 // Without --compile-packages the library stays npm JavaScript, which the page hands to the loader (`modules`); with it,
 // the named packages are compiled into the module, and the app's `any` values are compiled values as the package does it
@@ -32,6 +32,8 @@ const r = await compile(path.join(here, lib, "entry.ts"), {
   ...(compilePackages ? { npmStatic: compilePackages } : {}),
   ...(compilePackages && !argv.includes("--no-native-any") ? { experimentalTsNativeAny: true } : {}),
   ...(flag("--intrinsics") ? { intrinsics: path.resolve(flag("--intrinsics")) } : {}),
+  // --inline-slots N: experimentalDynInlineSlots (a compiled object's first N property slots in the object itself).
+  ...(flag("--inline-slots") !== undefined ? { experimentalDynInlineSlots: Number(flag("--inline-slots")) } : {}),
   // --options '<json>': further compile options for an experiment (experimentalJsSpecialize, experimentalDynInlineSlots, …).
   ...(flag("--options") ? JSON.parse(flag("--options")) : {}),
   // (not a package option: the page calls these two)

@@ -2,7 +2,7 @@
 import { jsDescribedStorage, jsDocTagged, jsSpeculativeBindingIsDyn, jsTypeIsDescription, scalarKindsOf, surelyKindsFor } from "./js-speculative-types.js";
 import { numberBindingTainted } from "./js-number-taint.js";
 import { lowerConstructorReturn } from "./constructor-returns.js";
-import { browserTarget, nativeAnyEnabled, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, nativeAnyEnabled, nativeDyn, pageBuffersStayPageEnabled, wasmGcLaneTarget } from "../browser-target.js";
 import { lowerDynObjectLiteral } from "./expressions/object-literals.js";
 import { importMetaBindingSource } from "./import-meta.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -4692,6 +4692,12 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
     // Slot coercion: `const r: A | B = bValue;` wraps implicitly; width
     // subtyping (`const p: {a: number} = wider;`) is rejected, not coerced.
     init = lowerer.coerceInto(decl.initializer, init, settledType);
+    // experimentalPageBuffersStayPage: a page ArrayBuffer stays the page's in untyped code, so typed code takes its copy
+    // where it binds one (the 2026-10-19 rule): every view, slice and Blob of the binding then reads that one copy.
+    if (pageBuffersStayPageEnabled() && !isJsSourceFile(decl.getSourceFile()) && settledType.kind === "dyn") {
+      const symbol = lowerer.typeOf(decl.name).getSymbol();
+      if (symbol?.name === "ArrayBuffer" && lowerer.isStdlibSymbol(symbol)) init = { kind: "libCall", fn: "arrayBuffer.adopt", args: [init], type: DYN, loc: locOf(decl) };
+    }
     const local = lowerer.declareLocal(decl.name, decl.name.text, settledType, isLet);
     if (keptNull && typeEquals(settledType, init.type)) lowerer.keptNullLocals.add(local);
     if (runtimeStringArithmetic && isStringArithmeticUnion(init.type)) {

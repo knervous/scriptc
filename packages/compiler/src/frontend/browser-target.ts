@@ -21,6 +21,16 @@ export const browserTarget = (): boolean => browser;
 let native = false;
 export const setNativeDyn = (on: boolean): void => { native = on; };
 export const nativeDyn = (): boolean => native;
+/** Typed JavaScript class instances (browser target with native dyn): a JS class instance held by a never-reassigned
+ * `const x = new C(…)` keeps its class type where it is used as a method uses `this`. On by default;
+ * SCRIPTC_NO_JS_TYPED_OBJECTS=1 turns it off (A/B measurement). */
+export const jsTypedObjectsEnabled = (): boolean => browser && native && process.env["SCRIPTC_NO_JS_TYPED_OBJECTS"] !== "1";
+/** experimentalPageBuffersStayPage (browser native dyn): a typed-array construction in JavaScript over a buffer the
+ * checker cannot prove compiled is decided at run time (containers/bytes.ts), and typed code adopts a page buffer at
+ * its binding (arrayBuffer.adopt). */
+let pageBuffersStayPage = false;
+export const setPageBuffersStayPage = (on: boolean): void => { pageBuffersStayPage = on; };
+export const pageBuffersStayPageEnabled = (): boolean => pageBuffersStayPage;
 /** Opt-in browser/native TS any values use checked Wasm storage, including host references. */
 let nativeAny = false;
 export const setNativeAny = (on: boolean): void => { nativeAny = on; };

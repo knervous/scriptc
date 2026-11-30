@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { jsTypeIsDescription } from "./js-speculative-types.js";
-import { numberTaintFor, numberTaintScan } from "./js-number-taint.js";
+import { numberTaintFor, numberTaintScan, scopeNumberTaint } from "./js-number-taint.js";
 import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { constructedValue, type ConstructorReturnPlan } from "./constructor-returns.js";
 import { keyedHelperName, setStableNameFiles, setStableNameRoot, stableFileName } from "./stable-names.js";
@@ -9,7 +9,7 @@ import { intrinsicPragma } from "../../ir/intrinsic-libraries.js";
 import { checkContracts } from "../../contracts/check.js";
 import { collectContractAnnotations } from "../contract-types.js";
 import { HEADER_PLACEHOLDER_CODE, objectModuleHash, objectModuleTag, type ObjectUnit } from "../../link/module-tag.js";
-import { nativeAnyEnabled, browserTarget, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath } from "../browser-target.js";
+import { nativeAnyEnabled, browserTarget, jsTypedObjectsEnabled, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, pageBuffersStayPageEnabled, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath } from "../browser-target.js";
 import { trapUnimplementedVirtualCalls } from "./unimplemented-virtual.js";
 import { ensureArrayConstructorValue, ensureObjectConstructorValue, ensurePrimitiveCtorValues, ensureSymbolCtorValue, lowerReflectValue, lowerUtilTypeValue, pathModuleValue, utilTypesModuleValue } from "./lower-builtin-values.js";
 import { everyExprChild, everyStmtChild, transformStmtList } from "../../ir/traverse.js";
@@ -206,6 +206,16 @@ export type StaticCallableProjection =
  * members ("toLocaleString", "constructor", "valueOf") — genuine member
  * NAMES user code can spell now that the real lib declares them; treating
  * an inherited function as a table entry would mis-lower or ICE. */
+/** The standard library's typed-array and DataView instance types (each member of a union one of them). */
+const BUFFER_VIEW_TYPE_NAMES = new Set(["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array", "DataView"]);
+function isBufferViewType(lowerer: Lowerer, t: ts.Type): boolean {
+  const members = (t.flags & ts.TypeFlags.Union) !== 0 ? t.getTypes() ?? [] : [t];
+  return members.length > 0 && members.every((m) => {
+    const sym = m.getSymbol();
+    return sym !== undefined && BUFFER_VIEW_TYPE_NAMES.has(sym.name) && lowerer.isStdlibSymbol(sym);
+  });
+}
+
 export function own<T>(table: Record<string, T | undefined>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
@@ -1241,10 +1251,10 @@ function byName(fns: readonly IrFunction[]): IrFunction[] {
   return [...fns].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 }
 
-/** SCRIPTC_JS_TYPED_LOCALS=1 (with SCRIPTC_JS_TYPED_OBJECTS=1): typed JS class instances also for ordinary local consts
+/** SCRIPTC_JS_TYPED_LOCALS=1 (with typed JS class instances on): typed JS class instances also for ordinary local consts
  * and for instances whose checker type does not map (experiment, off by default). */
 export function typedJsLocals(): boolean {
-  return process.env["SCRIPTC_JS_TYPED_OBJECTS"] === "1" && process.env["SCRIPTC_JS_TYPED_LOCALS"] === "1";
+  return jsTypedObjectsEnabled() && process.env["SCRIPTC_JS_TYPED_LOCALS"] === "1";
 }
 
 export class Lowerer {
@@ -2466,7 +2476,7 @@ export class Lowerer {
     this.externalTypeSpecifiersByFile = mode.externalTypeSpecifiersByFile ??
       directExternalTypeSpecifiersByFile(this.externalTypes);
     this.checker = program.getTypeChecker();
-    numberTaintFor(this.checker).setProgram(this.program);
+    scopeNumberTaint(this.checker, this.program, [entry, ...moduleOrder.filter((sf) => sf !== entry)]);
     numberTaintScan(this.program, this.checker);
     this.typeCtx = {
       checker: this.checker,
@@ -6531,6 +6541,10 @@ export class Lowerer {
     const widened = this.narrowing.widenedType(node);
     if (widened) return widened;
     const t = this.checker.getTypeAtLocation(node);
+    // experimentalPageBuffersStayPage: in JavaScript a typed array or DataView is an untyped value (its operations take
+    // the dyn paths: a compiled array's own arms, a page view's page operations). Checked into compiled bytes, a page
+    // view of a page ArrayBuffer would be copied, and writes through the copy would never reach the page.
+    if (pageBuffersStayPageEnabled() && isJsSourceFile(node.getSourceFile()) && isBufferViewType(this, t)) return this.checker.getUnknownType();
     // ALIASED-TYPEOF narrowing: inside a branch a `type === 'string'`
     // test proves (type = typeof val, both never reassigned), references
     // to the tested operand answer the proven arm — the var/let alias
@@ -6992,14 +7006,14 @@ export class Lowerer {
     return true;
   }
 
-  /** EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1, browser target with native dyn only): the class instance type of a
+  /** Typed JS class instances (jsTypedObjectsEnabled: browser target with native dyn, on by default): the class instance type of a
    * JavaScript `const` whose initializer constructs a lowered JavaScript class (`const rq = new ObservableQuat(…)`), where
    * nothing can make the value anything else: the class binding is never reassigned and no constructor of its chain
    * returns a value. A type a JSDoc annotation gives is a hint JavaScript never checks, so it is never used. Ordinary
    * function-local `const` declarations and bindings whose checker type has no static mapping take this rule only with
    * SCRIPTC_JS_TYPED_LOCALS=1 as well (see typedJsLocals). Null otherwise. */
   jsConstructedInstanceType(node: ts.Node): IrType | null {
-    if (process.env["SCRIPTC_JS_TYPED_OBJECTS"] !== "1" || !browserTarget() || !nativeDyn() || !ts.isIdentifier(node)) return null;
+    if (!jsTypedObjectsEnabled() || !ts.isIdentifier(node)) return null;
     const decl = node.parent;
     if (!ts.isVariableDeclaration(decl) || decl.name !== node || !decl.initializer) return null;
     if (!ts.isVariableDeclarationList(decl.parent) || (decl.parent.flags & ts.NodeFlags.Const) === 0) return null;
@@ -13071,7 +13085,9 @@ export class Lowerer {
       this.isIslandExpr(expr.arguments[0]!) &&
       // Native object model, browser: a page ArrayBuffer is copied in at the crossing (a project decision, 2026-10-19), so the
       // static constructor views the adopted buffer instead of the page building an unaliased view.
-      !(browserTarget() && nativeDyn() && isPageArrayBufferType(this, expr.arguments[0]!))
+      !(browserTarget() && nativeDyn() && isPageArrayBufferType(this, expr.arguments[0]!)) &&
+      // experimentalPageBuffersStayPage: JavaScript's view over a possible page buffer is decided at run time (lowerBytesNew).
+      !(pageBuffersStayPageEnabled() && isJsSourceFile(expr.getSourceFile()))
     ) {
       const loc = locOf(expr);
       const ctor: IrExpr = {

@@ -32,6 +32,15 @@ Object.assign(globalThis, {
   auditWrite: (a) => { a[1] = 9; },
   auditRead: () => kept[2],
   auditFloats: () => new Float32Array([0.5, 1.5]),
+  // A WebGPU-like mapped buffer: getMappedRange() hands out the page's ArrayBuffer over its storage, and unmap() reads
+  // the storage on the page (as the GPU takes it) and detaches the range, as WebGPU does.
+  auditMappedBuffer: (size) => {
+    const store = new ArrayBuffer(size);
+    return {
+      getMappedRange: () => store,
+      unmap: () => { const bytes = Array.from(new Uint8Array(store)).join(","); store.transfer(); return bytes; },
+    };
+  },
   // A GPU-shaped queue/encoder: submit consumes a WebIDL sequence, so it
   // reports whether it received a real Array and each element's label.
   auditGpu: () => {
@@ -55,7 +64,24 @@ Object.assign(globalThis, {
   // A JS number carrying the compiler's reserved undefined bit pattern.
   auditNaNBits: () => { const b = new DataView(new ArrayBuffer(8)); b.setUint32(0, 1, true); b.setUint32(4, 0x7ff40000, true); return b.getFloat64(0, true); },
   auditIs2: (x, y) => x === y,
+  // The Object.prototype members a page reads through an object it was given: each the realm's own function.
+  auditProtoMembers: (o) => ["toString", "hasOwnProperty", "valueOf", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString"]
+    .map((k) => `${k}:${o[k] === Object.prototype[k]}`).join(" "),
+  // A dictionary conversion's reads (WebIDL reads each member, present or not, in name order), and the prototype a
+  // page sees: identity, inherited members, and a member added to Object.prototype after the object was made.
+  auditDictionary: (o) => {
+    const names = ["arrayLayerCount", "aspect", "baseMipLevel", "dimension", "format", "label", "mipLevelCount", "usage"];
+    const got = names.map((k) => `${k}=${String(o[k])}`).join(" ");
+    const proto = Object.getPrototypeOf(o);
+    Object.prototype.__auditExtra = 7;
+    const extra = o.__auditExtra;
+    delete Object.prototype.__auditExtra;
+    return `${got} | proto ${proto === Object.prototype} ${"format" in o} ${"usage" in o} ${extra} ${o.__auditExtra}`;
+  },
   auditMake2: () => (globalThis.__made2 = { n: 1, label: "x" }),
+  // The page's Object.prototype gains a member, and later loses it (reads of it through objects made before and after).
+  auditObjectProtoSet: (key, value) => { Object.prototype[key] = value; },
+  auditObjectProtoDelete: (key) => { delete Object.prototype[key]; },
   auditTouch: (o) => { o.n *= 10; },
   auditIs: (o) => o === globalThis.__made2,
   // Third-round audit probes.

@@ -8,7 +8,7 @@ import { lowerHostModuleCall } from "./lower-host-modules.js";
 import { checkedArmExtraction } from "./checked-arm-extraction.js";
 import { lowerNew } from "./lower-classes.js";
 import { lowerFunctionReturnThis } from "./lower-global-value.js";
-import { browserTarget, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
+import { browserTarget, jsTypedObjectsEnabled, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Call lowering: the lowerCall dispatch chain, parameter-shape analysis and
@@ -2743,9 +2743,9 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
           shapes.push({ type: stored, mode: "required" });
           return;
         }
-        // EXPERIMENT (SCRIPTC_JS_TYPED_OBJECTS=1): an argument held as a JavaScript class instance (a typed `const`, a
+        // Typed JS class instances (jsTypedObjectsEnabled): an argument held as a JavaScript class instance (a typed `const`, a
         // typed parameter of this kind of instance, or a class method's `this`) types the parameter with its class.
-        if (stored?.kind === "object" && process.env["SCRIPTC_JS_TYPED_OBJECTS"] === "1" && browserTarget() && nativeDyn() && isJsSourceFile(arg.getSourceFile()) &&
+        if (stored?.kind === "object" && jsTypedObjectsEnabled() && isJsSourceFile(arg.getSourceFile()) &&
             jsClassOf(lowerer, stored.className)) {
           argTypes.set(sym, lowerer.typeOf(arg));
           shapes.push({ type: stored, mode: "required" });

@@ -224,6 +224,8 @@ const MAY_THROW_LIB_FNS_PART_1: readonly IrLibFn[] = [
   "module.compileCacheFlush",
   "bytes.construct",
   "arrayBuffer.new",
+  // The host's test of a page ArrayBuffer reads its `resizable` accessor, which the page can replace.
+  "arrayBuffer.adopt",
   "sharedArrayBuffer.new",
   "arrayBuffer.newResizable",
   "sharedArrayBuffer.newGrowable",
