@@ -181,6 +181,11 @@ export interface CompileBaseOptions {
    * results are the same on every host. On by default; `false` (or SCRIPTC_WASMGC_HOST_MATH=1) takes them from the host again.
    * `Math.random` is always the host's. */
   inModuleMath?: boolean;
+  /** WasmGC: an integer number with |x| < 2^53 becomes its string in the module (`String(n)`, `n + ""`, template literals,
+   * `n.toString()`, and `n.toString(radix)` for radix 2-36) instead of through the host's `num.toString`. The text is the same;
+   * other numbers keep the host path. On by default; `false` (or SCRIPTC_NO_WASMGC_INT_STRINGS=1) takes every number's text
+   * from the host again. */
+  inModuleIntStrings?: boolean;
   /** Experimental WasmGC option (off by default; RESULTS MAY DIFFER IN THE
    * LOW BITS): the SIMD library's `relaxed_*` operations (f32x4.relaxed_madd,
    * relaxed_nmadd) lower to Relaxed SIMD instructions instead of their
@@ -257,6 +262,11 @@ export interface CompileBaseOptions {
    * `autoShadow`/`autoCompare`): the CPU's result stays the program's, the GPU's is compared with it, and the host
    * reports both lanes' times. For test and bench builds only. */
   experimentalKernelDiscovery?: "report" | "count" | "lower" | "shadow";
+  /** Browser native dyn: each loop kernel discovery accepts (an untyped loop over typed arrays) gets a typed twin, chosen
+   * once at loop entry when every array the loop touches is a compiled typed array of its kind, every number it reads
+   * is a number and every index it reaches is in range; otherwise the loop runs as written
+   * (backend/wgsl/loop-twins.ts). */
+  experimentalTypedLoopTwins?: boolean;
   /** Browser native dyn: a page ArrayBuffer (a WebGPU mapped range, a fetch body) stays the page's own value when
    * it enters untyped code, instead of being copied into compiled memory at the crossing. It is copied in, once
    * per page buffer, only where compiled code builds a view over it (`new Float32Array(buf)`, `new DataView(buf)`,

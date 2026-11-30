@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1150 files are modified from that upstream commit and 4447 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1150 files are modified from that upstream commit and 4569 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1204,6 +1204,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/3d/page/bench.js`
 - `benchmarks/3d/page/index.html`
 - `benchmarks/3d/profile.mjs`
+- `benchmarks/3d/receipts/host-overhead-ab-r1.json`
+- `benchmarks/3d/receipts/host-overhead-ab-r2.json`
 - `benchmarks/3d/receipts/kernel-discovery-10k.json`
 - `benchmarks/3d/receipts/library-perf-compiled-in.json`
 - `benchmarks/3d/receipts/library-perf-counts.json`
@@ -1247,6 +1249,12 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/3d/receipts/lite-tree-gpu-direct.json`
 - `benchmarks/3d/receipts/lite-tree.json`
 - `benchmarks/3d/receipts/lite-untyped-bigint-arithmetic.json`
+- `benchmarks/3d/receipts/perf-items-r1.json`
+- `benchmarks/3d/receipts/perf-items-r2.json`
+- `benchmarks/3d/receipts/perf-items-r3.json`
+- `benchmarks/3d/receipts/perf-measured-r1.json`
+- `benchmarks/3d/receipts/perf-measured-r2.json`
+- `benchmarks/3d/receipts/perf-measured-r3.json`
 - `benchmarks/3d/receipts/scenes-counts.json`
 - `benchmarks/3d/receipts/scenes.json`
 - `benchmarks/3d/receipts/three-absent-chain-cache.json`
@@ -1322,6 +1330,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/frameworks/.gitignore`
 - `benchmarks/frameworks/README.md`
 - `benchmarks/frameworks/RESULTS.md`
+- `benchmarks/frameworks/ab-env.mjs`
 - `benchmarks/frameworks/build-js.mjs`
 - `benchmarks/frameworks/build-wasm.mjs`
 - `benchmarks/frameworks/lui/app/app.ts`
@@ -1329,6 +1338,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/frameworks/package-lock.json`
 - `benchmarks/frameworks/package.json`
 - `benchmarks/frameworks/page/index.html`
+- `benchmarks/frameworks/receipts/ab-scriptc_nothing-solid.stream-1.json`
 - `benchmarks/frameworks/receipts/allocs-ab.json`
 - `benchmarks/frameworks/receipts/baseline-published-counts.json`
 - `benchmarks/frameworks/receipts/baseline-published.json`
@@ -1345,6 +1355,85 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/frameworks/receipts/react-literals.json`
 - `benchmarks/frameworks/receipts/react-published-counts.json`
 - `benchmarks/frameworks/receipts/react-published.json`
+- `benchmarks/frameworks/receipts/round-1129-ab-new-1.json`
+- `benchmarks/frameworks/receipts/round-1129-ab-new-2.json`
+- `benchmarks/frameworks/receipts/round-1129-ab-old-1.json`
+- `benchmarks/frameworks/receipts/round-1129-ab-old-2.json`
+- `benchmarks/frameworks/receipts/round-1129-compiled-ab-new-1.json`
+- `benchmarks/frameworks/receipts/round-1129-compiled-ab-new-2.json`
+- `benchmarks/frameworks/receipts/round-1129-compiled-ab-old-1.json`
+- `benchmarks/frameworks/receipts/round-1129-compiled-ab-old-2.json`
+- `benchmarks/frameworks/receipts/round-1129-counts.json`
+- `benchmarks/frameworks/receipts/round-1129-react-compiled-counts.json`
+- `benchmarks/frameworks/receipts/round-1129-react-compiled.json`
+- `benchmarks/frameworks/receipts/round-1129-react.json`
+- `benchmarks/frameworks/receipts/round-1129.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs2.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs3.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs4.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs5.json`
+- `benchmarks/frameworks/receipts/solid-1130-allocs6.json`
+- `benchmarks/frameworks/receipts/solid-1130-base-counts.json`
+- `benchmarks/frameworks/receipts/solid-1130-base.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w1-int-strings-1.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w1-int-strings-2.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w2-lazy-clones-1.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w2-lazy-clones-2.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w3a-page-host-1.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w3a-page-host-2.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w3b-typed-port-1.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w3b-typed-port-2.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w4-selector-1.json`
+- `benchmarks/frameworks/receipts/solid-1130-bisect-w4-selector-2.json`
+- `benchmarks/frameworks/receipts/solid-1130-cycle-counts.json`
+- `benchmarks/frameworks/receipts/solid-1130-for-ab.json`
+- `benchmarks/frameworks/receipts/solid-1130-for-ab1.json`
+- `benchmarks/frameworks/receipts/solid-1130-for-ab2.json`
+- `benchmarks/frameworks/receipts/solid-1130-head.json`
+- `benchmarks/frameworks/receipts/solid-1130-merged-counts.json`
+- `benchmarks/frameworks/receipts/solid-1130-merged.json`
+- `benchmarks/frameworks/receipts/solid-1130-rc-base1.json`
+- `benchmarks/frameworks/receipts/solid-1130-rc-base2.json`
+- `benchmarks/frameworks/receipts/solid-1130-rc-head1.json`
+- `benchmarks/frameworks/receipts/solid-1130-rc-head2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w1-ab.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2-ab-old2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2-others.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2b-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2b-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2b-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w2b-ab-old2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w3-ab.json`
+- `benchmarks/frameworks/receipts/solid-1130-w4-ab.json`
+- `benchmarks/frameworks/receipts/solid-1130-w4-ab1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w4-ab2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w5-ab1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w5-ab2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w5-others.json`
+- `benchmarks/frameworks/receipts/solid-1130-w6-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w6-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w6-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w6-ab-old2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w7-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w7-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w7-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w7-ab-old2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w7-others.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-new3.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-old2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-ab-old3.json`
+- `benchmarks/frameworks/receipts/solid-1130-w8-others.json`
+- `benchmarks/frameworks/receipts/solid-1130-w9-ab-new1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w9-ab-new2.json`
+- `benchmarks/frameworks/receipts/solid-1130-w9-ab-old1.json`
+- `benchmarks/frameworks/receipts/solid-1130-w9-ab-old2.json`
 - `benchmarks/frameworks/run.mjs`
 - `benchmarks/frameworks/solid/PATCHES.md`
 - `benchmarks/frameworks/solid/app/app.tsx`
@@ -2740,6 +2829,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/compiler/src/backend/wgsl/discover.ts`
 - `packages/compiler/src/backend/wgsl/emit.ts`
 - `packages/compiler/src/backend/wgsl/kernel-host.ts`
+- `packages/compiler/src/backend/wgsl/loop-twins.test.ts`
+- `packages/compiler/src/backend/wgsl/loop-twins.ts`
 - `packages/compiler/src/builtins/table.test.ts`
 - `packages/compiler/src/builtins/table.ts`
 - `packages/compiler/src/frontend/browser-target.ts`
@@ -2804,6 +2895,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/compiler/src/ir/integer-ranges-wasmgc.test.ts`
 - `packages/compiler/src/ir/integer-ranges-wasmgc.ts`
 - `packages/compiler/src/ir/intrinsic-libraries.ts`
+- `packages/compiler/src/ir/js-number-paths.ts`
 - `packages/compiler/src/ir/jsword.test.ts`
 - `packages/compiler/src/ir/jsword.ts`
 - `packages/compiler/src/ir/number-clones-wasmgc.test.ts`
@@ -2877,6 +2969,11 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/dom-stream/src/dom-stream.generated.js`
 - `packages/dom-stream/src/dom-stream.generated.ts`
 - `packages/dom-stream/src/dom.ts`
+- `packages/dom-stream/test/__snapshots__/lazy-clones.test.ts.snap`
+- `packages/dom-stream/test/lazy-clones.test.ts`
+- `packages/dom-stream/test/programs.test.ts`
+- `packages/dom-stream/test/programs/delegated-handlers.ts`
+- `packages/dom-stream/test/programs/release-tree.ts`
 - `packages/host-stream/README.md`
 - `packages/host-stream/package.json`
 - `packages/host-stream/src/gen.mjs`
@@ -3514,6 +3611,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/harness/prettier-e2e.test.ts`
 - `tests/harness/self-hosting-llvm-embedding.test.ts`
 - `tests/harness/self-hosting-llvm-embedding.ts`
+- `tests/harness/solid-for-order.test.ts`
+- `tests/harness/solid-stream-release.test.ts`
 - `tests/harness/trig-bits-probe.mjs`
 - `tests/harness/vercel-e2e.test.ts`
 - `tests/harness/wasmgc-threads-chromium.test.ts`
@@ -3594,6 +3693,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/array-with-copies.ts`
 - `tests/wasmgc-browser/fixtures/array-with-undefined.ts`
 - `tests/wasmgc-browser/fixtures/arraybuffer-in-dyn.ts`
+- `tests/wasmgc-browser/fixtures/arrow-wider-slot.ts`
 - `tests/wasmgc-browser/fixtures/async-finally-await-completions.ts`
 - `tests/wasmgc-browser/fixtures/async-frame-liveness.ts`
 - `tests/wasmgc-browser/fixtures/async-literal-method-adopts-slot-result.ts`
@@ -3957,6 +4057,16 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/dyn-literal-method-calls.ts`
 - `tests/wasmgc-browser/fixtures/dyn-literal-setter-number-writes-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-literal-setter-number-writes.ts`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-alias-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-alias.ts`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-convert-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-convert.ts`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-guards-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-guards.ts`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-map-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-map.ts`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-page-helper.js`
+- `tests/wasmgc-browser/fixtures/dyn-loop-twin-page.ts`
 - `tests/wasmgc-browser/fixtures/dyn-map-trailing-holes.ts`
 - `tests/wasmgc-browser/fixtures/dyn-math-max-undefined-helper.js`
 - `tests/wasmgc-browser/fixtures/dyn-math-max-undefined.ts`
@@ -4232,6 +4342,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/instanceof-rejected-class-arm.ts`
 - `tests/wasmgc-browser/fixtures/instanceof-subclass-through-unknown.ts`
 - `tests/wasmgc-browser/fixtures/int-range-index-math.ts`
+- `tests/wasmgc-browser/fixtures/int-strings-host.ts`
+- `tests/wasmgc-browser/fixtures/int-strings-in-module.ts`
 - `tests/wasmgc-browser/fixtures/interface-arms-open-source-shape.ts`
 - `tests/wasmgc-browser/fixtures/interface-class-arms-generic-binding.ts`
 - `tests/wasmgc-browser/fixtures/interface-class-arms.ts`
@@ -4757,6 +4869,10 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/native-builtin-globals.ts`
 - `tests/wasmgc-browser/fixtures/native-number-of-page-values.ts`
 - `tests/wasmgc-browser/fixtures/never-narrowed-assertion-box.ts`
+- `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/node_modules/assignhasown/index.js`
+- `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/node_modules/assignhasown/package.json`
+- `tests/wasmgc-browser/fixtures/npm-assign-hasown.ts`
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened-lib/node_modules/asyncm/index.js`
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened-lib/node_modules/asyncm/package.json`
@@ -4849,6 +4965,10 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection-lib/node_modules/decoreflect/package.json`
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection-lib/node_modules/decoreflect/tslib.js`
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection.ts`
+- `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/node_modules/earlyhasown/index.js`
+- `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/node_modules/earlyhasown/package.json`
+- `tests/wasmgc-browser/fixtures/npm-early-hasown.ts`
 - `tests/wasmgc-browser/fixtures/npm-field-comma-call-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-field-comma-call-lib/node_modules/commafield/index.js`
 - `tests/wasmgc-browser/fixtures/npm-field-comma-call-lib/node_modules/commafield/package.json`
@@ -5482,6 +5602,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/upstream-union-record-kept-fields-arm.ts`
 - `tests/wasmgc-browser/fixtures/upstream-union-refinement-intersection-arms.ts`
 - `tests/wasmgc-browser/fixtures/urlsearchparams-compiled.ts`
+- `tests/wasmgc-browser/fixtures/var-early-typeof-helper.js`
+- `tests/wasmgc-browser/fixtures/var-early-typeof.ts`
 - `tests/wasmgc-browser/fixtures/var-hoisting-closures-classes.ts`
 - `tests/wasmgc-browser/fixtures/var-hoisting-early-array-helper.js`
 - `tests/wasmgc-browser/fixtures/var-hoisting-early-array-uses-helper.js`

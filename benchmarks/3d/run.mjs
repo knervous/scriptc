@@ -5,13 +5,15 @@
 //   node benchmarks/3d/run.mjs --js three=benchmarks/3d/out/three.js --wasm three.wasm=benchmarks/3d/out/three.wasm
 //     [--modules three.wasm=benchmarks/3d/out/three-modules.js] [--host three.wasm=<host.js>] [--counts 1000,10000] [--pages 2] [--warmup 30]
 //     [--frames 60] [--interleave] [--count] [--profile [--profile-match <regex>]] [--receipt <name>] [--no-check]
-//     [--kernels <lane>=gpu|verify|cpu ...] [--gpu-time] [--hardware]
+//     [--kernels <lane>=gpu|verify|cpu|auto ...] [--gpu-time] [--hardware]
 //
 // --kernels serves a WasmGC lane's kernel sidecars (`<wasm stem>.kernels.json` and `.wgsl`, written by a build that
 // uses scriptw/kernel, as recipes/lite-billboard.intrinsics.json does) through a kernel host on the program's own
-// WebGPU device; `verify` also checks every GPU run against the CPU reference. --gpu-time times each frame twice: its
-// script time (the frame call), and until the device has finished the work the frame queued (onSubmittedWorkDone,
-// whose own latency for an empty queue is reported as the floor). The WebGPU adapter is recorded either way.
+// WebGPU device; `verify` also checks every GPU run against the CPU reference. `auto` lets the kernel host choose, per
+// upload site, the kernel or the program's own loop, whichever it measures to cost less script time (its `autoChoice`
+// "measured"). --gpu-time times each frame twice: its script time (the frame call), and until the device has finished
+// the work the frame queued (onSubmittedWorkDone, whose own latency for an empty queue is reported as the floor). The
+// WebGPU adapter is recorded either way.
 // --hardware launches without the SwiftShader flags, so WebGPU (and WebGL) get the machine's own GPU; by default the
 // SwiftShader flags give WebGPU SwiftShader's adapter too.
 //

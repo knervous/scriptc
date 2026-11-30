@@ -81,6 +81,7 @@ const DYN_KIND_TESTS: ReadonlySet<IrLibFn> = new Set<IrLibFn>([
   "dyn.nativeDateIs",
   "dyn.nativeDateHandleIs",
   "dyn.nativeRegexIs",
+  "dyn.rawTypedIs",
   "dyn.dataViewIs",
   "dyn.typeof",
 ]);

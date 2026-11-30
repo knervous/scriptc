@@ -32,10 +32,13 @@ const describe = (b) => {
 
 /**
  * Judges every build of a known-defect fixture against its signature. Each
- * build must FAIL and fail exactly as the signature says.
+ * build must FAIL and fail exactly as the signature says. With strictRelease
+ * (--strict-release, --production), a run signature whose text is a fence a
+ * dev build throws at run time also accepts the strict release build's compile
+ * refusal of that operation: a diagnostic containing the same text.
  * @returns {{ ok: boolean, why?: string }}
  */
-export function judgeKnownDefect(builds, signature) {
+export function judgeKnownDefect(builds, signature, { strictRelease = false } = {}) {
   if (!signature) return { ok: false, why: "known defect: no @known-defect-expect signature" };
   if (signature.phase === "invalid") return { ok: false, why: `malformed @known-defect-expect: ${signature.raw}` };
   if (!builds.length) return { ok: false, why: "known defect: no builds to judge" };
@@ -53,7 +56,7 @@ export function judgeKnownDefect(builds, signature) {
     } else {
       // A strict release build (--strict-release, --production) refuses at compile time the fence a dev build reaches at
       // run time; its diagnostic carries the fence's text: the same defect.
-      if (b.mode === "release" && !b.crashed && b.compiled === false && (b.diagnostics ?? []).some((d) => d.includes(signature.text))) continue;
+      if (strictRelease && b.mode === "release" && !b.crashed && b.compiled === false && (b.diagnostics ?? []).some((d) => d.includes(signature.text))) continue;
       if (b.crashed || b.compiled !== true) return { ok: false, why: `${differently} (want run ${signature.outcome}, error containing ${JSON.stringify(signature.text)})` };
       if (b.outcome !== signature.outcome) return { ok: false, why: `${differently} (want outcome ${signature.outcome})` };
       if (!(b.error ?? "").includes(signature.text)) return { ok: false, why: `${differently} (want error containing ${JSON.stringify(signature.text)})` };

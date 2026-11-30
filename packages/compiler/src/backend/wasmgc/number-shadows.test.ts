@@ -19,13 +19,13 @@ const module = (body: unknown[]): IrModule => ({
 } as unknown as IrModule);
 
 let saved: string | undefined;
-beforeEach(() => { saved = process.env["SCRIPTC_JS_NUMBER_PATHS"]; });
-afterEach(() => { if (saved === undefined) delete process.env["SCRIPTC_JS_NUMBER_PATHS"]; else process.env["SCRIPTC_JS_NUMBER_PATHS"] = saved; });
+beforeEach(() => { saved = process.env["SCRIPTC_NO_JS_NUMBER_PATHS"]; });
+afterEach(() => { if (saved === undefined) delete process.env["SCRIPTC_NO_JS_NUMBER_PATHS"]; else process.env["SCRIPTC_NO_JS_NUMBER_PATHS"] = saved; });
 
-test("the variable turns the shadows on", () => {
-  process.env["SCRIPTC_JS_NUMBER_PATHS"] = "1";
+test("the shadows are on by default and the variable turns them off", () => {
+  delete process.env["SCRIPTC_NO_JS_NUMBER_PATHS"];
   expect(numberShadowsEnabled()).toBe(true);
-  delete process.env["SCRIPTC_JS_NUMBER_PATHS"];
+  process.env["SCRIPTC_NO_JS_NUMBER_PATHS"] = "1";
   expect(numberShadowsEnabled()).toBe(false);
 });
 

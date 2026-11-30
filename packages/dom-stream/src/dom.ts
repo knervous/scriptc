@@ -9,7 +9,7 @@
 //
 // `page(node)` is the way back to the page node itself (a ref, an API this bridge does not cover): it flushes the stream first, so the
 // page node is up to date, and costs one call the first time.
-import { adopt, delegated, describe, events, handleAbove, node as pageNodeOf, template as pageTemplate } from "host:dom";
+import { adoptDescribed, delegated, events, handleAbove, node as pageNodeOf, template as pageTemplate } from "host:dom";
 import { DomStream } from "./dom-stream.generated";
 
 export const ELEMENT_NODE = 1;
@@ -109,6 +109,32 @@ export class DomNode {
     this.lastChild = null;
     // The page made the text node, so this side has not seen it.
     this.childrenKnown = text === "";
+  }
+
+  /** textContent = text with its text node made here, so this side knows it: every child goes and one text node holds `text`
+   * (none for "", answered as null), as one command. */
+  setTextChild(text: string): DomText | null {
+    if (text === "") {
+      this.setTextContent("");
+      return null;
+    }
+    const h = allocate();
+    dom.setTextChild(this.handle, h, text);
+    let c = this.firstChild;
+    while (c !== null) {
+      const next = c.nextSibling;
+      c.parentNode = null;
+      c.nextSibling = null;
+      c.previousSibling = null;
+      c = next;
+    }
+    this.firstChild = null;
+    this.lastChild = null;
+    this.childrenKnown = true;
+    const owner = this.nodeType === DOCUMENT_NODE ? (this as DomNode as DomDocument) : this.ownerDocument;
+    const t = register(new DomText(h, TEXT_NODE, "#text", text, owner));
+    linkLast(this, t);
+    return t;
   }
 
   /** Whether `other` is this node or inside it, as far as this side knows the tree. */
@@ -332,6 +358,8 @@ export class DomTemplate {
   readonly localNames: string[] = [];
   readonly namespaces: string[] = [];
   readonly texts: string[] = [];
+  /** Each node's parent, by index (-1 for the root): the clone links its nodes from this, with no walk. */
+  readonly parents: number[] = [];
   constructor(id: number, shape: string) {
     this.id = id;
     const f = shape.split("\u0001");
@@ -346,6 +374,24 @@ export class DomTemplate {
       n++;
     }
     this.count = n;
+    // Parents from the child counts, in document order: each node is the next child of the nearest open node above it.
+    const open: number[] = [], left: number[] = [];
+    for (let i = 0; i < n; i++) {
+      while (open.length > 0 && left[left.length - 1] === 0) {
+        open.pop();
+        left.pop();
+      }
+      if (open.length === 0) this.parents.push(-1);
+      else {
+        this.parents.push(open[open.length - 1]!);
+        left[left.length - 1] = left[left.length - 1]! - 1;
+      }
+      const children = this.childCounts[i]!;
+      if (children > 0) {
+        open.push(i);
+        left.push(children);
+      }
+    }
   }
 }
 
@@ -358,14 +404,11 @@ export function domTemplate(html: string): DomTemplate {
 }
 
 const cloneHandles: number[] = [];
-const cloneParents: DomNode[] = [];
-const cloneLeft: number[] = [];
+const cloneNodes: DomNode[] = [];
 
 /** A clone of `t`: its root (an element, or a fragment for several top-level nodes), every node below it known here. */
 export function cloneTemplate(t: DomTemplate, ownerDocument: DomDocument | null): DomNode {
   const n = t.count;
-  let root: DomNode | null = null;
-  let depth = 0;
   for (let i = 0; i < n; i++) {
     const h = allocate();
     cloneHandles[i] = h;
@@ -374,23 +417,12 @@ export function cloneTemplate(t: DomTemplate, ownerDocument: DomDocument | null)
     if (type === ELEMENT_NODE) node = new DomElement(h, t.localNames[i]!, t.namespaces[i]!, t.nodeNames[i]!, ownerDocument);
     else if (type === DOCUMENT_FRAGMENT_NODE) node = new DomFragment(h, ownerDocument);
     else node = new DomText(h, type, t.nodeNames[i]!, t.texts[i]!, ownerDocument);
-    register(node);
-    if (root === null) root = node;
-    else {
-      linkLast(cloneParents[depth - 1]!, node);
-      cloneLeft[depth - 1] = cloneLeft[depth - 1]! - 1;
-    }
-    const children = t.childCounts[i]!;
-    if (children > 0) {
-      cloneParents[depth] = node;
-      cloneLeft[depth] = children;
-      depth++;
-    } else {
-      while (depth > 0 && cloneLeft[depth - 1] === 0) depth--;
-    }
+    nodes[h] = node;
+    cloneNodes[i] = node;
+    if (i > 0) linkLast(cloneNodes[t.parents[i]!]!, node);
   }
   dom.cloneTemplate(t.id, cloneHandles, n);
-  return root!;
+  return cloneNodes[0]!;
 }
 
 /** The stream every node writes to. */
@@ -414,13 +446,18 @@ function register<T extends DomNode>(n: T): T {
 
 /** The node a handle names, or null. */
 export function nodeOf(handle: number): DomNode | null {
-  return handle > 0 && handle < nodes.length ? nodes[handle]! : null;
+  return handle > 0 && handle < nodes.length ? nodes[handle] ?? null : null;
 }
 
 /** The page forgets `n` (the renderer is done with it): its handle is free again after the next flush is written. */
 export function release(n: DomNode): void {
   if (nodes[n.handle] !== n) return;
   dom.free(n.handle);
+  forget(n);
+}
+
+/** release, this side only (the caller writes the free). */
+function forget(n: DomNode): void {
   nodes[n.handle] = null;
   freeHandles.push(n.handle);
   n.pageNode = null;
@@ -431,6 +468,11 @@ export function release(n: DomNode): void {
 
 /** `n` and every node below it on this side are released (a renderer's deleted subtree): each one's handle is free again and the
  * page forgets its node, so neither table keeps the subtree alive. */
+/** A released subtree's handles, freed on the page in one command per batch (freeNodes). */
+const freeing: number[] = [];
+let freeingCount = 0;
+const FREE_BATCH = 256;
+
 export function releaseTree(n: DomNode): void {
   let node: DomNode | null = n;
   while (node !== null) {
@@ -441,12 +483,23 @@ export function releaseTree(n: DomNode): void {
     for (;;) {
       const next: DomNode | null = done === n ? null : done.nextSibling;
       const parent: DomNode | null = done === n ? null : done.parentNode;
-      release(done);
+      if (nodes[done.handle] === done) {
+        freeing[freeingCount++] = done.handle;
+        forget(done);
+        if (freeingCount === FREE_BATCH) {
+          dom.freeNodes(freeing, FREE_BATCH);
+          freeingCount = 0;
+        }
+      }
       if (parent !== null) parent.firstChild = next;
       if (next !== null) { node = next; break; }
       if (parent === null) { node = null; break; }
       done = parent;
     }
+  }
+  if (freeingCount > 0) {
+    dom.freeNodes(freeing, freeingCount);
+    freeingCount = 0;
   }
 }
 
@@ -495,7 +548,7 @@ export function listen(node: DomNode, type: string, fn: (event: Event) => void, 
     events((handle: number, index: number, event: Event): void => {
       const n = nodeOf(handle);
       const own = n === null ? null : n.listeners;
-      const f = own !== null && index >= 0 && index < own.length ? own[index]! : null;
+      const f = own !== null && index >= 0 && index < own.length ? own[index] ?? null : null;
       if (f !== null) f(event);
     });
   }
@@ -518,27 +571,47 @@ export function unlisten(node: DomNode, index: number): void {
   dom.unlisten(node.handle, index);
 }
 
-const DESCRIBE_TYPE = 0, DESCRIBE_NAME = 1, DESCRIBE_NS = 2, DESCRIBE_LOCAL = 3;
+/** The integer written in `s` from `start` to `end` (a minus sign, then decimal digits), read here with no call. */
+function readInt(s: string, start: number, end: number): number {
+  let i = start, sign = 1, v = 0;
+  if (i < end && s.charCodeAt(i) === 45) {
+    sign = -1;
+    i++;
+  }
+  for (; i < end; i++) v = v * 10 + (s.charCodeAt(i) - 48);
+  return sign * v;
+}
+
+/** Where the field after `from` begins in adoptDescribed's answer (the index after the next U+0001). */
+function nextField(s: string, from: number): number {
+  let i = from;
+  while (s.charCodeAt(i) !== 1) i++;
+  return i + 1;
+}
 
 /** The node for a page node made outside the bridge (a renderer's container): entered in the node table once. */
 export function adoptNode(p: Node): DomNode {
-  // adopt answers at once: the page's table must have seen every queued command first (a queued free may name the handle
-  // allocate hands out next).
+  // adoptDescribed answers at once: the page's table must have seen every queued command first (a queued free may name the
+  // handle allocate hands out next).
   flushDom();
   const proposed = allocate();
-  const h = adopt(p, proposed);
-  if (h !== proposed) {
+  const d = adoptDescribed(p, proposed);
+  if (d.charCodeAt(0) === 61) {
     freeHandles.push(proposed);
-    return nodes[h]!;
+    return nodes[readInt(d, 1, d.length)]!;
   }
-  const type = Number(describe(p, DESCRIBE_TYPE));
-  const name = describe(p, DESCRIBE_NAME);
+  const h = proposed;
+  const f1 = nextField(d, 0), f2 = nextField(d, f1), f3 = nextField(d, f2), f4 = nextField(d, f3);
+  const type = readInt(d, 0, f1 - 1);
+  const name = d.substring(f1, f2 - 1);
   let n: DomNode;
   if (type === DOCUMENT_NODE) n = new DomDocument(h);
   else {
-    const owner = p.ownerDocument;
-    const doc = owner === null ? null : (adoptNode(owner) as DomDocument);
-    if (type === ELEMENT_NODE) n = new DomElement(h, describe(p, DESCRIBE_LOCAL), describe(p, DESCRIBE_NS), name, doc);
+    const ownerHandle = readInt(d, f4, d.length);
+    let doc: DomDocument | null = null;
+    if (ownerHandle > 0) doc = nodes[ownerHandle] as DomDocument;
+    else if (ownerHandle === 0) doc = adoptNode(p.ownerDocument!) as DomDocument;
+    if (type === ELEMENT_NODE) n = new DomElement(h, d.substring(f2, f3 - 1), d.substring(f3, f4 - 1), name, doc);
     else n = new DomText(h, type, name, "", doc);
   }
   n.childrenKnown = false;
@@ -574,7 +647,7 @@ export function setHandler(node: DomNode, type: number, fn: ((event: Event) => v
 /** The handler `node` has for the delegated type `type`, or null. */
 export function handlerOf(node: DomNode, type: number): ((event: Event) => void) | null {
   const own = node.handlers;
-  return own !== null && type < own.length ? own[type]! : null;
+  return own !== null && type < own.length ? own[type] ?? null : null;
 }
 
 /** What a delegated listener does with an event: the target is the nearest node of the table at or above the event's

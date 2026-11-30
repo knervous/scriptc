@@ -2,6 +2,7 @@
 // typed classes. See ../PATCHES.md for what differs from the published file.
 //
 // Copyright (c) 2016-2025 Ryan Carniato. MIT License (LICENSE in this directory).
+import type { HNode } from "solid-port-dom";
 
 export type Accessor<T> = () => T;
 /** A signal's setter. Solid's own also takes an updater function; this program passes values only. */
@@ -47,6 +48,8 @@ export class Computation extends Owner {
   pure: boolean;
   /** A memo: it has observers and compares its values (Solid's "observers" in node). */
   memo: boolean = false;
+  /** An effect's function when it takes no previous value (createEffect0): it runs in place of fn, and its value is undefined. */
+  fn0: (() => void) | null = null;
   constructor(fn: ((prev: unknown) => unknown) | null, init: unknown, pure: boolean, state: number, owner: Owner | null) {
     super(owner);
     this.fn = fn;
@@ -100,6 +103,14 @@ export function createRenderEffect(fn: (prev: unknown) => unknown, value?: unkno
   updateComputation(createComputation(fn, value, false, STALE));
 }
 
+/** createRenderEffect for a function that takes no previous value and answers none (dom-expressions' `effect(() => ...)`):
+ * it is kept as it is typed, so it needs no adapter to the (prev) => value shape. */
+export function createEffect0(fn: () => void): void {
+  const c = createComputation(null, undefined, false, STALE);
+  c.fn0 = fn;
+  updateComputation(c);
+}
+
 export function createMemo<T>(fn: (prev: T | undefined) => T, value?: T): Accessor<T> {
   const c = createComputation(fn as (prev: unknown) => unknown, value, true, 0);
   c.memo = true;
@@ -107,13 +118,20 @@ export function createMemo<T>(fn: (prev: T | undefined) => T, value?: T): Access
   return () => readMemo(c) as T;
 }
 
+/**
+ * createSelector. A key's observers are a Set in Solid, and an array here, in insertion order with the same add (no duplicates),
+ * delete and iteration: a key almost always has one observer, and an array is two compiled objects where a Set is several.
+ */
 export function createSelector<T>(source: Accessor<T>): (key: T) => boolean {
-  const subs: Map<T, Set<Computation>> = new Map();
+  const subs: Map<T, Computation[]> = new Map();
   const node = createComputation((p: unknown): unknown => {
     const v = source();
     for (const [key, val] of subs.entries()) {
       if ((key === v) !== (key === p)) {
-        for (const c of val.values()) {
+        // A Set's iteration visits an entry added during it and skips one deleted before it is reached; nothing adds or deletes
+        // while this marks, so walking the array is the same.
+        for (let i = 0; i < val.length; i++) {
+          const c = val[i]!;
           c.state = STALE;
           if (c.pure) Updates!.push(c);
           else Effects!.push(c);
@@ -127,15 +145,19 @@ export function createSelector<T>(source: Accessor<T>): (key: T) => boolean {
     const listener = Listener;
     if (listener !== null) {
       let l = subs.get(key);
-      if (l !== undefined) l.add(listener);
-      else {
-        l = new Set([listener]);
+      if (l === undefined) {
+        l = [listener];
         subs.set(key, l);
-      }
+      } else if (l.indexOf(listener) < 0) l.push(listener);
       const set = l;
       onCleanup(() => {
-        set.delete(listener);
-        if (set.size === 0) subs.delete(key);
+        // Set.delete: the entry goes and the others keep their order (in place: splice would make the array it answers).
+        const i = set.indexOf(listener);
+        if (i >= 0) {
+          for (let j = i + 1; j < set.length; j++) set[j - 1] = set[j]!;
+          set.pop();
+        }
+        if (set.length === 0) subs.delete(key);
       });
     }
     return key === (node.value as T);
@@ -233,7 +255,7 @@ function notify(node: SourceNode): void {
 }
 
 function updateComputation(node: Computation): void {
-  if (node.fn === null) return;
+  if (node.fn === null && node.fn0 === null) return;
   cleanNode(node, true);
   runComputation(node, node.value, ExecCount);
 }
@@ -244,7 +266,11 @@ function runComputation(node: Computation, value: unknown, time: number): void {
   Listener = node;
   currentOwner = node;
   try {
-    nextValue = node.fn!(value);
+    const fn0 = node.fn0;
+    if (fn0 !== null) {
+      fn0();
+      nextValue = undefined;
+    } else nextValue = node.fn!(value);
   } catch (err) {
     if (node.pure) {
       node.state = STALE;
@@ -269,7 +295,7 @@ function runComputation(node: Computation, value: unknown, time: number): void {
   }
 }
 
-function createComputation(fn: (prev: unknown) => unknown, init: unknown, pure: boolean, state: number): Computation {
+function createComputation(fn: ((prev: unknown) => unknown) | null, init: unknown, pure: boolean, state: number): Computation {
   const owner = currentOwner;
   const c = new Computation(fn, init, pure, state, owner);
   if (owner !== null && owner !== UNOWNED) {
@@ -475,7 +501,23 @@ export function createComponent<P>(Comp: (props: P) => unknown, props: P): unkno
   return untrack(() => Comp(props));
 }
 
-/** For's props: `each` is the getter babel-preset-solid writes for a reactive expression. */
-export function For<T>(props: { get each(): readonly T[]; readonly children: (item: T) => unknown }): unknown {
-  return createMemo(mapArray(() => props.each, props.children));
+/** The accessors For answers: memos whose items are all nodes, as For's children type says (web.ts insert reads them typed). */
+const nodeLists: WeakSet<object> = new WeakSet();
+/** For's children, as the mapped array holds them (unknown: a page node has no generic array representation in the per-call lane). */
+function anyNode<T>(children: (item: T) => HNode): (item: T) => unknown {
+  return (item: T): unknown => children(item);
+}
+
+/** `f` as one of For's accessors, or null when it is not one (it is tested before it is cast). */
+export function nodeListOf(f: unknown): (() => unknown[]) | null {
+  if (typeof f !== "function" || !nodeLists.has(f as object)) return null;
+  return f as () => unknown[];
+}
+
+/** For's props: `each` is the getter babel-preset-solid writes for a reactive expression. Its children answer a node per item (the
+ * typed port's For; a child answering text or an array does not type-check). Its result is the memo, as in Solid. */
+export function For<T>(props: { get each(): readonly T[]; readonly children: (item: T) => HNode }): () => unknown[] {
+  const list = createMemo(mapArray(() => props.each, anyNode(props.children)));
+  nodeLists.add(list);
+  return list;
 }

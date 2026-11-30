@@ -386,6 +386,28 @@ export class DomStream extends HostStream {
     w[at + 3] = doc;
   }
 
+  /** node.textContent = text (text is not empty), and its one text node takes the handle child */
+  setTextChild(node: number, child: number, text: string): void {
+    const at = this.reserve(6);
+    const w = this.words;
+    w[at] = 48;
+    w[at + 1] = 4;
+    w[at + 2] = node;
+    w[at + 3] = child;
+    w[at + 4] = this.str(text);
+    w[at + 5] = text.length;
+  }
+
+  /** free for each of these nodes, in order (a released subtree) */
+  freeNodes(nodes: number[], nodesCount: number): void {
+    const at = this.reserve(3 + nodesCount);
+    const w = this.words;
+    w[at] = 49;
+    w[at + 1] = 1 + nodesCount;
+    w[at + 2] = nodesCount;
+    for (let i = 0; i < nodesCount; i++) w[at + 3 + i] = nodes[i]!;
+  }
+
   /** index into dom-host.js EVENT_NAMES */
   eventType(): number {
     return this.recordWord(0);

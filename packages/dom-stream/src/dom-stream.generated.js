@@ -45,6 +45,8 @@ export function replayDom(w, at, end, text, atoms, h) {
       case 45: h.cloneTemplate(w[at + 2], w, at + 4, w[at + 3]); break;
       case 46: h.delegate(w[at + 2], w[at + 3], atoms[w[at + 4]]); break;
       case 47: h.createFragment(w[at + 2], w[at + 3]); break;
+      case 48: h.setTextChild(w[at + 2], w[at + 3], text.substring(w[at + 4], w[at + 4] + w[at + 5])); break;
+      case 49: h.freeNodes(w, at + 3, w[at + 2]); break;
       default: if (h.unknown) h.unknown(w[at], w, at); else throw new Error(`dom stream: unknown command ${w[at]}`);
     }
     at += 2 + w[at + 1];

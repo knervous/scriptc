@@ -1,0 +1,596 @@
+{
+ "date": "2026-11-30T04:16:51.657Z",
+ "browser": "158.0.8127.36",
+ "pages": 3,
+ "warmup": 5,
+ "iterations": 10,
+ "lanes": [
+  "solid.published",
+  "solid.port",
+  "solid.stream"
+ ],
+ "ops": {
+  "create1k": {
+   "solid.published": {
+    "callsPerOp": 18118,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 2001,
+     "host.js.callMethod.0@d2": 1001,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.js.arrayIterPristine": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.callMethod.1@d3": 1000,
+     "host.js.dom.get.firstChild@d1": 3000,
+     "host.js.dom.get.nextSibling@d1": 2000,
+     "host.js.isCallableMember": 1000,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.typeof": 1000,
+     "host.js.dom.get.nodeType@d1": 1000,
+     "host.js.dom.insertBefore.2@d3": 1000,
+     "host.js.dom.get.parentNode@d1": 10,
+     "host.js.eq": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 30068,
+    "calls": {
+     "host.js.get": 2006,
+     "host.js.toStr": 1,
+     "host.js.eq": 4012,
+     "host.js.classify": 4023,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.isCallableMember": 2000,
+     "host.js.callMethod.1": 2000,
+     "host.js.dom.get.firstChild": 3000,
+     "host.js.dom.get.nextSibling": 2000,
+     "host.num.toString": 1000,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.fromDynFn": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 1000,
+     "host.js.is.function": 1000,
+     "host.js.isNullish": 1,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 1004,
+    "calls": {
+     "host.num.toString": 1000,
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "replace1k": {
+   "solid.published": {
+    "callsPerOp": 24120,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 2001,
+     "host.js.callMethod.0@d2": 2001,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.js.arrayIterPristine": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.callMethod.1@d3": 1000,
+     "host.js.dom.get.firstChild@d1": 3000,
+     "host.js.dom.get.nextSibling@d1": 2001,
+     "host.js.isCallableMember": 1000,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.typeof": 1000,
+     "host.js.dom.get.nodeType@d1": 1000,
+     "host.js.eq": 3011,
+     "host.js.hashKey": 2000,
+     "host.js.dom.insertBefore.2@d3": 1000,
+     "host.js.dom.get.parentNode@d1": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 48076,
+    "calls": {
+     "host.js.get": 11012,
+     "host.js.toStr": 1,
+     "host.js.eq": 7014,
+     "host.js.classify": 6023,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.isCallableMember": 3000,
+     "host.js.callMethod.1": 2000,
+     "host.js.dom.get.firstChild": 3000,
+     "host.js.dom.get.nextSibling": 2001,
+     "host.num.toString": 1000,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.fromDynFn": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 1000,
+     "host.js.is.function": 1000,
+     "host.js.hashKey": 2000,
+     "host.js.callMethod.0": 1000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 1006,
+    "calls": {
+     "host.num.toString": 1000,
+     "host:stream.flush": 4,
+     "host.js.get": 1,
+     "host.js.toBool": 1
+    }
+   }
+  },
+  "update10th": {
+   "solid.published": {
+    "callsPerOp": 410,
+    "calls": {
+     "host.js.get@d2": 37,
+     "host.js.dynFacade": 3,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 1,
+     "host.js.callMethod.0@d2": 1,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.num.toString": 100,
+     "host.js.dom.get.firstChild@d1": 100,
+     "host.js.set": 100,
+     "host.js.dom.get.parentNode@d1": 10,
+     "host.js.eq": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 360,
+    "calls": {
+     "host.js.get": 3,
+     "host.js.toStr": 1,
+     "host.js.eq": 111,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 1,
+     "host.js.get@d2": 1,
+     "host.js.dom.get.firstChild": 100,
+     "host.js.set": 100,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 4,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "select": {
+   "solid.published": {
+    "callsPerOp": 106,
+    "calls": {
+     "host.js.get@d2": 34,
+     "host.js.dynFacade": 3,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 1,
+     "host.js.callMethod.0@d2": 1,
+     "host.js.get": 10,
+     "host.js.classify": 20,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 1,
+     "host.num.toString": 1,
+     "host.js.iterPristine": 2,
+     "host.js.arrayIterPristine": 1,
+     "host.js.dom.set.className": 1,
+     "host.js.dom.get.parentNode@d1": 9,
+     "host.js.eq": 9
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 56,
+    "calls": {
+     "host.js.get": 3,
+     "host.js.toStr": 1,
+     "host.js.eq": 10,
+     "host.js.classify": 20,
+     "host.js.getUnwrap": 9,
+     "host.js.unwrapAny": 1,
+     "host.js.get@d2": 1,
+     "host.js.dom.set.className": 1,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 9
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 4,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "swap": {
+   "solid.published": {
+    "callsPerOp": 3124,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 1,
+     "host.js.callMethod.0@d2": 1,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.typeof": 1000,
+     "host.js.dom.get.nodeType@d1": 1000,
+     "host.js.dom.get.nextSibling@d1": 3,
+     "host.js.eq": 1012,
+     "host.js.dom.insertBefore.2@d3": 2,
+     "host.js.dom.get.parentNode@d1": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 9087,
+    "calls": {
+     "host.js.get": 3017,
+     "host.js.toStr": 1,
+     "host.js.eq": 1014,
+     "host.js.classify": 1024,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 1000,
+     "host.js.is.function": 1000,
+     "host.js.isCallableMember": 1000,
+     "host.js.callMethod.1": 1000,
+     "host.js.dom.get.nextSibling": 3,
+     "host.js.dom.insertBefore.2": 2,
+     "host.js.set": 1,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 4,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "remove": {
+   "solid.published": {
+    "callsPerOp": 3108,
+    "calls": {
+     "host.js.get@d2": 35,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 1,
+     "host.js.callMethod.0@d2": 2,
+     "host.js.get": 10,
+     "host.js.classify": 20,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.typeof": 999,
+     "host.js.dom.get.nodeType@d1": 999,
+     "host.js.dom.get.nextSibling@d1": 1,
+     "host.js.eq": 1009,
+     "host.js.dom.get.parentNode@d1": 9
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 9034,
+    "calls": {
+     "host.js.get": 3010,
+     "host.js.toStr": 1,
+     "host.js.eq": 1005,
+     "host.js.classify": 1008,
+     "host.js.getUnwrap": 3,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 999,
+     "host.js.is.function": 999,
+     "host.js.isCallableMember": 1000,
+     "host.js.callMethod.1": 999,
+     "host.js.dom.get.nextSibling": 1,
+     "host.js.callMethod.0": 1,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 3
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 4,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "create10k": {
+   "solid.published": {
+    "callsPerOp": 189094,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 20001,
+     "host.js.callMethod.0@d2": 10001,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.js.arrayIterPristine": 1,
+     "host.num.toString": 8978,
+     "host.js.is.symbol": 3,
+     "host.js.callMethod.1@d3": 10000,
+     "host.js.dom.get.firstChild@d1": 30000,
+     "host.js.dom.get.nextSibling@d1": 20000,
+     "host.js.isCallableMember": 10000,
+     "host.js.dom.set.textContent": 20000,
+     "host.js.set": 20000,
+     "host.js.dom.set.className": 10000,
+     "host.js.typeof": 10000,
+     "host.js.dom.get.nodeType@d1": 10000,
+     "host.js.dom.insertBefore.2@d3": 10000,
+     "host.js.dom.get.parentNode@d1": 10,
+     "host.js.eq": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 309044,
+    "calls": {
+     "host.js.get": 20006,
+     "host.js.toStr": 1,
+     "host.js.eq": 40012,
+     "host.js.classify": 40023,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.isCallableMember": 20000,
+     "host.js.callMethod.1": 20000,
+     "host.js.dom.get.firstChild": 30000,
+     "host.js.dom.get.nextSibling": 20000,
+     "host.num.toString": 18976,
+     "host.js.dom.set.textContent": 20000,
+     "host.js.fromDynFn": 20000,
+     "host.js.set": 20000,
+     "host.js.dom.set.className": 10000,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 10000,
+     "host.js.is.function": 10000,
+     "host.js.isNullish": 1,
+     "host.js.dom.insertBefore.2": 10000,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 10016,
+    "calls": {
+     "host.num.toString": 10000,
+     "host:stream.flush": 14,
+     "host.js.get": 1,
+     "host.js.toBool": 1
+    }
+   }
+  },
+  "append1k": {
+   "solid.published": {
+    "callsPerOp": 21120,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 2001,
+     "host.js.callMethod.0@d2": 1001,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.js.arrayIterPristine": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.callMethod.1@d3": 1000,
+     "host.js.dom.get.firstChild@d1": 3000,
+     "host.js.dom.get.nextSibling@d1": 2001,
+     "host.js.isCallableMember": 1000,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.typeof": 2000,
+     "host.js.dom.get.nodeType@d1": 2000,
+     "host.js.eq": 1011,
+     "host.js.dom.insertBefore.2@d3": 1000,
+     "host.js.dom.get.parentNode@d1": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 39726.7,
+    "calls": {
+     "host.js.get": 5012,
+     "host.js.toStr": 1,
+     "host.js.eq": 5014,
+     "host.js.classify": 5023,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.isCallableMember": 3000,
+     "host.js.callMethod.1": 3000,
+     "host.js.dom.get.firstChild": 3000,
+     "host.js.dom.get.nextSibling": 2001,
+     "host.num.toString": 1650.7,
+     "host.js.dom.set.textContent": 2000,
+     "host.js.fromDynFn": 2000,
+     "host.js.set": 2000,
+     "host.js.dom.set.className": 1000,
+     "host.js.dynFacade": 1,
+     "host.js.is.array": 2000,
+     "host.js.is.function": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 1004,
+    "calls": {
+     "host.num.toString": 1000,
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "clear": {
+   "solid.published": {
+    "callsPerOp": 118,
+    "calls": {
+     "host.js.get@d2": 38,
+     "host.js.dynFacade": 4,
+     "host.js.defineProperty": 3,
+     "host.js.fromDynFn": 1,
+     "host.js.callMethod.0@d2": 1,
+     "host.js.get": 11,
+     "host.js.classify": 22,
+     "host.js.getUnwrap": 11,
+     "host.js.unwrapAny": 1,
+     "host.num.toString": 2,
+     "host.js.is.symbol": 3,
+     "host.js.dom.set.textContent": 1,
+     "host.js.dom.get.parentNode@d1": 10,
+     "host.js.eq": 10
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 67,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toStr": 1,
+     "host.js.eq": 13,
+     "host.js.classify": 23,
+     "host.js.getUnwrap": 10,
+     "host.js.unwrapAny": 2,
+     "host.js.get@d2": 1,
+     "host.js.dynFacade": 1,
+     "host.js.dom.set.textContent": 1,
+     "host.js.toBool": 1,
+     "host.js.dom.get.parentNode": 10
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 4,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toBool": 1,
+     "host:stream.flush": 2
+    }
+   }
+  },
+  "cycle": {
+   "solid.published": {
+    "callsPerOp": 150,
+    "calls": {
+     "host.js.global.document": 15,
+     "host.js.dom.createElement.1": 5,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 5,
+     "host.js.arrayIterPristine": 5,
+     "host.js.classify": 5,
+     "host.js.eq": 5,
+     "host.js.callMethod.1@d3": 5,
+     "host.js.dom.get.firstChild@d1": 15,
+     "host.js.dom.set.textContent": 10,
+     "host.js.is.function": 5,
+     "host.js.typeof": 5,
+     "host.js.is.array": 5,
+     "host.js.dom.get.nodeType@d1": 5,
+     "host.js.dom.appendChild.1@d2": 5,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.num.toString": 5,
+     "host.js.set": 5,
+     "host.js.isCallableMember": 5,
+     "host.js.callMethod.0": 5
+    }
+   },
+   "solid.port": {
+    "callsPerOp": 160,
+    "calls": {
+     "host.js.global.document": 10,
+     "host.js.dom.createElement.1": 5,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 10,
+     "host.js.isCallableMember": 10,
+     "host.js.callMethod.1": 5,
+     "host.js.dom.get.firstChild": 15,
+     "host.js.eq": 25,
+     "host.js.dom.set.textContent": 10,
+     "host.js.classify": 10,
+     "host.js.is.function": 10,
+     "host.js.is.array": 5,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.js.set": 5,
+     "host.js.callMethod.0": 5
+    }
+   },
+   "solid.stream": {
+    "callsPerOp": 175,
+    "calls": {
+     "host.js.global.document": 10,
+     "host.js.dom.createElement.1": 5,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 5,
+     "host:stream.flush": 40,
+     "host:dom.adopt": 20,
+     "host:dom.describe": 40,
+     "host.num.fromString": 5,
+     "host.js.dom.get.ownerDocument": 5,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.js.isCallableMember": 5,
+     "host.js.callMethod.0": 5
+    }
+   }
+  }
+ },
+ "errors": []
+}

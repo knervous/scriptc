@@ -50,3 +50,5 @@ tmp-*/
 /packages/*/node_modules
 /node_modules
 wgc-scratch/
+packages/dom-stream/test/.stage/
+tests/harness/.for-types/

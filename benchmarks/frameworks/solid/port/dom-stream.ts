@@ -9,8 +9,8 @@
 // A node Solid's DOM code removes (remove, a replaced child, textContent) is released from both node tables: Solid's DOM code
 // never inserts a removed node again in this program. A program that keeps a node and inserts it again would keep it instead.
 import {
-  type DomDocument, type DomElement, type DomNode, type DomTemplate, type DomText, TEXT_NODE, adoptNode, bubble, cloneTemplate as clone,
-  delegate as delegateOnPage, delegatedType, domTemplate, flushDom, release, releaseTree, setHandler as setNodeHandler,
+  type DomDocument, type DomElement, type DomNode, type DomTemplate, type DomText, TEXT_NODE, adoptNode, cloneTemplate as clone,
+  delegate as delegateOnPage, delegatedType, domTemplate, flushDom, release, releaseTree,
 } from "dom-stream/dom";
 
 export type HNode = DomNode;
@@ -56,16 +56,18 @@ export function textOf(n: HNode): string {
 export function setText(n: HNode, text: string): void {
   (n as DomText).setNodeValue(text);
 }
-/** textContent = text. The text node is made here, so this side knows it (Solid then writes its data in place). */
+/** textContent = text. The text node is made here, so this side knows it (Solid then writes its data in place): one command
+ * (setTextChild) replaces the children and makes it. The old children are released first (the page only forgets them). */
 export function setTextContent(n: HNode, text: string): void {
+  const known = n.firstChild !== null || !n.childrenKnown;
   let c = n.firstChild;
-  if (c !== null || !n.childrenKnown) n.setTextContent("");
   while (c !== null) {
     const next = c.nextSibling;
     releaseTree(c);
     c = next;
   }
-  if (text !== "") n.appendChild(createText(text));
+  if (text !== "") n.setTextChild(text);
+  else if (known) n.setTextContent("");
 }
 export function insertBefore(parent: HNode, child: HNode, ref: HNode | null): void {
   parent.insertBefore(child, ref);
@@ -101,9 +103,40 @@ export function setClassName(el: HNode, value: string): void {
   (el as DomElement).setPropString("className", value);
 }
 
-/** A delegated handler goes on its node (Solid's `$$<name>` property): a slot of the compiled node. */
-export function setHandler(node: HNode, name: string, handler: (e: Event) => void): void {
-  setNodeHandler(node, delegatedType(name), handler);
+/** A node's delegated handlers (Solid's `$$<name>` properties), in its renderer slot (internals): the first delegated type's
+ * in a field, others by type. One object per node with handlers, and the handlers kept as they are typed. */
+class NodeHandlers {
+  first: (() => void) | null = null;
+  others: ((() => void) | null)[] | null = null;
+}
+
+/** A delegated handler goes on its node (Solid's `$$<name>` property). */
+export function setHandler(node: HNode, name: string, handler: () => void): void {
+  const type = delegatedType(name);
+  let own = node.internals as NodeHandlers | null;
+  if (own === null) {
+    own = new NodeHandlers();
+    node.internals = own;
+  }
+  if (type === 0) {
+    own.first = handler;
+    return;
+  }
+  let others = own.others;
+  if (others === null) {
+    others = [];
+    own.others = others;
+  }
+  while (others.length < type) others.push(null);
+  others[type - 1] = handler;
+}
+
+function handlerOf(node: HNode, type: number): (() => void) | null {
+  const own = node.internals as NodeHandlers | null;
+  if (own === null) return null;
+  if (type === 0) return own.first;
+  const others = own.others;
+  return others !== null && type <= others.length ? others[type - 1]! : null;
 }
 
 let dispatching = false;
@@ -121,7 +154,16 @@ export function delegate(names: string[]): void {
     delegateOnPage(root, name, (target: DomNode | null, event: Event): void => {
       dispatching = true;
       try {
-        bubble(target, root, type, event);
+        // dom-stream's bubble, over the handlers here: from the target up to the root, until one cancels the bubble.
+        let node = target;
+        while (node !== null && node !== root) {
+          const f = handlerOf(node, type);
+          if (f !== null) {
+            f();
+            if (event.cancelBubble) break;
+          }
+          node = node.parentNode;
+        }
       } finally {
         dispatching = false;
         flushDom();

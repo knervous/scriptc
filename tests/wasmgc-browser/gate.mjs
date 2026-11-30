@@ -356,7 +356,7 @@ async function check(compile, name) {
     if (signature) {
       // Every build must fail with the signed failure; anything else is a verdict.
       item.knownDefectSignature = signature;
-      const verdict = judgeKnownDefect(item.builds, signature);
+      const verdict = judgeKnownDefect(item.builds, signature, { strictRelease });
       item.ok = verdict.ok;
       if (!verdict.ok) item.builds.unshift({ mode: "all", ok: false, why: verdict.why });
     } else {

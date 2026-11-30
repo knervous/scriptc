@@ -508,6 +508,50 @@ A loop is accepted when all of these hold:
 
 The billboard upload of compiled-in Babylon Lite (`uploadBillboardInstances`) is accepted with nine guards and lowered, with no intrinsics manifest. In the harness, the lowering of the same upload in a small library leaves the same bytes in the GPU buffer as the source-level upload kernel and as the library's own loop (`tests/harness/wgsl-kernels.test.ts`).
 
+**The upload site's lane.** Under `kernels: "auto"` (a page's default), the kernel host's `autoChoice` is `"measured"`. Each upload site whose kernel is exact then runs the kernel or the program's own loop, whichever costs the page less script time per run, as measured while the page runs.
+- The measured choice switches only between paths whose results are bit-identical. An exact kernel's bytes are the loop's, so switching it is invisible.
+- A relaxed kernel (its results within a declared tolerance of the loop's) takes the kernel whenever its guards pass, as under `"gpu"`. Its results then do not change with the path the chooser takes.
+- `autoChoice: "measured-relaxed"` measures and switches relaxed kernels too, for a program that accepts results that differ within the tolerance from run to run.
+- Under every choice, the runs before the kernel is ready on the device run the loop.
+- The GPU path is timed from the call to its return: inputs in, the pass, the copy and the submit.
+- The CPU path is timed from the call's `false` to `autoVerify`, which the site calls after the loop and its own upload. The runs before the kernel is ready measure it.
+- The first GPU run at a trip count creates the kernel's buffers and is not counted.
+- An estimate holds for trip counts within a factor of two. A run that is cheaper than the estimate replaces it; a dearer one moves it a fifth of the way. A slow first run or a stall therefore does not pin the choice.
+- Every 512th call runs the other path once, whatever its estimate, so a path that became cheaper is found again.
+- Script time is what the page waits for; the GPU's own time runs beside it.
+- `kernels: "gpu"` (or `autoChoice: "gpu"`) keeps the kernel whenever its guards pass.
+
+## Typed loop twins
+
+`experimentalTypedLoopTwins` (browser native dyn, opt-in) gives each loop kernel discovery accepts a second, typed body: loop versioning for untyped loops over typed arrays (`packages/compiler/src/backend/wgsl/loop-twins.ts`). The twin is chosen once, at loop entry:
+
+```
+ok = <each untyped array is a compiled typed array of its kind> && <each untyped number and the bound is a number>
+if (ok) { <the arrays as typed locals, the numbers as f64 locals>; ok = <every index the loop reaches is in range>; if (ok) <the twin> }
+if (!ok) <the loop as written>
+```
+
+- **The guards:**
+  - Each array's kind is tested with `dyn.rawTypedIs`, which is true only for a compiled typed array of that kind. A page view (a Float32Array over a page ArrayBuffer, with `experimentalPageBuffersStayPage`) is not one.
+  - Each number is tested with `typeof`.
+  - The range guard bounds every index the loop reaches from the trip count. It covers the induction's affine indices and an inner loop's constant range.
+  - A guard that fails runs the loop as written, so results are bit for bit today's.
+- **The twin:**
+  - An element read is a typed read; an element write is a typed store, which converts as the element kind's own store does (wrapping, clamping with ties to even, rounding to f32).
+  - The untyped arithmetic and comparisons between numbers are f64 operations.
+  - The twin makes the loop's reads and writes in the loop's order, so arrays that share memory (two views of one buffer, at any offset) read what the loop would.
+- **No twin** for:
+  - a reduction;
+  - DataView words;
+  - an index the guards cannot bound (a gather through another array);
+  - a call the twin does not see through;
+  - a write to an array or number binding;
+  - an array read from a field inside the loop;
+  - a loop whose arrays are typed already;
+  - and loops kernel discovery refuses, including 8- and 16-bit writes (a GPU limit a CPU twin would not need).
+- **Where it applies:** after the auto lowering, so the loop an upload site keeps for the CPU gets a twin too. `<out>.loop-twins.json` lists each accepted loop with `twinned`, or the reason it has none.
+- **Babylon Lite compiled in:** `uploadBillboardInstances` gets a twin; `uploadSortedBillboardInstances` (a gather through the sort order) does not.
+
 ## Later items
 
 These are designed but not built:

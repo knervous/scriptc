@@ -10,6 +10,10 @@ declare module "host:dom" {
   export function handleAbove(node: Node): number;
   /** Where the page sends events: `dispatch(node, listener, event)` for a node's listener the stream registered (listen). */
   export function events(dispatch: (node: number, listener: number, event: Event) => void): void;
+  /** adopt and describe in one call: "=" and the handle when the node already has one; else the node is entered under `handle`
+   * and the answer is its nodeType, nodeName, localName ("" for none), namespaceURI ("" for none) and its ownerDocument's handle
+   * (-1 for none, 0 when the document is not in the table), each but the last followed by U+0001. */
+  export function adoptDescribed(node: Node, handle: number): string;
   /** What the page knows of an adopted node: its nodeType, its nodeName, its namespaceURI ("" for none). */
   export function describe(node: Node, what: number): string;
   /** Parses `html` once, as template `id` (a template element's content), and answers its shape: for each node in document

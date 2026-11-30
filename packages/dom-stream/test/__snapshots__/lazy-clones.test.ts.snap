@@ -1,0 +1,37 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`lazy clones match the eager reference: adopt inside a lazy clone 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><i data-h="5"></i><span data-h="6"><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: event target below a text leaf 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><i data-h="5">t</i><span data-h="6"><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: event target in a lazy clone 1`] = `"<div data-h="1"><span data-h="6"><u data-h="7"></u></span><p data-h="2"><b data-h="3"></b>x</p><i data-h="5"></i></div>"`;
+
+exports[`lazy clones match the eager reference: fragment root 1`] = `"<b data-used="52" data-h="52"></b><a data-h="51"></a>"`;
+
+exports[`lazy clones match the eager reference: fragment root, nothing used before 1`] = `"<a data-h="51"></a><b data-h="52"></b>"`;
+
+exports[`lazy clones match the eager reference: many clones, rows 1`] = `"<div data-h="200"><p><b>row0</b>x</p><i></i><span><u data-h="206"></u></span></div><div data-h="290"><p><b>row9</b>x</p><i></i><span><u data-h="296"></u></span></div><div data-h="210"><p><b>row1</b>x</p><i></i><span><u data-h="216"></u></span></div><div data-h="220"><p><b>row2</b>x</p><i></i><span><u data-h="226"></u></span></div><div data-h="230"><p><b>row3</b>x</p><i></i><span><u data-h="236"></u></span></div><div data-h="240"><p><b>row4</b>x</p><i></i><span><u data-h="246"></u></span></div><div data-h="260"><p><b>row6</b>x</p><i></i><span><u data-h="266"></u></span></div><div data-h="270"><p><b>row7</b>x</p><i></i><span><u data-h="276"></u></span></div><div data-h="280"><p><b>row8</b>x</p><i></i><span><u data-h="286"></u></span></div><div data-h="300"><p><b>row10</b>x</p><i></i><span><u data-h="306"></u></span></div><div data-h="310"><p><b>row11</b>x</p><i></i><span><u data-h="316"></u></span></div><div data-h="320"><p><b>row12</b>x</p><i></i><span><u data-h="326"></u></span></div><div data-h="330"><p><b>row13</b>x</p><i></i><span><u data-h="336"></u></span></div><div data-h="340"><p><b>row14</b>x</p><i></i><span><u data-h="346"></u></span></div><div data-h="350"><p><b>row15</b>x</p><i></i><span><u data-h="356"></u></span></div><div data-h="360"><p><b>row16</b>x</p><i></i><span><u data-h="366"></u></span></div><div data-h="370"><p><b>row17</b>x</p><i></i><span><u data-h="376"></u></span></div><div data-h="380"><p><b>row18</b>x</p><i></i><span><u data-h="386"></u></span></div><div data-h="390"><p><b>row19</b>x</p><i></i><span><u data-h="396"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: nested clone moved out 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><i data-h="5"></i><span data-h="6"><u data-h="7"></u><em data-h="30"><s data-h="31"></s></em></span></div>"`;
+
+exports[`lazy clones match the eager reference: nested template 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><i data-h="5"><em data-h="30"><s data-used="31" data-h="31"><q data-h="32"></q></s></em></i><span data-h="6"><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: released before resolved, handle reused 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x<s data-h="40"></s></p><i data-h="5"></i><span data-h="6"></span><q data-h="7"></q></div>"`;
+
+exports[`lazy clones match the eager reference: released before resolved, then settled 1`] = `"<div data-h="1"><r data-h="7"></r><p data-h="2"><b data-h="3"></b>x</p><i></i><span data-h="6"><u></u><q data-h="5"></q></span></div>"`;
+
+exports[`lazy clones match the eager reference: root freed first 1`] = `"<span data-h="6"><u data-h="7"></u></span>"`;
+
+exports[`lazy clones match the eager reference: sibling moved 1`] = `"<div data-h="1"><p data-h="2"><b data-used="3" data-h="3"></b>x</p><span data-h="6"><i data-used="5" data-h="5"></i><u data-used="7" data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: sibling moved, nothing used before 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><span data-h="6"><i data-h="5"></i><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: sibling removed 1`] = `"<div data-h="1"><p data-used="2" data-h="2"><b data-h="3"></b>x</p><span data-h="6"><u data-used="7" data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: sibling replaced 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3"></b>x</p><em data-h="20"></em><span data-used="6" data-h="6"><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: text content on a template parent 1`] = `"<div data-h="1"><p data-h="2">zz</p><i data-h="5"></i><span data-h="6"><u data-h="7"></u></span></div>"`;
+
+exports[`lazy clones match the eager reference: text node member 1`] = `"<div data-h="1"><span data-h="6"><u data-h="7"></u></span><p data-h="2"><b data-h="3"></b>y</p><i data-h="5"></i></div>"`;
+
+exports[`lazy clones match the eager reference: text written into a leaf 1`] = `"<div data-h="1"><p data-h="2"><b data-h="3">hello</b>after</p><i data-h="5">i</i><span data-h="6"><u data-h="7"></u></span></div>"`;

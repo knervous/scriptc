@@ -2201,6 +2201,10 @@ const scratchViews = new Map<string, ArrayBufferView>();
 /** GPUQueue.prototype.writeBuffer, whose (buffer, bufferOffset, data, dataOffset, size) reads only
  * [dataOffset, dataOffset + size) elements of a typed-array `data`. */
 let queueWriteBuffer: unknown;
+/** Staging bytes for writeBufferRange, reused across calls: writeBuffer copies its data when called, and refuses a
+ * resizable buffer (module memory after toResizableBuffer, whose own `buffer` is then that buffer too), so the range is
+ * copied here instead of into a fresh buffer per call. Grown by doubling, never shrunk. */
+let staging: Uint8Array | undefined;
 /** A writeBuffer call over a module view: the uploaded range alone, copied (a large storage view is not copied whole). */
 const writeBufferRange = (f: unknown, args: unknown[]): unknown[] | null => {
   queueWriteBuffer ??= (globalThis as { GPUQueue?: { prototype: { writeBuffer?: unknown } } }).GPUQueue?.prototype.writeBuffer ?? null;
@@ -2209,7 +2213,14 @@ const writeBufferRange = (f: unknown, args: unknown[]): unknown[] | null => {
   const per = data!.BYTES_PER_ELEMENT ?? 1, count = data!.byteLength / per;
   const at = args[3] === undefined ? 0 : Number(args[3]), n = args[4] === undefined ? count - at : Number(args[4]);
   if (!Number.isInteger(at) || !Number.isInteger(n) || at < 0 || n < 0 || at + n > count) return null;
-  return [args[0], args[1], new Uint8Array(data!.buffer, data!.byteOffset + at * per, n * per).slice(), 0, n * per];
+  const bytes = n * per;
+  if (staging === undefined || staging.byteLength < bytes) {
+    let size = staging?.byteLength || 4096;
+    while (size < bytes) size *= 2;
+    staging = new Uint8Array(size);
+  }
+  staging.set(new Uint8Array(data!.buffer, data!.byteOffset + at * per, bytes));
+  return [args[0], args[1], staging, 0, bytes];
 };
 /** Runs `run` with fixed-length copies of the module-memory views among `args`, for a callee that only reads them. */
 const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown, f?: unknown): unknown => {

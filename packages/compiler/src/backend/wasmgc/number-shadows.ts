@@ -1,4 +1,4 @@
-/* Number shadows for dynamic class fields (SCRIPTC_JS_NUMBER_PATHS=1, browser native dyn).
+/* Number shadows for dynamic class fields (number paths, on by default: SCRIPTC_NO_JS_NUMBER_PATHS=1 turns them off; browser native dyn).
  *
  * A JavaScript class field declared without a type (`_x;`, assigned in the constructor) is a dyn slot: every write
  * of a number stores a box. When some write in the program stores a value the compiler holds as an f64
@@ -15,6 +15,7 @@
  * number while the state is not 0. The state is set per write and tested per read, so nothing assumes that a value
  * stays a number. The companions are internal (`%` names): reflection, the class dispatchers and page facades
  * read and write the field through the emitter's field helpers, which consult the state. */
+import { jsNumberPathsEnabled } from "../../ir/js-number-paths.js";
 import type { IrClassDef, IrExpr, IrModule } from "../../ir/ir.js";
 
 export interface NumberShadow { num: string; st: string }
@@ -22,9 +23,9 @@ export interface NumberShadow { num: string; st: string }
 export const shadowNumName = (field: string): string => `%num:${field}`;
 export const shadowStateName = (field: string): string => `%st:${field}`;
 
-/** Whether number shadows are on for this compile. */
+/** Whether number shadows are on for this compile (number paths, ir/js-number-paths.ts). */
 export function numberShadowsEnabled(): boolean {
-  return typeof process !== "undefined" && process.env?.["SCRIPTC_JS_NUMBER_PATHS"] === "1";
+  return jsNumberPathsEnabled();
 }
 
 /** A dyn value that is always a number the compiler computes as an f64, as that f64 expression: `dynFrom(<f64>)`, and

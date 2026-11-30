@@ -531,6 +531,36 @@
           "type": "handle"
         }
       ]
+    },
+    {
+      "op": 48,
+      "name": "setTextChild",
+      "doc": "node.textContent = text (text is not empty), and its one text node takes the handle child",
+      "args": [
+        {
+          "name": "node",
+          "type": "handle"
+        },
+        {
+          "name": "child",
+          "type": "handle"
+        },
+        {
+          "name": "text",
+          "type": "str"
+        }
+      ]
+    },
+    {
+      "op": 49,
+      "name": "freeNodes",
+      "doc": "free for each of these nodes, in order (a released subtree)",
+      "args": [
+        {
+          "name": "nodes",
+          "type": "handles"
+        }
+      ]
     }
   ],
   "records": [

@@ -114,6 +114,8 @@ export interface WasmGcEmitOptions {
   noPageFacades?: boolean;
   /** Math's transcendentals compiled into the module (see CompileBaseOptions.inModuleMath). Default on. */
   inModuleMath?: boolean;
+  /** Integer number-to-string in the module (see CompileBaseOptions.inModuleIntStrings). Default on. */
+  inModuleIntStrings?: boolean;
   /** Lower the SIMD library's `relaxed_*` operations to Relaxed SIMD (see compile-types.ts). */
   experimentalRelaxedSimd?: boolean;
   /** The intrinsics manifest's substitutions, for the capability record. */
@@ -740,7 +742,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   // awaits and yields hoisted), so it works on its own function records, and deep-copies a body before rewriting it
   // in place (async-hoist). A cached or linked module emits the same twice.
   const copied: IrModule = { ...given, functions: given.functions.map(f => ({ ...f })) };
-  // SCRIPTC_JS_NUMBER_PATHS=1 (browser native dyn): dyn class fields some write gives an f64 hold a number shadow
+  // Number paths (on by default, ir/js-number-paths.ts; browser native dyn): dyn class fields some write gives an f64 hold a number shadow
   // beside them (number-shadows.ts); the plan adds the hidden companions to the class layouts.
   const numberPaths = numberShadowsEnabled() && opts.browser === true && opts.engineDyn !== true && !opts.link?.sharedRuntime;
   // With them, call statements of a function that stores untyped parameters into fields call its number clone when every
@@ -2014,6 +2016,71 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     const x = () => m.local.get(0, f64);
     m.addFunction(`$undef.${name}`, f64, result, [], m.if(isUndefNaN(x()), whenUndef(), hostCallRaw(name, [x()], [f64], result)));
   });
+  /** Integers with |x| < 2^53 are formatted here, unless opts.inModuleIntStrings is false or SCRIPTC_NO_WASMGC_INT_STRINGS=1. */
+  const intStrings = opts.inModuleIntStrings !== false && !(typeof process !== "undefined" && process.env?.["SCRIPTC_NO_WASMGC_INT_STRINGS"] === "1");
+  /** `$num.fmtUint(n: i64, radix: i32)`, 0 <= n < 2^53 and 2 <= radix <= 36: n's digits as Number.prototype.toString
+   * spells them (lowercase letters). Radix 10 takes two digits per step from a lazily built table of the 100 two-digit
+   * strings (one substring each of a constant, once); other radixes one digit per step. Pieces join with the
+   * js-string concat builtin: no host call. */
+  const fmtUint = () => defineHelper("$num.fmtUint", () => {
+    const i64 = binaryen.i64, ST = binaryen.externref;
+    const n = () => m.local.get(0, i64), radix = () => m.local.get(1, i32), s = () => m.local.get(2, ST), piece = () => m.local.get(3, ST);
+    const r = () => m.local.get(4, i32), k = () => m.local.get(5, i32), tab = () => m.local.get(6, types.strArray());
+    const pairsText = Array.from({ length: 100 }, (_, j) => String(j).padStart(2, "0")).join("");
+    const digitsText = "0123456789abcdefghijklmnopqrstuvwxyz";
+    m.addGlobal("$num.pairStrings", types.strArray(), true, m.ref.null(types.strArray()));
+    m.addGlobal("$num.digitStrings", types.strArray(), true, m.ref.null(types.strArray()));
+    /** The table in `global`, filling it on first use with `count` substrings of `text`, `width` units each. */
+    const table = (global: string, text: string, count: number, width: number) => m.block(null, [
+      m.local.set(6, m.global.get(global, types.strArray())),
+      m.if(m.ref.is_null(tab()), m.block(null, [
+        m.local.set(6, m.array.new_default(heapOf(types.strArray()), m.i32.const(count))),
+        m.local.set(5, m.i32.const(0)),
+        m.loop(`$fill.${global}`, m.block(null, [
+          m.array.set(tab(), k(), strSlice(m, stringConst(m, text), m.i32.mul(k(), m.i32.const(width)), m.i32.mul(m.i32.add(k(), m.i32.const(1)), m.i32.const(width)))),
+          m.local.set(5, m.i32.add(k(), m.i32.const(1))),
+          m.br(`$fill.${global}`, m.i32.lt_u(k(), m.i32.const(count)))])),
+        m.global.set(global, tab())])),
+    ]);
+    /** s = piece + s (s null: no digits yet). */
+    const prepend = () => m.local.set(2, m.if(m.ref.is_null(s()), piece(), stringConcat(m, piece(), s())));
+    const radixL = () => m.i64.extend_u(radix());
+    m.addFunction("$num.fmtUint", binaryen.createType([i64, i32]), ST, [ST, ST, i32, i32, types.strArray()], m.block(null, [
+      m.local.set(2, m.ref.null(ST)),
+      m.if(m.i32.eq(radix(), m.i32.const(10)), m.block(null, [
+        table("$num.pairStrings", pairsText, 100, 2),
+        m.loop("$pairs", m.if(m.i64.ge_u(n(), m.i64.const(100n as unknown as number)), m.block(null, [
+          m.local.set(3, m.array.get(tab(), m.i32.wrap(m.i64.rem_u(n(), m.i64.const(100n as unknown as number))), ST, false)),
+          prepend(),
+          m.local.set(0, m.i64.div_u(n(), m.i64.const(100n as unknown as number))),
+          m.br("$pairs")]))),
+        // 0 <= n < 100: a two-digit lead is its pair; one digit is the pair's second unit.
+        m.local.set(4, m.i32.wrap(n())),
+        m.local.set(3, m.array.get(tab(), r(), ST, false)),
+        m.if(m.i32.lt_u(r(), m.i32.const(10)), m.local.set(3, strSlice(m, piece(), m.i32.const(1), m.i32.const(2)))),
+        prepend(),
+        m.return(s())])),
+      table("$num.digitStrings", digitsText, 36, 1),
+      m.loop("$digits", m.block(null, [
+        m.local.set(3, m.array.get(tab(), m.i32.wrap(m.i64.rem_u(n(), radixL())), ST, false)),
+        prepend(),
+        m.local.set(0, m.i64.div_u(n(), radixL())),
+        m.br("$digits", m.i64.ne(n(), m.i64.const(0n as unknown as number)))])),
+      s(),
+    ], ST));
+  });
+  /** x's string when x is an integer with |x| < 2^53 (radix: an i32 in [2, 36]), else `otherwise`. x is read more than once. */
+  const intToStringOr = (x: () => number, radix: () => number, otherwise: number): number => m.if(
+    m.i32.and(m.f64.lt(m.f64.abs(x()), m.f64.const(2 ** 53)), m.f64.eq(m.f64.trunc(x()), x())),
+    m.if(m.f64.lt(x(), m.f64.const(0)),
+      stringConcat(m, stringConst(m, "-"), m.call(fmtUint(), [m.i64.trunc_s.f64(m.f64.neg(x())), radix()], binaryen.externref)),
+      // -0 truncates to 0: "0", as in JS.
+      m.call(fmtUint(), [m.i64.trunc_s.f64(x()), radix()], binaryen.externref)),
+    otherwise);
+  /** num.toString's text for x: in the module when intStrings and x is a safe integer, else the host's. */
+  const numText = (x: () => number): number => intStrings
+    ? intToStringOr(x, () => m.i32.const(10), hostCallRaw("num.toString", [x()], [f64], binaryen.externref))
+    : hostCallRaw("num.toString", [x()], [f64], binaryen.externref);
   const UNDEF_AWARE: Record<string, () => string> = {
     "print.f64": () => undefAware("print.f64", () => hostCallRaw("print.undefined", [], [], binaryen.none), binaryen.none),
     "num.toString": () => defineHelper("$undef.num.toString", () => {
@@ -2035,7 +2102,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.local.set(1, m.i32.trunc_s_sat.f64(x())),
           m.local.set(2, m.array.get(table(), i(), binaryen.externref, false)),
           m.if(m.ref.is_null(s()), m.block(null, [
-            m.local.set(2, hostCallRaw("num.toString", [x()], [f64], binaryen.externref)),
+            m.local.set(2, numText(x)),
             m.array.set(table(), i(), s())])),
           m.return(s())])),
         m.if(m.i32.and(m.i32.and(m.f64.ge(x(), m.f64.const(0)), m.f64.lt(x(), m.f64.const(2 ** 31))), m.f64.eq(m.f64.floor(x()), x())), m.block(null, [
@@ -2046,10 +2113,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
           m.local.set(3, m.i32.and(m.i32.xor(i(), m.i32.shr_u(i(), m.i32.const(12))), m.i32.const(NUM_INT_CACHE - 1))),
           m.local.set(2, m.array.get(strs(), h(), binaryen.externref, false)),
           m.if(m.i32.and(m.i32.eqz(m.ref.is_null(s())), m.i32.eq(m.array.get(keys(), h(), i32, false), i())), m.return(s())),
-          m.local.set(2, hostCallRaw("num.toString", [x()], [f64], binaryen.externref)),
+          m.local.set(2, numText(x)),
           m.array.set(keys(), h(), i()), m.array.set(strs(), h(), s()),
           m.return(s())])),
-        hostCallRaw("num.toString", [x()], [f64], binaryen.externref),
+        numText(x),
       ], binaryen.externref));
     }),
     "js.fromNum": () => undefAware("js.fromNum", () => hostCallRaw("js.undefined", [], [], binaryen.externref), binaryen.externref),
@@ -18120,6 +18187,15 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "dyn.nativeMapIs": case "dyn.nativeSetIs": if (types.nativeDyn) return m.call(dynInstanceOfGlobal(name === "dyn.nativeMapIs" ? "Map" : "Set"), [expr(args[0]!)], i32); break;
       case "dyn.nativeDateIs": if (types.nativeDyn && browser) return m.call(dynInstanceOfGlobal("Date"), [expr(args[0]!)], i32); break;
       case "dyn.nativeRegexIs": if (types.nativeDyn && browser) return m.call(dynInstanceOfGlobal("RegExp"), [expr(args[0]!)], i32); break;
+      // Typed loop twins (backend/wgsl/loop-twins.ts): whether a dyn value is a compiled typed array of the one element
+      // kind (never a page view, which is not a $Bytes); dynCheck to that kind is then the array itself.
+      case "dyn.rawTypedIs": if (types.nativeDyn && args[1]?.kind === "strLit") {
+        const elem = (args[1] as IrExpr & { kind: "strLit" }).value as IrBytesElem;
+        if (!rawTypedOn() || !RAW_TYPED_ELEMS.includes(elem)) return m.block(null, [m.drop(expr(args[0]!)), m.i32.const(0)], i32);
+        const v = temp(A);
+        return m.block(null, [m.local.set(v, expr(args[0]!)),
+          m.if(m.ref.test(m.local.get(v, A), nonNull(types.bytesElemRef(elem))), isRawTyped(m.local.get(v, A)), m.i32.const(0))], i32);
+      } break;
       case "dyn.dataViewIs": if (types.nativeDyn && browser) return m.call(dynInstanceOfGlobal("DataView"), [expr(args[0]!)], i32); break;
       case "dyn.ownKeys": if (types.nativeDyn) return m.call(dynOwnKeysAll(false), [expr(args[0]!)], A); break;
       case "dyn.objectRest": if (types.nativeDyn) return m.call(dynObjectRest(), [expr(args[0]!), expr(args[1]!)], A); break;
@@ -18340,7 +18416,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
         m.local.set(radix, m.f64.trunc(radixValue)),
         m.if(m.i32.eqz(m.i32.and(m.f64.ge(m.local.get(radix, f64), m.f64.const(2)), m.f64.le(m.local.get(radix, f64), m.f64.const(36)))),
           throwError("%RangeError", "toString() radix argument must be between 2 and 36")),
-        hostCall(name, [m.local.get(value, f64), m.local.get(radix, f64)], [f64, f64], binaryen.externref),
+        intStrings
+          ? intToStringOr(() => m.local.get(value, f64), () => m.i32.trunc_s.f64(m.local.get(radix, f64)), hostCall(name, [m.local.get(value, f64), m.local.get(radix, f64)], [f64, f64], binaryen.externref))
+          : hostCall(name, [m.local.get(value, f64), m.local.get(radix, f64)], [f64, f64], binaryen.externref),
       ], binaryen.externref);
     }
     if (inModuleMath && IN_MODULE_MATH.has(name)) return mathCall(name, args.map(expr), (name === "math.sin" || name === "math.cos") && pairedTrigArgs().has(args));

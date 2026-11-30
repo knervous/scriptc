@@ -7,6 +7,8 @@ A DOM bridge for renderers compiled to WasmGC. On the compiled side (`src/dom.ts
 - **Focus and selection:** a commit is bracketed by `beginCommit` and `endCommit`. The page has not yet replayed the commit's mutations when it reaches `beginCommit`, so it notes the focused element and its selection there, and restores them at `endCommit`. This is what React DOM's `prepareForCommit` and `resetAfterCommit` do, with nothing read back across the seam.
 - **The way back:** `page(node)` flushes the stream and answers the page's own node (one call the first time). A renderer uses it for refs and for paths the bridge does not cover. `adoptNode(pageNode)` enters a page node made elsewhere, such as a root container. `nodeAbove(pageNode)` answers the bridge node at or above an event's target.
 
+- **Template clones** are entered lazily on the page: `cloneTemplate` enters only the clone's root, and a node below it is found by its path in the template the first time a command names it. Writing into a template leaf (a node with no children in the template, such as `setTextChild`) keeps every path valid. Any other change to the clone's structure, and an event or `adopt` that lands in the clone, first enters every node still pending, so no path is ever followed after the structure it describes has changed (`test/lazy-clones.test.ts` checks this against `eagerClones`, the eager reference).
+
 The calls that answer at once are the `host:dom` module (`src/dom-imports.d.ts`): adopt, node, describe and handleAbove.
 
 ## Files

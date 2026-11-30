@@ -17,17 +17,88 @@ const noop = () => {};
  * @param {object} [options]
  * @param {() => WebAssembly.Memory | undefined} [options.memory] the module's memory, once instantiated
  * @param {ReturnType<typeof createHostStreams>} [options.streams] streams to share with other channels
+ * @param {boolean} [options.eagerClones] enter every node of a clone at once (the reference the lazy clones are tested against)
  */
 export function createDomHost(options = {}) {
   const streams = options.streams ?? createHostStreams(options.memory);
-  /** Page nodes by handle. */
+  /** Page nodes by handle. A clone's nodes below its root are entered lazily (see Clone): until then table has no entry. */
   const table = [null];
+  /** The clone a handle belongs to while that clone still has nodes not entered (its root and every node of it), by handle. */
+  const pending = [];
   const at = (h) => {
     const n = table[h];
-    if (n == null) throw new Error(`dom-stream: no node ${h}`);
-    return n;
+    if (n != null) return n;
+    const c = pending[h];
+    if (c !== undefined) return c.resolve(h);
+    throw new Error(`dom-stream: no node ${h}`);
   };
   const enter = (h, node) => { table[h] = node; node[HANDLE] = h; };
+  /**
+   * A template clone whose nodes below the root are entered on first use (cloneTemplate). A node is found from the root by its
+   * path in the template (dom-host template's paths): first children and next siblings of template nodes only, so text written into
+   * a template leaf (a node with no children in the template) leaves every path intact. Any other change to the clone's structure
+   * (children of a template node that has template children, a node below the root moving, a fragment root inserted) first enters
+   * every node still pending (settle), so nothing is ever found by a stale path; so does an event or adopt that lands in the clone.
+   */
+  class Clone {
+    constructor(root, t, handles) { this.root = root; this.t = t; this.handles = handles; }
+    /** The index of handle `h` in this clone. */
+    indexOf(h) { const hs = this.handles; for (let i = 0; i < hs.length; i++) if (hs[i] === h) return i; return -1; }
+    /** The node `h` names, found by its path and put in the table. Its handle expando waits for settle: nothing reads it while
+     * the clone is pending (handleAbove, adopt and listen settle first). */
+    resolve(h) {
+      const i = this.indexOf(h);
+      const steps = this.t.paths[i];
+      let node = this.root;
+      for (let k = 0; k < steps.length; k++) {
+        node = node.firstChild;
+        for (let s = steps[k]; s > 0; s--) node = node.nextSibling;
+      }
+      table[h] = node;
+      return node;
+    }
+    /** Every node entered, with its handle expando, and the clone is done. */
+    settle() {
+      const hs = this.handles;
+      for (let i = 1; i < hs.length; i++) {
+        const h = hs[i];
+        if (h === 0) continue;
+        const node = table[h] ?? this.resolve(h);
+        node[HANDLE] = h;
+      }
+      this.done();
+    }
+    /** `h` is freed: the clone no longer names it. */
+    forget(h) {
+      const i = this.indexOf(h);
+      if (i < 0) return;
+      this.handles[i] = 0;
+      pending[h] = undefined;
+    }
+    done() {
+      const hs = this.handles;
+      for (let i = 0; i < hs.length; i++) if (hs[i] !== 0 && pending[hs[i]] === this) pending[hs[i]] = undefined;
+    }
+    /** Whether node `h` of this clone has children in the template. */
+    hasTemplateChildren(h) { const i = this.indexOf(h); return i >= 0 && this.t.childCounts[i] > 0; }
+  }
+  /** Before a change to the children of `parent`: its clone settles unless the change stays inside a template leaf. */
+  const settleParent = (parent) => {
+    const c = pending[parent];
+    if (c !== undefined && c.hasTemplateChildren(parent)) c.settle();
+  };
+  /** Before `child` moves or leaves its parent: its clone settles unless it is the clone's root (a non-fragment one). */
+  const settleChild = (child) => {
+    const c = pending[child];
+    if (c !== undefined && (c.handles[0] !== child || c.root.nodeType === 11)) c.settle();
+  };
+  /** Before a page node is looked up by its handle expando (an event's target, adopt): a pending clone at or above it settles. */
+  const settleAbove = (node) => {
+    for (let n = node; n != null; n = n.parentNode) {
+      const h = n[HANDLE];
+      if (h !== undefined) { const c = pending[h]; if (c !== undefined) c.settle(); return; }
+    }
+  };
   /** Where forwarders send events (host:dom events). A node's forwarders are on the node (LISTENERS), by listener index. */
   let dispatchEvent = () => {};
   /** A node's listener on the page: one object, the listener itself (handleEvent) and what unlisten needs. It forwards only while
@@ -48,11 +119,17 @@ export function createDomHost(options = {}) {
     createElementNS(h, doc, ns, tag) { enter(h, (doc ? at(doc) : document).createElementNS(ns, tag)); },
     createElementIs(h, doc, tag, is) { enter(h, (doc ? at(doc) : document).createElement(tag, { is })); },
     createText(h, doc, text) { enter(h, (doc ? at(doc) : document).createTextNode(text)); },
+    setTextChild(h, child, text) {
+      const node = at(h);
+      settleParent(h);
+      node.textContent = text;
+      enter(child, node.firstChild);
+    },
     createFragment(h, doc) { enter(h, (doc ? at(doc) : document).createDocumentFragment()); },
     createComment(h, doc, text) { enter(h, (doc ? at(doc) : document).createComment(text)); },
-    appendChild(parent, child) { at(parent).appendChild(at(child)); },
-    insertBefore(parent, child, before) { at(parent).insertBefore(at(child), at(before)); },
-    removeChild(parent, child) { at(parent).removeChild(at(child)); },
+    appendChild(parent, child) { settleParent(parent); settleChild(child); at(parent).appendChild(at(child)); },
+    insertBefore(parent, child, before) { settleParent(parent); settleChild(child); at(parent).insertBefore(at(child), at(before)); },
+    removeChild(parent, child) { settleParent(parent); settleChild(child); at(parent).removeChild(at(child)); },
     setAttribute(h, name, value) { at(h).setAttribute(name, value); },
     setAttributeNS(h, ns, name, value) { at(h).setAttributeNS(ns, name, value); },
     removeAttribute(h, name) { at(h).removeAttribute(name); },
@@ -60,6 +137,7 @@ export function createDomHost(options = {}) {
     setTextContent(h, text) {
       // React's setTextContent: a lone text child keeps its node.
       const node = at(h);
+      settleParent(h);
       if (text) {
         const first = node.firstChild;
         if (first && first === node.lastChild && first.nodeType === 3) { first.nodeValue = text; return; }
@@ -83,32 +161,37 @@ export function createDomHost(options = {}) {
     setPropNumber(h, name, value) { at(h)[name] = value; },
     setPropBool(h, name, value) { at(h)[name] = value; },
     setPropNull(h, name) { at(h)[name] = null; },
-    setInnerHTML(h, html) { at(h).innerHTML = html; },
+    setInnerHTML(h, html) { const node = at(h); settleParent(h); node.innerHTML = html; },
     trapClick(h) { at(h).onclick = noop; },
     free(h) {
+      const c = pending[h];
+      if (c !== undefined) c.forget(h);
       const node = table[h];
-      if (node != null) { delete node[HANDLE]; table[h] = null; }
+      // Cleared, not deleted: a delete turns the page node's wrapper into a dictionary.
+      if (node != null) { if (node[HANDLE] === h) node[HANDLE] = undefined; table[h] = null; }
     },
+    freeNodes(w, start, count) { for (let i = start; i < start + count; i++) handlers.free(w[i]); },
     beginCommit(root) { noted = noteSelection(at(root)); },
     endCommit(root) { if (noted !== null) restoreSelection(noted, at(root)); noted = null; },
-    clearContainer(h) { clearContainer(at(h)); },
+    clearContainer(h) { const node = at(h); settleParent(h); clearContainer(node); },
     listenRoot(h) { host.onListenRoot?.(at(h), h); },
     listen(h, index, type, flags) {
+      pending[h]?.settle();
       const node = at(h), forwarder = new Forwarder(node, h, index, type, (flags & 1) !== 0);
       (node[LISTENERS] ??= [])[index] = forwarder;
       node.addEventListener(type, forwarder, (flags & 6) === 0 ? forwarder.capture : OPTIONS[flags & 7]);
     },
     cloneTemplate(id, w, start, count) {
-      // The clone's nodes take the handles in document order: the root, then each node below it.
-      const clone = templates[id].cloneNode(true);
-      let node = clone, i = start;
-      const end = start + count;
-      while (i < end) {
-        enter(w[i++], node);
-        if (node.firstChild !== null) { node = node.firstChild; continue; }
-        while (node !== clone && node.nextSibling === null) node = node.parentNode;
-        if (node === clone) break;
-        node = node.nextSibling;
+      // The clone's nodes take the handles in document order: the root, then each node below it. The root is entered now and the
+      // others when first used (Clone).
+      const t = templates[id], clone = t.node.cloneNode(true);
+      enter(w[start], clone);
+      if (count > 1) {
+        // The handles copied into a plain array (a typed array's slice makes an ArrayBuffer per clone).
+        const hs = new Array(count);
+        const c = new Clone(clone, t, hs);
+        for (let i = 0; i < count; i++) { const h = w[start + i]; hs[i] = h; pending[h] = c; }
+        if (options.eagerClones) c.settle();
       }
     },
     delegate(h, delegation, type) {
@@ -136,10 +219,20 @@ export function createDomHost(options = {}) {
       ...streams.imports,
       "host:dom": {
         adopt(node, h) {
+          settleAbove(node);
           const known = node[HANDLE];
           if (known !== undefined && table[known] === node) return known;
           enter(h, node);
           return h;
+        },
+        adoptDescribed(node, h) {
+          settleAbove(node);
+          const known = node[HANDLE];
+          if (known !== undefined && table[known] === node) return `=${known}`;
+          enter(h, node);
+          const owner = node.ownerDocument, oh = owner?.[HANDLE];
+          const ownerHandle = owner == null ? -1 : oh !== undefined && table[oh] === owner ? oh : 0;
+          return `${node.nodeType}\u0001${node.nodeName}\u0001${node.localName ?? ""}\u0001${node.namespaceURI ?? ""}\u0001${ownerHandle}`;
         },
         node: (h) => at(h),
         handleAbove: (node) => host.handleAbove(node),
@@ -150,15 +243,21 @@ export function createDomHost(options = {}) {
           t.innerHTML = html;
           const content = t.content;
           const root = content.childNodes.length === 1 ? content.firstChild : content;
-          templates[id] = root;
-          // Its shape: per node in document order, six fields each ended by U+0001 (dom.ts DomTemplate).
+          // Its shape: per node in document order, six fields each ended by U+0001 (dom.ts DomTemplate). Per node also its child
+          // count and its path from the root (per level, how many next siblings after the first child), for Clone.
           let shape = "";
+          const childCounts = [], paths = [];
+          const path = [];
           for (let node = root; node !== null;) {
             shape += `${node.nodeType}\u0001${node.childNodes.length}\u0001${node.nodeName}\u0001${node.localName ?? ""}\u0001${node.namespaceURI ?? ""}\u0001${node.nodeType === 1 || node.nodeType === 11 ? "" : node.data}\u0001`;
-            if (node.firstChild !== null) { node = node.firstChild; continue; }
-            while (node !== root && node.nextSibling === null) node = node.parentNode;
-            node = node === root ? null : node.nextSibling;
+            childCounts.push(node.childNodes.length);
+            paths.push(path.slice());
+            if (node.firstChild !== null) { node = node.firstChild; path.push(0); continue; }
+            while (node !== root && node.nextSibling === null) { node = node.parentNode; path.pop(); }
+            if (node === root) node = null;
+            else { node = node.nextSibling; path[path.length - 1]++; }
           }
+          templates[id] = { node: root, childCounts: Int32Array.from(childCounts), paths };
           return shape;
         },
         describe(node, what) {
@@ -173,6 +272,7 @@ export function createDomHost(options = {}) {
     },
     /** The nearest table node at or above `node`: its handle when it is `node`, minus its handle for an ancestor, 0 for none. */
     handleAbove(node) {
+      settleAbove(node);
       const own = node?.[HANDLE];
       if (own !== undefined) return own;
       for (let n = node?.parentNode; n != null; n = n.parentNode) {
@@ -181,7 +281,16 @@ export function createDomHost(options = {}) {
       }
       return 0;
     },
-    nodeOf: (h) => table[h] ?? null,
+    nodeOf: (h) => table[h] ?? pending[h]?.resolve(h) ?? null,
+    /** The replay's handlers, by command name (tests drive them directly). */
+    handlers,
+    /** How many handles name a node: entered ones and clone members not yet entered (a leak test's measure). */
+    liveHandles() {
+      let n = 0;
+      const len = Math.max(table.length, pending.length);
+      for (let h = 1; h < len; h++) if (table[h] != null || pending[h] !== undefined) n++;
+      return n;
+    },
     /** Set by an event layer: a root asked for its events (listenRoot). */
     onListenRoot: null,
     table,

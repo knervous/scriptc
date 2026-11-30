@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { jsNumberPathsEnabled } from "../../ir/js-number-paths.js";
 import { jsDescribedStorage, jsDocTagged, jsTypeIsDescription } from "./js-speculative-types.js";
 import { hasNumberArm, numberTaintFor } from "./js-number-taint.js";
 import { lowerPageWorkerNew } from "./builtins/page-workers.js";
@@ -747,13 +748,13 @@ export interface GenericClassInfo {
 
 /** A dictionary lookup may be absent even when its checker type is a
  * required reference. Keep literal nullish fallbacks in inferred JS storage. */
-/** SCRIPTC_JS_NUMBER_PATHS=1 (browser native dyn): a JavaScript class field whose inferred type is a number (or a
+/** Number paths (browser native dyn; ir/js-number-paths.ts): a JavaScript class field whose inferred type is a number (or a
  * number with undefined or null) and carries no JSDoc type is a dyn field, so an untyped write of any value stores it
  * exactly as JavaScript does; the backend keeps its numbers unboxed beside it (backend/wasmgc/number-shadows.ts).
- * Without the variable such a field is an f64 slot (or an inline number union) whose untyped writes are checked
+ * With number paths off (SCRIPTC_NO_JS_NUMBER_PATHS=1) such a field is an f64 slot (or an inline number union) whose untyped writes are checked
  * conversions. */
 function jsNumberPathFieldType(lowerer: Lowerer, node: ts.Node, type: IrType): IrType {
-  if (process.env["SCRIPTC_JS_NUMBER_PATHS"] !== "1" || !browserTarget() || !nativeDyn() || !isJsSourceFile(node.getSourceFile())) return type;
+  if (!jsNumberPathsEnabled() || !browserTarget() || !nativeDyn() || !isJsSourceFile(node.getSourceFile())) return type;
   const numeric = type.kind === "f64" || type.kind === "union" &&
     (lowerer.unions.get(type.unionId)?.arms ?? []).every((arm) => arm.kind === "f64" || arm.kind === "undefinedT" || arm.kind === "nullT") &&
     (lowerer.unions.get(type.unionId)?.arms ?? []).some((arm) => arm.kind === "f64");

@@ -50,7 +50,7 @@ export interface ScopeGroup {
   /** The body's top list: allocated by the prologue (with the parameters' values). */
   top: boolean;
   params: Set<string>;
-  /** Number shadows (SCRIPTC_JS_NUMBER_PATHS=1): per shadowed member's field, its f64 and state companions' fields
+  /** Number shadows (number paths, ir/js-number-paths.ts): per shadowed member's field, its f64 and state companions' fields
    * (appended after the members, so `types` is longer than `members`). */
   shadows?: Map<number, GroupShadow>;
 }

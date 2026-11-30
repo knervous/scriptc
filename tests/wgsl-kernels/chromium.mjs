@@ -32,7 +32,7 @@ try {
     fetch("/out/" + stem + ".kernels.json").then((r) => r.json()),
     fetch("/out/" + stem + ".kernels.wgsl").then((r) => r.text()),
   ]);
-  const host = await createKernelHost({ manifest, wgsl, kernels: q.get("kernels"), verify: q.get("verify") === "1", poison: q.get("poison") === "1", ...(q.get("device") === "program" ? { device: "program" } : {}), ...(q.get("tuning") ? { tuning: JSON.parse(q.get("tuning")) } : {}), ...(q.get("reportLimit") ? { reportLimit: Number(q.get("reportLimit")) } : {}) });
+  const host = await createKernelHost({ manifest, wgsl, kernels: q.get("kernels"), verify: q.get("verify") === "1", poison: q.get("poison") === "1", ...(q.get("device") === "program" ? { device: "program" } : {}), ...(q.get("tuning") ? { tuning: JSON.parse(q.get("tuning")) } : {}), ...(q.get("reportLimit") ? { reportLimit: Number(q.get("reportLimit")) } : {}), ...(q.get("autoChoice") ? { autoChoice: q.get("autoChoice") } : {}) });
   const extraUrl = q.get("extra") ?? "";
   const extra = extraUrl ? await (await import(extraUrl.startsWith("/") ? extraUrl : "/fixtures/" + extraUrl)).createModules({ host }) : {};
   const fmt = (v) => v.map((x) => typeof x === "string" ? x : String(x)).join(" ");

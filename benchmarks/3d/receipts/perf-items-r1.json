@@ -1,0 +1,316 @@
+{
+ "date": "2026-11-30T05:14:37.029Z",
+ "browser": "158.0.8127.37",
+ "hardware": true,
+ "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+ "pages": 3,
+ "warmup": 30,
+ "frames": 300,
+ "lanes": [
+  "lite-billboard",
+  "lite-billboard.cpu",
+  "lite-billboard.cpunp",
+  "lite-billboard.twin",
+  "lite-billboard.twinnp",
+  "lite-billboard.gpuold",
+  "lite-billboard.gpunew",
+  "lite-billboard.measured"
+ ],
+ "counts": {
+  "1000": {
+   "lite-billboard": {
+    "median": 0.05000007152557373,
+    "p95": 0.06999993324279785,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.cpu": {
+    "median": 0.16499996185302734,
+    "p95": 0.25999999046325684,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.cpunp": {
+    "median": 0.16499996185302734,
+    "p95": 0.25,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.twin": {
+    "median": 0.10500001907348633,
+    "p95": 0.19500017166137695,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.twinnp": {
+    "median": 0.1099998950958252,
+    "p95": 0.19999980926513672,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.gpuold": {
+    "median": 0.059999942779541016,
+    "p95": 0.14499998092651367,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 330,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.gpunew": {
+    "median": 0.05500006675720215,
+    "p95": 0.13000011444091797,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 330,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.measured": {
+    "median": 0.1099998950958252,
+    "p95": 0.19000005722045898,
+    "checksum": 5023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 359,
+       "gpu": 1,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet",
+       "measured: the loop takes less script time here"
+      ],
+      "verify": null
+     }
+    }
+   }
+  },
+  "10000": {
+   "lite-billboard": {
+    "median": 0.3450000286102295,
+    "p95": 0.38500022888183594,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.cpu": {
+    "median": 1.1800000667572021,
+    "p95": 1.2900002002716064,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.cpunp": {
+    "median": 1.184999942779541,
+    "p95": 1.3050000667572021,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.twin": {
+    "median": 0.5999999046325684,
+    "p95": 0.690000057220459,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.twinnp": {
+    "median": 0.5999999046325684,
+    "p95": 0.7000000476837158,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.gpuold": {
+    "median": 0.059999942779541016,
+    "p95": 0.1399998664855957,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 330,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.gpunew": {
+    "median": 0.05500006675720215,
+    "p95": 0.1100001335144043,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 330,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.measured": {
+    "median": 0.6000001430511475,
+    "p95": 0.7100000381469727,
+    "checksum": 14023.189062,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 359,
+       "gpu": 1,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet",
+       "measured: the loop takes less script time here"
+      ],
+      "verify": null
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}

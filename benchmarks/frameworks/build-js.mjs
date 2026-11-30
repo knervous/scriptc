@@ -31,7 +31,9 @@ export function solidJsx(source, filename, options = {}) {
  *   is what dom-expressions' own addEventListener does with delegate set;
  * - a template walk (`var _el$2 = _el$.firstChild`) asserts its node non-null, as the template guarantees;
  * - `createComponent(C, props)` is written as what it is, `untrack(() => C(props))`, so a generic component (For) is
- *   instantiated from its props.
+ *   instantiated from its props;
+ * - `insert(el, () => expr)` calls `insertDynamic`, the typed runtime's name for insert's function branch, so the accessor
+ *   keeps its type.
  * The output is otherwise the preset's own. */
 export function solidTypedOutput(code, filename) {
   const babel = require("@babel/core");
@@ -43,6 +45,8 @@ export function solidTypedOutput(code, filename) {
             [t.importSpecifier(t.identifier("_$delegatedListener"), t.identifier("addEventListener"))], t.stringLiteral("solid-js/web")));
           if (state.usedUntrack) p.unshiftContainer("body", t.importDeclaration(
             [t.importSpecifier(t.identifier("_$untrackComponent"), t.identifier("untrack"))], t.stringLiteral("solid-js/web")));
+          if (state.usedInsertDynamic) p.unshiftContainer("body", t.importDeclaration(
+            [t.importSpecifier(t.identifier("_$insertDynamic"), t.identifier("insertDynamic"))], t.stringLiteral("solid-js/web")));
         },
       },
       AssignmentExpression(p, state) {
@@ -54,6 +58,12 @@ export function solidTypedOutput(code, filename) {
       },
       CallExpression(p, state) {
         const callee = p.node.callee;
+        // insert(el, () => expr): the typed runtime's insertDynamic, insert's own function branch with the accessor kept typed.
+        if (t.isIdentifier(callee, { name: "_$insert" }) && t.isArrowFunctionExpression(p.node.arguments[1]) && p.node.arguments[1].params.length === 0) {
+          state.usedInsertDynamic = true;
+          p.node.callee = t.identifier("_$insertDynamic");
+          return;
+        }
         if (!t.isIdentifier(callee, { name: "_$createComponent" }) || p.node.arguments.length !== 2) return;
         state.usedUntrack = true;
         const [comp, props] = p.node.arguments;

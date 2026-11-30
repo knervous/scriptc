@@ -29,7 +29,7 @@ const chromiumLane = playwright && existsSync(hostJs) && existsSync(join(dist, "
 
 interface Report { kernel: string; lane: string; reason?: string; maxUlps?: number; overTolerance?: number; intMismatches?: number; compared?: number; special?: { nan: number; inf: number; subnormal: number }; bytesIn?: number; bytesOut?: number; resident?: string[] }
 interface ResidentReport { label: string; state: string; uploads: number; readbacks: number; copies: number }
-interface Built { dir: string; stem: string; node: string; manifest: { kernels: { name: string; precision: string }[]; refused: { name: string; code: string; reason: string }[] }; refusedCodes: string[] }
+interface Built { dir: string; stem: string; node: string; manifest: { kernels: { name: string; precision: string }[]; auto?: { name: string; precision: string }[]; refused: { name: string; code: string; reason: string }[] }; refusedCodes: string[] }
 
 const built = new Map<string, Built>();
 /** Compiles a fixture (a browser build when `browser`: its page modules exist only there, so no Node run). */
@@ -85,7 +85,7 @@ await m.main();
 }
 
 interface ChromiumRun { stdout: string; console: string; reports: Report[]; totals: { runs: Record<"cpu" | "gpu" | "verify", number> }; residents: ResidentReport[]; errors: string[]; unavailable: [string, string][]; error?: string; adapter: unknown }
-async function chromium(b: Built, verify: boolean, more: { kernels?: string; poison?: boolean; extra?: string; device?: string; tuning?: object; reportLimit?: number; replay?: number } = {}): Promise<ChromiumRun> {
+async function chromium(b: Built, verify: boolean, more: { kernels?: string; poison?: boolean; extra?: string; device?: string; tuning?: object; reportLimit?: number; replay?: number; query?: string } = {}): Promise<ChromiumRun> {
   const { runInChromium } = await import(pathToFileURL(join(fixtures, "chromium.mjs")).href);
   return runInChromium({ dir: b.dir, stem: b.stem, dist, kernels: "gpu", verify, ...more });
 }
@@ -279,6 +279,37 @@ describe.skipIf(!chromiumLane)("kernel lane: WGSL on WebGPU in headless Chromium
       for (const r of run.residents.filter((x) => x !== out)) expect([r.label, r.readbacks, r.uploads <= 4 && r.uploads >= 1]).toEqual([r.label, 0, true]);
       if (verify) for (const r of runs) expect([r.overTolerance, r.special]).toEqual([0, { nan: 0, inf: 0, subnormal: 0 }]);
     }
+  }, 600_000);
+
+  test("upload kernels under kernels \"auto\": a relaxed kernel is not switched by the measured choice", async (ctx) => {
+    if (!gpu) ctx.skip();
+    // upload-cloud-gpu's kernel is relaxed (the re-base in f32). Under "measured", the default, it takes the GPU on every
+    // ready run, as under "gpu": its results do not depend on the path a measurement would choose.
+    const b = await buildUpload("upload-cloud-gpu", false);
+    const kernel = b.sites.find((x) => x.verdict === "lowered")!.kernel!;
+    expect((b.manifest.auto ?? []).concat(b.manifest.kernels).find((k) => k.name === kernel)?.precision).toBe("relaxed");
+    const cpu = await chromium(b, false, { kernels: "cpu", extra: "upload-host.mjs" });
+    const run = await chromium(b, false, { kernels: "auto", device: "program", extra: "upload-host.mjs" });
+    expect([run.error, run.errors, run.console]).toEqual([undefined, [], cpu.console]);
+    const runs = run.reports.filter((r) => r.kernel === kernel);
+    expect(runs.length).toBe(11);
+    expect(runs.map((r) => r.lane)).toEqual(Array(11).fill("gpu"));
+  }, 600_000);
+
+  test("upload kernels under autoChoice \"measured-relaxed\": the measured choice times both paths and keeps the bytes right", async (ctx) => {
+    if (!gpu) ctx.skip();
+    const b = await buildUpload("upload-cloud-gpu", false);
+    const kernel = b.sites.find((x) => x.verdict === "lowered")!.kernel!;
+    const cpu = await chromium(b, false, { kernels: "cpu", extra: "upload-host.mjs" });
+    const run = await chromium(b, false, { kernels: "auto", device: "program", extra: "upload-host.mjs", query: "&autoChoice=measured-relaxed" });
+    expect([run.error, run.errors, run.console]).toEqual([undefined, [], cpu.console]);
+    const runs = run.reports.filter((r) => r.kernel === kernel);
+    // The first frame (the device handed over, the kernel not ready) times the loop and reports nothing, as in the
+    // "gpu" test. The first ready run makes the kernel's buffers and is not counted; the second times the kernel; then
+    // each of the other runs takes whichever path costs less, a CPU run saying so.
+    expect(runs.length).toBe(11);
+    expect([runs[0]!.lane, runs[1]!.lane]).toEqual(["gpu", "gpu"]);
+    for (const r of runs.filter((x) => x.lane === "cpu")) expect(r.reason).toMatch(/^(no device yet|the kernel is not ready on the device yet|measured: the loop takes less script time here)$/);
   }, 600_000);
 
   test("auto kernels: the IR lowering of the library's upload, with no recipe, leaves the recipe's bytes in the buffer", async (ctx) => {

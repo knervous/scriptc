@@ -49,7 +49,24 @@ describe("view-reading platform methods over module memory", () => {
     const queue = new GPUQueue();
     callMethodWith(queue, "writeBuffer", [null, 0, buffer, offset + 16, 8]);
     expect(queue.written).toEqual([Array.from(new Uint8Array(new Float32Array([4, 5]).buffer))]);
-    expect(queue.calls).toEqual([[8, 0, 8]]);
+    // The range is staged at offset 0 of a reused buffer; the call's size bounds what is read.
+    expect(queue.calls.map(([, at, size]) => [at, size])).toEqual([[0, 8]]);
+  });
+  test("successive writeBuffer calls each upload their own bytes through the reused staging, which grows", () => {
+    const small = host["bytes.toJs"]!({}, F32, 32768, 4) as Float32Array;
+    small.set([1, 2, 3, 4]);
+    const large = host["bytes.toJs"]!({}, F32, 40960, 3000) as Float32Array;
+    for (let i = 0; i < large.length; i++) large[i] = i + 0.5;
+    const queue = new GPUQueue();
+    callMethodWith(queue, "writeBuffer", [null, 0, small]);
+    callMethodWith(queue, "writeBuffer", [null, 0, large]);
+    small[0] = 9;
+    callMethodWith(queue, "writeBuffer", [null, 0, small, 1, 2]);
+    expect(queue.written).toEqual([
+      Array.from(new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer)),
+      Array.from(new Uint8Array(Float32Array.from({ length: 3000 }, (_, i) => i + 0.5).buffer)),
+      Array.from(new Uint8Array(new Float32Array([2, 3]).buffer)),
+    ]);
   });
   test("a resizable buffer the page made is not ours: refused as the platform refuses it", () => {
     const own = new Float32Array(new (ArrayBuffer as unknown as new (n: number, o: { maxByteLength: number }) => ArrayBuffer)(8, { maxByteLength: 16 }));

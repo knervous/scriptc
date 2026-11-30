@@ -1,4 +1,4 @@
-/** Number clones of functions with untyped parameters (SCRIPTC_JS_NUMBER_PATHS=1, browser native dyn).
+/** Number clones of functions with untyped parameters (number paths, ir/js-number-paths.ts; browser native dyn).
  *
  * A JavaScript method the frontend instantiated for untyped arguments (`set(x, y, z, w)` called with values it holds as
  * dyn) stores each argument into a dyn class field: `this._x = x`. When the argument is a number, that store keeps a

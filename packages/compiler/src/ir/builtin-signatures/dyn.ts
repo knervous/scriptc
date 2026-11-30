@@ -156,6 +156,8 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.namespaceNew": { argTypes: [STRING, DYN], result: DYN },
   "dyn.namespaceDefine": { argTypes: [DYN, STRING, DYN, F64, F64], result: VOID },
   "dyn.nativeRegexIs": { argTypes: [DYN], result: BOOL },
+  /** Whether a dyn value is a compiled typed array of the element kind named (backend/wgsl/loop-twins.ts's guard). */
+  "dyn.rawTypedIs": { argTypes: [DYN, STRING], result: BOOL },
   /** toString() on a checked-dynamic receiver: runtime kind dispatch
    * (bytes decode per the literal encoding — utf8 default; strings,
    * numbers, booleans, arrays, objects answer JS-exactly; undefined and

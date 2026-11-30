@@ -1,6 +1,4 @@
 // @native-only: engine dyn cannot marshal the class value its key dispatcher reads
-// @known-defect(native, native-any): an untyped non-number write to a JavaScript class field the checker types number throws (expected number) instead of storing the value; SCRIPTC_JS_NUMBER_PATHS=1 stores it
-// @known-defect-expect: run: exit:1 expected number
 // JavaScript class fields whose type the checker infers as number (a numeric initializer, or a constructor that
 // assigns a number) store whatever untyped code writes: a string, undefined, null, a boolean, a BigInt or an object,
 // written between numeric updates, reads back as that value (through the field, a getter, JSON and strict equality),

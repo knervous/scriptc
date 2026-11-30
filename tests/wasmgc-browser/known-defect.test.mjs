@@ -65,10 +65,10 @@ test("compile failure when a run is expected is not ok", () => {
 
 test("a strict release build's compile refusal carrying the run signature's text is the same defect", () => {
   const release = { mode: "release", compiled: false, ok: false, diagnostics: [`release build: this operation is not supported by the compiler yet and would fail at run time (${runSig.text})`] };
-  assert.deepEqual(judgeKnownDefect([runFail("exit:1", runSig.text), release], runSig), { ok: true });
+  assert.deepEqual(judgeKnownDefect([runFail("exit:1", runSig.text), release], runSig, { strictRelease: true }), { ok: true });
   // A dev build that refuses at compile time is not the run defect, nor a release refusal with other text.
-  assert.equal(judgeKnownDefect([{ ...release, mode: "dev" }], runSig).ok, false);
-  assert.equal(judgeKnownDefect([{ ...release, diagnostics: ["release build: something else"] }], runSig).ok, false);
+  assert.equal(judgeKnownDefect([{ ...release, mode: "dev" }], runSig, { strictRelease: true }).ok, false);
+  assert.equal(judgeKnownDefect([{ ...release, diagnostics: ["release build: something else"] }], runSig, { strictRelease: true }).ok, false);
 });
 
 test("parses the compile directive", () => {
@@ -98,4 +98,15 @@ test("stdout signature: matching wrong output is ok, other output or a failure i
   assert.equal(judgeKnownDefect([{ ...wrong, stdout: "something else\n" }], sig).ok, false);
   assert.equal(judgeKnownDefect([{ ...wrong, outcome: "exit:1", error: "TypeError" }], sig).ok, false);
   assert.equal(judgeKnownDefect([{ ...wrong, ok: true }], sig).ok, false);
+});
+
+test("strict release: a run signature accepts the release build's compile refusal of the same fence, and nothing else", () => {
+  const sig = { phase: "run", outcome: "exit:1", text: "hasOwnProperty' is part of the standard library types but has no scriptc lowering yet" };
+  const dev = runFail("exit:1", "Error: 'A & B.hasOwnProperty' is part of the standard library types but has no scriptc lowering yet [SC2020]");
+  const refused = compileFail(["release build: this operation would fail at run time (SC2020: 'A & B.hasOwnProperty' is part of the standard library types but has no scriptc lowering yet)"], { mode: "release" });
+  assert.deepEqual(judgeKnownDefect([dev, refused], sig, { strictRelease: true }), { ok: true });
+  assert.equal(judgeKnownDefect([dev, refused], sig).ok, false);
+  assert.equal(judgeKnownDefect([dev, compileFail(["something else"], { mode: "release" })], sig, { strictRelease: true }).ok, false);
+  assert.equal(judgeKnownDefect([compileFail(refused.diagnostics), refused], sig, { strictRelease: true }).ok, false);
+  assert.equal(judgeKnownDefect([dev, compileFail(refused.diagnostics, { mode: "release", crashed: true })], sig, { strictRelease: true }).ok, false);
 });

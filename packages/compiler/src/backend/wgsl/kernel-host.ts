@@ -38,6 +38,14 @@ export interface KernelHostOptions {
   kernels?: "auto" | "gpu" | "cpu";
   /** Run every GPU run as a verified run (lane 2) and report its error against the CPU reference. */
   verify?: boolean;
+  /** An upload site's lane (the IR-lowered loops, auto-lower.ts). "measured" (the default with kernels "auto"): for a
+   * kernel whose precision is exact (its bytes are the loop's), the GPU kernel or the program's own loop, whichever
+   * costs the page less script time per run, as measured while the page runs; a relaxed kernel takes the kernel
+   * whenever its guards pass, as under "gpu", so its results do not change with the path the chooser takes.
+   * "measured-relaxed": relaxed kernels are measured and switched too (the program accepts results that differ within
+   * the kernel's tolerance from run to run). "gpu" (the default with kernels "gpu"): the kernel whenever its guards
+   * pass. Under every choice, the runs before the kernel is ready on the device run the loop. */
+  autoChoice?: "measured" | "measured-relaxed" | "gpu";
   /** Fill a resident's CPU bytes with 0xff whenever only the device holds its current values, so a program that
    * reads them without `read()` prints something else. For tests. */
   poison?: boolean;
@@ -206,7 +214,8 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
   /** Auto kernels (auto-lower.ts): loops of the program whose output goes straight into a GPU buffer. */
   interface AutoState {
     k: AutoKernel; pipeline: any | null; uniform: GPUBuffer | null; buffers: Map<number, GPUBuffer>; out: GPUBuffer | null;
-    group: { key: unknown[]; group: any } | null; pairs: Map<string, { hi: Float32Array; lo: Float32Array }>;
+    /** The bind group; autoBuffer clears it whenever it makes a buffer, so a group that is here is current. */
+    group: { group: any } | null; pairs: Map<string, { hi: Float32Array; lo: Float32Array }>;
     /** Per input binding, what its buffer holds: the array's bytes as of `version` (the version proof's value). */
     held: Map<number, { buffer: ArrayBufferLike; offset: number; length: number; version: unknown }>;
     pending: Promise<Uint8Array> | null; pendingReport: KernelRunReport | null; guardFailures: Map<string, number>;
@@ -214,9 +223,37 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
       bytesIn: number; paths: { direct: number; staged: number; mapped: number }; cpuT0: number; absTolerance: number } | null;
     /** The last shadow run's arrays and guarded numbers, for replayShadow. */
     lastShadow: { arrays: View[]; g: { n: number; numbers: number[] } } | null;
+    /** What the guards and the upload need of the kernel, computed once. */
+    plan: AutoPlan | null;
+    /** The arrays (each one and its byteLength) and the bound the array guards last passed for: the same again passes. */
+    guarded: { arrays: View[]; byteLengths: number[]; bound: number } | null;
+    /** The params uniform's bytes, written each run. */
+    params: { buf: ArrayBuffer; u: Uint32Array; f: Float32Array; iv: Int32Array } | null;
+    /** Under the measured choice: each path's script time per run (ms, a moving average; NaN until measured) at the
+     * trip count `n`, the calls since, and when the CPU path now running started (-1: none). */
+    cost: { gpu: number; cpu: number; n: number; calls: number; cpuT0: number; gpuWarm: boolean } | null;
   }
+  interface AutoPlan {
+    /** Per array, the prototype its values must have (null for DataView words, which take a DataView or a Uint8Array). */
+    protos: (object | null)[];
+    /** Per array, the element ranges its reads at loop-value indices and its writes reach (index = scale·i + [min, max]). */
+    ranges: { scale: number; min: number; max: number }[][];
+    out: AutoKernel["arrays"][number] | undefined;
+    /** The output's first written byte, and the bytes each iteration writes. */
+    firstByte: number; recordBytes: number;
+  }
+  const planOf = (k: AutoKernel): AutoPlan => {
+    const out = k.arrays.find((a) => a.access === "read_write");
+    return {
+      protos: k.arrays.map((a) => (a.word ? null : ((globalThis as Record<string, any>)[a.ctor]?.prototype ?? {}))),
+      ranges: k.arrays.map((a) => [...a.reads.filter((x) => !x.symbolic), ...a.writes].map((r) => ({ scale: r.scale, min: r.min, max: r.max }))),
+      out,
+      firstByte: out ? out.writes.reduce((m, w) => Math.min(m, w.scale * k.start + w.min), Infinity) * 4 : 0,
+      recordBytes: (k.output?.elementsPerIteration ?? 0) * 4,
+    };
+  };
   const autoStates = new Map<number, AutoState>();
-  for (const k of options.manifest.auto ?? []) autoStates.set(k.site, { k, pipeline: null, uniform: null, buffers: new Map(), out: null, group: null, pairs: new Map(), held: new Map(), pending: null, pendingReport: null, guardFailures: new Map(), shadowRun: null, lastShadow: null });
+  for (const k of options.manifest.auto ?? []) autoStates.set(k.site, { k, pipeline: null, uniform: null, buffers: new Map(), out: null, group: null, pairs: new Map(), held: new Map(), pending: null, pendingReport: null, guardFailures: new Map(), shadowRun: null, lastShadow: null, plan: null, guarded: null, params: null, cost: null });
 
   /** Compiles the module and every pipeline on `d`. Kernels answer the CPU lane until their pipeline is ready. */
   const prepare = async (d: GPUDevice): Promise<void> => {
@@ -704,7 +741,39 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
     note({ kernel: s.k.name, lane: "cpu", n: 0, precision: s.k.precision, reason });
     return false;
   };
-  const brand = (v: unknown): string => Object.prototype.toString.call(v).slice(8, -1);
+  /* The measured choice (autoChoice "measured", for exact kernels; "measured-relaxed" for every kernel): an upload site
+   * runs the GPU kernel or the program's loop, whichever costs the page less script time per run. The GPU path is timed from the call to its return (inputs in, the pass,
+   * the copy, the submit); the CPU path from the call's false to autoVerify, which the site calls after the loop and
+   * its own upload. Script time is what the page waits for; the GPU's own time runs beside it. The runs before the
+   * kernel is ready measure the CPU path. The first GPU run at a trip count creates its buffers and is not counted; the
+   * next one is. An estimate is kept per trip count within a factor of two: a run below it replaces it, one above it moves
+   * it a fifth of the way, so a slow first run or a stall does not pin the choice. Each 512th call runs the other path
+   * once, whatever its estimate, so a path that became cheaper is found again. */
+  const autoChoice = options.autoChoice ?? "measured";
+  const measuredChoice = mode === "auto" && !options.verify && (autoChoice === "measured" || autoChoice === "measured-relaxed");
+  /** Whether the measured choice may switch this kernel between the GPU and the loop: only between bit-identical paths
+   * (an exact kernel), unless the program accepted relaxed results that change with the path. */
+  const measuredFor = (k: AutoKernel): boolean => measuredChoice && (k.precision === "exact" || autoChoice === "measured-relaxed");
+  const average = (was: number, x: number): number => (Number.isNaN(was) || x < was ? x : was * 0.8 + x * 0.2);
+  const costOf = (s: AutoState, n: number) => {
+    const c = (s.cost ??= { gpu: NaN, cpu: NaN, n, calls: 0, cpuT0: -1, gpuWarm: false });
+    if (n > c.n * 2 || n * 2 < c.n) { c.gpu = NaN; c.cpu = NaN; c.n = n; c.gpuWarm = false; }
+    return c;
+  };
+  /** Whether this run takes the GPU path (true) or the loop (false; its time is measured up to autoVerify). */
+  const chooseGpu = (s: AutoState, n: number): boolean => {
+    const c = costOf(s, n);
+    c.calls++;
+    let gpu: boolean;
+    if (Number.isNaN(c.cpu)) gpu = false;
+    else if (Number.isNaN(c.gpu)) gpu = true;
+    else {
+      gpu = c.gpu <= c.cpu;
+      if (c.calls % 512 === 0) gpu = !gpu;
+    }
+    if (!gpu) c.cpuT0 = performance.now();
+    return gpu;
+  };
   const rangeOf = (v: View): [ArrayBufferLike, number, number] => [v.buffer, v.byteOffset, v.byteOffset + v.byteLength];
   const overlaps = (a: View, b: View): boolean => {
     const [ab, a0, a1] = rangeOf(a), [bb, b0, b1] = rangeOf(b);
@@ -726,24 +795,33 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
   /** The guards the analysis named (the report's `guards`), and every index in range: the trip count and every number
    * the kernel takes (lengths computed here), or why the run stays on the CPU. */
   const autoGuards = (s: AutoState, bound: unknown, arrays: View[], passed: unknown[]): { n: number; numbers: number[] } | string => {
-    const k = s.k;
+    const k = s.k, plan = (s.plan ??= planOf(k));
     if (typeof bound !== "number" || !Number.isInteger(bound) || bound < -(2 ** 31) || bound >= 2 ** 31) return "the bound is not an int32 number";
     const n = Math.max(0, Math.ceil((bound - k.start + (k.inclusive ? 1 : 0)) / k.step));
-    const last = k.start + (Math.max(n, 1) - 1) * k.step;
-    for (const [j, a] of k.arrays.entries()) {
-      const v = arrays[j]!;
-      const b = brand(v);
-      if (a.word ? !(b === "DataView" || b === "Uint8Array") : b !== a.ctor) return `'${a.name}' is not a ${a.ctor}`;
-      for (const r of [...a.reads.filter((x) => !x.symbolic), ...a.writes]) {
-        const lo = Math.min(r.scale * k.start, r.scale * last) + r.min, hi = Math.max(r.scale * k.start, r.scale * last) + r.max;
-        if (n > 0 && (lo < 0 || hi >= countOf(a, v))) return `'${a.name}' is indexed outside it`;
+    // The array guards depend only on the arrays (a view's kind, buffer and offset never change; its byteLength can,
+    // over a resizable or detached buffer) and the bound: the same as last time pass again.
+    const was = s.guarded;
+    let same = was !== null && was.bound === bound && was.arrays.length === arrays.length;
+    if (same) for (let j = 0; j < arrays.length; j++) if (was!.arrays[j] !== arrays[j] || was!.byteLengths[j] !== arrays[j]?.byteLength) { same = false; break; }
+    if (!same) {
+      s.guarded = null;
+      const last = k.start + (Math.max(n, 1) - 1) * k.step;
+      for (const [j, a] of k.arrays.entries()) {
+        const v = arrays[j]!;
+        const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
+        if (a.word ? !(proto === DataView.prototype || proto === Uint8Array.prototype) : proto !== plan.protos[j]) return `'${a.name}' is not a ${a.ctor}`;
+        for (const r of plan.ranges[j]!) {
+          const lo = Math.min(r.scale * k.start, r.scale * last) + r.min, hi = Math.max(r.scale * k.start, r.scale * last) + r.max;
+          if (n > 0 && (lo < 0 || hi >= countOf(a, v))) return `'${a.name}' is indexed outside it`;
+        }
+        // A read at an index the loop's values set: the kernel clamps nothing, so such an array must be read whole only
+        // where the CPU also reads it (the comparison of a shadow run catches the rest).
       }
-      // A read at an index the loop's values set: the kernel clamps nothing, so such an array must be read whole only
-      // where the CPU also reads it (the comparison of a shadow run catches the rest).
-    }
-    for (const [j, a] of k.arrays.entries()) {
-      if (a.access !== "read_write") continue;
-      for (const [m, b] of k.arrays.entries()) if (m !== j && overlaps(arrays[j]!, arrays[m]!)) return `'${a.name}' overlaps '${b.name}'`;
+      for (const [j, a] of k.arrays.entries()) {
+        if (a.access !== "read_write") continue;
+        for (const [m, b] of k.arrays.entries()) if (m !== j && overlaps(arrays[j]!, arrays[m]!)) return `'${a.name}' overlaps '${b.name}'`;
+      }
+      s.guarded = { arrays: arrays.slice(), byteLengths: arrays.map((v) => v.byteLength), bound };
     }
     const numbers: number[] = [];
     let p = 0;
@@ -792,19 +870,19 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
   const autoPrepare = (s: AutoState, n: number, numbers: number[]): { x: number; y: number; groups: number } => {
     const k = s.k, U = usage();
     const groups = Math.max(1, Math.ceil(n / k.workgroupSize)), x = Math.min(groups, 65535), y = Math.ceil(groups / 65535);
-    const params = new ArrayBuffer(k.params.size), u = new Uint32Array(params), f = new Float32Array(params), iv = new Int32Array(params);
+    const p = (s.params ??= (() => { const buf = new ArrayBuffer(k.params.size); return { buf, u: new Uint32Array(buf), f: new Float32Array(buf), iv: new Int32Array(buf) }; })());
+    const { u, f, iv } = p;
     u[0] = n; u[1] = x * k.workgroupSize;
-    numbers.forEach((v, j) => { const h = Math.fround(v); f[2 + 3 * j] = h; f[3 + 3 * j] = Math.fround(v - h); iv[4 + 3 * j] = v | 0; });
-    s.uniform ??= device.createBuffer({ label: `${k.name} params`, size: k.params.size, usage: U.UNIFORM | U.COPY_DST });
-    device.queue.writeBuffer(s.uniform, 0, params);
+    for (let j = 0; j < numbers.length; j++) { const v = numbers[j]!, h = Math.fround(v); f[2 + 3 * j] = h; f[3 + 3 * j] = Math.fround(v - h); iv[4 + 3 * j] = v | 0; }
+    if (s.uniform === null) { s.uniform = device.createBuffer({ label: `${k.name} params`, size: k.params.size, usage: U.UNIFORM | U.COPY_DST }); s.group = null; }
+    device.queue.writeBuffer(s.uniform, 0, p.buf);
     for (const fo of k.folds) {
       autoBuffer(s, fo.binding, groups * (fo.type === "u64" ? 8 : 4), `${k.name} ${fo.name} partials`);
       if (fo.absBinding !== undefined) autoBuffer(s, fo.absBinding, groups * 4, `${k.name} ${fo.name} abs partials`);
     }
-    const key = [s.uniform, ...[...s.buffers.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1])];
-    if (!s.group || s.group.key.length !== key.length || s.group.key.some((b, j) => b !== key[j])) {
+    if (s.group === null) {
       const entries = [{ binding: k.params.binding, resource: { buffer: s.uniform } }, ...[...s.buffers.entries()].map(([binding, buffer]) => ({ binding, resource: { buffer } }))];
-      s.group = { key, group: device.createBindGroup({ layout: s.pipeline.getBindGroupLayout(0), entries }) };
+      s.group = { group: device.createBindGroup({ layout: s.pipeline.getBindGroupLayout(0), entries }) };
     }
     return { x, y, groups };
   };
@@ -828,21 +906,25 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
     const s = autoStates.get(site);
     if (!s || mode === "cpu" || s.k.mode !== "upload" || !s.k.output) return false;
     const k = s.k;
+    const tEntry = performance.now();
     const [dev, target, offset, size, bound, version, ...rest] = args;
     const notReady = autoReady(s, dev);
-    if (notReady) return autoCpu(s, notReady);
+    if (notReady) {
+      if (measuredFor(k) && typeof bound === "number") costOf(s, Math.max(0, Math.ceil((bound - k.start) / k.step))).cpuT0 = tEntry;
+      return autoCpu(s, notReady);
+    }
     const arrays = rest.slice(0, k.arrays.length) as View[];
     const g = autoGuards(s, bound, arrays, rest.slice(k.arrays.length));
     if (typeof g === "string") return autoCpu(s, g, true);
     if (g.n === 0) return false;
-    const recordBytes = k.output!.elementsPerIteration * 4;
-    if (typeof offset !== "number" || typeof size !== "number" || size !== g.n * recordBytes || offset % 4 !== 0) return autoCpu(s, "the upload's range is not the loop's output", true);
+    const plan = s.plan!;
+    if (typeof offset !== "number" || typeof size !== "number" || size !== g.n * plan.recordBytes || offset % 4 !== 0) return autoCpu(s, "the upload's range is not the loop's output", true);
     if (!target || typeof (target as { size?: unknown }).size !== "number" || offset + size > (target as { size: number }).size) return autoCpu(s, "the upload's buffer is too small", true);
+    if (measuredFor(k) && !chooseGpu(s, g.n)) return autoCpu(s, "measured: the loop takes less script time here");
     const t0 = performance.now();
     const up = autoUploadArrays(s, arrays, false, version);
-    const outArray = k.arrays.find((a) => a.access === "read_write")!;
+    const outArray = plan.out!, firstByte = plan.firstByte;
     const out = autoBuffer(s, outArray.binding, arrays[outArray.arg]!.byteLength, `${k.name} ${outArray.name}`);
-    const firstByte = outArray.writes.reduce((m, w) => Math.min(m, w.scale * k.start + w.min), Infinity) * 4;
     const { x, y } = autoPrepare(s, g.n, g.numbers);
     const enc = device.createCommandEncoder();
     autoPass(s, enc, x, y);
@@ -861,7 +943,9 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
     }
     enc.copyBufferToBuffer(out, firstByte, target, offset, size);
     device.queue.submit([enc.finish()]);
-    report.gpuMs = performance.now() - t0;
+    const tEnd = performance.now();
+    report.gpuMs = tEnd - t0;
+    if (measuredFor(k)) { const c = costOf(s, g.n); if (c.gpuWarm) c.gpu = average(c.gpu, tEnd - tEntry); else c.gpuWarm = true; }
     totals.bytesIn += up.bytesIn;
     note(report);
     return true;
@@ -892,6 +976,8 @@ export async function createKernelHost(options: KernelHostOptions): Promise<Kern
   /** `autoVerify.<site>(out)`, after the loop ran: compares its output with the GPU's (verify mode). */
   const autoVerify = (site: number, args: unknown[]): void => {
     const s = autoStates.get(site);
+    // The measured choice's CPU path ends here (the loop and the program's own upload ran).
+    if (s?.cost && s.cost.cpuT0 >= 0) { s.cost.cpu = average(s.cost.cpu, performance.now() - s.cost.cpuT0); s.cost.cpuT0 = -1; }
     if (!s || s.pending === null || s.pendingReport === null) return;
     const outArray = s.k.arrays.find((a) => a.access === "read_write")!;
     const view = args[0] as View;

@@ -36,3 +36,11 @@ $ node benchmarks/react-dom/profile.mjs --wasm <app.wasm> --query bridge=/packag
 `--bridge` runs a build whose DOM goes through the DOM stream (`packages/dom-stream`), with the stream's page half loaded next to the host. `profile.mjs` splits each operation's script time between compiled code, the host's JavaScript, the DOM natives it calls, the page and the garbage collector; a release build keeps its function names for `--top` when built with `SCRIPTC_WASMGC_NAMED=1`.
 
 The WasmGC module exports `mount(id)` and `cycle()`, as `app/js-entry.ts` does for JavaScript. `build-wasm.mjs` builds it from `app/app.ts` (through `wasm/entry.ts`) against `packages/react-ts`, React's client packages in strict TypeScript, with React DOM on the DOM stream (`packages/react-ts/PATCHES.md`), and `browser: true`: `node benchmarks/react-dom/build-wasm.mjs [out.wasm]`, then `run.mjs --bridge benchmarks/react-dom/out/app.wasm`. `--receipt` writes the results to `receipts/<name>.json`.
+
+The frameworks benchmark's two lanes against published React (`../frameworks/RESULTS.md`) build with `--published`. "react published" leaves React as npm JavaScript and runs with its page modules; "react compiled" compiles React into the module, as `--compile-packages react,react-dom,scheduler` would, with `process.env.NODE_ENV` defined so that React's entry keeps its production branch, as an exploratory build:
+
+```console
+$ node benchmarks/react-dom/build-wasm.mjs benchmarks/react-dom/out/published.wasm --published
+$ BUILD_OPTIONS='{"npmStatic":["react","react-dom","scheduler"],"experimentalTsNativeAny":true,"define":{"process.env.NODE_ENV":"\"production\""}}' node benchmarks/react-dom/build-wasm.mjs benchmarks/react-dom/out/compiled.wasm --published --exploratory
+$ node benchmarks/frameworks/run.mjs --js react=benchmarks/react-dom/out/app.js --wasm react.published=benchmarks/react-dom/out/published.wasm --modules react.published=benchmarks/react-dom/out/react-modules.js --wasm react.compiled=benchmarks/react-dom/out/compiled.wasm
+```

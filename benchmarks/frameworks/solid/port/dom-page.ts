@@ -74,7 +74,7 @@ export function setClassName(el: HNode, value: string): void {
 const delegated: Set<string> = new Set();
 
 /** A delegated handler goes on its node as `$$<name>`, as Solid keeps it (one property write on the page). */
-export function setHandler(node: HNode, name: string, handler: (e: Event) => void): void {
+export function setHandler(node: HNode, name: string, handler: () => void): void {
   (node as unknown as Record<string, unknown>)["$$" + name] = handler;
 }
 

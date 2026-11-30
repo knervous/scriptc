@@ -81,7 +81,7 @@ async function load() {
     const [manifest, wgsl] = await Promise.all([fetch(`${stem}.kernels.json`).then((r) => r.json()), fetch(`${stem}.kernels.wgsl`).then((r) => r.text())]);
     const mode = params.get("kernels");
     kernelNames = manifest.kernels.map((k) => k.name);
-    kernelHost = await createKernelHost({ manifest, wgsl, device: "program", kernels: mode === "cpu" ? "cpu" : "gpu", verify: mode === "verify" });
+    kernelHost = await createKernelHost({ manifest, wgsl, device: "program", kernels: mode === "cpu" ? "cpu" : mode === "auto" ? "auto" : "gpu", verify: mode === "verify" });
     modules = { ...(modules ?? {}), "scriptw:kernels": kernelHost.imports };
   }
   if (params.get("count") === "1") {

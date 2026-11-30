@@ -243,6 +243,10 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     queue.push(node);
   };
   let current = 0;
+  /** In a variable statement, the declaration whose initializer is running: the declarations before it have been initialized. */
+  let running: ts.VariableDeclaration | undefined;
+  const laterInFile = (candidate: Candidate): boolean =>
+    candidate.index > current || (candidate.index === current && (running === undefined || candidate.node.pos >= running.pos));
   const flagged = new Set<ts.Symbol>();
   const note = (id: ts.Identifier): void => {
     if (cluster === undefined && !unitNames.has(id.text)) return;
@@ -251,11 +255,9 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     // An imported name stands for the exporting module's binding.
     if (cluster !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = checker.getAliasedSymbol(symbol);
     const candidate = candidates.get(symbol);
-    const early = candidate !== undefined && (cluster === undefined
-      ? candidate.index >= current
-      : (candidate as Candidate & { file?: ts.SourceFile }).file === sf
-        ? candidate.index >= current
-        : cluster.rank.get((candidate as Candidate & { file: ts.SourceFile }).file)! > cluster.rank.get(sf)!);
+    const early = candidate !== undefined && (cluster === undefined || (candidate as Candidate & { file?: ts.SourceFile }).file === sf
+      ? laterInFile(candidate)
+      : cluster.rank.get((candidate as Candidate & { file: ts.SourceFile }).file)! > cluster.rank.get(sf)!);
     if (candidate !== undefined && early && id !== candidate.name && !flagged.has(symbol) &&
         !(candidate.kind === "class" && isInside(id, candidate.node))) {
       flagged.add(symbol);
@@ -366,7 +368,11 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     if (isDeclare(s) || ts.isFunctionDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isImportDeclaration(s) || ts.isExportDeclaration(s) ||
         ts.isModuleDeclaration(s) || ts.isEnumDeclaration(s)) { drain(); return; }
     if (ts.isClassDeclaration(s)) visitClass(s, false);
-    else visit(s, false);
+    else if (ts.isVariableStatement(s)) {
+      // Each declaration initializes in order (`var a = {}, b = f(a)` reads `a` after its store).
+      for (const d of s.declarationList.declarations) { running = d; visit(d, false); drain(); }
+      running = undefined;
+    } else visit(s, false);
     drain();
   });
 }

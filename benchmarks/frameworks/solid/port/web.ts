@@ -8,9 +8,9 @@ import {
   firstChildOf, flushAfterUpdates, insertBefore, isText, makeTemplate, nextSiblingOf, parentOf, releaseElement, removeAttributeOf,
   removeNode, replaceChild, setAttributeOf, setClassName, setHandler, setText, setTextContent, textOf,
 } from "solid-port-dom";
-import { createRenderEffect, createRoot, setAfterUpdates } from "./solid-js";
+import { createRenderEffect, createRoot, nodeListOf, setAfterUpdates } from "./solid-js";
 
-export { createComponent, createMemo, createRenderEffect as effect, untrack } from "./solid-js";
+export { createComponent, createMemo, createEffect0 as effect, untrack } from "./solid-js";
 
 setAfterUpdates(flushAfterUpdates);
 
@@ -106,10 +106,19 @@ export function className(node: HNode, value: string | null | undefined): void {
   else setClassName(node, value);
 }
 
-/** A handler for a delegated event goes on its node (Solid's `$$<name>` property); this program passes no data form. */
-export function addEventListener(node: HNode, name: string, handler: (e: Event) => void, delegated: boolean): void {
+/** A handler for a delegated event goes on its node (Solid's `$$<name>` property); this program passes no data form. A handler
+ * takes no event here (none of this program's does; one that declares a parameter does not type-check). */
+export function addEventListener(node: HNode, name: string, handler: () => void, delegated: boolean): void {
   if (!delegated) throw new Error("solid port: only delegated events");
   setHandler(node, name, handler);
+}
+
+/** insert with a reactive accessor: babel-preset-solid's `insert(el, () => expr)`, which the typed build calls insertDynamic
+ * (build-js.mjs). The same as insert's function branch, with the accessor kept as it is typed. */
+export function insertDynamic<R>(parent: HNode, accessor: () => R, marker?: HNode | null, initial?: unknown): void {
+  let init = initial;
+  if (marker !== undefined && init === undefined) init = [];
+  createRenderEffect((current: unknown): unknown => insertExpression(parent, accessor(), current, marker, false), init);
 }
 
 export function insert(parent: HNode, accessor: unknown, marker?: HNode | null, initial?: unknown): void {
@@ -119,8 +128,45 @@ export function insert(parent: HNode, accessor: unknown, marker?: HNode | null, 
     insertExpression(parent, accessor, init, marker, false);
     return;
   }
-  const read = accessor as () => unknown;
-  createRenderEffect((current: unknown): unknown => insertExpression(parent, read(), current, marker, false), init);
+  // For's accessor: its items are nodes by its type, so the array is read typed and its normalization is a copy (insertNodes).
+  const list = nodeListOf(accessor);
+  if (list !== null) {
+    createRenderEffect((current: unknown): unknown => insertNodes(parent, list(), current, marker), init);
+    return;
+  }
+  insertDynamic(parent, accessor as () => unknown, marker, init);
+}
+
+/**
+ * insertExpression for an array whose items are all nodes (For's): the same steps, where normalizeIncomingArray would push each
+ * item as it is (a node is not null, a boolean, an array, a function, a string or a number), so the normalized array is a copy.
+ */
+function insertNodes(parentIn: HNode, value: unknown[], currentIn: unknown, marker: HNode | null | undefined): unknown {
+  let current = currentIn;
+  let parent = parentIn;
+  while (typeof current === "function") current = (current as () => unknown)();
+  if (value === current) return current;
+  const multi = marker !== undefined;
+  const currentArray = current != null && Array.isArray(current);
+  if (multi && currentArray && (current as unknown[]).length > 0) {
+    const p = parentOf((current as unknown[])[0] as HNode);
+    if (p !== null) parent = p;
+  }
+  const array: HNode[] = [];
+  for (let i = 0, len = value.length; i < len; i++) array.push(value[i] as HNode);
+  if (array.length === 0) {
+    current = cleanChildren(parent, current, marker, null);
+    if (multi) return current;
+  } else if (currentArray) {
+    // An empty current may be insert's initial [] (not a node array): only a non-empty one is read as nodes, as a node array
+    // is all that is stored here otherwise.
+    if ((current as unknown[]).length === 0) appendNodes(parent, array, marker ?? null);
+    else reconcileArrays(parent, current as HNode[], array);
+  } else {
+    if (current != null && current !== "") cleanChildren(parent, [], undefined, null);
+    appendNodes(parent, array, null);
+  }
+  return array;
 }
 
 function insertExpression(parentIn: HNode, value: unknown, currentIn: unknown, marker: HNode | null | undefined, unwrapArray: boolean): unknown {
@@ -157,24 +203,11 @@ function insertExpression(parentIn: HNode, value: unknown, currentIn: unknown, m
   } else if (value == null || typeof value === "boolean") {
     current = cleanChildren(parent, current, marker, null);
   } else if (typeof value === "function") {
-    const read = value as () => unknown;
-    createRenderEffect((): unknown => {
-      let v = read();
-      while (typeof v === "function") v = (v as () => unknown)();
-      current = insertExpression(parent, v, current, marker, false);
-      return undefined;
-    });
-    return () => current;
+    return insertFunction(parent, value as () => unknown, current, marker);
   } else if (Array.isArray(value)) {
     const array: HNode[] = [];
     const currentArray = current != null && Array.isArray(current);
-    if (normalizeIncomingArray(array, value as unknown[], current, unwrapArray)) {
-      createRenderEffect((): unknown => {
-        current = insertExpression(parent, array, current, marker, true);
-        return undefined;
-      });
-      return () => current;
-    }
+    if (normalizeIncomingArray(array, value as unknown[], current, unwrapArray)) return insertDynamicArray(parent, array, current, marker);
     if (array.length === 0) {
       current = cleanChildren(parent, current, marker, null);
       if (multi) return current;
@@ -198,6 +231,29 @@ function insertExpression(parentIn: HNode, value: unknown, currentIn: unknown, m
     current = node;
   }
   return current;
+}
+
+/** insertExpression's function branch, apart so that insertExpression itself captures nothing (a captured local is a
+ * scope object made on every call of the function that declares it). */
+function insertFunction(parent: HNode, read: () => unknown, currentIn: unknown, marker: HNode | null | undefined): unknown {
+  let current = currentIn;
+  createRenderEffect((): unknown => {
+    let v = read();
+    while (typeof v === "function") v = (v as () => unknown)();
+    current = insertExpression(parent, v, current, marker, false);
+    return undefined;
+  });
+  return () => current;
+}
+
+/** insertExpression's branch for an array with dynamic parts, apart for the same reason. */
+function insertDynamicArray(parent: HNode, array: HNode[], currentIn: unknown, marker: HNode | null | undefined): unknown {
+  let current = currentIn;
+  createRenderEffect((): unknown => {
+    current = insertExpression(parent, array, current, marker, true);
+    return undefined;
+  });
+  return () => current;
 }
 
 function normalizeIncomingArray(normalized: HNode[], array: unknown[], current: unknown, unwrap: boolean): boolean {
