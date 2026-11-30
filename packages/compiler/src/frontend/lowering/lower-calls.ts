@@ -27,7 +27,7 @@ import { lowerClassPrototypeAssign, lowerClassPrototypeDescriptors } from "./cla
 import { RUNTIME_ERROR_CLASSES, FORK_BYTES_ELEMENT_NAME, BIGINT_T, BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrParam, type IrStmt, type IrType, JSVAL, NULL_T, STRING, SYMBOL_T, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canBoxFuncIntoDyn, dynHoldable, canDynCheckTo, canMarshalTypedFuncIntoIsland, ffiClassType, ffiSourceParamTypes, funcOf, isDynTypedRefType, isFfiCallbackParam, isFfiContextParam, isFfiReleaseParam, isUnitType, shapeHasAccessorSlots, typeEquals } from "../../ir/ir.js";
 import type { IrFfiCallbackParam, IrFfiCallbackParamClass, IrFfiImport, IrFfiReleaseParam } from "../../ir/ir.js";
 import { isJsSourceFile, isNodeEsmFile, locOf, requireSpecOf } from "../program.js";
-import { genResultRecord, isGenericCallableMemberType, jsOpenObjectType, typeKey } from "../type-mapper.js";
+import { genResultRecord, isGenericCallableMemberType, isUnitOnlyIrType, jsOpenObjectType, typeKey } from "../type-mapper.js";
 import { sortArms } from "../../ir/ir.js";
 import { PoisonError, dynFallbackType, dynUndefinedExpr, importCallHandleType, jsFuncNameOf, jsLengthOf, jsMethodNameOf, neverTaintedJsType, newFnCtx, nodeThrowExpr, staticImportNamespaceType } from "./lowerer.js";
 import { enforceLibBoundary, lowerSurplusCalls } from "./lib-boundary.js";
@@ -41,7 +41,7 @@ import { lowerBytesStaticCall } from "./containers/bytes.js";
 import { lowerRegexMethodCall, lowerStringIndexCall, lowerStringMethodCall, lowerStringPaddingCall, lowerStringSplitCall } from "./containers/string-and-regexp.js";
 import { createRequireSpecOf, lowerChildStreamMethodCall, lowerChildWriterMethodCall, lowerCreateRequireCall, lowerCryptoHashMethodCall, lowerDirentMethodCall, lowerFileHandleMethodCall, lowerImportMetaResolveCall, lowerNodeModuleCall, lowerPagePerformanceNow, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectCall, lowerRequireResolveCall, lowerWatcherMethodCall } from "./lower-builtins.js";
 import { awaitPromiseOrUnit, fieldTargetOnValue, lowerBrandedPrivateCall, callableBaseInstanceAsDyn, lowerUnionIdentity } from "./lower-exprs.js";
-import { lowerAbsenceProbe, pageIdentityGlobal, lowerPromiseAllTupleCall, lowerPromiseRejectCall, stringWrapperToString, symbolFieldInfo, templateRawTextOf } from "./lower-exprs.js";
+import { lowerAbsenceProbe, pageExitDeclared, pageIdentityGlobal, lowerPromiseAllTupleCall, lowerPromiseRejectCall, stringWrapperToString, symbolFieldInfo, templateRawTextOf } from "./lower-exprs.js";
 import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 import { hasRuntimeStatics } from "./class-runtime-statics.js";
@@ -1268,6 +1268,12 @@ export function completeFuncValueArgs(
         !decl.asteriskToken && mappedReturn?.kind !== "promise") {
       const fallback = dynFallbackType(lowerer, decl, retTsType);
       return fallback?.kind === "promise" ? fallback : { kind: "promise", inner: DYN };
+    }
+    // An async JavaScript function the checker reads as promising null or undefined alone (`return ref.current`, where
+    // `current` was inferred null from untyped code) promises whatever JavaScript returns, as a sync function's unit
+    // return is DYN above.
+    if (isJsSourceFile(decl.getSourceFile()) && mappedReturn?.kind === "promise" && isUnitOnlyIrType(mappedReturn.inner, lowerer.unions)) {
+      return { kind: "promise", inner: DYN };
     }
     if (mappedReturn && isJsSourceFile(decl.getSourceFile()) && functionCanReturnUndefined(decl)) mappedReturn = lowerer.withUndefinedArmOf(mappedReturn) ?? mappedReturn;
     // A generic-class method body that can return an indexed read that
@@ -3079,7 +3085,7 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
 export function islandPrimitiveExit(lowerer: Lowerer, call: ts.CallExpression, result: IrExpr): IrExpr {
   if (call.questionDotToken) return result;
   if (ts.isPropertyAccessExpression(call.expression) && call.expression.questionDotToken) return result;
-  const declared = lowerer.mapTypeOf(lowerer.typeOf(call));
+  const declared = pageExitDeclared(lowerer, call);
   if (declared && (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string")) {
     return { kind: "jsExit", value: result, type: declared, loc: result.loc };
   }
@@ -4692,7 +4698,9 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
       lowerer.fenceStaticHeadersMember(access, "call");
       lowerer.fenceStaticReadableStreamMember(access, "call");
       const source = tryLowerExpression(lowerer, access.expression);
-      if (source && (source.type.kind === "dyn" || source.type.kind === "func" ||
+      // A page value (`ref.current[operation]()`, `current` typed undefined from an untyped useRef(void 0)) too: the
+      // method reads its receiver.
+      if (source && (source.type.kind === "dyn" || source.type.kind === "func" || source.type.kind === "jsval" ||
           source.type.kind === "union" && isJsSourceFile(expr.getSourceFile()) && lowerer.dynConvertible(source.type) ||
           (source.type.kind === "map" || source.type.kind === "set") && lowerer.dynConvertible(source.type) || isDynTypedRefType(source.type) &&
           lowerer.foldedStringKeyOf(access.argumentExpression) === null &&

@@ -65,7 +65,7 @@ import { jsBridge } from "./jsbridge.js";
 import { fdlibmFor, parseFdlibm, type FdProgram } from "./fdlibm.js";
 import { jsonDecimal } from "./json-number.js";
 import { FDLIBM_SOURCE } from "./fdlibm-source.js";
-import { domDirectImport, gpuDirectImport } from "./host.js";
+import { domDirectImport, domGeometryImport, gpuDirectImport } from "./host.js";
 import { pageCodeFree, PN_EXT, PN_TYPE, PN_FLAGS, PN_EPOCH, PN_PARENT, PN_FIRST, PN_LAST, PN_NEXT, PN_PREV, PN_DOC, PN_DOC_EPOCH, PN_DOC_ID, PN_PROPS, PN_NPROPS, PNF_INERT, PNF_SUBTREE_INERT, PNF_KNOWN_CHILDREN, PNF_KNOWN_PARENT, UNSAFE_TAGS } from "./dom-mirror.js";
 import { dynEngine, DYN_THIS } from "./dyn-engine.js";
 import { EXECUTED_SPECIALIZABLE, type ProfileSite, type SiteProfileIndex } from "./site-profile.js";
@@ -7547,6 +7547,9 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       ? m.if(isRawTyped(m.local.get(0, A)), m.call(rawTypedMember(), [m.local.get(0, A), m.i32.const(dobj.atom(key))], A), general) : general;
     // A DOM member (DOM_DIRECT) of a page value: its own named read.
     const dom = browser && types.nativeDyn ? domDirectImport("get", key) : null;
+    // A geometry or layout member (DOM_GEOMETRY): a page value's own named read, the same `o[k]` (never through a mirror).
+    const geometry = dom === null && browser && types.nativeDyn ? domGeometryImport("get", key) : null;
+    if (geometry !== null) return m.if(compiledRef(m.local.get(0, A), true), slow, fromJsC([hostCall(geometry, [pageExt(m.local.get(0, A))], [binaryen.externref], binaryen.externref)], A));
     if (dom === null) return slow;
     const page = fromJsC([hostCall(dom, [pageExt(m.local.get(0, A))], [binaryen.externref], binaryen.externref)], A);
     // experimentalDomMirror: a mirror answers from what it knows, else reads its node without changing the epoch.
@@ -10251,7 +10254,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       return m.block(null, [...sets, build(i => litPage(plans[i]!), i => litOurs(plans[i]!))], resultType);
     };
     switch (e.op) {
-      case "getProp": { const dom = domDirectImport("get", e.name!);
+      case "getProp": { const dom = domDirectImport("get", e.name!) ?? domGeometryImport("get", e.name!);
         return withArgs(get => m.if(isOurs(get(0)), toJs(m.call(dynGetAtom(), [fromJs(get(0)), m.i32.const(dobj.atom(e.name!))], A)),
           dom ? hostCall(dom, [get(0)], [E], E) : hostCall("js.get", [get(0), stringConst(m, e.name!)], [E, E], E)), E); }
       case "setProp": { const dom = domDirectImport("set", e.name!);
@@ -10262,7 +10265,8 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
       case "setIdx": return withArgs(get => m.if(isOurs(get(0)), m.call(dynSetComputed(), [fromJs(get(0)), fromJs(get(1)), fromJs(get(2))], binaryen.none),
         hostCall("js.set", [get(0), keyFormAny(get(1)), get(2)], [E, E, E], binaryen.none)), binaryen.none);
       case "callMethod": {
-        const n = e.args.length - 1, dom = domDirectImport("call", e.name!, n);
+        // A DOM_DIRECT or DOM_GEOMETRY method: one named call (a page receiver without it throws the page's TypeError).
+        const n = e.args.length - 1, direct = domDirectImport("call", e.name!, n), dom = direct ?? domGeometryImport("call", e.name!, n);
         const ownCall = (get: (i: number) => number, own: (i: number) => number) => toJs(dynCallValues(m.call(dynGetAtom(), [fromJs(get(0)), m.i32.const(dobj.atom(e.name!))], A), fromJs(get(0)), Array.from({ length: n }, (_, i) => own(i + 1)), e.calleeName ?? e.name!));
         // A typed Map/Set (held as a page-typed value): its methods dispatch on the collection type.
         const collArity = TCOLL_METHODS.get(e.name!);
@@ -10271,7 +10275,7 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
             toJs(m.call(`$tcoll.${e.name!}`, [fromJs(get(0)), ...Array.from({ length: collArity }, (_, i) => i < n ? own(i + 1) : m.ref.null(A))], A)),
             ownCall(get, own));
         const pageCall = (get: (i: number) => number) =>
-          dom ? (domMirrorJsCall(e.name!, Array.from({ length: n + 1 }, (_, i) => get(i))) ?? hostCall(dom, Array.from({ length: n + 1 }, (_, i) => get(i)), Array(n + 1).fill(E), E))
+          dom ? ((direct ? domMirrorJsCall(e.name!, Array.from({ length: n + 1 }, (_, i) => get(i))) : null) ?? hostCall(dom, Array.from({ length: n + 1 }, (_, i) => get(i)), Array(n + 1).fill(E), E))
             // A page value without that callable member: V8's "<call site> is not a function" (the host's own call would name `o[k]`).
             : e.calleeName ? m.if(hostCall("js.isCallableMember", [get(0), stringConst(m, e.name!)], [E, E], i32),
               hostCall(`js.${sinkCall(e.name!, n)}.${n}`, [get(0), stringConst(m, e.name!), ...Array.from({ length: n }, (_, i) => get(i + 1))], [E, E, ...Array(n).fill(E)], E),
@@ -22445,8 +22449,10 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
     // A DOM method (DOM_DIRECT) is called on a page value first: its own
     // host import, a named call instead of js.callMethod.N's keyed one.
     const domOnly = browser && types.nativeDyn ? domDirectImport("call", method, n) : null;
+    // A geometry or layout method (DOM_GEOMETRY) takes the same named call, never through a mirror.
+    const geometry = domOnly === null && browser && types.nativeDyn ? domGeometryImport("call", method, n) : null;
     // A WebGL / WebGPU method (GPU_DIRECT) likewise: its own host import.
-    const dom = domOnly ?? (browser && types.nativeDyn ? gpuDirectImport(method, n) : null);
+    const dom = domOnly ?? geometry ?? (browser && types.nativeDyn ? gpuDirectImport(method, n) : null);
     if (dom === null) return body;
     const E = binaryen.externref;
     const generic = () => fromJsC([hostCall(dom, [pageExt(rv()), ...argv().map(a => m.call(dynToJs(), [a], E))], [E, ...argv().map(() => E)], E)], A);

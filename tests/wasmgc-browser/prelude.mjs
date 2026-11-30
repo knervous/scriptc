@@ -104,6 +104,15 @@ Object.assign(globalThis, {
   auditSymbol: () => Symbol.for("audit"),
   auditBigInt: () => 1n,
   auditFn: () => function () {},
+  // page-geometry-members: page objects with geometry and layout member names (a getter counts its reads), a method
+  // taking an argument, and one without the method.
+  auditGeometry: () => {
+    let reads = 0;
+    const m = { a: 2, b: 0, c: 0, d: 3, e: 10, f: -4, is2D: true, multiply(o) { return { a: this.a * o.a, d: this.d * o.d, e: this.e + o.e, is2D: this.is2D && o.is2D }; } };
+    const el = { get offsetWidth() { reads++; return 320; }, offsetHeight: 200, clientWidth: 318, clientHeight: undefined, x: "7", width: null };
+    const style = { getPropertyValue: (k) => (k === "transform" ? "none" : ""), getPropertyPriority: () => "important" };
+    return { m, el, style, plain: {}, reads: () => reads };
+  },
   // typeof-page-globals: a non-configurable getter answering a number and a string in turn, and a fixed global.
   auditDefineGlobals: () => {
     let flip = false;
@@ -449,7 +458,11 @@ globalThis.auditErrorShape = (e) => [e instanceof Error, e instanceof TypeError,
 
 // Typed host modules (HOST_IMPORT_ABI section 7) a fixture may import: `host:test-host`, a plain-JS implementation the harness
 // supplies to instantiateWasmGc({ modules }) (run-wasm.mjs answers it under any `<scheme>:test-host` a fixture declares). Sync and Promise-returning functions of every ABI result kind, and a rejection.
+// npm-page-ref-*.ts: a page package (left as JavaScript, as an application leaves React) whose generic declarations the
+// checker instantiates from an untyped call site. Each fixture's lib holds an identical copy for its Node oracle.
+import * as pageRefModule from "./fixtures/npm-page-ref-inferred-null-lib/node_modules/pageref/index.js";
 globalThis.__fixtureHostModules = {
+  pageref: pageRefModule,
   // wildcard-module-imports.ts: two page modules behind one `*?pagemod` declaration.
   "./alpha.txt?pagemod": { default: "alpha" },
   "./beta.txt?pagemod": { default: "beta" },

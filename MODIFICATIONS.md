@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 5023 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 5053 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -5330,6 +5330,34 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/npm-page-promise-typed-slot-lib/node_modules/ppslot/index.js`
 - `tests/wasmgc-browser/fixtures/npm-page-promise-typed-slot-lib/node_modules/ppslot/package.json`
 - `tests/wasmgc-browser/fixtures/npm-page-promise-typed-slot.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/node_modules/pageref/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/node_modules/pageref/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/node_modules/pageref/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/node_modules/refasync/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null-lib/node_modules/refasync/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-async-null.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/node_modules/pageref/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/node_modules/pageref/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/node_modules/pageref/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/node_modules/refuser/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null-lib/node_modules/refuser/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-inferred-null.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/node_modules/pageref/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/node_modules/pageref/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/node_modules/pageref/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/node_modules/refkeyed/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call-lib/node_modules/refkeyed/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-keyed-call.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/node_modules/pageref/index.d.ts`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/node_modules/pageref/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/node_modules/pageref/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/node_modules/refnever/index.js`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never-lib/node_modules/refnever/package.json`
+- `tests/wasmgc-browser/fixtures/npm-page-ref-narrowed-never.ts`
 - `tests/wasmgc-browser/fixtures/npm-page-view-index-callback-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-page-view-index-callback-lib/node_modules/pvidx/index.js`
 - `tests/wasmgc-browser/fixtures/npm-page-view-index-callback-lib/node_modules/pvidx/package.json`
@@ -5491,6 +5519,8 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/wasmgc-browser/fixtures/page-callee-spread-strings.ts`
 - `tests/wasmgc-browser/fixtures/page-closure-globals-null-string.ts`
 - `tests/wasmgc-browser/fixtures/page-data-into-interface-layouts.ts`
+- `tests/wasmgc-browser/fixtures/page-geometry-members-helper.js`
+- `tests/wasmgc-browser/fixtures/page-geometry-members.ts`
 - `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/node_modules/pageidx/index.js`
 - `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/node_modules/pageidx/package.json`

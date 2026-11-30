@@ -2045,6 +2045,15 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     if (!ns) throw new Error(`package "${pkg}" was not provided to instantiateWasmGc({ modules })`);
     return exportName === "*" ? ns : ns[exportName];
   };
+  // The geometry and layout members (DOM_GEOMETRY): exactly `o[k]` and `o[m](...args)`, with the keys fixed per import.
+  for (const k of DOM_GEOMETRY.get) {
+    host[`js.dom.get.${k}`] = (o: any) => o[k];
+    host[`js.dom.get.${k}@d1`] = (o: any) => toDyn(o[k]);
+  }
+  for (const [method, counts] of Object.entries(DOM_GEOMETRY.methods)) for (const n of counts) {
+    host[`js.dom.${method}.${n}`] = (o: any, ...a: unknown[]) => o[method](...a.slice(0, n));
+    host[`js.dom.${method}.${n}@d${n + 1}`] = (o: any, ...a: unknown[]) => toDyn(o[method](...a.slice(0, n)));
+  }
   // experimentalDomMirror: a mirrored node's DOM_DIRECT reads, stores and
   // queries (dom-mirror.ts: the module decides when they may run page code).
   for (const k of DOM_DIRECT.get) host[`js.domm.get.${k}@d1`] = host[`js.dom.get.${k}@d1`];
@@ -2530,12 +2539,28 @@ export function gpuDirectImport(name: string, argc: number): string | null {
   return Object.prototype.hasOwnProperty.call(GPU_DIRECT, name) && GPU_DIRECT[name]!.includes(argc) ? `js.gpu.${name}.${argc}` : null;
 }
 const GPU_DIRECT_OFF = typeof process !== "undefined" && (process as { env?: Record<string, string | undefined> }).env?.["SCRIPTC_WASMGC_GPU_DIRECT"] === "0";
+
+/** Geometry and layout members an untyped UI library reads per frame (DOMMatrix and DOMPoint components, element
+ * layout sizes, computed-style reads): each a named import like DOM_DIRECT's, for a page receiver only (a compiled one
+ * keeps the compiled path), so the key is not marshalled and the generic read's dispatch is skipped. Exact for any page
+ * receiver, since each import is `o[k]` (or `o[m](...)`) with its key fixed. */
+export const DOM_GEOMETRY: { methods: Readonly<Record<string, readonly number[]>>; get: readonly string[] } = {
+  methods: { getPropertyValue: [1], getPropertyPriority: [1], multiply: [0, 1], transformPoint: [0, 1], toFloat64Array: [0], toFloat32Array: [0], getBoundingClientRect: [0] },
+  get: ["a", "b", "c", "d", "e", "f", "is2D", "isIdentity", "m11", "m12", "m21", "m22", "m41", "m42", "x", "y", "z", "w",
+    "offsetWidth", "offsetHeight", "offsetLeft", "offsetTop", "clientWidth", "clientHeight", "scrollWidth", "scrollHeight", "width", "height", "left", "top", "right", "bottom"],
+};
 /** The `js.dom.*` import for a DOM member access, or null for the generic
  * operation: kind "call" with the argument count, "get" or "set". */
 export function domDirectImport(kind: "call" | "get" | "set", name: string, argc = 0): string | null {
   if (DOM_DIRECT_OFF) return null;
   if (kind === "call") return Object.prototype.hasOwnProperty.call(DOM_DIRECT.methods, name) && DOM_DIRECT.methods[name]!.includes(argc) ? `js.dom.${name}.${argc}` : null;
   return (kind === "get" ? DOM_DIRECT.get : DOM_DIRECT.set).includes(name) ? `js.dom.${kind}.${name}` : null;
+}
+/** The `js.dom.*` import for a geometry or layout member read or call (DOM_GEOMETRY), or null. */
+export function domGeometryImport(kind: "call" | "get", name: string, argc = 0): string | null {
+  if (DOM_DIRECT_OFF) return null;
+  if (kind === "call") return Object.prototype.hasOwnProperty.call(DOM_GEOMETRY.methods, name) && DOM_GEOMETRY.methods[name]!.includes(argc) ? `js.dom.${name}.${argc}` : null;
+  return DOM_GEOMETRY.get.includes(name) ? `js.dom.get.${name}` : null;
 }
 /** SCRIPTC_WASMGC_DOM_LEGACY=1: DOM members through the generic js.get /
  * js.set / js.callMethod.N (A/B measurement). */

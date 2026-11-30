@@ -2129,7 +2129,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         // aliasing), and chain-handled reads stay jsval (the chain's unit
         // path is the engine's undefined — see lowerOptionalChain).
         if (!expr.questionDotToken) {
-          const declared = lowerer.mapTypeOf(lowerer.typeOf(expr));
+          const declared = pageExitDeclared(lowerer, expr);
           if (
             declared &&
             (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string" ||
@@ -2751,7 +2751,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // declaration throws the catchable TypeError). Chain-handled reads
       // stay with the chain.
       if (recvLowered.type.kind === "jsval" && browserTarget() && !expr.questionDotToken) {
-        const declared = lowerer.mapTypeOf(lowerer.typeOf(expr));
+        const declared = pageExitDeclared(lowerer, expr);
         if (declared && (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string")) {
           const read: IrExpr = { kind: "jsOp", op: "getProp", name: expr.name.text, args: [recvLowered], type: JSVAL, loc };
           return { kind: "jsExit", value: read, type: declared, loc };
@@ -6052,9 +6052,19 @@ export function lowerOptionalNumber(
     // (`pkg.workspaces.packages["0"]` — the lowering world types the
     // unknown-rooted chain `any`); a non-dyn lowering falls through to
     // the fences below (re-lowering is pure IR construction).
+    // A receiver the checker types null or undefined alone (`ref.current[name]` after an untyped useRef(void 0): undefined
+    // maps to void here), or never (the same read after `ref.current !== undefined &&`), that lowered as a page value: the page's own keyed
+    // read, as the record and tuple forms above take it. The type says what inference saw first; the page stored an
+    // object there since. (Re-lowering below is pure IR construction.)
+    if (receiverIr !== null && (isUnitType(receiverIr) || receiverIr.kind === "void") || (lowerer.typeOf(expr.expression).flags & ts.TypeFlags.Never) !== 0) {
+      const lowered = lowerer.lowerExpr(expr.expression);
+      if (lowered.type.kind === "jsval") return islandElementRead(lowerer, expr, lowered);
+    }
     if (receiverIr?.kind === "dyn" || receiverIr?.kind === "union" || receiverIr === null) {
       const lowered = lowerer.lowerExpr(expr.expression);
       const obj = (receiverIr?.kind === "dyn" ? pageValueReceiver(lowerer, expr.expression, lowered) : null) ?? lowered;
+      // The same for a receiver typed by a union of units, or by nothing mappable.
+      if (receiverIr?.kind !== "dyn" && obj.type.kind === "jsval") return islandElementRead(lowerer, expr, obj);
       // A generic mapped type can stay unresolved at this body use even
       // though its instantiated parameter has a concrete record ABI.
       // Dispatch from that stored shape, as the array fallback below does.
@@ -6416,7 +6426,7 @@ export function lowerOptionalNumber(
     const key = lowerer.jsvalIn(lowerer.lowerExpr(expr.argumentExpression), expr.argumentExpression);
     const read: IrExpr = { kind: "jsOp", op: "getIdx", args: [obj, key], type: JSVAL, loc };
     if (!expr.questionDotToken) {
-      const declared = lowerer.mapTypeOf(lowerer.typeOf(expr));
+      const declared = pageExitDeclared(lowerer, expr);
       if (
         declared &&
         (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string" ||
@@ -14644,4 +14654,13 @@ function classHierarchyCommonUnion(lowerer: Lowerer, left: IrType, right: IrType
   if (!lowerer.eqComparableUnion(common.unionId)) return null;
   if (lowerer.widthLiftPlan(left, common) === null || lowerer.widthLiftPlan(right, common) === null) return null;
   return common;
+}
+
+/** The type a page value read at `node` exits to, from the checker's type of the read: null when that type is never.
+ * Never is no declaration of the value. Flow narrowing reaches it when the checker believed a slot always holds null
+ * or undefined (a member read after `ref.current &&` where `current` was inferred null from untyped code), and never
+ * maps to a number slot, which would convert whatever the page put there. Such a read stays a page value. */
+export function pageExitDeclared(lowerer: Lowerer, node: ts.Node): IrType | null {
+  const t = lowerer.typeOf(node);
+  return (t.flags & ts.TypeFlags.Never) !== 0 ? null : lowerer.mapTypeOf(t);
 }

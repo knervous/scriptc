@@ -31,6 +31,10 @@ export function jsOpenObjectType(
 ): IrType {
   if (!decl || !isJsSourceFile(decl.getSourceFile())) return type;
   const arms = type.kind === "union" ? unions.get(type.unionId)?.arms : [type];
+  // A JavaScript slot the checker types null or undefined alone (`const ref = useRef(null)`'s `current`, a binding
+  // initialized from it, `let x = void 0`) describes no value yet: JavaScript stores anything there later, as the
+  // record rule below says for a unit-only field.
+  if (arms?.length && arms.every((arm) => isUnitType(arm) || arm.kind === "void")) return DYN;
   const present = arms?.filter((arm) => arm.kind !== "undefinedT");
   const parameter = ts.isParameter(decl) ? decl : decl.parent && ts.isParameter(decl.parent) ? decl.parent : null;
   // Array parameters in JavaScript also accept typed arrays. Keep
@@ -3364,6 +3368,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (ret?.kind === "void" && sigDecl && ts.isArrowFunction(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) &&
         !ts.isBlock(sigDecl.body) && !ts.isVoidExpression(sigDecl.body)) ret = DYN;
     if (sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && ret?.kind === "array") ret = DYN;
+    // declaredReturnType's rule for an async JavaScript function the checker reads as promising null or undefined alone.
+    if (sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && ret?.kind === "promise" && isUnitOnlyIrType(ret.inner, ctx.unions)) ret = { kind: "promise", inner: DYN };
     if (sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && !sigDecl.type &&
         !jsDocTagged(/@returns?\b/, sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) && ret?.kind === "record") ret = DYN;
     if (sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && !sigDecl.type &&
@@ -4195,6 +4201,12 @@ export function genResultRecord(
  * fields, tuple/array elements, variable slots) substitute unitOnlyUnion
  * for these; RETURN positions keep the VOID mapping (a void return is not
  * a value). */
+/** An IR type that holds null or undefined alone: a unit, or a union of units. */
+export function isUnitOnlyIrType(t: IrType, unions: UnionRegistry): boolean {
+  if (isUnitType(t)) return true;
+  return t.kind === "union" && unions.get(t.unionId)?.arms.every(isUnitType) === true;
+}
+
 export function isUnitOnlyTsType(t: ts.Type, resolveTypeParam?: TypeParamResolver): boolean {
   const UNIT = ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null;
   const parts: readonly ts.Type[] = t.isUnionType() ? ts.constituentTypes(t) : [t];

@@ -1,5 +1,6 @@
 import { nativeAnyEnabled, browserTarget, hostHandlesEnabled, nativeDyn } from "../browser-target.js";
 import { dynCallArgs } from "./lower-calls.js";
+import { pageExitDeclared } from "./lower-exprs.js";
 import { isOpaqueCrossingType } from "../../ir/ir.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Island-boundary lowering: jsval marshaling into the island (jsvalIn and
@@ -1907,7 +1908,7 @@ export function lowerFetchElementMethodCall(
       loc,
     };
   }
-  const declared = lowerer.dynamic ? lowerer.mapTypeOf(lowerer.typeOf(call)) : null;
+  const declared = lowerer.dynamic ? pageExitDeclared(lowerer, call) : null;
   if (
     declared &&
     (declared.kind === "f64" ||
