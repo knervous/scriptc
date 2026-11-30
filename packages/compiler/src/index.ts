@@ -71,6 +71,11 @@ import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend
 import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
 import { kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
 import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
+import { discoverKernelLoops, instrumentKernelLoops } from "./backend/wgsl/discover.js";
+import { lowerAutoKernels, type AutoLowering } from "./backend/wgsl/auto-lower.js";
+
+/** Auto kernels' first WGSL binding number: above the kernel library's (numbered from 0), below WebGPU's 1000. */
+const AUTO_KERNEL_FIRST_BINDING = 500;
 import { emitWasmGcModule, WASMGC_HOST_ABI, WasmGcUnsupportedError, type WasmGcEmitResult, type WasmGcLink } from "./backend/wasmgc/emitter.js";
 import { serializeModule } from "./ir/serialize.js";
 import { validateModule } from "./ir/validate.js";
@@ -1857,6 +1862,35 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
   profileSites: SiteProfileIndex | undefined): Promise<CompileRequestResult> {
   // The kernel library's lane calls become calls into the scriptw:kernels host module (kernel-dispatch.ts).
   mod = bindKernelHostCalls(mod);
+  // Kernel discovery (opt-in): the report of every loop, in "count" builds each loop's trip counter, and in "lower"
+  // builds the fused-upload sites lowered to auto kernels.
+  let autoLowering: AutoLowering | null = null;
+  const discoveryPath = opts.outPath.replace(/\.wasm$/, "") + ".kernel-discovery.json";
+  if (opts.experimentalKernelDiscovery) {
+    const lineStarts = new Map<string, number[]>();
+    const lineOf = (loc: SrcLoc): number => {
+      let starts = lineStarts.get(loc.file);
+      if (!starts) {
+        const text = sourceTexts.get(loc.file) ?? (() => { try { return readFileSync(loc.file, "utf8"); } catch { return ""; } })();
+        starts = [0];
+        for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) starts.push(k + 1);
+        lineStarts.set(loc.file, starts);
+      }
+      let lo = 0, hi = starts.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid]! <= loc.start) lo = mid; else hi = mid - 1; }
+      return lo + 1;
+    };
+    const base = dirname(resolve(entryPath));
+    const discoveryOpts = { lineOf, fileName: (file: string) => relative(base, file).split(sep).join("/") };
+    const report = discoverKernelLoops(mod, discoveryOpts);
+    if (opts.experimentalKernelDiscovery === "lower" || opts.experimentalKernelDiscovery === "shadow") {
+      autoLowering = lowerAutoKernels(mod, discoveryOpts, AUTO_KERNEL_FIRST_BINDING, opts.experimentalKernelDiscovery === "shadow");
+      mod = autoLowering.module;
+      for (const note of autoLowering.notes) Object.assign(report.loops[note.site]!, note.lowered ? { lowered: note.name, lane: note.mode, ...(note.reason ? { note: note.reason } : {}) } : { notLowered: note.reason });
+    }
+    await writeFile(discoveryPath, JSON.stringify({ ...report, mode: opts.experimentalKernelDiscovery }, null, 2) + "\n");
+    if (opts.experimentalKernelDiscovery === "count") mod = instrumentKernelLoops(mod, report);
+  } else await rm(discoveryPath, { force: true });
   const parsedCaps = typeof opts.capabilities === "object" ? { request: opts.capabilities, errors: [] as string[] } : parseCapabilities(opts.capabilities);
   const parsedTargets = parseTargets(opts.targets ?? DEFAULT_TARGETS);
   const optionErrors = [...parsedCaps.errors, ...parsedTargets.errors];
@@ -1880,7 +1914,7 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     const set: VariantSet = { schema: VARIANTS_SCHEMA, variants: variants.map(v => ({ file: basename(v.path), key: v.key, requires: v.requires })) };
     await writeFile(variantsPath, JSON.stringify(set, null, 2) + "\n");
   } else await rm(variantsPath, { force: true });
-  const kernels = await writeKernelSidecars(mod, opts.outPath, sourceTexts, entryPath, first.artifact.capabilities!.key);
+  const kernels = await writeKernelSidecars(mod, opts.outPath, sourceTexts, entryPath, first.artifact.capabilities!.key, autoLowering);
   const uploadKernels = uploadKernelsReport();
   const uploadReportPath = opts.outPath.replace(/\.wasm$/, "") + ".upload-kernels.json";
   if (uploadKernels) await writeFile(uploadReportPath, JSON.stringify(uploadKernels, null, 2) + "\n");
@@ -1894,13 +1928,17 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
 
 /** The kernel lane's sidecars (backend/wgsl): `<stem>.kernels.wgsl` and `<stem>.kernels.json` next to the module, when
  * the program uses the kernel library; stale ones are removed otherwise. */
-async function writeKernelSidecars(mod: IrModule, outPath: string, sourceTexts: Map<string, string>, entryPath: string, capabilityKey: string): Promise<KernelBuildReport | undefined> {
+async function writeKernelSidecars(mod: IrModule, outPath: string, sourceTexts: Map<string, string>, entryPath: string, capabilityKey: string,
+  auto: AutoLowering | null): Promise<KernelBuildReport | undefined> {
   const stem = outPath.replace(/\.wasm$/, "");
   const wgslPath = `${stem}.kernels.wgsl`, manifestPath = `${stem}.kernels.json`;
-  if (!intrinsicModule(mod, "kernel")) { await rm(wgslPath, { force: true }); await rm(manifestPath, { force: true }); return undefined; }
-  const analysis = analyzeKernels(sourceTexts, { strictMath: /;math=strict/.test(capabilityKey) });
+  const autoKernels = auto?.kernels.length ? auto : null;
+  if (!intrinsicModule(mod, "kernel") && !autoKernels) { await rm(wgslPath, { force: true }); await rm(manifestPath, { force: true }); return undefined; }
+  const analysis = intrinsicModule(mod, "kernel") ? analyzeKernels(sourceTexts, { strictMath: /;math=strict/.test(capabilityKey) }) : { accepted: [], refused: [] };
   const base = dirname(resolve(entryPath));
-  const { wgsl, manifest } = emitKernelSidecars(analysis, basename(wgslPath), (file) => relative(base, file).split(sep).join("/"));
+  const emitted = emitKernelSidecars(analysis, basename(wgslPath), (file) => relative(base, file).split(sep).join("/"));
+  const wgsl = autoKernels ? `${emitted.wgsl}\n// Auto kernels (experimentalKernelDiscovery "lower"): loops of the program, generated from their IR.\n${autoKernels.wgsl}` : emitted.wgsl;
+  const manifest = autoKernels ? { ...emitted.manifest, auto: autoKernels.kernels } : emitted.manifest;
   await writeFile(wgslPath, wgsl);
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   return { wgsl: wgslPath, manifest: manifestPath, accepted: manifest.kernels.map((k) => k.name),

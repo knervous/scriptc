@@ -5,7 +5,7 @@
 // ulps, the other floats bit for bit. Every lane (the library's loop, the GPU, verified, the program's device) prints
 // the same lines.
 import { addPoint, createCloud, movePoint, uploadCloud } from "upload-lib";
-import { buffer, device, frame, maxUlps, mismatches } from "test:upload";
+import { buffer, device, frame, maxUlps, mismatches, settle } from "test:upload";
 
 const N = 3000, AT = 4_000_000;
 let s = 0x2468ace;
@@ -30,6 +30,9 @@ for (let f = 0; f < 12; f++) {
   // The origin moved: the caller asks for this version again.
   uploadCloud(dev, cloud, buf, -1, ox, oy, oz);
   await frame();
+  // The first upload hands the device to the kernel host: the rest run once its kernels are ready on it, however long
+  // their pipelines take to compile on a loaded machine.
+  if (f === 0) await settle();
 }
 const expected = new Float32Array(N * 8);
 const origin = [ox, oy, oz];

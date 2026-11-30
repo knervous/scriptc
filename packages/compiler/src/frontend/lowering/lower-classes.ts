@@ -8,6 +8,7 @@ import { constructedFromValue, constructedValue, refuseSuperIntoResultSlot } fro
 import { keyedHelperName } from "./stable-names.js";
 import { constructionExposesThis, exposedFields } from "./construction-exposure.js";
 import { browserTarget, nativeDyn } from "../browser-target.js";
+import { definedFieldSlots } from "./class-defined-fields.js";
 import { openedIterable } from "./dyn-open.js";
 import { lowerFunctionReturnThis } from "./lower-global-value.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -3071,6 +3072,13 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
               fieldOrder.push({ name: fieldName, type, initializer: undefined });
             }
           }
+        }
+        // A fixed data property the constructor defines on `this` (SCRIPTC_WASMGC_DEFINED_FIELDS=1): a hidden slot for a
+        // copy of its value (class-defined-fields.ts); the property itself stays in the instance's bag.
+        for (const slot of definedFieldSlots(ctor)) {
+          if (fields.has(slot)) continue;
+          fields.set(slot, DYN);
+          fieldOrder.push({ name: slot, type: DYN, initializer: undefined });
         }
         // Every OTHER inferred instance property — assigned only in
         // methods, only in conditional constructor positions, or via

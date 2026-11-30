@@ -40,6 +40,10 @@ $ ./native-host 4
 
 The builds: `shared.wasm` from `compile(shared.ts, { outputKind: "wasmgc", release: true, capabilities: "threads=shared" })` (`common/threads.mjs`), and `native-host` from `compileLibrary` over `native-shared.json`, then `clang -std=c11 -O2 -pthread native-host.c <archive> -lm`.
 
+`discover.mjs` runs kernel discovery (`docs/intrinsics.md`, "Kernel discovery") on each app's `baseline.ts` and `main.ts`: every loop, with whether a WGSL kernel could compute it and its trips over one run (`node benchmarks/intrinsics/discover.mjs [--apps hash,qoi] [--out <file>.json]`).
+
+`shadow.mjs` builds each app for the browser with the shadow lane and runs it in Chromium on the machine's GPU (`docs/intrinsics.md`, "Kernel discovery"). Every accepted loop whose output the CPU reads runs beside its kernel. Per kernel it prints the comparisons and three times, as medians with their spread: the shadow runs' submit-to-mapped time in the program, the round trip of the kernel's last run replayed one at a time after the program ends, and the CPU loop's time. The program time is an upper bound, because its map callbacks wait for the program to yield. The replay is the time a program waiting on the GPU would see. `node benchmarks/intrinsics/shadow.mjs [--apps particles,bitset] [--program main.ts] [--replays 20] [--out <file>.json]` (Playwright through `NODE_PATH`).
+
 `kernel-tuning/` measures the kernel lane on the machine's GPU against the WasmGC CPU lane, run by run (`node benchmarks/intrinsics/kernel-tuning/run.mjs --out receipt.json`).
 - The kernels: an exact integer hash (8 and 64 rounds) and the particles update, each at workgroup sizes 32 to 256.
 - The modes: `copy` (every run uploads and copies its result back) and `resident` (resident bindings, one readback per repetition).

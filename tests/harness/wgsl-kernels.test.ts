@@ -52,7 +52,9 @@ async function build(stem: string, browser = false): Promise<Built> {
 interface UploadSiteReport { function: string | null; verdict: string; reason?: string; kernel?: string; precision?: string }
 /** Compiles an upload-kernel fixture as a browser build: the program beside a node_modules holding upload-lib, with
  * the package compiled in and its upload loops lowered (uploadKernels "lower"). `node`: also run it under Node. */
-async function buildUpload(stem: string, node: boolean): Promise<Built & { sites: UploadSiteReport[] }> {
+/** `lowering`: "recipe" lowers the library's upload with the source-level upload kernels (uploadKernels "lower"), "ir"
+ * with the IR lowering (experimentalKernelDiscovery "lower") and no intrinsics manifest. */
+async function buildUpload(stem: string, node: boolean, lowering: "recipe" | "ir" = "recipe"): Promise<Built & { sites: UploadSiteReport[]; discovery?: { loops: { function: string; lowered?: string; notLowered?: string; verdict: string }[] } }> {
   const dir = mkdtempSync(join(tmpdir(), `wgsl-kernels-${stem}-`));
   mkdirSync(join(dir, "node_modules"));
   symlinkSync(join(fixtures, "upload-lib"), join(dir, "node_modules", "upload-lib"), "dir");
@@ -62,11 +64,13 @@ async function buildUpload(stem: string, node: boolean): Promise<Built & { sites
   const ran = node ? spawnSync(process.execPath, [file], { encoding: "utf8", timeout: 120_000 }) : { status: 0, stdout: "", stderr: "" };
   expect(ran.status, ran.stderr).toBe(0);
   const r = await compile(file, { outputKind: "wasmgc", outDir: dir, outPath: join(dir, `${stem}.wasm`), release: true, npmStatic: ["upload-lib"],
-    intrinsics: { uploadKernels: [{ package: "upload-lib", mode: "lower" }] }, browser: true, dynModel: "native" });
+    ...(lowering === "recipe" ? { intrinsics: { uploadKernels: [{ package: "upload-lib", mode: "lower" as const }] } } : { experimentalKernelDiscovery: "lower" as const }),
+    browser: true, dynModel: "native" });
   if (!r.ok) throw new Error(r.diagnostics.map((d) => `${d.code} ${d.message}`).join("\n"));
   if (r.artifact.kind !== "wasmgc") throw new Error("not a WasmGC artifact");
+  const discoveryFile = join(dir, `${stem}.kernel-discovery.json`);
   return { dir, stem, node: ran.stdout, manifest: JSON.parse(readFileSync(join(dir, `${stem}.kernels.json`), "utf8")), refusedCodes: r.artifact.kernels?.refused.map((x) => x.code) ?? [],
-    sites: (r.artifact.uploadKernels?.sites ?? []) as UploadSiteReport[] };
+    sites: (r.artifact.uploadKernels?.sites ?? []) as UploadSiteReport[], ...(existsSync(discoveryFile) ? { discovery: JSON.parse(readFileSync(discoveryFile, "utf8")) } : {}) };
 }
 
 function runCpuLane(b: Built): { stdout: string; stderr: string; status: number | null } {
@@ -81,7 +85,7 @@ await m.main();
 }
 
 interface ChromiumRun { stdout: string; console: string; reports: Report[]; totals: { runs: Record<"cpu" | "gpu" | "verify", number> }; residents: ResidentReport[]; errors: string[]; unavailable: [string, string][]; error?: string; adapter: unknown }
-async function chromium(b: Built, verify: boolean, more: { kernels?: string; poison?: boolean; extra?: string; device?: string; tuning?: object; reportLimit?: number } = {}): Promise<ChromiumRun> {
+async function chromium(b: Built, verify: boolean, more: { kernels?: string; poison?: boolean; extra?: string; device?: string; tuning?: object; reportLimit?: number; replay?: number } = {}): Promise<ChromiumRun> {
   const { runInChromium } = await import(pathToFileURL(join(fixtures, "chromium.mjs")).href);
   return runInChromium({ dir: b.dir, stem: b.stem, dist, kernels: "gpu", verify, ...more });
 }
@@ -264,9 +268,9 @@ describe.skipIf(!chromiumLane)("kernel lane: WGSL on WebGPU in headless Chromium
       expect([more, run.error, run.errors, run.console]).toEqual([more, undefined, [], cpu.console]);
       const lane = verify ? "verify" : "gpu";
       const runs = run.reports.filter((r) => r.kernel === kernel);
-      // The first frame hands the library's device to the kernel lane and runs the library's loop; with the program's
-      // device, so do the frames while the pipelines compile.
-      expect(runs.length).toBeGreaterThanOrEqual(more.device ? 1 : 11);
+      // The first frame hands the library's device to the kernel lane and runs the library's loop. The program then
+      // waits for the kernels to be ready (settle), so each of the other 11 frames is one GPU run, on any lane.
+      expect([more, runs.length]).toEqual([more, 11]);
       expect(runs.every((r) => r.lane === lane && (verify || r.bytesOut === 0))).toBe(true);
       const out = run.residents.find((r) => r.label === `${kernel} output`)!;
       // Each GPU frame is one run and one device copy into the program's buffer; nothing is read back.
@@ -274,6 +278,76 @@ describe.skipIf(!chromiumLane)("kernel lane: WGSL on WebGPU in headless Chromium
       // The inputs go up when the cloud's version changed since the last GPU frame: at most once per version seen.
       for (const r of run.residents.filter((x) => x !== out)) expect([r.label, r.readbacks, r.uploads <= 4 && r.uploads >= 1]).toEqual([r.label, 0, true]);
       if (verify) for (const r of runs) expect([r.overTolerance, r.special]).toEqual([0, { nan: 0, inf: 0, subnormal: 0 }]);
+    }
+  }, 600_000);
+
+  test("auto kernels: the IR lowering of the library's upload, with no recipe, leaves the recipe's bytes in the buffer", async (ctx) => {
+    if (!gpu) ctx.skip();
+    const recipe = await buildUpload("upload-cloud-bytes", false, "recipe");
+    const ir = await buildUpload("upload-cloud-bytes", false, "ir");
+    // The IR lowering found the site by itself: the loop is accepted under its guards, lowered, and in the manifest.
+    const site = ir.discovery!.loops.find((l) => l.function === "uploadCloud" && l.lowered)!;
+    expect(site).toBeDefined();
+    expect((ir.manifest as { auto?: { name: string }[] }).auto?.map((k) => k.name)).toEqual([site.lowered]);
+    // The library's version guard and its bumps prove the inputs change only with `cloud.version`.
+    expect((ir.manifest as { auto?: { version: unknown }[] }).auto![0]!.version).toEqual({ object: "cloud", key: "version", inputs: ["src", "col"] });
+    const cpu = await chromium(ir, false, { kernels: "cpu", extra: "upload-host.mjs" });
+    expect([cpu.error, cpu.errors]).toEqual([undefined, []]);
+    const [positions, others] = cpu.console.split("\n");
+    expect([positions, others]).toEqual(["positions within 2 ulps true", "other floats exact true"]);
+    const viaRecipe = await chromium(recipe, false, { device: "program", extra: "upload-host.mjs" });
+    const viaIr = await chromium(ir, false, { device: "program", extra: "upload-host.mjs" });
+    for (const run of [viaRecipe, viaIr]) expect([run.error, run.errors, run.console.split("\n").slice(0, 2)]).toEqual([undefined, [], [positions, others]]);
+    // The two lowerings compute the re-base alike ((hi − hi) + (lo − lo) in f32): the same bytes.
+    expect(viaIr.console).toBe(viaRecipe.console);
+    const irRuns = viaIr.reports.filter((r) => r.kernel === site.lowered);
+    // Both lowerings ran their frames after the first on the GPU, so the bytes compared are the GPU's.
+    expect([irRuns.filter((r) => r.lane === "gpu").length, viaIr.unavailable]).toEqual([11, []]);
+    const recipeKernel = recipe.sites.find((x) => x.verdict === "lowered")!.kernel!;
+    expect(viaRecipe.reports.filter((r) => r.kernel === recipeKernel && r.lane === "gpu").length).toBe(11);
+    // Residency: a frame whose version the inputs already hold uploads nothing (the cloud moves every third frame).
+    const residentRuns = irRuns.filter((r) => r.lane === "gpu" && (r as { resident?: string[] }).resident?.length === 2);
+    expect(residentRuns.length).toBeGreaterThan(0);
+    expect(residentRuns.every((r) => r.bytesIn === 0)).toBe(true);
+    // On this fixture's points the f32 pairs give the library's own f64 re-base rounded to f32 exactly: the CPU lane's
+    // bytes too (the billboard scene's verify runs find up to 4 ulps there, within the relaxed tolerance).
+    expect(viaIr.console).toBe(cpu.console);
+    // Verified: every GPU run against the loop's own output.
+    const verified = await chromium(ir, true, { device: "program", extra: "upload-host.mjs" });
+    expect([verified.error, verified.errors]).toEqual([undefined, []]);
+    const checks = verified.reports.filter((r) => r.kernel === site.lowered && r.lane === "verify" && r.compared);
+    expect(checks.length).toBeGreaterThan(0);
+    for (const r of checks) expect([r.overTolerance, r.special]).toEqual([0, { nan: 0, inf: 0, subnormal: 0 }]);
+  }, 600_000);
+
+  test("the shadow lane: typed loops the CPU reads, run on the GPU beside the CPU and compared exactly or within their bounds", async (ctx) => {
+    if (!gpu) ctx.skip();
+    const file = join(fixtures, "shadow-loops.ts");
+    const node = spawnSync(process.execPath, [file], { encoding: "utf8", timeout: 120_000 });
+    expect(node.status, node.stderr).toBe(0);
+    const dir = mkdtempSync(join(tmpdir(), "wgsl-kernels-shadow-"));
+    const r = await compile(file, { outputKind: "wasmgc", outDir: dir, outPath: join(dir, "shadow-loops.wasm"), release: true, browser: true, dynModel: "native", experimentalKernelDiscovery: "shadow" });
+    if (!r.ok) throw new Error(r.diagnostics.map((d) => d.message).join("\n"));
+    const manifest = JSON.parse(readFileSync(join(dir, "shadow-loops.kernels.json"), "utf8")) as { auto: { name: string; mode: string; function: string; precision: string }[] };
+    const shadows = manifest.auto.filter((k) => k.mode === "shadow");
+    // Every loop of the program's functions has a shadow kernel.
+    expect(["scale", "step", "count", "extent", "total", "wrapped", "bits", "rows", "table"].every((f) => shadows.some((k) => k.function === f))).toBe(true);
+    const run = await chromium({ dir, stem: "shadow-loops", node: node.stdout, manifest, refusedCodes: [] } as unknown as Built, false, { replay: 2 });
+    expect([run.error, run.errors, run.unavailable]).toEqual([undefined, [], []]);
+    // Each kernel's last run replayed twice after the program (the bench's round trip): a time per replay, and its
+    // results read back.
+    const replay = (run as unknown as { replay: { kernel: string; ms: number[]; submitMs: number[]; bytesOut: number }[] }).replay;
+    expect(shadows.map((k) => replay.find((x) => x.kernel === k.name)).map((x) => [x?.ms.length, x?.submitMs.length, (x?.bytesOut ?? 0) > 0, (x?.ms ?? []).every((m, i) => m >= x!.submitMs[i]!)]))
+      .toEqual(shadows.map(() => [2, 2, true, true]));
+    // The program's own results are the CPU's.
+    expect(run.console).toBe(node.stdout);
+    for (const k of shadows) {
+      const runs = run.reports.filter((x) => x.kernel === k.name && (x as { shadow?: boolean }).shadow) as (Report & { folds?: { name: string; ok: boolean }[]; overTolerance?: number; intMismatches?: number })[];
+      expect([k.function, runs.length > 0]).toEqual([k.function, true]);
+      for (const x of runs) {
+        expect([k.function, x.overTolerance ?? 0, (x.folds ?? []).filter((f) => !f.ok)]).toEqual([k.function, 0, []]);
+        if (k.precision === "exact") expect([k.function, x.intMismatches ?? 0]).toEqual([k.function, 0]);
+      }
     }
   }, 600_000);
 

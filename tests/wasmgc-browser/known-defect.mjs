@@ -6,7 +6,9 @@
 //   // @known-defect-expect: run: <outcome> <error substring>
 //   // @known-defect-expect: stdout: <substring of the wrong output>
 //
-// `outcome` is an exact gate outcome (exit:1, signal:SIGABRT, timeout, ...).
+// `outcome` is an exact gate outcome (exit:1, signal:SIGABRT, timeout, ...). With a run signature, a strict release
+// build that refuses at compile time with a diagnostic containing the text is the same defect (the dev build's fence,
+// refused where a strict release build refuses every reachable fence).
 
 /** Parses the `@known-defect-expect` directive; null when absent. */
 export function parseKnownDefectExpect(src) {
@@ -49,6 +51,9 @@ export function judgeKnownDefect(builds, signature) {
       if (b.crashed || b.compiled !== true || b.outcome !== "exit:0") return { ok: false, why: `${differently} (want exit:0 with stdout containing ${JSON.stringify(signature.text)})` };
       if (!(b.stdout ?? "").includes(signature.text)) return { ok: false, why: `${differently} (want stdout containing ${JSON.stringify(signature.text)})` };
     } else {
+      // A strict release build (--strict-release, --production) refuses at compile time the fence a dev build reaches at
+      // run time; its diagnostic carries the fence's text: the same defect.
+      if (b.mode === "release" && !b.crashed && b.compiled === false && (b.diagnostics ?? []).some((d) => d.includes(signature.text))) continue;
       if (b.crashed || b.compiled !== true) return { ok: false, why: `${differently} (want run ${signature.outcome}, error containing ${JSON.stringify(signature.text)})` };
       if (b.outcome !== signature.outcome) return { ok: false, why: `${differently} (want outcome ${signature.outcome})` };
       if (!(b.error ?? "").includes(signature.text)) return { ok: false, why: `${differently} (want error containing ${JSON.stringify(signature.text)})` };

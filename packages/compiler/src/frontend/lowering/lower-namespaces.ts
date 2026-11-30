@@ -886,7 +886,12 @@ export function lowerNsIdentifierValue(lowerer: Lowerer, ident: ts.Identifier): 
   // object itself has no runtime representation — Node's frozen,
   // alphabetically-keyed namespace object is not materialized. Named
   // residual of the SC1013 lowering.
-  if (moduleNsSourceFileOf(lowerer, ident) !== null) {
+  const nsSource = moduleNsSourceFileOf(lowerer, ident);
+  if (nsSource !== null) {
+    // The program module's namespace: a value whose use in untyped code is its namespace object
+    // (Lowerer.moduleNamespaceObject, from coerceToExpected).
+    const type = lowerer.moduleNamespaceTypeOf(nsSource);
+    if (lowerer.sourceFileOfModuleNamespace(type) !== null) return { kind: "moduleNsRef", moduleId: type.moduleId, type, loc: locOf(ident) };
     lowerer.unsupported(
       "SC1013",
       ident,

@@ -256,8 +256,9 @@ export class ShapeRegistry {
     if (candidates) candidates.push(candidate);
     else this.declaredOrderCandidates.set(shape.id, [candidate]);
     const previous = this.declaredOrderPriority.get(shape.id);
-    if (previous !== undefined && comparePriority(previous, this.currentDeclaredOrderPriority) <= 0) {
-      return;
+    if (previous !== undefined) {
+      const c = comparePriority(previous, this.currentDeclaredOrderPriority);
+      if (c < 0 || (c === 0 && !earlierSite(declaredOrder, shape.declaredOrder))) return;
     }
     shape.declaredOrder = declaredOrder;
     this.declaredOrderPriority.set(shape.id, this.currentDeclaredOrderPriority);
@@ -271,7 +272,8 @@ export class ShapeRegistry {
       let best = candidates[0];
       if (!best) continue;
       for (const candidate of candidates.slice(1)) {
-        if (comparePriority(candidate.priority, best.priority) < 0) best = candidate;
+        const c = comparePriority(candidate.priority, best.priority);
+        if (c < 0 || (c === 0 && earlierSite(candidate.order, best.order))) best = candidate;
       }
       const shape = this.byId.get(shapeId);
       if (!shape) continue;
@@ -4595,6 +4597,48 @@ function mapRecordType(widened: ts.Type, ctx: TypeMapperCtx): IrType | null {
   }
 }
 
+/** Where a declared order was written: an object literal's file and offset. Structurally equal shapes keep one key
+ * order; among candidates of equal priority the literal that comes first in the source wins, so the choice never
+ * depends on the order the checker created the types in (union constituents are ordered by type id). */
+const declaredOrderSites = new WeakMap<string[], string>();
+
+/** An object literal's members in a checker-independent order: its own members in source order, then the members it
+ * only gains from normalization (the `b?: undefined` a literal in `[{ a: 1 }, { b: 2 }]` is given for its sibling's
+ * key), by name. tsgo shares one synthetic `x?: undefined` symbol per name across the whole program and lists a
+ * normalized literal's members by symbol creation, so the raw order depends on what was checked before (another
+ * entry of a batched program, for one). A literal with a spread keeps the checker's order: its spread keys are its
+ * own and come first, as JS defines. Other types keep the checker's order too. */
+function literalMemberOrder(widened: ts.Type, props: ts.Symbol[], checker: TypeMapperCtx["checker"]): { props: ts.Symbol[]; site?: string } {
+  const sym = widened.getSymbol();
+  const decls = sym ? checker.declarationsOf(sym) : [];
+  const lit = decls.length === 1 && ts.isObjectLiteralExpression(decls[0]!) ? decls[0]! : undefined;
+  if (!lit) return { props };
+  const file = lit.getSourceFile().fileName;
+  const site = `${file}\0${String(lit.pos).padStart(12, "0")}`;
+  if (lit.properties.some((m) => ts.isSpreadAssignment(m))) return { props, site };
+  const ownAt = (p: ts.Symbol): number | undefined => {
+    const d = checker.valueDeclarationOf(p) ?? checker.declarationsOf(p)[0];
+    return d && d.getSourceFile().fileName === file && d.pos >= lit.pos && d.end <= lit.end ? d.pos : undefined;
+  };
+  const own: [ts.Symbol, number][] = [], gained: ts.Symbol[] = [];
+  for (const p of props) {
+    const at = ownAt(p);
+    if (at !== undefined) own.push([p, at]);
+    else if (p.flags & ts.SymbolFlags.Optional) gained.push(p);
+    else return { props, site };
+  }
+  if (gained.length === 0) return { props, site };
+  own.sort((a, b) => a[1] - b[1]);
+  gained.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { props: [...own.map(([p]) => p), ...gained], site };
+}
+
+/** Whether a candidate order replaces the current one at EQUAL priority: only an earlier literal site does. */
+function earlierSite(candidate: string[], current: string[] | undefined): boolean {
+  const a = declaredOrderSites.get(candidate), b = current && declaredOrderSites.get(current);
+  return a !== undefined && b !== undefined && a < b;
+}
+
 /** A refinement intersection (`Expr & { kind: "mul" }`, which the checker reduces to `Mul & { kind: "mul" }`) keeps
  * the shape of the constituent it refines when the refinement changes no field's representation. Recursive
  * declarations own distinct shape ids even when their layouts coincide (`Add` and `Mul` both `{ kind; left; right }`),
@@ -4792,7 +4836,8 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
     // Type-only brand keys (`readonly [brand]?: true` keyed by an ambient
     // `declare const brand: unique symbol`) have no runtime key at all: no
     // code can read or write them, so they are not part of the shape.
-    const props = checker.getPropertiesOfType(widened).filter((property) => !isTypeOnlyBrandKey(property, checker));
+    const literal = literalMemberOrder(widened, checker.getPropertiesOfType(widened).filter((property) => !isTypeOnlyBrandKey(property, checker)), checker);
+    const props = literal.props;
     // Symbol-keyed records use the checked object's descriptor table. A
     // checker-internal __@ name is not a string field in a native struct.
     if (props.some((property) => property.name.startsWith("__@"))) return DYN;
@@ -4973,6 +5018,7 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
     // enumerate FIRST ascending, then string keys in insertion order
     // (OrdinaryOwnPropertyKeys) — Object.keys/JSON/inspect all read it.
     const declaredOrder = esOwnKeyOrder(fields.filter((f) => accessorSlotProp(f.name) === null).map((f) => f.name));
+    if (literal.site !== undefined) declaredOrderSites.set(declaredOrder, literal.site);
     fields.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     return { fields, ...(indexValue ? { indexValue } : {}), declaredOrder };
   }

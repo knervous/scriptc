@@ -5,7 +5,7 @@ import { varRef } from "../../ir/build.js";
 import { locOf } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
 import type { ClassInfo } from "./lower-classes.js";
-import { classPropertiesHelper } from "./class-dynamic-dispatch.js";
+import { classPropertiesHelper, definedSlotsOfCall } from "./class-dynamic-dispatch.js";
 
 function literalName(name: ts.PropertyName): string | null {
   return ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null;
@@ -78,6 +78,12 @@ export function lowerClassDataDescriptor(lowerer: Lowerer, call: ts.CallExpressi
       value: { kind: "libCall" as const, fn: "dyn.propertyKey" as const, args: [varRef(key.id, DYN, loc)], type: DYN, loc }, loc }, { kind: "exprStmt" as const,
       expr: { kind: "call" as const, callee: descriptorGuard(lowerer, info, loc), args: [varRef(key.id, DYN, loc)], type: VOID, loc }, loc }] : []),
     { kind: "exprStmt", expr: { kind: "libCall", fn: member === "defineProperty" ? "dyn.defineProperty" : "dyn.defineProps", args, type: DYN, loc }, loc },
+    // A property the construction defines with a slot copy (definedFieldSlot): its hidden slot takes the defined value.
+    ...definedSlotsOfCall(lowerer, call, info).map(({ name, slot }): IrStmt => {
+      const instance = lowerer.coerceToExpected(varRef(receiver.id, target.type, loc), DYN);
+      return { kind: "fieldSet", obj: varRef(receiver.id, target.type, loc), className: info.def.name, field: slot, value: { kind: "libCall", fn: "dyn.bagGet", args: [
+        { kind: "call", callee: helper.name, args: [instance], type: DYN, loc }, { kind: "strLit", value: name, type: STRING, loc }, lowerer.coerceToExpected(varRef(receiver.id, target.type, loc), DYN)], type: DYN, loc }, loc };
+    }),
   ];
   return { kind: "seqExpr", stmts, result: value, type: value.type, loc };
 }

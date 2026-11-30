@@ -430,6 +430,84 @@ What the scan finds in the libraries in `benchmarks/3d` (Babylon Lite 1.42.0, th
 
 `benchmarks/3d/recipes/lite-billboard.auto.intrinsics.json` lowers the billboard site in a build of `benchmarks/3d/lite-billboard`. It is reported as its own lane (`lite-billboard.auto`), never the headline.
 
+## Kernel discovery
+
+The compile option `experimentalKernelDiscovery` lists every loop of a program, packages compiled in included. For each it says whether a WGSL kernel could compute the loop and, if not, the first reason why (`packages/compiler/src/backend/wgsl/discover.ts`). It reads the IR after lowering, so a library is seen as it was compiled. An untyped JavaScript loop shows the untyped operations the frontend left in it. Nothing is lowered.
+
+- **`"report"`** writes `<out>.kernel-discovery.json`: one entry per loop, with its function, file and line, and its loop nesting depth.
+  - An accepted loop has its precision class, the typed arrays it reads and writes, and the numbers it reads from outside the loop (its uniforms).
+  - A refused loop has its category and reason (SC3020). The categories are `shape`, `untyped`, `call`, `allocation`, `js-array`, `object`, `control`, `carried`, `gather`, `scatter`, `dependence`, `storage` and `other`.
+- **`"count"`** also makes each loop report its trips at run time to `globalThis.__kernelDiscovery`. A counted loop whose bound can be read again calls `enter(site, bound, start, inclusive, step)` once per entry; any other loop calls `step(site)` once per iteration. A count build is a measurement build: its times mean nothing. `node benchmarks/3d/discover.mjs` runs count builds of the 3d scenes and prints trips per frame. `node benchmarks/intrinsics/discover.mjs` does the same for the intrinsic-library apps, with trips per run.
+
+A loop is accepted when all of these hold:
+
+- **Shape.** It is `for (let i = start; i < bound; i++)` (or `<=`, or `i += k` with a constant k > 0), and the body doesn't write `i`.
+- **Body.** It is typed number locals, `if`, `continue`, inner counted loops, typed-array element stores, and numbers: literals, locals, arithmetic, comparisons, pure `Math` functions, and loop-invariant numeric fields.
+  - An inner loop's range may be literal or set by the loop's values (an invariant bound, a start from the outer index). Each invocation runs it, but a write its variable moves is refused when the range isn't literal.
+  - **Small calls.** A call of a small function or method is read as its body: one `return <value>` or one statement, no loop, at most 80 nodes, not async, three deep. Each parameter is bound to its argument. View accessors (`ps.getVy(i)`) and wrappers (`sqrt(v)`) are seen through this way.
+  - **DataView records.** `view.getFloat32(offset, true)` and `setFloat32` (Int32, Uint32 too) are 32-bit word accesses of the view's bytes. The offset must be affine in `i` and a multiple of 4, and the access little-endian.
+- **Reads.** Typed arrays the loop doesn't reassign, at indices affine in `i` or at a stride set by an invariant number (`src[y * width + k]`). Anything else is a gather.
+- **Writes.** Typed arrays of 32-bit or wider elements at indices affine in `i`, each array at one stride, so that every iteration writes only its own elements. A read of a written array must stay inside the iteration's own elements.
+- **No state between iterations.** A local of the enclosing function that the body assigns must be set before it is read in each iteration, or be a reduction. Otherwise it is carried: a recurrence or a scan, refused (crc32's register, a running prefix).
+- **Reductions.** A local the body only folds is a reduction, each iteration contributing to it in any order. Its forms:
+  - `s += x` or `s = s + x`;
+  - `s = (s + x) | 0`, an int32 sum;
+  - `s = s | x`, `& x` or `^ x`;
+  - `s = Math.min(s, x)` or `Math.max`;
+  - `if (x < s) s = x` (or `>`, `<=`, `>=`, either side).
+
+  `x` must not depend on `s`, and `s` must appear nowhere else in the loop. The report lists each with its fold and precision:
+  - an int32 sum and a bitwise fold are exact;
+  - a min or max of f32-exact values (elements of 32-bit arrays, integers) is exact, comparing as JavaScript compares, so a NaN is never taken;
+  - any other sum, and a min or max of values computed in f64, is relaxed.
+- **Parameters.** An untyped array parameter has the element kind every caller passes, when the function is never used as a value. An untyped `a.length` of a guarded array is a uniform.
+- **Precision.** An accepted loop is `exact` when it only copies, compares and does integer work, and `relaxed` when it does float arithmetic or touches Float64Array elements, which the GPU computes in f32.
+- **Untyped loops, under guards.** In untyped JavaScript, a loop is accepted when the analysis can name the checks that make it typed. They are listed as the loop's `guards`:
+  - its bound is an int32 number;
+  - each untyped array is a typed array of the one kind the program stores under its property, found program-wide from object literals, assignments and the frontend's property helpers. A value stored from a local that its function declares once and never assigns again counts as that local's initializer (`const next = new Float64Array(n); s._anchor = next`). With `experimentalPageBuffersStayPage` such a local is untyped, and its initializer still gives the kind;
+  - each untyped number is a number;
+  - a written array doesn't overlap another the loop reads or writes. Typed loops get this guard too.
+
+  The untyped element reads, stores, arithmetic and comparisons the frontend leaves are then read as the number operations.
+
+**`"lower"`** also lowers accepted loops of one shape (`packages/compiler/src/backend/wgsl/auto-lower.ts`): a loop whose one output the next statement uploads whole with `<device>.queue.writeBuffer(buffer, offset, out.buffer, out.byteOffset, size)`, and that no CPU code reads.
+
+- **No CPU reads.** Every use of the output's property anywhere in the program is an element store, or `.buffer`/`.byteOffset` in an upload right after a loop that writes it.
+- **Generated WGSL.** It is generated from the loop's IR into `<out>.kernels.wgsl`, with the manifest's `auto` entries.
+  - 32-bit arrays bind as words, so copies are bit for bit.
+  - Float64Array inputs and numbers bind as f32 pairs, and a sum or difference involving a pair is (hi ± hi) + (lo ± lo), as the upload kernels compute it.
+- **The site** becomes `if (!autoUpload.<site>(...)) { loop; upload; autoVerify.<site>(out) }`, calls of the `scriptw:kernels` host module.
+  - The kernel host checks every guard, and also that each index stays inside its array and that the upload's size is the loop's output.
+  - It then copies the inputs in, runs the kernel into its own buffer, and copies that into the upload's buffer in queue order. Nothing comes back to the CPU, so the program stays synchronous.
+  - A failed guard, a host without the program's device yet, or a loader without a kernel host answers false: the loop and its upload run as written.
+  - With `verify`, the host computes on the GPU, the loop runs, and `autoVerify` compares the two outputs.
+- **Residency.** The inputs are uploaded only when they may have changed, when the program proves it. The proof:
+  - the function returns early when a parameter equals `<O>.<v>` (the library's promise that nothing it uploads changed while `<O>.<v>` didn't);
+  - every input is a property of `<O>`;
+  - every write to those properties anywhere in the program goes with a change of `<v>` on the same object: in the function that writes, in a function it hands the object to, or in every caller when the object is a parameter of a function never used as a value. A write is an element store, `set`, `fill`, `copyWithin`, `sort`, `reverse`, or handing the array to a call that doesn't only read it.
+  - No input is returned, stored elsewhere, captured by a closure, or written in an async function.
+
+  The call then passes `<O>.<v>`, and the host uploads an input again only when that value, or the array, changed since its buffer last took it. The manifest's `version` names the proof, and the report notes why one failed.
+- **Other loops.** An accepted loop whose output the CPU reads isn't lowered: a GPU result comes back only asynchronously.
+
+**`"shadow"`**, for test and bench builds only, also runs the outermost accepted loop of every other nest beside its kernel (`packages/compiler/src/backend/wgsl/auto-kernel-gen.ts`).
+- **The site.** `autoShadow.<site>(...)` before the loop copies its inputs in and runs the kernel; `autoCompare.<site>(...)` after it compares the CPU's results with the GPU's once they are read back. The loop runs as written, and its result stays the program's.
+- **The comparison:**
+  - written arrays are compared bit for bit for exact kernels, and within the tolerance for relaxed ones;
+  - folds are compared after the host folds the GPU's per-workgroup partials with the loop's initial value. Exact folds must be equal. A relaxed sum must be within (⌈log₂ n⌉ + 2) f32 roundings of Σ|x|, which the kernel accumulates beside it.
+  - An inner float accumulation of L terms of magnitude at most M is bounded by L²·M·2⁻²⁴, from the run's own trip count and inputs.
+- **The report** gives the GPU's time, from submit to results mapped, beside the CPU loop's, with the bytes moved (`shadow: true`, `gpuMs`, `cpuMs`, `bytesIn`, `bytesOut`). A program that doesn't yield sees its map callbacks only when it does, and its runs queue behind each other, so `gpuMs` is an upper bound.
+- **Replays.** The kernel host's `replayShadow(times)` runs each shadow kernel's last run again, one at a time, once the program has finished and the queue is empty, while the page only waits. Its `ms` is one pass's round trip (copies in, the pass, results mapped), the time a program waiting on the GPU would see. `submitMs` is the part the page spends copying in and encoding. `benchmarks/intrinsics/shadow.mjs` prints both beside the CPU loop's time.
+- **What the generated WGSL covers:**
+  - int32 work with JavaScript's semantics (wrapping arithmetic, masked shifts, `>>>` as u32, `Math.imul`, `clz32`), and integer constants from 2³¹ up to 2³² as u32 (a mask such as a CRC polynomial, whose ToInt32 is its bit pattern);
+  - narrow integer arrays read from their words, and DataView records as words;
+  - inner loops over ranges the loop's values set, read from integer uniforms;
+  - inlined helper bodies;
+  - reductions: a per-invocation accumulator, then a workgroup tree into one partial per workgroup. Integer sums use a 64-bit accumulator; int32 sums, bitwise folds and min/max use their own type, with JavaScript's comparison so that a NaN is never taken.
+- **The report** says, for each top-level accepted loop, `lowered` (the kernel's name) or `notLowered` (why).
+
+The billboard upload of compiled-in Babylon Lite (`uploadBillboardInstances`) is accepted with nine guards and lowered, with no intrinsics manifest. In the harness, the lowering of the same upload in a small library leaves the same bytes in the GPU buffer as the source-level upload kernel and as the library's own loop (`tests/harness/wgsl-kernels.test.ts`).
+
 ## Later items
 
 These are designed but not built:

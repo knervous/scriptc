@@ -50,7 +50,7 @@ import { errorPropertyRead, errorPropertyWrite, errorToStringCall } from "./erro
 import { lowerStreamProperty, lowerStreamStateProperty, streamSidesOf } from "./lower-stream.js";
 import { countedFor, numLit, strLit, varRef } from "../../ir/build.js";
 import { unionWideningTags } from "../../ir/analysis.js";
-import { isSafeToDiscard, isSafeToMoveConditionEarlier, isSafeToRepeat } from "./expressions/evaluation-safety.js";
+import { isReadOnlyEvaluation, isSafeToDiscard, isSafeToMoveConditionEarlier, isSafeToRepeat } from "./expressions/evaluation-safety.js";
 import { checkedArmExtraction } from "./checked-arm-extraction.js";
 import { widePosition } from "./narrowing-stability.js";
 import { globalSymbolKey } from "./expressions/global-symbols.js";
@@ -9183,13 +9183,21 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
       // operand values. This matters for `take()[0] + 1` and for two reads
       // with observable getters/calls.
       const prefix: IrStmt[] = [];
-      const stable = (operand: IrExpr): IrExpr => {
-        if (isSafeToRepeat(operand) || isSafeToDiscard(operand)) return operand;
+      const snapshot = (operand: IrExpr): IrExpr => {
         const tmp = lowerer.declareHiddenLocal("%plus", operand.type);
         prefix.push({ kind: "varDecl", localId: tmp.id, init: operand, loc });
         return varRef(tmp.id, operand.type, loc);
       };
-      const stableLeft = stable(left);
+      const stable = (operand: IrExpr): IrExpr => {
+        if (isSafeToRepeat(operand) || isSafeToDiscard(operand)) return operand;
+        return snapshot(operand);
+      };
+      // A left operand that is itself a read stays in place when the right
+      // operand only reads. When the right operand may write what the left
+      // one reads (`local + (local = "second")`), the left value is
+      // snapshotted first so the concatenation sees Node's order.
+      const stableLeft =
+        isSafeToRepeat(left) && !isReadOnlyEvaluation(right) ? snapshot(left) : stable(left);
       const stableRight = stable(right);
       const leftString = lowerer.ensureString(stableLeft, expr.left);
       const rightString = lowerer.ensureString(stableRight, expr.right);
@@ -10126,14 +10134,13 @@ function lowerLogicalPair(lowerer: Lowerer, expr: ts.BinaryExpression, left: IrE
       if (!def || !answers || !answers.every((s): s is string => s !== null)) continue;
       const tags = answers.flatMap((s, i) => (s === b.text ? [i] : []));
       if (tags.length === 0 || tags.length === def.arms.length) {
-        if (!isSafeToRepeat(value)) {
-          lowerer.unsupported(
-            "SC1090",
-            expr,
-            "statically-decided 'typeof' tests over effectful operands (bind the value to a const first)",
-          );
-        }
-        return { kind: "boolLit", value: (tags.length !== 0) !== negated, type: BOOL, loc };
+        const folded: IrExpr = { kind: "boolLit", value: (tags.length !== 0) !== negated, type: BOOL, loc };
+        if (isSafeToRepeat(value)) return folded;
+        // The answer needs no part of the operand, but JavaScript still
+        // evaluates it: a getter runs, a call runs, a throwing read throws
+        // before the comparison answers. Read it once for that effect, then
+        // answer the constant: the same order Node runs.
+        return { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: value, loc }], result: folded, type: BOOL, loc };
       }
       const isTag = (tag: number): IrExpr => ({
         kind: "unionIsTag", unionId, tag, negated, value, type: BOOL, loc,

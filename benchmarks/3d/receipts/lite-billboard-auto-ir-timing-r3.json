@@ -1,0 +1,253 @@
+{
+ "date": "2026-11-30T00:37:40.064Z",
+ "browser": "158.0.8127.37",
+ "hardware": true,
+ "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+ "pages": 3,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite-billboard",
+  "lite-billboard.recipe",
+  "lite-billboard.ir"
+ ],
+ "counts": {
+  "1000": {
+   "lite-billboard": {
+    "median": 0.04999995231628418,
+    "p95": 0.06499981880187988,
+    "checksum": 5073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.08999991416931152,
+    "p95": 0.12000012397766113,
+    "checksum": 5073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 90,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 64000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 90,
+        "bytesCopied": 5760000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 64000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.06999993324279785,
+    "p95": 0.08500003814697266,
+    "checksum": 5073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 90,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   }
+  },
+  "10000": {
+   "lite-billboard": {
+    "median": 0.34999990463256836,
+    "p95": 0.375,
+    "checksum": 14073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.09000015258789062,
+    "p95": 0.19000005722045898,
+    "checksum": 14073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 90,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 640000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 90,
+        "bytesCopied": 57600000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 640000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.07000017166137695,
+    "p95": 0.08500003814697266,
+    "checksum": 14073.778617,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 30,
+       "gpu": 90,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}

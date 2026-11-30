@@ -63,6 +63,14 @@ test("compile failure when a run is expected is not ok", () => {
   assert.match(v.why, /compile failed/);
 });
 
+test("a strict release build's compile refusal carrying the run signature's text is the same defect", () => {
+  const release = { mode: "release", compiled: false, ok: false, diagnostics: [`release build: this operation is not supported by the compiler yet and would fail at run time (${runSig.text})`] };
+  assert.deepEqual(judgeKnownDefect([runFail("exit:1", runSig.text), release], runSig), { ok: true });
+  // A dev build that refuses at compile time is not the run defect, nor a release refusal with other text.
+  assert.equal(judgeKnownDefect([{ ...release, mode: "dev" }], runSig).ok, false);
+  assert.equal(judgeKnownDefect([{ ...release, diagnostics: ["release build: something else"] }], runSig).ok, false);
+});
+
 test("parses the compile directive", () => {
   assert.deepEqual(parseKnownDefectExpect("// @known-defect(engine): x\n// @known-defect-expect: compile: dynCheck to a tuple record\n"), compileSig);
 });

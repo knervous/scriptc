@@ -24,6 +24,7 @@ import { refreshDescriptorGuards } from "./class-descriptors.js";
 import { ClassConstructionDispatch } from "./class-construction.js";
 import { emitterRooted } from "./lower-event-emitter.js";
 import { nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { DEFINED_FIELD_PREFIX, definedFieldsOn, definitionNames } from "./class-defined-fields.js";
 
 const STREAM_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "read", "pause", "resume", "isPaused", "destroy"]);
 const EMITTER_METHODS = new Set(["emit", "on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener"]);
@@ -208,7 +209,8 @@ const mentionsThis = (node: ts.Node): boolean => {
   visit(node);
   return found;
 };
-type ConstructedFields = { fields: Map<string, string>; tight: boolean };
+type DefinedRecord = { owner: string; call: ts.CallExpression; configurable: boolean };
+type ConstructedFields = { fields: Map<string, string>; tight: boolean; defined: Map<string, DefinedRecord> };
 const definedAtConstruction = new WeakMap<Lowerer, Map<string, ConstructedFields | null>>();
 /** The JavaScript class whose construction defines `field` on every instance of `className`, kept as an own property
  * until a delete runs, or null.
@@ -243,7 +245,8 @@ export function rootDefinedField(lowerer: Lowerer, className: string, field: str
     const base = info.base ? compute(info.base) : null;
     if (info.base && !base) return null;
     const fields = new Map(base?.fields ?? []);
-    const result: ConstructedFields = { fields, tight: false };
+    const defined = new Map(base?.defined ?? []);
+    const result: ConstructedFields = { fields, tight: false, defined };
     cache.set(info.def.name, result);
     if (base && !base.tight) return result;
     const declared = info.decl.members.filter((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) &&
@@ -273,7 +276,14 @@ export function rootDefinedField(lowerer: Lowerer, className: string, field: str
           }
           if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && globalObject(e.expression.expression) &&
             (e.expression.name.text === "defineProperty" || e.expression.name.text === "defineProperties") &&
-            e.arguments.length >= 2 && e.arguments[0]!.kind === ts.SyntaxKind.ThisKeyword && plainDescriptors(e.arguments.slice(1))) continue;
+            e.arguments.length >= 2 && e.arguments[0]!.kind === ts.SyntaxKind.ThisKeyword && plainDescriptors(e.arguments.slice(1))) {
+            // A fixed data property defined here (class-defined-fields.ts) exists from construction on, unchanged.
+            if (definedFieldsOn()) {
+              const names = definitionNames(e);
+              for (const name of names.copied) if (!defined.has(name)) defined.set(name, { owner: info.def.name, call: e, configurable: names.configurable.includes(name) });
+            }
+            continue;
+          }
           if (!mentionsThis(e)) continue;
         }
         tight = false;
@@ -288,10 +298,74 @@ export function rootDefinedField(lowerer: Lowerer, className: string, field: str
   return info ? compute(info)?.fields.get(field) ?? null : null;
 }
 
+/** The construction that defines `name` on every instance of `className` as a fixed data property, in the run of
+ * statements that opens its constructor (rootDefinedField's rule), or null. */
+function rootDefinedProperty(lowerer: Lowerer, className: string, name: string): DefinedRecord | null {
+  if (!definedFieldsOn()) return null;
+  rootDefinedField(lowerer, className, name);
+  return definedAtConstruction.get(lowerer)?.get(className)?.defined.get(name) ?? null;
+}
+
+/** The hidden slot (class-defined-fields.ts) that holds the value of `name` on an instance of `info`, or null: the
+ * class's construction defines it as a fixed data property (rootDefinedProperty) through the class descriptor
+ * lowering (the property in the bag: every name of the definition a bag property of the defining class and its
+ * subclasses, no runtime root), and no class of the chain or below declares a method or accessor of the name. */
+export function definedFieldSlot(lowerer: Lowerer, info: ClassInfo, name: string): { slot: string; owner: string; configurable: boolean } | null {
+  const slot = DEFINED_FIELD_PREFIX + name;
+  if (!definedFieldsOn() || !info.fields.has(slot)) return null;
+  const record = rootDefinedProperty(lowerer, info.def.name, name);
+  const owner = record ? lowerer.classes.get(record.owner) : undefined;
+  if (!record || !owner || !owner.fields.has(slot)) return null;
+  for (let c: ClassInfo | null = owner; c; c = c.base) if (c.def.runtime || c.builtinError || c.builtinEmitter || c.builtinStream) return null;
+  const members = [name, `get:${name}`, `set:${name}`];
+  // (Prototype data of the name, `C.prototype.id = …`, needs no test: the instance's own property shadows it.)
+  if (members.some((m) => findMethodOn(lowerer, owner, m)) || findGenericMethodOn(lowerer, owner, name)) return null;
+  const below = (c: ClassInfo, test: (c: ClassInfo) => boolean): boolean => test(c) && c.subclasses.every((sub) => below(sub, test));
+  const names = definitionNames(record.call).all;
+  if (!below(owner, (c) => names.every((n) => !c.fields.has(n)) && !members.some((m) => c.methods.has(m) || c.genericMethods?.has(m)))) return null;
+  return { slot, owner: owner.def.name, configurable: record.configurable };
+}
+
+const definedSlotsWritten = new WeakMap<Lowerer, Set<string>>();
+/** The slot writes the definition `call` on `this` in the constructor of `info` makes after the definition: each fixed
+ * name whose reads take its slot (definedFieldSlot), recorded for checkDefinedFieldSlots. */
+export function definedSlotsOfCall(lowerer: Lowerer, call: ts.CallExpression, info: ClassInfo): { name: string; slot: string }[] {
+  if (!definedFieldsOn()) return [];
+  const out: { name: string; slot: string }[] = [];
+  for (const name of definitionNames(call).copied) {
+    const record = rootDefinedProperty(lowerer, info.def.name, name);
+    const slot = record?.call === call && record.owner === info.def.name ? definedFieldSlot(lowerer, info, name)?.slot : undefined;
+    if (!slot) continue;
+    out.push({ name, slot });
+    let written = definedSlotsWritten.get(lowerer);
+    if (!written) definedSlotsWritten.set(lowerer, written = new Set());
+    written.add(`${info.def.name}\0${name}`);
+  }
+  return out;
+}
+
+/** Every read of a hidden defined-property slot has the write its definition makes: a class whose slot no definition
+ * writes would read it empty, so a disagreement between the analysis and the descriptor lowering stops the build. */
+function checkDefinedFieldSlots(lowerer: Lowerer, functions: IrFunction[]): void {
+  if (!definedFieldsOn()) return;
+  const written = definedSlotsWritten.get(lowerer) ?? new Set<string>();
+  for (const fn of functions) transformStmtList(fn.body, { stmt: (statement) => statement, expr: (expression) => {
+    if (expression.kind === "fieldGet" && expression.field.startsWith(DEFINED_FIELD_PREFIX)) {
+      const name = expression.field.slice(DEFINED_FIELD_PREFIX.length);
+      const record = rootDefinedProperty(lowerer, expression.className, name);
+      if (!record || !written.has(`${record.owner}\0${name}`)) {
+        throw new InternalCompilerError(`defined property '${name}' of ${expression.className} is read from its slot in ${fn.name}, but no definition writes the slot`);
+      }
+    }
+    return expression;
+  } });
+}
+
 /** Record field creation after the dispatch worklist closes, including writes
  * in generated member tables. Native values stay in their slots; the bag
  * owns only their property presence, attributes, and insertion position. */
 export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[]): void {
+  checkDefinedFieldSlots(lowerer, functions);
   if (![...lowerer.classes.values()].some((info) => info.def.tracksOwnFields)) return;
   const loc = functions[0]!.loc;
   const name = "%dyn.class.fieldCreated";
@@ -1384,8 +1458,10 @@ export class ClassDynamicDispatch {
           changed = true;
           continue;
         }
+        // A property the class's construction defines with a slot copy (definedFieldSlot): its reads take an arm of their own.
+        const defined = !dispatch.write && !dispatch.reflect && definedFieldSlot(lowerer, info, dispatch.name) !== null;
         if (!isClassOwnEnumerableFieldName(dispatch.name) ||
-            !(info.builtinStream !== undefined && streamProperty(dispatch.name)) && !findMethodOn(lowerer, info, dispatch.name) && !findGenericMethodOn(lowerer, info, dispatch.name) && dispatch.name !== "constructor" && !info.fields.has(dispatch.name) && !findMethodOn(lowerer, info, `get:${dispatch.name}`) && !findMethodOn(lowerer, info, `set:${dispatch.name}`)) continue;
+            !defined && !(info.builtinStream !== undefined && streamProperty(dispatch.name)) && !findMethodOn(lowerer, info, dispatch.name) && !findGenericMethodOn(lowerer, info, dispatch.name) && dispatch.name !== "constructor" && !info.fields.has(dispatch.name) && !findMethodOn(lowerer, info, `get:${dispatch.name}`) && !findMethodOn(lowerer, info, `set:${dispatch.name}`)) continue;
         if (dispatch.classes.has(plan.key)) continue;
         dispatch.classes.add(plan.key);
         const loc = dispatch.fn.loc;
@@ -2209,6 +2285,26 @@ export class ClassDynamicDispatch {
       }
       if (name === "toString" && findMethodOn(lowerer, info, name)?.declarer.builtinError) {
         return [{ kind: "return", value: errorToStringMethod(lowerer, receiver), loc }];
+      }
+      // A property the class's construction defines that cannot be written: the slot's copy of the bag's value. A fixed
+      // one in the form of a field every instance has from construction (rootDefinedField's arm), so a backend reads it
+      // as such; a configurable one while no property of the name has been redefined or deleted anywhere
+      // (dyn.definedChanged), else the bag. The receiver is the defining class's, so the subclasses' arms are one helper.
+      const defined = !dispatch.reflect && !field && !accessor ? definedFieldSlot(lowerer, info, name) : null;
+      if (defined) {
+        const owned = (): IrExpr => ({ kind: "dynCheck", value: varRef("p.0", DYN, loc), type: { kind: "object", className: defined.owner }, loc });
+        const instance = lowerer.coerceToExpected(owned(), DYN);
+        const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [instance], type: DYN, loc };
+        const key: IrExpr = { kind: "strLit", value: name, type: STRING, loc };
+        if (defined.configurable) return [{ kind: "return", value: { kind: "ternary",
+          cond: { kind: "libCall", fn: "dyn.definedChanged", args: [{ kind: "strLit", value: name, type: STRING, loc }], type: BOOL, loc },
+          then: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, instance], type: DYN, loc },
+          else_: { kind: "fieldGet", obj: owned(), className: defined.owner, field: defined.slot, type: DYN, loc }, type: DYN, loc }, loc }];
+        const present: IrExpr = { kind: "ternary", cond: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc },
+          then: { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc };
+        return [{ kind: "return", value: { kind: "ternary", cond: present,
+          then: { kind: "fieldGet", obj: owned(), className: defined.owner, field: defined.slot, type: DYN, loc },
+          else_: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, instance], type: DYN, loc }, type: DYN, loc }, loc }];
       }
       if (!field && !accessor && info.decl) {
         const declared = findMethodOn(lowerer, info, name);

@@ -1,0 +1,283 @@
+{
+ "date": "2026-11-30T01:12:59.691Z",
+ "browser": "158.0.8127.37",
+ "hardware": true,
+ "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+ "pages": 1,
+ "warmup": 10,
+ "frames": 5,
+ "lanes": [
+  "lite",
+  "lite.on",
+  "lite.npon",
+  "lite.off",
+  "lite.npoff"
+ ],
+ "counts": {
+  "1000": {
+   "lite": {
+    "median": 0.38499999046325684,
+    "p95": 0.43000006675720215,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4002,
+      "bytes": 913408,
+      "digest": 2052187884,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.on": {
+    "median": 0.36500000953674316,
+    "p95": 0.38000011444091797,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4002,
+      "bytes": 913408,
+      "digest": 2052187884,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.npon": {
+    "median": 0.27500009536743164,
+    "p95": 0.30500006675720215,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4002,
+      "bytes": 913408,
+      "digest": 2052187884,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.off": {
+    "median": 0.3450000286102295,
+    "p95": 0.375,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4002,
+      "bytes": 913408,
+      "digest": 3349138668,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.npoff": {
+    "median": 0.2849998474121094,
+    "p95": 0.2949998378753662,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4002,
+      "bytes": 913408,
+      "digest": 3349138668,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   }
+  },
+  "10000": {
+   "lite": {
+    "median": 4.069999933242798,
+    "p95": 4.925000190734863,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 10098,
+     "uploads": {
+      "buffers": 40002,
+      "bytes": 9121408,
+      "digest": 1860848988,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.on": {
+    "median": 5.049999952316284,
+    "p95": 6.079999923706055,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 10098,
+     "uploads": {
+      "buffers": 40002,
+      "bytes": 9121408,
+      "digest": 1860848988,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.npon": {
+    "median": 4.079999923706055,
+    "p95": 4.865000009536743,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 10098,
+     "uploads": {
+      "buffers": 40002,
+      "bytes": 9121408,
+      "digest": 1860848988,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.off": {
+    "median": 4.445000171661377,
+    "p95": 4.539999961853027,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 10098,
+     "uploads": {
+      "buffers": 40002,
+      "bytes": 9121408,
+      "digest": 1865643868,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite.npoff": {
+    "median": 2.9549999237060547,
+    "p95": 3.7849998474121094,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 10098,
+     "uploads": {
+      "buffers": 40002,
+      "bytes": 9121408,
+      "digest": 1865643868,
+      "textures": 0,
+      "textureDigest": 2166136261
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}

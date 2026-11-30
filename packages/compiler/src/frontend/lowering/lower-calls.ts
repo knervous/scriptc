@@ -8,7 +8,7 @@ import { lowerHostModuleCall } from "./lower-host-modules.js";
 import { checkedArmExtraction } from "./checked-arm-extraction.js";
 import { lowerNew } from "./lower-classes.js";
 import { lowerFunctionReturnThis } from "./lower-global-value.js";
-import { browserTarget, jsTypedObjectsEnabled, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
+import { browserTarget, pageBuffersStayPageEnabled, jsTypedObjectsEnabled, hostHandlesEnabled, nativeAnyEnabled, nativeDyn, interfaceClassArmsEnabled, isDomLibFile, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Call lowering: the lowerCall dispatch chain, parameter-shape analysis and
@@ -4475,7 +4475,11 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
               ts.isPropertyAssignment(p) && p.name !== undefined &&
               (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === "transfer",
           );
-          if (tr && ts.isArrayLiteralExpression(tr.initializer) && tr.initializer.elements.length > 0) {
+          // (experimentalPageBuffersStayPage: an element held untyped may be a page ArrayBuffer, which the page
+          // transfers: the call runs.)
+          const untypedElement = (el: ts.Expression): boolean => { const t = lowerer.mapTypeOf(lowerer.typeOf(el)); return t === null || t.kind === "dyn" || t.kind === "jsval"; };
+          if (tr && ts.isArrayLiteralExpression(tr.initializer) && tr.initializer.elements.length > 0 &&
+              !(pageBuffersStayPageEnabled() && tr.initializer.elements.some((el) => !ts.isSpreadElement(el) && untypedElement(el)))) {
             return { kind: "libCall", fn: "dyn.cloneTransferFail", args: [], type: DYN, loc };
           }
         }

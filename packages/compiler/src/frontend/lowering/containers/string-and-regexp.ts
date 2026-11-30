@@ -606,6 +606,18 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   if (entry.method === "padStart" || entry.method === "padEnd") {
     return lowerStringPaddingCall(lowerer, call, entry.method, receiver, access.expression, argumentNodes);
   }
+  // IsRegExp: includes/startsWith/endsWith refuse a regex search value with a TypeError, and Symbol.match decides what
+  // counts as one. A search value that may be an object (untyped, a regex, any other object) takes the untyped call:
+  // the page's own method under engine dyn, the native string method and its IsRegExp test under native dyn.
+  if ((entry.method === "includes" || entry.method === "startsWith" || entry.method === "endsWith") && argumentNodes.length >= 1) {
+    const needleType = lowerer.mapTypeOf(lowerer.typeOf(argumentNodes[0]!));
+    if (needleType && mayHoldObject(lowerer, needleType)) {
+      const recv = lowerer.coerceToExpected(receiver, DYN);
+      const args = argumentNodes.map((node) => lowerer.coerceToExpected(lowerer.lowerExpr(node), DYN));
+      const invoke: IrExpr = { kind: "dynInvoke", recv, method: entry.method, calleeName: `String.prototype.${entry.method}`, args, type: DYN, loc };
+      return lowerer.coerceToExpected(invoke, entry.result);
+    }
+  }
   const searchMethod = entry.method === "indexOf" || entry.method === "includes" ||
     entry.method === "startsWith" || entry.method === "endsWith";
   if (searchMethod && argumentNodes.length < 2) {
@@ -721,6 +733,14 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
  * ASCII the orders agree. The WasmGC backend replaces calls to this helper
  * with its host's `str.localeCompare` (the page's ICU collation). Null when
  * the receiver isn't a stdlib string (caller keeps its generic rejection). */
+/** Whether a value of type `t` may be an object (so a regex, or an object whose Symbol.match says it is one): anything but
+ * strings, numbers, booleans, bigints, undefined, null and unions of those. */
+function mayHoldObject(lowerer: Lowerer, t: IrType): boolean {
+  if (t.kind === "string" || t.kind === "f64" || t.kind === "bool" || t.kind === "bigint" || isUnitType(t)) return false;
+  if (t.kind === "union") return (lowerer.unions.get(t.unionId)?.arms ?? []).some((arm) => mayHoldObject(lowerer, arm));
+  return true;
+}
+
 function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
   access: ts.PropertyAccessExpression,): IrExpr | null {
   const receiverIr = lowerer.mapTypeOf(lowerer.typeOf(access.expression));

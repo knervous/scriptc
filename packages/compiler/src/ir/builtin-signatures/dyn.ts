@@ -508,6 +508,9 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.isTypedRecord": { argTypes: [DYN], result: BOOL },
 // Whether a delete has removed a property of a compiled object (WasmGC: class field presence then consults the bag).
 "dyn.bagDeleted": { argTypes: [], result: BOOL },
+// Whether a configurable defined property of the name (a string literal) has been redefined or deleted on any object
+// (WasmGC, SCRIPTC_WASMGC_DEFINED_CONFIGURABLE: its slot copies are then stale and reads consult the bag).
+"dyn.definedChanged": { argTypes: [STRING], result: BOOL },
 "dyn.needsOpen": { argTypes: [DYN], result: BOOL },
 "dyn.reflectValue": { argTypes: [DYN], result: DYN },
 "dyn.symbolConstructorValue": { argTypes: [DYN, DYN, DYN], result: DYN },

@@ -1,0 +1,282 @@
+{
+ "date": "2026-11-30T00:33:58.820Z",
+ "browser": "158.0.8127.37",
+ "hardware": true,
+ "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+ "pages": 3,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite-billboard",
+  "lite-billboard.recipe",
+  "lite-billboard.ir"
+ ],
+ "counts": {
+  "1000": {
+   "lite-billboard": {
+    "median": 0.05500006675720215,
+    "p95": 0.07499980926513672,
+    "checksum": 5073.778617,
+    "done": {
+     "median": 0.5999999046325684,
+     "p95": 0.809999942779541
+    },
+    "floor": 0.04999995231628418,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.10500001907348633,
+    "p95": 0.1700000762939453,
+    "checksum": 5073.778617,
+    "done": {
+     "median": 0.6050000190734863,
+     "p95": 0.804999828338623
+    },
+    "floor": 0.04500007629394531,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 118,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 64000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 118,
+        "bytesCopied": 7552000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 64000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.09000015258789062,
+    "p95": 0.125,
+    "checksum": 5073.778617,
+    "done": {
+     "median": 0.5700000524520874,
+     "p95": 0.7749998569488525
+    },
+    "floor": 0.04500007629394531,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 2,
+       "gpu": 118,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    }
+   }
+  },
+  "10000": {
+   "lite-billboard": {
+    "median": 0.3599998950958252,
+    "p95": 0.3900001049041748,
+    "checksum": 14073.778617,
+    "done": {
+     "median": 0.9424999952316284,
+     "p95": 1.184999942779541
+    },
+    "floor": 0.04499995708465576,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.10500001907348633,
+    "p95": 0.18500018119812012,
+    "checksum": 14073.778617,
+    "done": {
+     "median": 0.6400001049041748,
+     "p95": 0.8450000286102295
+    },
+    "floor": 0.04500007629394531,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 119,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 640000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 119,
+        "bytesCopied": 76160000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 640000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.08500003814697266,
+    "p95": 0.11999988555908203,
+    "checksum": 14073.778617,
+    "done": {
+     "median": 0.6475001573562622,
+     "p95": 0.8550000190734863
+    },
+    "floor": 0.04500007629394531,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 1,
+       "gpu": 119,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet"
+      ],
+      "verify": null
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}

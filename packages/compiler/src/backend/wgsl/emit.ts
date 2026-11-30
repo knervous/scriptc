@@ -4,6 +4,7 @@
  * printed from the view class's accessors (the layout library's schema), with constants for the stride and each
  * field's offset and assertions that tie the constants to the struct's member sequence. */
 import type { AcceptedKernel, KernelAnalysis, KernelBinding, KernelRefusal, RecordLayout, WScalar } from "./analysis.js";
+import type { AutoKernel } from "./auto-lower.js";
 
 /** What a WasmGC build reports about its kernels (the artifact's `kernels`). */
 export interface KernelBuildReport {
@@ -46,6 +47,8 @@ export interface KernelManifest {
   schema: typeof KERNEL_MANIFEST_SCHEMA;
   wgsl: string;
   kernels: ManifestKernel[];
+  /** Loops of the program lowered automatically (auto-lower.ts): run by the host's autoUpload. */
+  auto?: AutoKernel[];
   refused: { name: string; code: string; reason: string; file: string; line: number; column: number }[];
 }
 

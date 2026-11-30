@@ -224,6 +224,9 @@ result.errors = errors;
 if (errors.length) console.log(`errors: ${errors.slice(0, 5).join(" | ")}`);
 const receipt = opt("receipt", null);
 if (receipt) { fs.mkdirSync(path.join(here, "receipts"), { recursive: true }); fs.writeFileSync(path.join(here, "receipts", `${receipt}.json`), JSON.stringify(result, null, 1) + "\n"); }
-await browser.close();
-server.close();
 if (checkFailed) { console.log("check: a lane's uploads or pixels differ from its JavaScript lane's"); process.exitCode = 1; }
+// A browser that never finishes closing (a page with GPU work still pending) must not keep the run alive once the
+// receipt is written: the close gets 10 s.
+await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 10000))]);
+server.close();
+process.exit();

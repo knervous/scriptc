@@ -9,7 +9,8 @@
 // kernel host's measurement knobs, `reportLimit` how many run reports it keeps (`totals` counts every run), and `args`
 // adds browser flags. `serve` maps more URL prefixes to directories, and
 // `query` is appended to the page's query string (for an `extra` module that reads it). `isolated` serves the page
-// cross-origin isolated, so performance.now() is fine-grained.
+// cross-origin isolated, so performance.now() is fine-grained. `replay` reruns each shadow kernel's last run that many
+// times once the program has finished (the host's replayShadow), returned as `replay`.
 // The adapter in a container without a GPU is a CPU Vulkan implementation (Dawn's SwiftShader): a correctness lane,
 // never a timing lane. Playwright must be resolvable from here or through NODE_PATH.
 import http from "node:http";
@@ -39,12 +40,13 @@ try {
   await m.main();
   while (m.pendingTimers() > 0) await new Promise((r) => setTimeout(r, 2));
   if (host.device) await host.device.queue.onSubmittedWorkDone();
-  window.__result = { stdout: out.map((l) => l + "\\n").join(""), stderr: err.map((l) => l + "\\n").join(""), reports: host.reports, totals: host.totals, adapter: host.adapter, lane: host.lane, unavailable: [...host.unavailable], residents: host.residents.map((r) => ({ ...r })), errors: host.errors };
+  const replay = host.device && Number(q.get("replay") || 0) > 0 ? await host.replayShadow(Number(q.get("replay"))) : [];
+  window.__result = { replay, stdout: out.map((l) => l + "\\n").join(""), stderr: err.map((l) => l + "\\n").join(""), reports: host.reports, totals: host.totals, adapter: host.adapter, lane: host.lane, unavailable: [...host.unavailable], residents: host.residents.map((r) => ({ ...r })), errors: host.errors };
   host.destroy();
 } catch (e) { window.__result = { error: String(e && e.stack || e), stdout: out.join("\\n") }; }
 </script>`;
 
-export async function runInChromium({ dir, stem, dist, kernels = "gpu", verify = false, poison = false, extra = "", device = "", tuning = null, args = [], serve = {}, query = "", isolated = false, timeout = 300000, failOnPageError = false, reportLimit = 0 }) {
+export async function runInChromium({ dir, stem, dist, kernels = "gpu", verify = false, poison = false, extra = "", device = "", tuning = null, args = [], serve = {}, query = "", isolated = false, timeout = 300000, failOnPageError = false, reportLimit = 0, replay = 0 }) {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const roots = { "/dist/": dist, "/out/": dir, "/fixtures/": path.dirname(fileURLToPath(import.meta.url)), ...serve };
   const server = http.createServer((req, res) => {
@@ -72,7 +74,7 @@ export async function runInChromium({ dir, stem, dist, kernels = "gpu", verify =
     page.on("pageerror", (e) => { pageErrors.push(e.message); if (failOnPageError) fail(new Error("page error: " + e.message)); });
     // A browser build (native dyn) prints through the page's console, not the loader's `log`.
     page.on("console", (m) => { if (m.type() === "log") consoleLines.push(m.text()); });
-    await page.goto(`http://127.0.0.1:${server.address().port}/?stem=${encodeURIComponent(stem)}&kernels=${kernels}&verify=${verify ? 1 : 0}&poison=${poison ? 1 : 0}&extra=${encodeURIComponent(extra)}&device=${device}${tuning ? `&tuning=${encodeURIComponent(JSON.stringify(tuning))}` : ""}${reportLimit ? `&reportLimit=${reportLimit}` : ""}${query}`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/?stem=${encodeURIComponent(stem)}&kernels=${kernels}&verify=${verify ? 1 : 0}&poison=${poison ? 1 : 0}&extra=${encodeURIComponent(extra)}&device=${device}${tuning ? `&tuning=${encodeURIComponent(JSON.stringify(tuning))}` : ""}${reportLimit ? `&reportLimit=${reportLimit}` : ""}${replay ? `&replay=${replay}` : ""}${query}`);
     // A crash or a fatal page error is returned as `error` with what the page printed before it.
     const r = await Promise.race([page.waitForFunction(() => window.__result, null, { timeout, polling: 100 }).then((h) => h.jsonValue()), failed])
       .catch((e) => { if (e?.name === "TimeoutError") throw e; return { error: String(e?.message ?? e) }; });

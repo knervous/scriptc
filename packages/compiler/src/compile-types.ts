@@ -246,6 +246,17 @@ export interface CompileBaseOptions {
    * code's own: such expandos live in Wasm, page JavaScript no longer sees
    * them, and compiled code no longer sees page-set properties of such keys. */
   experimentalDomMirror?: boolean;
+  /** Kernel discovery (backend/wgsl/discover.ts): "report" writes `<stem>.kernel-discovery.json`, every loop of the
+   * program with whether a WGSL kernel could compute it and, if not, the first reason why. "count" also makes each
+   * loop report its trips at run time to `globalThis.__kernelDiscovery` (`enter(site, bound, start, inclusive, step)` once per
+   * entry of a counted loop, `step(site)` once per iteration of any other), for trips per frame. Count builds are
+   * measurement builds: the calls slow every loop down. "lower" also lowers each accepted loop whose output the next
+   * statement uploads whole to a GPU buffer and no CPU code reads (backend/wgsl/auto-lower.ts): the kernel host runs it
+   * on the GPU when its guards hold, and the loop runs otherwise. Its kernels go into `<stem>.kernels.wgsl` and the
+   * manifest's `auto`. "shadow" also runs every other accepted top-level loop beside its kernel (the shadow lane,
+   * `autoShadow`/`autoCompare`): the CPU's result stays the program's, the GPU's is compared with it, and the host
+   * reports both lanes' times. For test and bench builds only. */
+  experimentalKernelDiscovery?: "report" | "count" | "lower" | "shadow";
   /** Browser native dyn: a page ArrayBuffer (a WebGPU mapped range, a fetch body) stays the page's own value when
    * it enters untyped code, instead of being copied into compiled memory at the crossing. It is copied in, once
    * per page buffer, only where compiled code builds a view over it (`new Float32Array(buf)`, `new DataView(buf)`,

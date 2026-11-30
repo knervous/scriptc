@@ -170,6 +170,16 @@ window.bench = {
     for (const s of shadows) { h = fnv(h, new TextEncoder().encode(`${s.label}:${s.bytes.length};`)); h = fnv(h, s.bytes); bytes += s.bytes.length; }
     return { buffers: shadows.length, bytes, digest: h >>> 0, textures: textureUploads, textureDigest: textureDigest >>> 0 };
   },
+  /** Each GPU buffer's label, length and FNV-1a digest (the parts uploads() combines, in its order): which buffer two
+   * lanes whose uploads differ differ in. */
+  uploadDetails() {
+    return shadows.map((s) => ({ label: s.label, bytes: s.bytes.length, digest: fnv(0x811c9dc5, s.bytes) >>> 0 }));
+  },
+  /** Buffer `index`'s bytes (in uploads() order) as 32-bit floats, to compare one buffer two lanes differ in. */
+  uploadFloats(index) {
+    const b = shadows[index]?.bytes;
+    return b ? Array.from(new Float32Array(b.buffer, b.byteOffset, b.length >> 2)) : null;
+  },
   /** One more frame, and an FNV-1a hash of its pixels with the count unlike the top-left one (0: nothing but the clear
    * colour). A WebGPU canvas is read from the texture the frame drew into (a check page makes it COPY_SRC), otherwise
    * through a 2D canvas, in the frame's own task. */

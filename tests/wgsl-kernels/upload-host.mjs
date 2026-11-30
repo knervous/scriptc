@@ -20,12 +20,19 @@ export function createModules({ host }) {
     "test:upload": {
       device: () => deviceOf(),
       frame: () => new Promise((r) => setTimeout(r, 0)),
+      settle: () => host.ready(),
       buffer: (size) => (host.device ?? ownDevice).createBuffer({ label: "upload target", size, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
       maxUlps: async (buffer, expected, records) => {
         const got = await read(buffer, records * 32);
         let worst = 0;
         for (let i = 0; i < records; i++) for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(got[i * 8 + c] - expected[i * 8 + c]) / ulp(expected[i * 8 + c]));
         return worst;
+      },
+      hash: async (buffer, size) => {
+        const bytes = new Uint8Array((await read(buffer, size)).buffer);
+        let h = 0x811c9dc5;
+        for (let k = 0; k < bytes.length; k++) h = Math.imul(h ^ bytes[k], 16777619);
+        return (h >>> 0).toString(16).padStart(8, "0");
       },
       mismatches: async (buffer, expected, records) => {
         const got = new Uint32Array((await read(buffer, records * 32)).buffer), want = new Uint32Array(expected.buffer, expected.byteOffset, records * 8);

@@ -1,0 +1,251 @@
+{
+ "schema": "scriptw-intrinsics-shadow/1",
+ "date": "2026-11-30T00:49:05.620Z",
+ "chromium": "158.0.8127.37",
+ "adapter": {
+  "vendor": "apple",
+  "architecture": "metal-3",
+  "description": ""
+ },
+ "replays": 20,
+ "load": {
+  "before": [
+   2.3,
+   3.35,
+   3.42
+  ],
+  "after": [
+   2.6,
+   3.4,
+   3.43
+  ]
+ },
+ "results": [
+  {
+   "app": "particles",
+   "program": "main.ts",
+   "kernels": [
+    {
+     "kernel": "auto_3",
+     "function": "%init.2",
+     "line": 20,
+     "precision": "relaxed",
+     "runs": 120,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 20000,
+     "gpuMs": 62.72000014781952,
+     "gpuSpread": "18.880–106.695",
+     "cpuMs": 0.44500017166137695,
+     "cpuSpread": "0.425–0.785",
+     "bytesIn": 640000,
+     "bytesOut": 640000,
+     "maxUlps": 3823,
+     "replays": 20,
+     "replayMs": 0.622499942779541,
+     "replaySpread": "0.500–1.245",
+     "submitMs": 0.04500007629394531,
+     "submitSpread": "0.035–0.120"
+    }
+   ],
+   "stdout": "vertex bytes 640000 frames 120 hash 4115759411\ntime 105.0\n"
+  },
+  {
+   "app": "bitset",
+   "program": "main.ts",
+   "kernels": [
+    {
+     "kernel": "auto_0",
+     "function": "%Bitset.count",
+     "line": 15,
+     "precision": "exact",
+     "runs": 20,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 125000,
+     "gpuMs": 31.78250002861023,
+     "gpuSpread": "3.935–60.385",
+     "cpuMs": 0.48500001430511475,
+     "cpuSpread": "0.460–0.565",
+     "bytesIn": 500000,
+     "bytesOut": 15632,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.4274998903274536,
+     "replaySpread": "0.355–0.690",
+     "submitMs": 0.039999961853027344,
+     "submitSpread": "0.025–0.095"
+    },
+    {
+     "kernel": "auto_1",
+     "function": "%Bitset.intersectCount",
+     "line": 16,
+     "precision": "exact",
+     "runs": 20,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 125000,
+     "gpuMs": 31.22250008583069,
+     "gpuSpread": "3.350–59.030",
+     "cpuMs": 0.125,
+     "cpuSpread": "0.115–0.500",
+     "bytesIn": 1000000,
+     "bytesOut": 15632,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.4424999952316284,
+     "replaySpread": "0.385–1.000",
+     "submitMs": 0.05500006675720215,
+     "submitSpread": "0.045–0.105"
+    }
+   ],
+   "stdout": "primes below 4000000 283146 odd primes 283145 sum 544501644261\ntime.sieve 48.8\ntime.scan 65.4\ntime 114.1\n"
+  },
+  {
+   "app": "bitset",
+   "program": "baseline.ts",
+   "kernels": [
+    {
+     "kernel": "auto_0",
+     "function": "%Bitset.count",
+     "line": 20,
+     "precision": "exact",
+     "runs": 20,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 125000,
+     "gpuMs": 52.702499985694885,
+     "gpuSpread": "6.050–102.490",
+     "cpuMs": 1.152500033378601,
+     "cpuSpread": "1.090–1.685",
+     "bytesIn": 500000,
+     "bytesOut": 15632,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.41999995708465576,
+     "replaySpread": "0.365–1.130",
+     "submitMs": 0.04499995708465576,
+     "submitSpread": "0.025–0.110"
+    },
+    {
+     "kernel": "auto_1",
+     "function": "%Bitset.intersectCount",
+     "line": 21,
+     "precision": "exact",
+     "runs": 20,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 125000,
+     "gpuMs": 51.449999928474426,
+     "gpuSpread": "4.830–100.000",
+     "cpuMs": 1.2100000381469727,
+     "cpuSpread": "1.155–1.760",
+     "bytesIn": 1000000,
+     "bytesOut": 15632,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.4525001049041748,
+     "replaySpread": "0.380–0.690",
+     "submitMs": 0.05750000476837158,
+     "submitSpread": "0.045–0.095"
+    }
+   ],
+   "stdout": "primes below 4000000 283146 odd primes 283145 sum 544501644261\ntime.sieve 48.3\ntime.scan 108.1\ntime 156.4\n"
+  },
+  {
+   "app": "f16-mesh",
+   "program": "main.ts",
+   "kernels": [
+    {
+     "kernel": "auto_5",
+     "function": "%init.2",
+     "line": 28,
+     "precision": "relaxed",
+     "runs": 1,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 160000,
+     "gpuMs": 27.75,
+     "gpuSpread": "27.750–27.750",
+     "cpuMs": 2.1999998092651367,
+     "cpuSpread": "2.200–2.200",
+     "bytesIn": 10240000,
+     "bytesOut": 10000,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 1.1124999523162842,
+     "replaySpread": "0.940–2.005",
+     "submitMs": 0.37250006198883057,
+     "submitSpread": "0.295–0.955"
+    }
+   ],
+   "stdout": "bytes 5120000 -> 2560000 max position error 0.00390625 packed 4278791832\ntime 8.5\n"
+  },
+  {
+   "app": "hash",
+   "program": "main.ts",
+   "kernels": [
+    {
+     "kernel": "auto_9",
+     "function": "%init.2",
+     "line": 60,
+     "precision": "exact",
+     "runs": 1,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 256,
+     "gpuMs": 261.02499985694885,
+     "gpuSpread": "261.025–261.025",
+     "cpuMs": 0.09500002861022949,
+     "cpuSpread": "0.095–0.095",
+     "bytesIn": 1024,
+     "bytesOut": 1024,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.5800000429153442,
+     "replaySpread": "0.530–0.850",
+     "submitMs": 0.02499997615814209,
+     "submitSpread": "0.010–0.075"
+    }
+   ],
+   "stdout": "xxh32 2799302071 crc32 3593467393 xxh64 64066dcfcdb4c131\nxxh32 of 'abc' 852579327 xxh64 of 'abc' 44bc2cf5ad770999\ntime.xxh32 30.9\ntime.crc32 109.6\ntime.xxh64 4.0\ntime 144.4\n"
+  },
+  {
+   "app": "hash",
+   "program": "baseline.ts",
+   "kernels": [
+    {
+     "kernel": "auto_9",
+     "function": "%init.1",
+     "line": 60,
+     "precision": "exact",
+     "runs": 1,
+     "onCpu": 0,
+     "reasons": [],
+     "failed": 0,
+     "n": 256,
+     "gpuMs": 315.8250000476837,
+     "gpuSpread": "315.825–315.825",
+     "cpuMs": 0.09000015258789062,
+     "cpuSpread": "0.090–0.090",
+     "bytesIn": 1024,
+     "bytesOut": 1024,
+     "maxUlps": 0,
+     "replays": 20,
+     "replayMs": 0.5824999809265137,
+     "replaySpread": "0.525–1.040",
+     "submitMs": 0.027499914169311523,
+     "submitSpread": "0.010–0.080"
+    }
+   ],
+   "stdout": "xxh32 2799302071 crc32 3593467393 xxh64 64066dcfcdb4c131\nxxh32 of 'abc' 852579327 xxh64 of 'abc' 44bc2cf5ad770999\ntime.xxh32 81.8\ntime.crc32 107.7\ntime.xxh64 13.3\ntime 202.8\n"
+  }
+ ]
+}

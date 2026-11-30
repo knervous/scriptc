@@ -717,3 +717,55 @@ A class arm that reads a name along the instance's property bag (`if (hasKey(bag
 | Babylon Lite, bag evaluated once | 555,785 B | 0.645 ms | 4.435 ms |
 
 Level on both, and three.js's module is 64 KB (0.76%) smaller.
+
+### Fixed properties a constructor defines, read from a slot copy (opt-in)
+
+three.js's constructors define read-only own properties with `Object.defineProperty(this, 'id', { value: … })` (Object3D, Material, BufferGeometry, Texture and three more classes) and `modelViewMatrix` / `normalMatrix` (Object3D's `defineProperties`). These live in the instance's property bag, so each read went through the name's reader, the bag step, `$cls.bagPeek` and `$cls.bagOwn`. With `SCRIPTC_WASMGC_DEFINED_FIELDS=1` such a property (writable and configurable false) stays in the bag as before (writes, deletes, redefinitions, descriptors, key order and the page facade are unchanged), and a hidden slot of the defining class takes a copy of its value right after the definition, which nothing can change afterwards. The reader gets one arm for the class and its subclasses that reads the slot, which the reader front takes as a subtype test and a field load; for `id`, whose reader has more classes than the front's four tests, the four largest subtrees are tested. Interleaved, checksums equal (`receipts/three-defined-fields-r6.json`, 8 pages, after typed arrays stay compiled in untyped code):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,490,370 B | 9.805 ms | 28.687 ms |
+| three.js, defined fields | 8,494,403 B | 9.655 ms | 29.043 ms |
+| three.js, number paths, absent-chain cache and chain reads | 8,702,980 B | 9.420 ms | 26.333 ms |
+| three.js, the same and defined fields | 8,707,367 B | 9.258 ms | 26.045 ms |
+
+With number paths and both caches, −1.1% at 10,000 meshes (−1.3% in a run on the earlier baseline, `receipts/three-defined-fields.json`) and −1.7% at 1,000. On the default build, within noise (+1.2% here, −0.1% before). The module grows by 4 KB (0.05%). A profile at 10,000 meshes with number paths and both caches (no wasm inlining, one page each, earlier baseline) shows the mechanism: `$cls.bagOwn` falls from 2.6% to 1.4% of self time and `$cls.bagPeek` from 1.2% to 0.8%, the `modelViewMatrix` reader (0.5%) leaves the top sixty, and `id`'s reader falls from 2.0% to 1.3% inclusive. The Babylon Lite module is byte-identical with the variable (564,233 B): none of its JavaScript defines properties on `this`. The configurable ones (`position`, `rotation`, `quaternion`, `scale`) are covered by the next section.
+
+### Configurable defined properties, read from a slot copy behind a flag per name (opt-in)
+
+Object3D's `position`, `rotation`, `quaternion` and `scale` are defined configurable and not writable (`{ configurable: true, enumerable: true, value }`). Unlike the fixed ones, they can be redefined or deleted later, though never written. With `SCRIPTC_WASMGC_DEFINED_CONFIGURABLE=1` (which turns the fixed ones on too), they also stay in the bag, a hidden slot takes a copy of the value after the definition, and the reader reads the copy while the name's flag is 0. The object runtime sets a name's flag, for good, when an object that already holds the key deletes it, redefines it, changes its attributes or takes an integrity level. A constructor's own definition is a new key and sets nothing, and neither does three.js's freezing of its module namespaces at start. Interleaved, checksums equal (`receipts/three-defined-configurable.json`, 8 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, default | 8,490,370 B | 10.212 ms | 30.517 ms |
+| three.js, fixed defined fields | 8,494,403 B | 9.940 ms | 29.763 ms |
+| three.js, fixed and configurable defined fields | 8,499,317 B | 9.765 ms | 28.727 ms |
+| three.js, number paths, absent-chain cache and chain reads | 8,702,980 B | 9.490 ms | 27.977 ms |
+| three.js, the same and fixed and configurable defined fields | 8,712,815 B | 9.388 ms | 27.230 ms |
+
+At 10,000 meshes, −5.9% on the default build (−3.5% over the fixed ones alone) and −2.7% with number paths and both caches. The module grows by 9 KB (0.1%). A profile at 10,000 meshes with number paths and both caches (no wasm inlining, one page each) shows the bag steps gone: `$cls.bagOwn` (2.8% of self time) and `$cls.bagPeek` (1.2%) leave the top sixty, as do the `position` and `modelViewMatrix` readers, `rotation`'s reader falls from 1.7% to 0.4% inclusive and `id`'s from 2.0% to 1.2%. The Babylon Lite module is byte-identical with the variable (564,233 B).
+
+### Where three.js stands with the opt-ins combined
+
+Interleaved against JavaScript, checksums equal (`receipts/three-position-1130.json`, 8 pages):
+
+| Build | module | 1,000 meshes | 10,000 meshes |
+|---|---|---|---|
+| three.js, JavaScript | — | 0.910 ms | 5.080 ms |
+| three.js, default | 8,490,370 B | 9.988 ms (×10.98) | 29.392 ms (×5.79) |
+| three.js, defined fields (fixed and configurable) and the absent-chain cache | 8,590,786 B | 9.480 ms (×10.42) | 26.282 ms (×5.17) |
+| three.js, the same, number paths and chain reads | 8,712,815 B | 9.422 ms (×10.35) | 26.395 ms (×5.20) |
+
+The two opt-in builds are level at 10,000 meshes (−10.6% and −10.2% from the default build).
+
+### Per mesh and per draw
+
+The scene draws every mesh at 100 and 1,000 meshes, and 1,693 of 10,000 (the rest are outside the view). With 100, 1,000 and 10,000 meshes interleaved (`receipts/three-scaling-1130.json`, 6 pages, checksums equal), a frame's time fits `a × meshes + b × draws + c`:
+
+| Build | 100 | 1,000 | 10,000 | a (per mesh) | b (per draw) | c (per frame) |
+|---|---|---|---|---|---|---|
+| three.js, JavaScript | 0.115 ms | 0.950 ms | 5.057 ms | 0.42 µs | 0.51 µs | 0.02 ms |
+| three.js, default | 1.360 ms | 10.472 ms | 29.770 ms | 1.48 µs | 8.64 µs | 0.35 ms |
+| three.js, defined fields and the absent-chain cache | 1.200 ms | 9.525 ms | 27.120 ms | 1.35 µs | 7.90 µs | 0.28 ms |
+
+The work per mesh (animation, world matrices, culling) is 3.2× JavaScript's, the work per drawn mesh (the render path) 15.5×, and what each frame does once is small in both. At 1,000 meshes the draws are 83% of the compiled frame.

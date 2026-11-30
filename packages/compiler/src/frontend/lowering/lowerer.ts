@@ -2692,6 +2692,101 @@ export class Lowerer {
     return name;
   }
 
+  /** A program module's namespace as a value untyped code holds (a dyn or page value): JavaScript's module namespace
+   * object, built once per module and kept, so every import of the module gives the same object.
+   * - Its prototype is null.
+   * - Each export, in code-unit order of the names, is an enumerable, non-configurable accessor whose getter reads the
+   *   exporter's live binding, so a read after the exporter reassigns an exported `let` sees the new value.
+   * - Symbol.toStringTag is "Module" (not writable, enumerable or configurable).
+   * - It is not extensible: a write, an added member or a delete of an export is a TypeError in module code.
+   * The exports are accessors where the specification has writable data properties whose writes fail, so
+   * Object.getOwnPropertyDescriptor shows a getter; every read, write, delete, key and test above is JavaScript's.
+   * The operations are the dyn model's own (`dyn.objCreateNullProto`, `dyn.defineProperty`, `dyn.preventExtensions`),
+   * so each model gives the object its semantics: a compiled object under native dyn, a page object under engine dyn.
+   * Returns the builder's name, or null when the namespace is not a program module's or an export has no readable
+   * binding (the conversion then stays as it was). */
+  moduleNamespaceObject(type: IrType & { kind: "moduleNs" }): string | null {
+    const key = `nsObject:${type.moduleId}`;
+    const existing = this.unionCallHelpers.get(key);
+    if (existing) return existing;
+    const source = this.sourceFileOfModuleNamespace(type);
+    const moduleSymbol = source ? this.checker.getSymbolAtLocation(source) : undefined;
+    if (!source || !moduleSymbol) return null;
+    const loc = { file: source.fileName, start: 0, end: 0 } as SrcLoc;
+    // Each export's live read, by name. A namespace re-export (`export * as ns`) reads that module's namespace object;
+    // a default expression (`export default <expr>`) its storage; any other binding its declared name.
+    const reads: { name: string; read: () => IrExpr }[] = [];
+    for (const exported of this.checker.getExportsOfModule(moduleSymbol)) {
+      const target = exported.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(exported) : exported;
+      if (!(target.flags & ts.SymbolFlags.Value)) continue;
+      const stored = this.globalsBySymbol.get(exported) ?? this.globalsBySymbol.get(target);
+      const nested = target.flags & ts.SymbolFlags.ValueModule
+        ? this.checker.declarationsOf(target).find((d): d is ts.SourceFile => ts.isSourceFile(d) && !d.isDeclarationFile)
+        : undefined;
+      const declaration = this.checker.valueDeclarationOf(target);
+      if (nested) {
+        const nestedType = this.moduleNamespaceTypeOf(nested);
+        if (this.sourceFileOfModuleNamespace(nestedType) === null) return null;
+        reads.push({ name: exported.name, read: () => ({ kind: "moduleNsRef", moduleId: nestedType.moduleId, type: nestedType, loc }) });
+      } else if (stored) {
+        reads.push({ name: exported.name, read: () => ({ kind: "varRef", localId: stored.id, type: stored.type, loc }) });
+      } else if (declaration?.name && ts.isIdentifier(declaration.name)) {
+        const declared = declaration.name;
+        reads.push({ name: exported.name, read: () => this.lowerExpr(declared) });
+      } else {
+        return null;
+      }
+    }
+    reads.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const name = keyedHelperName(this, "%ns.object", key);
+    // Registered before the getters are lowered: a getter that reads this module's own namespace finds it.
+    this.unionCallHelpers.set(key, name);
+    const cacheId = `${name.replace(/^%/, "%g.")}.value`, readyId = `${name.replace(/^%/, "%g.")}.ready`;
+    this.globalsList.push({ id: cacheId, name: "%ns.object", type: DYN, mutable: true });
+    this.globalsList.push({ id: readyId, name: "%ns.object.ready", type: BOOL, mutable: true });
+    const dynOf = (value: IrExpr): IrExpr => ({ kind: "dynFrom", value, type: DYN, loc });
+    const str = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
+    const define = (target: IrExpr, k: IrExpr, fields: { key: string; value: IrExpr }[]): IrStmt => ({ kind: "exprStmt", loc, expr: {
+      kind: "libCall", fn: "dyn.defineProperty", type: DYN, loc,
+      args: [target, k, { kind: "dynObjLit", fields: fields.map((f) => ({ key: str(f.key), value: f.value })), type: DYN, loc }],
+    } });
+    const object: IrExpr = { kind: "varRef", localId: "o.0", type: DYN, loc };
+    const body: IrStmt[] = [
+      { kind: "if", cond: { kind: "varRef", localId: readyId, type: BOOL, loc }, then: [{ kind: "return", value: { kind: "varRef", localId: cacheId, type: DYN, loc }, loc }], else_: null, loc },
+      { kind: "varDecl", localId: "o.0", init: { kind: "libCall", fn: "dyn.objCreateNullProto", args: [], type: DYN, loc }, loc },
+    ];
+    const getterType: IrType & { kind: "func" } = { kind: "func", params: [], ret: DYN };
+    for (const [index, entry] of reads.entries()) {
+      const getter = `${name}.get${index}`;
+      const ctx = newFnCtx(true, null, getterType, DYN);
+      this.fnStack.push(ctx);
+      try {
+        const value = this.coerceToExpected(entry.read(), DYN);
+        this.liftedFns.push({ name: getter, params: [], returnType: DYN, locals: [...ctx.locals], captures: ctx.captures ?? [], body: [{ kind: "return", value, loc }], loc });
+      } finally {
+        this.fnStack.pop();
+      }
+      body.push(define(object, dynOf(str(entry.name)), [
+        { key: "get", value: dynOf({ kind: "closure", fnName: getter, captures: [], type: getterType, loc }) },
+        { key: "enumerable", value: dynOf({ kind: "boolLit", value: true, type: BOOL, loc }) },
+      ]));
+    }
+    body.push(
+      define(object, dynOf({ kind: "libCall", fn: "sym.wellKnown", args: [str("toStringTag")], type: { kind: "symbol" }, loc }), [{ key: "value", value: dynOf(str("Module")) }]),
+      { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.preventExtensions", args: [object], type: DYN, loc }, loc },
+      { kind: "assign", localId: cacheId, value: object, loc },
+      { kind: "assign", localId: readyId, value: { kind: "boolLit", value: true, type: BOOL, loc }, loc },
+      { kind: "return", value: object, loc },
+    );
+    this.liftedFns.push({ name, params: [], returnType: DYN, locals: [{ id: "o.0", name: "o", type: DYN, mutable: false }], captures: [], body, loc });
+    return name;
+  }
+
+  /** The namespace type of a program module's source file. */
+  moduleNamespaceTypeOf(source: ts.SourceFile): IrType & { kind: "moduleNs" } {
+    return { kind: "moduleNs", moduleId: `file:${tsgoPath(resolve(source.fileName))}` };
+  }
+
   sourceFileOfModuleNamespace(type: IrType): ts.SourceFile | null {
     if (type.kind !== "moduleNs" || !type.moduleId.startsWith("file:")) return null;
     const path = type.moduleId.slice("file:".length);
@@ -7305,6 +7400,17 @@ export class Lowerer {
     if (expr.type.kind === "promise" && expr.type.inner.kind === "moduleNs" && expected.kind === "promise" && expected.inner.kind === "record") {
       const adapter = this.moduleNamespacePromiseAdapter(expr.type, expected);
       if (adapter) return { kind: "call", callee: adapter, args: [expr], type: expected, loc: expr.loc };
+    }
+    // A program module's namespace into a slot untyped code holds (a dyn or page value): the module's namespace
+    // object (moduleNamespaceObject), the same object for every import.
+    if (expr.type.kind === "moduleNs" && (expected.kind === "dyn" || expected.kind === "jsval")) {
+      const builder = this.moduleNamespaceObject(expr.type);
+      if (builder !== null) {
+        const object: IrExpr = { kind: "call", callee: builder, args: [], type: DYN, loc: expr.loc };
+        const value: IrExpr = expr.kind === "moduleNsRef" ? object
+          : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr, loc: expr.loc }], result: object, type: DYN, loc: expr.loc };
+        return expected.kind === "dyn" ? value : this.coerceToExpected(value, expected);
+      }
     }
     // Island boundary, both directions. IN: any static value flowing into
     // an any-typed slot marshals implicitly (tsc allows the assignment;

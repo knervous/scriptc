@@ -1,0 +1,2518 @@
+{
+ "schema": "scriptw-intrinsics-kernel-discovery/1",
+ "results": [
+  {
+   "app": "hash",
+   "program": "baseline.ts",
+   "loops": 14,
+   "accepted": 1,
+   "refused": {
+    "shape": 8,
+    "carried": 2,
+    "call": 3
+   },
+   "ran": [
+    {
+     "site": 8,
+     "function": "crc32",
+     "file": "baseline.ts",
+     "line": 63,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'c' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 33554432,
+     "entries": 8
+    },
+    {
+     "site": 1,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 27,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 3526487
+    },
+    {
+     "site": 2,
+     "function": "xxh32",
+     "file": "baseline.ts",
+     "line": 15,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'i + 16 <= len' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 2097152
+    },
+    {
+     "site": 0,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 667818
+    },
+    {
+     "site": 5,
+     "function": "xxh64",
+     "file": "baseline.ts",
+     "line": 43,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'i + 32 <= len' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 8192
+    },
+    {
+     "site": 10,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 60,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'c' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2048,
+     "entries": 256
+    },
+    {
+     "site": 9,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 60,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "entry",
+     "writes": [
+      "%g.e.CRC_TABLE"
+     ],
+     "precision": "exact",
+     "trips": 256,
+     "entries": 1
+    },
+    {
+     "site": 11,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 71,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'xxh32'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 12,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 73,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'crc32'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 13,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 75,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'xxh64'",
+     "trips": 4,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "xxh32",
+     "file": "baseline.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'i' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 3
+    },
+    {
+     "site": 7,
+     "function": "xxh64",
+     "file": "baseline.ts",
+     "line": 53,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'i' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 3
+    }
+   ]
+  },
+  {
+   "app": "hash",
+   "program": "main.ts",
+   "loops": 14,
+   "accepted": 1,
+   "refused": {
+    "shape": 8,
+    "carried": 2,
+    "call": 3
+   },
+   "ran": [
+    {
+     "site": 8,
+     "function": "crc32",
+     "file": "main.ts",
+     "line": 63,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'c' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 33554432,
+     "entries": 8
+    },
+    {
+     "site": 1,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 27,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 3526487
+    },
+    {
+     "site": 2,
+     "function": "xxh32",
+     "file": "main.ts",
+     "line": 17,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'i + 16 <= len' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 2097152
+    },
+    {
+     "site": 0,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 667818
+    },
+    {
+     "site": 5,
+     "function": "xxh64",
+     "file": "main.ts",
+     "line": 43,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'i + 32 <= len' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 8192
+    },
+    {
+     "site": 10,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 60,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'c' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2048,
+     "entries": 256
+    },
+    {
+     "site": 9,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 60,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "entry",
+     "writes": [
+      "%g.e.CRC_TABLE"
+     ],
+     "precision": "exact",
+     "trips": 256,
+     "entries": 1
+    },
+    {
+     "site": 11,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 71,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'xxh32'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 12,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 73,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'crc32'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 13,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 75,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'xxh64'",
+     "trips": 4,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "xxh32",
+     "file": "main.ts",
+     "line": 27,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'i' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 3
+    },
+    {
+     "site": 7,
+     "function": "xxh64",
+     "file": "main.ts",
+     "line": 53,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'i' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 3
+    }
+   ]
+  },
+  {
+   "app": "qoi",
+   "program": "baseline.ts",
+   "loops": 9,
+   "accepted": 0,
+   "refused": {
+    "storage": 2,
+    "carried": 5,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 8,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 83,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.same' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1048576,
+     "entries": 1
+    },
+    {
+     "site": 3,
+     "function": "encode",
+     "file": "baseline.ts",
+     "line": 20,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'run' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 3
+    },
+    {
+     "site": 5,
+     "function": "decode",
+     "file": "baseline.ts",
+     "line": 53,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'run' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 3
+    },
+    {
+     "site": 2,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 553732,
+     "entries": 1
+    },
+    {
+     "site": 1,
+     "function": "testImage",
+     "file": "../common/input.ts",
+     "line": 43,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "width",
+      "y"
+     ],
+     "category": "storage",
+     "reason": "writes u8 elements of 'px' (WGSL storage is 32-bit words: neighbouring iterations would share a word)",
+     "trips": 262144,
+     "entries": 512
+    },
+    {
+     "site": 0,
+     "function": "testImage",
+     "file": "../common/input.ts",
+     "line": 42,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "height",
+      "width"
+     ],
+     "category": "storage",
+     "reason": "writes u8 elements of 'px' (WGSL storage is 32-bit words: neighbouring iterations would share a word)",
+     "trips": 512,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "encode",
+     "file": "baseline.ts",
+     "line": 42,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 21,
+     "entries": 3
+    },
+    {
+     "site": 6,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 79,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'encode'",
+     "trips": 3,
+     "entries": 1
+    },
+    {
+     "site": 7,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 81,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'decode'",
+     "trips": 3,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "qoi",
+   "program": "main.ts",
+   "loops": 9,
+   "accepted": 0,
+   "refused": {
+    "storage": 2,
+    "carried": 5,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 8,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 85,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.same' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1048576,
+     "entries": 1
+    },
+    {
+     "site": 3,
+     "function": "encode",
+     "file": "main.ts",
+     "line": 22,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'run' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 3
+    },
+    {
+     "site": 5,
+     "function": "decode",
+     "file": "main.ts",
+     "line": 55,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'run' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 3
+    },
+    {
+     "site": 2,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 553732,
+     "entries": 1
+    },
+    {
+     "site": 1,
+     "function": "testImage",
+     "file": "../common/input.ts",
+     "line": 43,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "width",
+      "y"
+     ],
+     "category": "storage",
+     "reason": "writes u8 elements of 'px' (WGSL storage is 32-bit words: neighbouring iterations would share a word)",
+     "trips": 262144,
+     "entries": 512
+    },
+    {
+     "site": 0,
+     "function": "testImage",
+     "file": "../common/input.ts",
+     "line": 42,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "height",
+      "width"
+     ],
+     "category": "storage",
+     "reason": "writes u8 elements of 'px' (WGSL storage is 32-bit words: neighbouring iterations would share a word)",
+     "trips": 512,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "encode",
+     "file": "main.ts",
+     "line": 44,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 21,
+     "entries": 3
+    },
+    {
+     "site": 6,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 81,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'encode'",
+     "trips": 3,
+     "entries": 1
+    },
+    {
+     "site": 7,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 83,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'decode'",
+     "trips": 3,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "lz4",
+   "program": "baseline.ts",
+   "loops": 15,
+   "accepted": 0,
+   "refused": {
+    "shape": 12,
+    "carried": 1,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 8,
+     "function": "decompress",
+     "file": "baseline.ts",
+     "line": 51,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 2598792
+    },
+    {
+     "site": 14,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 79,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 2097152
+    },
+    {
+     "site": 1,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 27,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 1763493
+    },
+    {
+     "site": 3,
+     "function": "matchLength",
+     "file": "baseline.ts",
+     "line": 13,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 1528562
+    },
+    {
+     "site": 2,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1008099,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "compress",
+     "file": "baseline.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 716644
+    },
+    {
+     "site": 0,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 333660
+    },
+    {
+     "site": 11,
+     "function": "decompress",
+     "file": "baseline.ts",
+     "line": 64,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'op' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 14648
+    },
+    {
+     "site": 10,
+     "function": "decompress",
+     "file": "baseline.ts",
+     "line": 60,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 576
+    },
+    {
+     "site": 9,
+     "function": "decompress",
+     "file": "baseline.ts",
+     "line": 54,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 24
+    },
+    {
+     "site": 13,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 76,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'decompress'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 12,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 74,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'compress'",
+     "trips": 2,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "lz4",
+   "program": "main.ts",
+   "loops": 16,
+   "accepted": 0,
+   "refused": {
+    "shape": 13,
+    "carried": 1,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 9,
+     "function": "decompress",
+     "file": "main.ts",
+     "line": 58,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 2598792
+    },
+    {
+     "site": 15,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 86,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 2097152
+    },
+    {
+     "site": 1,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 27,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'logical' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 1763493
+    },
+    {
+     "site": 2,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1008099,
+     "entries": 1
+    },
+    {
+     "site": 3,
+     "function": "matchLength",
+     "file": "main.ts",
+     "line": 15,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 807428
+    },
+    {
+     "site": 5,
+     "function": "compress",
+     "file": "main.ts",
+     "line": 32,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 716644
+    },
+    {
+     "site": 0,
+     "function": "textCorpus",
+     "file": "../common/input.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 333660
+    },
+    {
+     "site": 12,
+     "function": "decompress",
+     "file": "main.ts",
+     "line": 71,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "'op' is not set before the loop's first test",
+     "counted": "iteration",
+     "trips": 14648
+    },
+    {
+     "site": 11,
+     "function": "decompress",
+     "file": "main.ts",
+     "line": 67,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 576
+    },
+    {
+     "site": 10,
+     "function": "decompress",
+     "file": "main.ts",
+     "line": 61,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 24
+    },
+    {
+     "site": 14,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 83,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'decompress'",
+     "trips": 8,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "matchLength",
+     "file": "main.ts",
+     "line": 20,
+     "depth": 0,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 2
+    },
+    {
+     "site": 13,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 81,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'compress'",
+     "trips": 2,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "bitset",
+   "program": "baseline.ts",
+   "loops": 9,
+   "accepted": 2,
+   "refused": {
+    "carried": 1,
+    "shape": 3,
+    "call": 3
+   },
+   "ran": [
+    {
+     "site": 6,
+     "function": "%init.0",
+     "file": "baseline.ts",
+     "line": 37,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the update 'q = q + p' is not 'q++' or 'q += k' with a constant k",
+     "counted": "iteration",
+     "trips": 8892904
+    },
+    {
+     "site": 3,
+     "function": "%Bitset.sumOfMembers",
+     "file": "baseline.ts",
+     "line": 27,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 5662920
+    },
+    {
+     "site": 4,
+     "function": "%init.0",
+     "file": "baseline.ts",
+     "line": 36,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%Bitset.set'",
+     "trips": 3999998,
+     "entries": 1
+    },
+    {
+     "site": 0,
+     "function": "%Bitset.count",
+     "file": "baseline.ts",
+     "line": 20,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "iteration",
+     "reads": [
+      "this.words"
+     ],
+     "uniforms": [
+      "this.words.length"
+     ],
+     "precision": "exact",
+     "reductions": [
+      {
+       "name": "n",
+       "op": "sum",
+       "precision": "exact"
+      }
+     ],
+     "trips": 2500000
+    },
+    {
+     "site": 1,
+     "function": "%Bitset.intersectCount",
+     "file": "baseline.ts",
+     "line": 21,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "iteration",
+     "reads": [
+      "this.words",
+      "o.words"
+     ],
+     "uniforms": [
+      "this.words.length"
+     ],
+     "precision": "exact",
+     "reductions": [
+      {
+       "name": "n",
+       "op": "sum",
+       "precision": "exact"
+      }
+     ],
+     "trips": 2500000
+    },
+    {
+     "site": 2,
+     "function": "%Bitset.sumOfMembers",
+     "file": "baseline.ts",
+     "line": 25,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "category": "carried",
+     "reason": "carries 's' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2500000
+    },
+    {
+     "site": 7,
+     "function": "%init.0",
+     "file": "baseline.ts",
+     "line": 40,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%Bitset.set'",
+     "trips": 2000000,
+     "entries": 1
+    },
+    {
+     "site": 5,
+     "function": "%init.0",
+     "file": "baseline.ts",
+     "line": 37,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'p * p < %g.e.N' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 1998
+    },
+    {
+     "site": 8,
+     "function": "%init.0",
+     "file": "baseline.ts",
+     "line": 42,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls '%Bitset.count'",
+     "trips": 20,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "bitset",
+   "program": "main.ts",
+   "loops": 9,
+   "accepted": 2,
+   "refused": {
+    "carried": 1,
+    "shape": 3,
+    "call": 3
+   },
+   "ran": [
+    {
+     "site": 6,
+     "function": "%init.1",
+     "file": "main.ts",
+     "line": 32,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the update 'q = q + p' is not 'q++' or 'q += k' with a constant k",
+     "counted": "iteration",
+     "trips": 8892904
+    },
+    {
+     "site": 3,
+     "function": "%Bitset.sumOfMembers",
+     "file": "main.ts",
+     "line": 22,
+     "depth": 1,
+     "form": "while",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "a while loop (no induction variable)",
+     "counted": "iteration",
+     "trips": 5662920
+    },
+    {
+     "site": 4,
+     "function": "%init.1",
+     "file": "main.ts",
+     "line": 31,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%Bitset.set'",
+     "trips": 3999998,
+     "entries": 1
+    },
+    {
+     "site": 0,
+     "function": "%Bitset.count",
+     "file": "main.ts",
+     "line": 15,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "iteration",
+     "reads": [
+      "this.words"
+     ],
+     "uniforms": [
+      "this.words.length"
+     ],
+     "precision": "exact",
+     "reductions": [
+      {
+       "name": "n",
+       "op": "sum",
+       "precision": "exact"
+      }
+     ],
+     "trips": 2500000
+    },
+    {
+     "site": 1,
+     "function": "%Bitset.intersectCount",
+     "file": "main.ts",
+     "line": 16,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "iteration",
+     "reads": [
+      "this.words",
+      "o.words"
+     ],
+     "uniforms": [
+      "this.words.length"
+     ],
+     "precision": "exact",
+     "reductions": [
+      {
+       "name": "n",
+       "op": "sum",
+       "precision": "exact"
+      }
+     ],
+     "trips": 2500000
+    },
+    {
+     "site": 2,
+     "function": "%Bitset.sumOfMembers",
+     "file": "main.ts",
+     "line": 20,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "category": "carried",
+     "reason": "carries 's' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2500000
+    },
+    {
+     "site": 7,
+     "function": "%init.1",
+     "file": "main.ts",
+     "line": 35,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%Bitset.set'",
+     "trips": 2000000,
+     "entries": 1
+    },
+    {
+     "site": 5,
+     "function": "%init.1",
+     "file": "main.ts",
+     "line": 32,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'p * p < %g.e.N' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 1998
+    },
+    {
+     "site": 8,
+     "function": "%init.1",
+     "file": "main.ts",
+     "line": 37,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls '%Bitset.count'",
+     "trips": 20,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "physics",
+   "program": "baseline.ts",
+   "loops": 6,
+   "accepted": 1,
+   "refused": {
+    "scatter": 2,
+    "call": 2,
+    "other": 1
+   },
+   "ran": [
+    {
+     "site": 2,
+     "function": "step",
+     "file": "baseline.ts",
+     "line": 45,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.radius",
+      "%g.e.vx",
+      "%g.e.vy",
+      "%g.e.angle",
+      "%g.e.spin"
+     ],
+     "writes": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.vx",
+      "%g.e.vy",
+      "%g.e.spin"
+     ],
+     "uniforms": [
+      "%g.e.N",
+      "i"
+     ],
+     "category": "scatter",
+     "reason": "writes '%g.e.x' at different strides",
+     "trips": 20416000
+    },
+    {
+     "site": 0,
+     "function": "step",
+     "file": "baseline.ts",
+     "line": 29,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "entry",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.vx",
+      "%g.e.vy",
+      "%g.e.angle",
+      "%g.e.spin",
+      "%g.e.radius"
+     ],
+     "writes": [
+      "%g.e.vx",
+      "%g.e.vy",
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.angle",
+      "%g.e.spin"
+     ],
+     "uniforms": [
+      "%g.e.N",
+      "%g.e.W",
+      "%g.e.H",
+      "t",
+      "%g.e.DT"
+     ],
+     "precision": "relaxed",
+     "guards": [
+      "'%g.e.vx' does not overlap '%g.e.x'",
+      "'%g.e.vx' does not overlap '%g.e.y'",
+      "'%g.e.vx' does not overlap '%g.e.vy'",
+      "'%g.e.vx' does not overlap '%g.e.radius'",
+      "'%g.e.vy' does not overlap '%g.e.x'",
+      "'%g.e.vy' does not overlap '%g.e.y'",
+      "'%g.e.vy' does not overlap '%g.e.radius'",
+      "'%g.e.x' does not overlap '%g.e.y'",
+      "'%g.e.x' does not overlap '%g.e.radius'",
+      "'%g.e.y' does not overlap '%g.e.radius'",
+      "'%g.e.angle' does not overlap '%g.e.x'",
+      "'%g.e.angle' does not overlap '%g.e.y'",
+      "'%g.e.angle' does not overlap '%g.e.vx'",
+      "'%g.e.angle' does not overlap '%g.e.vy'",
+      "'%g.e.angle' does not overlap '%g.e.spin'",
+      "'%g.e.angle' does not overlap '%g.e.radius'",
+      "'%g.e.spin' does not overlap '%g.e.x'",
+      "'%g.e.spin' does not overlap '%g.e.y'",
+      "'%g.e.spin' does not overlap '%g.e.vx'",
+      "'%g.e.spin' does not overlap '%g.e.vy'",
+      "'%g.e.spin' does not overlap '%g.e.radius'"
+     ],
+     "trips": 128000,
+     "entries": 400
+    },
+    {
+     "site": 1,
+     "function": "step",
+     "file": "baseline.ts",
+     "line": 44,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.radius"
+     ],
+     "writes": [
+      "%g.e.x",
+      "%g.e.y"
+     ],
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "scatter",
+     "reason": "writes '%g.e.x' at 'j', which an inner loop without a literal range moves (not proven to stay in the iteration's elements)",
+     "trips": 128000,
+     "entries": 400
+    },
+    {
+     "site": 5,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 66,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "other",
+     "reason": "uses callValue",
+     "trips": 1280,
+     "entries": 4
+    },
+    {
+     "site": 4,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 63,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'step'",
+     "trips": 400,
+     "entries": 1
+    },
+    {
+     "site": 3,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 19,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%%m0.Lcg.next'",
+     "trips": 320,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "physics",
+   "program": "main.ts",
+   "loops": 24,
+   "accepted": 0,
+   "refused": {
+    "shape": 18,
+    "other": 4,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 20,
+     "function": "step",
+     "file": "main.ts",
+     "line": 40,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.radius"
+     ],
+     "uniforms": [
+      "%g.e.N",
+      "i"
+     ],
+     "category": "other",
+     "reason": "uses callValue",
+     "trips": 20416000
+    },
+    {
+     "site": 18,
+     "function": "step",
+     "file": "main.ts",
+     "line": 24,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y"
+     ],
+     "uniforms": [
+      "%g.e.N",
+      "%g.e.W",
+      "%g.e.H"
+     ],
+     "category": "other",
+     "reason": "uses callValue",
+     "trips": 128000,
+     "entries": 400
+    },
+    {
+     "site": 19,
+     "function": "step",
+     "file": "main.ts",
+     "line": 39,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "reads": [
+      "%g.e.x",
+      "%g.e.y",
+      "%g.e.radius"
+     ],
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "other",
+     "reason": "uses callValue",
+     "trips": 128000,
+     "entries": 400
+    },
+    {
+     "site": 23,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 61,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "other",
+     "reason": "uses callValue",
+     "trips": 1280,
+     "entries": 4
+    },
+    {
+     "site": 22,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 58,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'step'",
+     "trips": 400,
+     "entries": 1
+    },
+    {
+     "site": 21,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 14,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%%m0.Lcg.next'",
+     "trips": 320,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "snapshot",
+   "program": "baseline.ts",
+   "loops": 8,
+   "accepted": 0,
+   "refused": {
+    "carried": 5,
+    "js-array": 3
+   },
+   "ran": [
+    {
+     "site": 0,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1125685,
+     "entries": 300
+    },
+    {
+     "site": 2,
+     "function": "encode",
+     "file": "baseline.ts",
+     "line": 28,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 600000,
+     "entries": 300
+    },
+    {
+     "site": 1,
+     "function": "simulate",
+     "file": "baseline.ts",
+     "line": 18,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "js-array",
+     "reason": "reads the JS array '%g.e.world' (kernels read typed arrays)",
+     "trips": 60000,
+     "entries": 300
+    },
+    {
+     "site": 3,
+     "function": "decode",
+     "file": "baseline.ts",
+     "line": 45,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 58843,
+     "entries": 300
+    },
+    {
+     "site": 4,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 10,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "js-array",
+     "reason": "uses a JS array (arrIntrinsic)",
+     "trips": 2000,
+     "entries": 1
+    },
+    {
+     "site": 5,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 12,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "category": "js-array",
+     "reason": "uses a JS array (arrIntrinsic)",
+     "trips": 2000
+    },
+    {
+     "site": 7,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 67,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.same' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2000,
+     "entries": 1
+    },
+    {
+     "site": 6,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 58,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 300,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "snapshot",
+   "program": "main.ts",
+   "loops": 8,
+   "accepted": 0,
+   "refused": {
+    "carried": 5,
+    "call": 3
+   },
+   "ran": [
+    {
+     "site": 0,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 1125685,
+     "entries": 300
+    },
+    {
+     "site": 2,
+     "function": "encode",
+     "file": "main.ts",
+     "line": 30,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 600000,
+     "entries": 300
+    },
+    {
+     "site": 1,
+     "function": "simulate",
+     "file": "main.ts",
+     "line": 20,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls '%%m1.Lcg.next'",
+     "trips": 60000,
+     "entries": 300
+    },
+    {
+     "site": 3,
+     "function": "decode",
+     "file": "main.ts",
+     "line": 48,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'p' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 58843,
+     "entries": 300
+    },
+    {
+     "site": 4,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 13,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%%m1.Lcg.next'",
+     "trips": 2000,
+     "entries": 1
+    },
+    {
+     "site": 5,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 14,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%g.e.prev.view.dvSetUint8'",
+     "trips": 2000,
+     "entries": 1
+    },
+    {
+     "site": 7,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 70,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.same' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2000,
+     "entries": 1
+    },
+    {
+     "site": 6,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 61,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 300,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "particles",
+   "program": "baseline.ts",
+   "loops": 4,
+   "accepted": 0,
+   "refused": {
+    "carried": 2,
+    "allocation": 1,
+    "js-array": 1
+   },
+   "ran": [
+    {
+     "site": 0,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2560000,
+     "entries": 4
+    },
+    {
+     "site": 3,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 22,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "js-array",
+     "reason": "reads the JS array '%g.e.ps' (kernels read typed arrays)",
+     "trips": 2400000,
+     "entries": 120
+    },
+    {
+     "site": 1,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 11,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "allocation",
+     "reason": "allocates (new)",
+     "trips": 20000,
+     "entries": 1
+    },
+    {
+     "site": 2,
+     "function": "%init.1",
+     "file": "baseline.ts",
+     "line": 21,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 120,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "particles",
+   "program": "main.ts",
+   "loops": 4,
+   "accepted": 1,
+   "refused": {
+    "carried": 2,
+    "call": 1
+   },
+   "ran": [
+    {
+     "site": 0,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2560000,
+     "entries": 4
+    },
+    {
+     "site": 3,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 20,
+     "depth": 1,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "entry",
+     "reads": [
+      "%g.e.ps.view"
+     ],
+     "writes": [
+      "%g.e.ps.view"
+     ],
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "precision": "relaxed",
+     "trips": 2400000,
+     "entries": 120
+    },
+    {
+     "site": 1,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 13,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.N"
+     ],
+     "category": "call",
+     "reason": "calls '%%m1.Lcg.next'",
+     "trips": 20000,
+     "entries": 1
+    },
+    {
+     "site": 2,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 19,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries '%g.e.h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 120,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "f16-mesh",
+   "program": "main.ts",
+   "loops": 7,
+   "accepted": 1,
+   "refused": {
+    "storage": 1,
+    "other": 1,
+    "carried": 1,
+    "call": 2,
+    "gather": 1
+   },
+   "ran": [
+    {
+     "site": 2,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 2560000,
+     "entries": 1
+    },
+    {
+     "site": 6,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 28,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "v",
+      "%g.e.F"
+     ],
+     "category": "gather",
+     "reason": "reads '%g.e.back' at 'v * %g.e.F + k', not affine in 'k' (a gather)",
+     "trips": 480000,
+     "entries": 160000
+    },
+    {
+     "site": 3,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 12,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.e.V"
+     ],
+     "category": "call",
+     "reason": "calls '%%m1.Lcg.next'",
+     "trips": 160000,
+     "entries": 1
+    },
+    {
+     "site": 5,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 28,
+     "depth": 0,
+     "form": "for",
+     "verdict": "accept",
+     "counted": "entry",
+     "reads": [
+      "%g.e.back",
+      "%g.e.mesh"
+     ],
+     "uniforms": [
+      "%g.e.V",
+      "%g.e.F"
+     ],
+     "precision": "relaxed",
+     "reductions": [
+      {
+       "name": "%g.e.err",
+       "op": "max",
+       "precision": "relaxed"
+      }
+     ],
+     "trips": 160000,
+     "entries": 1
+    },
+    {
+     "site": 4,
+     "function": "%init.2",
+     "file": "main.ts",
+     "line": 22,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "call",
+     "reason": "calls 'packF16'",
+     "trips": 4,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "blur",
+   "program": "baseline.ts",
+   "loops": 10,
+   "accepted": 0,
+   "refused": {
+    "gather": 5,
+    "carried": 3,
+    "call": 2
+   },
+   "ran": [
+    {
+     "site": 5,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 26,
+     "depth": 2,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "%g.m1.R",
+      "%g.m1.W",
+      "x"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'k' (a gather)",
+     "trips": 44040192
+    },
+    {
+     "site": 2,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 17,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'sum' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 7421952,
+     "entries": 7248
+    },
+    {
+     "site": 4,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 24,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'x' (a gather)",
+     "trips": 6291456,
+     "entries": 6144
+    },
+    {
+     "site": 6,
+     "function": "fillGray",
+     "file": "kernel.ts",
+     "line": 43,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 's' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 1
+    },
+    {
+     "site": 7,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 1
+    },
+    {
+     "site": 1,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 16,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "%g.m1.R",
+      "row"
+     ],
+     "category": "gather",
+     "reason": "reads 'src' at 'row + math.min(…)', not affine in 'k' (a gather)",
+     "trips": 50736
+    },
+    {
+     "site": 0,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 13,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "to",
+      "from",
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'src' at 'row + math.min(…)', not affine in 'y' (a gather)",
+     "trips": 7248,
+     "entries": 192
+    },
+    {
+     "site": 3,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 23,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "y0",
+      "%g.m1.BAND",
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'y' (a gather)",
+     "trips": 6144
+    },
+    {
+     "site": 9,
+     "function": "%init.3",
+     "file": "baseline.ts",
+     "line": 9,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.m1.BANDS"
+     ],
+     "category": "call",
+     "reason": "calls 'blurBand'",
+     "trips": 192,
+     "entries": 8
+    },
+    {
+     "site": 8,
+     "function": "%init.3",
+     "file": "baseline.ts",
+     "line": 9,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.m1.BANDS"
+     ],
+     "category": "call",
+     "reason": "calls 'blurBand'",
+     "trips": 8,
+     "entries": 1
+    }
+   ]
+  },
+  {
+   "app": "blur",
+   "program": "main.ts",
+   "loops": 10,
+   "accepted": 0,
+   "refused": {
+    "gather": 5,
+    "carried": 3,
+    "shape": 1,
+    "object": 1
+   },
+   "ran": [
+    {
+     "site": 5,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 26,
+     "depth": 2,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "%g.m1.R",
+      "%g.m1.W",
+      "x"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'k' (a gather)",
+     "trips": 44040192
+    },
+    {
+     "site": 2,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 17,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'sum' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 7421952,
+     "entries": 7248
+    },
+    {
+     "site": 4,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 24,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'x' (a gather)",
+     "trips": 6291456,
+     "entries": 6144
+    },
+    {
+     "site": 7,
+     "function": "fillGray",
+     "file": "kernel.ts",
+     "line": 43,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 's' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 1
+    },
+    {
+     "site": 8,
+     "function": "fnv1a",
+     "file": "../common/input.ts",
+     "line": 57,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "carried",
+     "reason": "carries 'h' from one iteration to the next (each iteration needs the last one's value: a recurrence or scan, not a reduction)",
+     "trips": 786432,
+     "entries": 1
+    },
+    {
+     "site": 1,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 16,
+     "depth": 1,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "%g.m1.R",
+      "row"
+     ],
+     "category": "gather",
+     "reason": "reads 'src' at 'row + math.min(…)', not affine in 'k' (a gather)",
+     "trips": 50736
+    },
+    {
+     "site": 0,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 13,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "uniforms": [
+      "to",
+      "from",
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'src' at 'row + math.min(…)', not affine in 'y' (a gather)",
+     "trips": 7248,
+     "entries": 192
+    },
+    {
+     "site": 3,
+     "function": "blurBand",
+     "file": "kernel.ts",
+     "line": 23,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "iteration",
+     "uniforms": [
+      "y0",
+      "%g.m1.BAND",
+      "%g.m1.W",
+      "%g.m1.R"
+     ],
+     "category": "gather",
+     "reason": "reads 'tmp' at 'math.min(…) * %g.m1.W + x', not affine in 'y' (a gather)",
+     "trips": 6144
+    },
+    {
+     "site": 6,
+     "function": "runJobs",
+     "file": "kernel.ts",
+     "line": 34,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "category": "shape",
+     "reason": "the condition 'band >= 0' does not compare an induction variable with a bound ('i < n')",
+     "counted": "iteration",
+     "trips": 192
+    },
+    {
+     "site": 9,
+     "function": "%init.3",
+     "file": "main.ts",
+     "line": 15,
+     "depth": 0,
+     "form": "for",
+     "verdict": "refuse",
+     "counted": "entry",
+     "category": "object",
+     "reason": "reads the field '%g.e.counter.cell' of type object",
+     "trips": 8,
+     "entries": 1
+    }
+   ]
+  }
+ ]
+}

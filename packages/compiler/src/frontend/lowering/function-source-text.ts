@@ -16,10 +16,16 @@ interface ToStringNames {
   nodes: Set<ts.Node>;
 }
 
-const scans = new WeakMap<ts.Program, ToStringNames>();
+/** Per program, per compile scope (its entry and module order): a batched program (one TypeScript program for many
+ * entries) holds other compiles' files, whose `.toString` reads must not decide this module's functions. */
+const scans = new WeakMap<ts.Program, Map<string, ToStringNames>>();
 
 function toStringNames(lowerer: Lowerer): ToStringNames {
-  const known = scans.get(lowerer.program);
+  const files = [lowerer.entry, ...lowerer.moduleOrder.filter((sf) => sf !== lowerer.entry)];
+  const key = files.map((sf) => sf.fileName).join("\n");
+  let perScope = scans.get(lowerer.program);
+  if (!perScope) scans.set(lowerer.program, perScope = new Map());
+  const known = perScope.get(key);
   if (known) return known;
   const found: ToStringNames = { names: new Set(), nodes: new Set() };
   const visit = (node: ts.Node): undefined => {
@@ -41,11 +47,11 @@ function toStringNames(lowerer: Lowerer): ToStringNames {
     }
     return undefined;
   };
-  for (const file of lowerer.program.getSourceFiles()) {
+  for (const file of files) {
     if (file.isDeclarationFile || lowerer.isStdlibFile(file)) continue;
     ts.walkPreorder(file, visit);
   }
-  scans.set(lowerer.program, found);
+  perScope.set(key, found);
   return found;
 }
 

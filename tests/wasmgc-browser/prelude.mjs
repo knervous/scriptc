@@ -5,6 +5,10 @@ let closed = 0;
 const listeners = new Set();
 Object.assign(globalThis, {
   auditDeleteKey: (o, key) => { delete o[key]; },
+  // The page's own Object.defineProperty / Reflect.defineProperty of `key` with a descriptor it builds: "ok" or the
+  // error's name, and Reflect's boolean.
+  auditDefineKey: (o, key, value, writable) => { try { Object.defineProperty(o, key, writable === undefined ? { value } : { value, writable }); return "ok"; } catch (e) { return e.name; } },
+  auditReflectDefineKey: (o, key, value) => Reflect.defineProperty(o, key, { value }),
   auditKeep: (v) => { kept = v; },
   auditKept: () => kept,
   auditCompare: (v) => console.log("same", v === kept),
@@ -34,6 +38,8 @@ Object.assign(globalThis, {
   auditFloats: () => new Float32Array([0.5, 1.5]),
   // A WebGPU-like mapped buffer: getMappedRange() hands out the page's ArrayBuffer over its storage, and unmap() reads
   // the storage on the page (as the GPU takes it) and detaches the range, as WebGPU does.
+  // A resizable page ArrayBuffer (compiled code has no resizable buffers of its own).
+  auditResizable: (n, max) => new ArrayBuffer(n, { maxByteLength: max }),
   auditMappedBuffer: (size) => {
     const store = new ArrayBuffer(size);
     return {

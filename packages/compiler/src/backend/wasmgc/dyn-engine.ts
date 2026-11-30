@@ -248,6 +248,7 @@ export function dynEngine(ctx: DynEngineContext) {
       case "bytes.instanceOf": return call("js.instanceOf", [E, E], I, [a(0), a(1)]);
       case "weakMap.is": case "weakSet.is": return call("js.instanceOf", [E, E], I, [a(0), call("js.global", [E], E, [ctx.stringConst(fn === "weakMap.is" ? "WeakMap" : "WeakSet")])]);
       case "dyn.nativeDateIs": return call("js.instanceOf", [E, E], I, [a(0), call("js.global", [E], E, [ctx.stringConst("Date")])]);
+      case "dyn.nativeRegexIs": return call("js.instanceOf", [E, E], I, [a(0), call("js.global", [E], E, [ctx.stringConst("RegExp")])]);
       case "dyn.constructorStatics": return a(0);
       case "dyn.objectConstructorValue": return call("js.global", [E], E, [ctx.stringConst("Object")]);
       case "dyn.arrayConstructorValue": return call("js.global", [E], E, [ctx.stringConst("Array")]);

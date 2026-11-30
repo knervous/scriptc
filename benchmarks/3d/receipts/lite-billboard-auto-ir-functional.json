@@ -1,0 +1,489 @@
+{
+ "date": "2026-11-29T23:12:33.509Z",
+ "browser": "158.0.8127.37",
+ "hardware": true,
+ "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+ "pages": 1,
+ "warmup": 10,
+ "frames": 10,
+ "lanes": [
+  "lite-billboard",
+  "lite-billboard.in",
+  "lite-billboard.recipe",
+  "lite-billboard.ir",
+  "lite-billboard.irverify"
+ ],
+ "counts": {
+  "1000": {
+   "lite-billboard": {
+    "median": 0.06999993324279785,
+    "p95": 0.21500015258789062,
+    "checksum": 5021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 5015.84661,
+     "uploads": {
+      "buffers": 5,
+      "bytes": 65452,
+      "digest": 1254904390,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 2290094556,
+      "drawn": 105764
+     }
+    }
+   },
+   "lite-billboard.in": {
+    "median": 2.174999952316284,
+    "p95": 2.315000057220459,
+    "checksum": 5021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 5015.84661,
+     "uploads": {
+      "buffers": 5,
+      "bytes": 65452,
+      "digest": 1772726516,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.10749995708465576,
+    "p95": 0.18000006675720215,
+    "checksum": 5021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 20,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 64000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 20,
+        "bytesCopied": 1280000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 12000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 12000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 64000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 64000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    },
+    "check": {
+     "checksum": 5015.84661,
+     "uploads": {
+      "buffers": 10,
+      "bytes": 217484,
+      "digest": 4116117010,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.25749993324279785,
+    "p95": 0.5449998378753662,
+    "checksum": 5021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 10,
+       "gpu": 20,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    },
+    "check": {
+     "checksum": 5015.84661,
+     "uploads": {
+      "buffers": 10,
+      "bytes": 217484,
+      "digest": 2287623981,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.irverify": {
+    "median": 2.2375000715255737,
+    "p95": 2.390000104904175,
+    "checksum": 5021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 10,
+       "gpu": 0,
+       "verify": 20
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": {
+       "runs": 20,
+       "maxUlps": 4,
+       "maxAbs": 0.0000152587890625,
+       "overTolerance": 0,
+       "compared": 320000,
+       "special": 0
+      }
+     }
+    },
+    "check": {
+     "checksum": 5015.84661,
+     "uploads": {
+      "buffers": 22,
+      "bytes": 985484,
+      "digest": 3023128666,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   }
+  },
+  "10000": {
+   "lite-billboard": {
+    "median": 0.34250009059906006,
+    "p95": 0.35500001907348633,
+    "checksum": 14021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 14015.84661,
+     "uploads": {
+      "buffers": 5,
+      "bytes": 641452,
+      "digest": 2006557444,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 1005878672,
+      "drawn": 219847
+     }
+    }
+   },
+   "lite-billboard.in": {
+    "median": 20.837499976158142,
+    "p95": 21.68499994277954,
+    "checksum": 14021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": null
+    },
+    "check": {
+     "checksum": 14015.84661,
+     "uploads": {
+      "buffers": 5,
+      "bytes": 641452,
+      "digest": 2449547650,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.recipe": {
+    "median": 0.10500001907348633,
+    "p95": 0.2050001621246338,
+    "checksum": 14021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {
+       "upload_billboard_pipeline_157_0": 1
+      },
+      "lanes": {
+       "cpu": 0,
+       "gpu": 20,
+       "verify": 0
+      },
+      "residents": [
+       {
+        "id": 1,
+        "label": "upload_billboard_pipeline_157_0 output",
+        "bytes": 640000,
+        "state": "gpu",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 20,
+        "bytesCopied": 12800000
+       },
+       {
+        "id": 2,
+        "label": "_anchor hi",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 3,
+        "label": "_anchor lo",
+        "bytes": 120000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 120000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       },
+       {
+        "id": 4,
+        "label": "_instanceData",
+        "bytes": 640000,
+        "state": "both",
+        "uploads": 1,
+        "bytesUp": 640000,
+        "readbacks": 0,
+        "bytesDown": 0,
+        "copies": 0,
+        "bytesCopied": 0
+       }
+      ],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [],
+      "verify": null
+     }
+    },
+    "check": {
+     "checksum": 14015.84661,
+     "uploads": {
+      "buffers": 14,
+      "bytes": 3681484,
+      "digest": 1641495672,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.ir": {
+    "median": 0.6525000333786011,
+    "p95": 0.9900000095367432,
+    "checksum": 14021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 10,
+       "gpu": 20,
+       "verify": 0
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": null
+     }
+    },
+    "check": {
+     "checksum": 14015.84661,
+     "uploads": {
+      "buffers": 22,
+      "bytes": 9841484,
+      "digest": 244697397,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   },
+   "lite-billboard.irverify": {
+    "median": 21.617499947547913,
+    "p95": 22.350000143051147,
+    "checksum": 14021.48042,
+    "gpu": {
+     "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+     },
+     "kernels": {
+      "device": true,
+      "laneByKernel": {},
+      "lanes": {
+       "cpu": 10,
+       "gpu": 0,
+       "verify": 20
+      },
+      "residents": [],
+      "errors": [],
+      "unavailable": [],
+      "reasons": [
+       "no device yet",
+       "the kernel is not ready on the device yet"
+      ],
+      "verify": {
+       "runs": 20,
+       "maxUlps": 4,
+       "maxAbs": 0.0000152587890625,
+       "overTolerance": 0,
+       "compared": 3200000,
+       "special": 0
+      }
+     }
+    },
+    "check": {
+     "checksum": 14015.84661,
+     "uploads": {
+      "buffers": 34,
+      "bytes": 17521484,
+      "digest": 821175373,
+      "textures": 1,
+      "textureDigest": 3809873841
+     },
+     "pixels": {
+      "hash": 3427617221,
+      "drawn": 0
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}
