@@ -1725,7 +1725,8 @@ export function collectClassShapeInner(lowerer: Lowerer, decl: ts.ClassLikeDecla
       const runtimePrototypeMembers: ts.ClassElement[] = [];
       // Public JS accessors need live constructor descriptors, including
       // receiver-sensitive getters and setters inherited by subclasses.
-      const checkedStatics = isJsSourceFile(decl.getSourceFile()) && (base && hasRuntimeStatics(base) || decl.members.some((member) =>
+      const checkedStatics = isJsSourceFile(decl.getSourceFile()) && (base && hasRuntimeStatics(base) || lowerer.reassignedStaticClasses.has(decl) ||
+        decl.members.some((member) =>
         ts.isAccessor(member) && !ts.isPrivateIdentifier(member.name) &&
         member.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword))) &&
         !decl.members.some((member) => member.name && ts.isPrivateIdentifier(member.name) &&

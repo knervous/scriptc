@@ -42,7 +42,7 @@ The same program also runs as JavaScript through any bundler. JSX (`@scriptw/lui
 - **Programs:** `program(spec, root)` mounts one. `send(msg)` runs `update`; the view and patch run once per task, in a microtask, for all the messages sent in it. A handled DOM event flushes before it returns, and `flushSync()` flushes now.
 - **Commands:** `withCmds(model, cmds)` runs effects after an update. `afterCommit` is for work that needs the patched DOM, `delay` sends a message later, and `scope.onDispose` ties a timer or listener to the program's life.
 - **Subscriptions:** `subscriptions(model)` lists what the program listens to (`every`, `keyDown`, `onPath`, or your own `{ key, start }`), diffed by key after every update.
-- **Views:** `h(tag, attrs, children, key)`, or JSX in a JavaScript build. A key (a number or a string) makes a keyed list. `lazy` reuses a subtree while its argument is the same object, `portal` draws into `<body>` or another element, and `contents` lets a program adopt the element it was given.
+- **Views:** `h(tag, attrs, children, key)`, or JSX in a JavaScript build. A key (a number or a string) makes a keyed list. Children that are `null`, `undefined` or a boolean make none; a null child among others keeps its place. Repeated subtrees are cloned from templates the page parses once, with the same DOM as made node by node (`setTemplates`). `lazy` reuses a subtree while its argument is the same object, `portal` draws into `<body>` or another element, and `contents` lets a program adopt the element it was given.
 - **Embedded programs:** `new Embedded(makeSpec)` hosts a program inside an element of another program's view (`host()` gives that element's hooks), or in any element (`attach`).
 - **Element hooks:** `ref`, `onMount`, `onPatch`, `onRemove`.
 - **Static HTML:** `renderToString(view)`.
@@ -70,7 +70,7 @@ await program.main();
 
 ## Tests
 
-In the source repository, `npx vitest run packages/lui` bundles `test/scenarios.ts` with the runtime and runs each scenario in a fresh page of headless Chromium.
+In the source repository, `npx vitest run packages/lui` bundles `test/scenarios.ts` with the runtime and runs each scenario in a fresh page of headless Chromium. `test/patcher.ts` runs in three lanes (JavaScript, and compiled to WasmGC per call and over the DOM stream), which must agree. Changes are listed in `CHANGELOG.md`.
 
 ## License
 

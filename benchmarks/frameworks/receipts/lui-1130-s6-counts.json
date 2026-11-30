@@ -1,0 +1,443 @@
+{
+ "date": "2026-11-30T05:43:57.351Z",
+ "browser": "158.0.8127.36",
+ "pages": 3,
+ "warmup": 5,
+ "iterations": 10,
+ "lanes": [
+  "lui.port",
+  "lui.stream"
+ ],
+ "ops": {
+  "create1k": {
+   "lui.port": {
+    "callsPerOp": 18015,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.isCallableMember": 1000,
+     "host.js.callMethod.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 2000,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 28,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "replace1k": {
+   "lui.port": {
+    "callsPerOp": 18015.7,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.dom.set.textContent": 1,
+     "host.js.isCallableMember": 1000,
+     "host.js.callMethod.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 1999.7,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 28,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "update10th": {
+   "lui.port": {
+    "callsPerOp": 110,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.nodeValue": 100,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 26,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "select": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.setAttribute.2": 1,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 28,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host:dom.node": 2,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "swap": {
+   "lui.port": {
+    "callsPerOp": 17,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 5,
+     "host.js.dom.insertBefore.2": 2,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 31,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 5,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "remove": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.removeChild.1": 1,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 28,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host:dom.node": 2,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "create10k": {
+   "lui.port": {
+    "callsPerOp": 180013.3,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.isCallableMember": 10000,
+     "host.js.callMethod.1": 10000,
+     "host.js.dom.get.firstChild": 60000,
+     "host.js.dom.get.nextSibling": 30000,
+     "host.js.dom.set.nodeValue": 19998.3,
+     "host.js.fromDynFn": 20000,
+     "host.js.dom.addEventListener.3": 20000,
+     "host.js.dom.insertBefore.2": 10000,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 36,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host:stream.flush": 10,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "append1k": {
+   "lui.port": {
+    "callsPerOp": 18014.7,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.isCallableMember": 1000,
+     "host.js.callMethod.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 1999.7,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 28,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "clear": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.textContent": 1,
+     "host.js.iterPristine": 2
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 26,
+    "calls": {
+     "host.js.get": 4,
+     "host.js.toBool": 2,
+     "host.js.dynFacade": 1,
+     "host.js.isCallableMember": 1,
+     "host.js.callMethod.1": 1,
+     "host.js.classify": 5,
+     "host.js.global.Object@d0": 1,
+     "host.js.recordFacade": 1,
+     "host.js.callMethod.3@d5": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host:stream.flush": 2,
+     "host.js.global.Reflect@d0": 1,
+     "host.js.callMethod.2@d4": 1
+    }
+   }
+  },
+  "cycle": {
+   "lui.port": {
+    "callsPerOp": 177,
+    "calls": {
+     "host.js.global.document": 10,
+     "host.js.dom.createElement.1": 15,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 20,
+     "host.js.eq": 15,
+     "host.js.classify": 10,
+     "host.js.instanceOf": 5,
+     "host.js.dom.setAttribute.2": 5,
+     "host.js.dom.createTextNode.1": 5,
+     "host.js.iterPristine": 30,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.nodeValue": 5,
+     "host.js.dom.get.parentNode": 5,
+     "host.js.dom.removeChild.1": 5,
+     "host.js.isCallableMember": 5,
+     "host.js.callMethod.0": 5
+    }
+   },
+   "lui.stream": {
+    "callsPerOp": 167,
+    "calls": {
+     "host.js.global.document": 10,
+     "host.js.dom.createElement.1": 5,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 5,
+     "host:dom.adopt": 20,
+     "host:dom.describe": 40,
+     "host.num.fromString": 5,
+     "host.js.dom.get.ownerDocument": 5,
+     "host:stream.flush": 30,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.isCallableMember": 5,
+     "host.js.callMethod.0": 5
+    }
+   }
+  }
+ },
+ "errors": []
+}

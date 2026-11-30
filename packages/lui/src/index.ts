@@ -4,3 +4,4 @@ export { program, Program, Embedded, onViewError, refreshAll, setResting, isRest
 export { every, keyDown, onRuntimeWarning, SubRunner, type Sub } from './sub';
 export { currentPath, navigate, subscribePath, onPath, linkClick } from './router';
 export { renderToString } from './static';
+export { setTemplates, templateCounts, type TemplateCounts } from './templates';

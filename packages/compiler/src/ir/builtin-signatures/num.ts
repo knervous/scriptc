@@ -55,5 +55,7 @@ export const numSignatures = defineLibFnSignatures({
 /** ToNumber of a number (unary plus, Number(x)): the value, with JS's undefined held in a number slot (an
  * out-of-range typed-array read) made NaN. Native lane only. */
 "num.canon": { argTypes: [F64], result: F64 },
+/** JavaScript's undefined held in a number slot (the WasmGC lanes' reserved undefined NaN). */
+"num.undefined": { argTypes: [], result: F64 },
 "num.typeof": { argTypes: [F64], result: STRING },
 });

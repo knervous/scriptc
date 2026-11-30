@@ -1487,6 +1487,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.dom.focus.0": (o: any) => o.focus(), "js.dom.focus.0@d1": (o: any) => toDyn(o.focus()),
     "js.dom.focus.1": (o: any, a: any) => o.focus(a), "js.dom.focus.1@d2": (o: any, a: any) => toDyn(o.focus(a)),
     "js.dom.blur.0": (o: any) => o.blur(), "js.dom.blur.0@d1": (o: any) => toDyn(o.blur()),
+    "js.dom.cloneNode.0": (o: any) => o.cloneNode(), "js.dom.cloneNode.0@d1": (o: any) => toDyn(o.cloneNode()),
+    "js.dom.cloneNode.1": (o: any, a: any) => o.cloneNode(a), "js.dom.cloneNode.1@d2": (o: any, a: any) => toDyn(o.cloneNode(a)),
     // Per-frame WebGL / WebGPU methods by name (GPU_DIRECT), each called at its own site (`o.<name>(...)`)
     // instead of js.callMethod.N's keyed `o[k](...)` or viewCall's Reflect.apply. An upload that only reads its views
     // (readsViews) copies them in place (readCopy) and calls at the same site; anything else is the generic path.
@@ -2419,7 +2421,7 @@ const encodedAny = (f: Op, d: (v: unknown) => unknown): Op => (...a) => d(reflec
  * of a page value (wasmGcHostImports defines each, with its `@d` twin). The
  * names are React DOM's hot members; any receiver is still exact. */
 export const DOM_DIRECT: { methods: Readonly<Record<string, readonly number[]>>; get: readonly string[]; set: readonly string[] } = {
-  methods: {appendChild: [1], insertBefore: [2], removeChild: [1], replaceChild: [2], setAttribute: [2], removeAttribute: [1], setAttributeNS: [3], removeAttributeNS: [2], getAttribute: [1], hasAttribute: [1], createElement: [1, 2], createElementNS: [2, 3], createTextNode: [1], createComment: [1], addEventListener: [2, 3], removeEventListener: [2, 3], contains: [1], getRootNode: [0, 1], setProperty: [2, 3], removeProperty: [1], focus: [0, 1], blur: [0]},
+  methods: {appendChild: [1], insertBefore: [2], removeChild: [1], replaceChild: [2], setAttribute: [2], removeAttribute: [1], setAttributeNS: [3], removeAttributeNS: [2], getAttribute: [1], hasAttribute: [1], createElement: [1, 2], createElementNS: [2, 3], createTextNode: [1], createComment: [1], addEventListener: [2, 3], removeEventListener: [2, 3], contains: [1], getRootNode: [0, 1], setProperty: [2, 3], removeProperty: [1], focus: [0, 1], blur: [0], cloneNode: [0, 1]},
   get: ["ownerDocument", "nodeType", "nodeName", "tagName", "namespaceURI", "firstChild", "lastChild", "nextSibling", "previousSibling", "parentNode", "nodeValue", "textContent", "style", "documentElement", "defaultView", "body", "document", "head", "activeElement", "parentElement", "id", "className", "title", "hidden", "tabIndex", "dir", "lang"],
   set: ["textContent", "nodeValue", "onclick", "className", "innerHTML", "value", "checked", "selected", "defaultValue", "defaultChecked", "multiple", "muted", "id", "title", "hidden", "tabIndex", "dir", "lang"],
 };

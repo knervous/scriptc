@@ -1263,6 +1263,9 @@ export interface IrModule {
   browser?: true;
   /** Sloppy-mode JavaScript sources (no "use strict", not an ES module): a write to a frozen record is ignored there, a TypeError elsewhere. */
   sloppyFiles?: string[];
+  /** The strict regions of sloppy files: functions whose body opens with "use strict", and class bodies (always strict
+   * code). A write located inside one is strict code whatever its file. */
+  sloppyStrictRanges?: SrcLoc[];
   functions: IrFunction[];
   /** Class shapes. Constructors and methods are ordinary module functions
    * named `%Class.constructor` / `%Class.method` whose first param is

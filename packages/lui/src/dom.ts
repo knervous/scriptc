@@ -7,14 +7,25 @@ export type LElement = Element;
 export type LText = Text;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-// The page's globals, read once, on first use (each read of a global from compiled code is a host call, and a page
-// with no DOM, such as static rendering under Node, never reads them).
-let pageDocument: Document | null = null;
-let svgClass: typeof SVGElement | null = null;
-let htmlClass: typeof HTMLElement | null = null;
-const page = (): Document => (pageDocument ??= document);
-const SvgElement = (): typeof SVGElement => (svgClass ??= SVGElement);
-const HtmlElement = (): typeof HTMLElement => (htmlClass ??= HTMLElement);
+/**
+ * The page's globals, read once, on first use: each read of a global from compiled code is a host call, and a page with
+ * no DOM, such as static rendering under Node, never reads them. They are kept in one compiled object, so asking whether
+ * they were read is a null test in compiled code (a `??=` on a page value asks the page whether it is nullish).
+ */
+class PageGlobals {
+  readonly document: Document = document;
+  readonly svgElement: typeof SVGElement = SVGElement;
+}
+let globals: PageGlobals | null = null;
+function pageGlobals(): PageGlobals {
+  let g = globals;
+  if (g === null) {
+    g = new PageGlobals();
+    globals = g;
+  }
+  return g;
+}
+const page = (): Document => pageGlobals().document;
 
 export function createElement(tag: string, svg: boolean): LElement {
   return svg ? page().createElementNS(SVG_NS, tag) : page().createElement(tag);
@@ -37,10 +48,9 @@ export function setAttribute(e: LElement, name: string, value: string): void {
 export function removeAttribute(e: LElement, name: string): void {
   e.removeAttribute(name);
 }
-/** class = value: the property on an HTML element, the attribute elsewhere (an SVG element's className is no string). */
+/** class = value: the attribute, which is an HTML element's className and an SVG element's class alike (no type test). */
 export function setClass(e: LElement, value: string): void {
-  if (e instanceof HtmlElement()) e.className = value;
-  else e.setAttribute('class', value);
+  e.setAttribute('class', value);
 }
 export function setText(t: LText, text: string): void {
   t.nodeValue = text;
@@ -48,9 +58,15 @@ export function setText(t: LText, text: string): void {
 
 /** Whether children made under `parent` are SVG elements (inside an <svg>, outside a <foreignObject>). */
 export function inSvg(parent: LNode | null): boolean {
-  return parent instanceof SvgElement() && parent.tagName !== 'foreignObject';
+  return parent instanceof pageGlobals().svgElement && parent.tagName !== 'foreignObject';
 }
 
+/** A text node holding `text` (not empty), appended to `parent`, which has no children yet. */
+export function appendText(parent: LElement, text: string): LText {
+  const t = page().createTextNode(text);
+  parent.appendChild(t);
+  return t;
+}
 export function appendChild(parent: LNode, child: LNode): void {
   parent.appendChild(child);
 }
@@ -63,6 +79,61 @@ export function removeChild(parent: LNode, child: LNode): void {
 export function replaceChild(parent: LNode, child: LNode, old: LNode): void {
   parent.replaceChild(child, old);
 }
+/** Every child of `parent` leaves at once (then each is passed to `cleared`). */
+export function clearChildren(parent: LNode): void {
+  parent.textContent = '';
+}
+/** A child clearChildren removed: nothing to do with a page node. */
+export function cleared(_child: LNode): void {}
+// Templates (templates.ts): HTML the page parses once, and clones of it.
+
+/** A template's element: parsed in a template element (which parses any element in context), then imported into the
+ * page's document once, so its clones are the page's nodes from the start, as created ones are. */
+export type LTemplate = Element;
+
+/** `html` parsed once as a template, or null unless it is one element. */
+export function makeTemplate(html: string): LTemplate | null {
+  const t = page().createElement('template') as HTMLTemplateElement;
+  t.innerHTML = html;
+  const first = t.content.firstElementChild;
+  if (first === null || t.content.childNodes.length !== 1) return null;
+  return page().importNode(first, true);
+}
+
+/** A clone of `t`. */
+export function cloneTemplate(t: LTemplate): LElement {
+  return t.cloneNode(true) as Element;
+}
+
+/**
+ * Whether `t` holds exactly the nodes listed, in document order: node type (1 or 3), child count, local name (an
+ * element's) and text (a text node's). Asked once per template.
+ */
+export function templateMatches(t: LTemplate, types: readonly number[], counts: readonly number[], names: readonly string[], texts: readonly string[]): boolean {
+  let i = 0;
+  let node: Node | null = t;
+  while (node !== null) {
+    if (i >= types.length) return false;
+    const type = node.nodeType;
+    if (type !== types[i] || node.childNodes.length !== counts[i]) return false;
+    if (type === 1) {
+      const el = node as Element;
+      if (el.localName !== names[i] || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+    } else if (node.nodeValue !== texts[i]) {
+      return false;
+    }
+    i++;
+    // The next node in document order, within `t`.
+    let next: Node | null = node.firstChild;
+    while (next === null && node !== null && node !== t) {
+      next = node.nextSibling;
+      if (next === null) node = node.parentNode;
+    }
+    node = next;
+  }
+  return i === types.length;
+}
+
 /** `n` out of the tree (a portal's container). */
 export function removeNode(n: LElement): void {
   n.remove();

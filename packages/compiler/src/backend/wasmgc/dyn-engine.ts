@@ -85,7 +85,9 @@ export function dynEngine(ctx: DynEngineContext) {
   const from = (value: IrExpr): number => {
     if (value.kind === "unitLit") return value.unit === "undefined" ? undef() : m.ref.null(E);
     switch (value.type.kind) {
-      case "dyn": case "jsval": case "string": case "symbol": return ctx.expr(value);
+      case "dyn": case "jsval": case "symbol": return ctx.expr(value);
+      // (a string slot's null string, under undefined slots, is the page's undefined: valueToJs)
+      case "string": return ctx.valueToJs(ctx.expr(value), value.type);
       case "undefinedT": case "void": { const v = ctx.expr(value); return m.block(null, [binaryen.getExpressionType(v) === binaryen.none ? v : m.drop(v), undef()], E); }
       case "nullT": { const v = ctx.expr(value); return m.block(null, [binaryen.getExpressionType(v) === binaryen.none ? v : m.drop(v), m.ref.null(E)], E); }
       case "func": return fromFn(value);
@@ -130,7 +132,8 @@ export function dynEngine(ctx: DynEngineContext) {
   };
   const result = (v: number, t: IrType): number => {
     switch (t.kind) {
-      case "dyn": case "jsval": case "string": case "symbol": return v;
+      case "dyn": case "jsval": case "symbol": return v;
+      case "string": return ctx.valueToJs(v, t);
       case "f64": return ctx.numToJs(v);
       case "bool": return call("js.fromBool", [I], E, [v]);
       case "undefinedT": return m.block(null, [m.drop(v), undef()], E);

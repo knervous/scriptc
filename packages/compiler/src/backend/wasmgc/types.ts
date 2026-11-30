@@ -35,6 +35,7 @@
  * - caught      anyref: the thrown value, same encoding as dyn
  * All composite values are nullable references: fields and locals stay
  * defaultable, and a null dereference traps like the LLVM backend's. */
+import { sparsePartitions, type SparsePartition } from "./sparse-records.js";
 import binaryen from "binaryen";
 import { FORK_BYTES_ELEMENT_NAME, RUNTIME_ERROR_CLASSES, type IrBytesElem, type IrFunction, type IrModule, type IrType } from "../../ir/ir.js";
 
@@ -50,7 +51,10 @@ export interface StructInfo { ref: number; heap: number; fields: Map<string, num
   tid?: number; tidValue?: number;
   /** A class's type-index field (in the $classbase prefix, after the identity id) and the class's index, which selects its arm in a
    * class dispatcher's table. Absent in a shared runtime. */
-  cid?: number; cidValue?: number }
+  cid?: number; cidValue?: number;
+  /** A sparse record (sparse-records.ts): the bag's field index, and the bag fields (by name: each one's id in the bag),
+   * which have no struct field of their own. */
+  bag?: number; bagMask?: number; rest?: ReadonlyMap<string, number> }
 export interface ClosureInfo { ref: number; sig: number; params: number[]; result: number }
 
 const TYPE_KINDS = new Set(["regex", "date", "jsval", "bytes", "f64", "bool", "string", "void", "array", "record", "object", "union", "func", "undefinedT", "nullT", "dyn", "caught", "map", "set", "promise", "symbol", "bigint", "classval", "generator"]);
@@ -264,6 +268,8 @@ export class GcTypes {
   readonly dynBoxes = new Map<DynBox, { ref: number; heap: number }>();
   private readonly unionDefs: Map<string, IrType[]>;
   private readonly recordDefs: Map<string, { name: string; type: IrType }[]>;
+  /** Sparse record shapes (SCRIPTC_WASMGC_SPARSE_RECORDS=1): each one's bag fields (sparse-records.ts). */
+  readonly sparse: Map<string, SparsePartition>;
   private readonly tupleIds: ReadonlySet<string>;
   /** Closed record shapes some reachable `dynCheck` can produce (a conversion from untyped data): they get an extension subtype that keeps
    * the source's undeclared and reordered own keys. */
@@ -377,6 +383,8 @@ export class GcTypes {
     this.sharedRuntime = sharedRuntime && this.nativeDyn;
     this.unionDefs = new Map((mod.unions ?? []).map(u => [u.id, u.arms]));
     this.recordDefs = new Map((mod.records ?? []).map(r => [r.id, r.fields]));
+    // A shared runtime (one layout for every module that links it, the threaded lane included) keeps every record dense.
+    this.sparse = sharedRuntime ? new Map() : sparsePartitions(mod);
     this.indexValues = new Map((mod.records ?? []).flatMap(r => r.indexValue ? [[r.id, r.indexValue] as const] : []));
     this.tupleIds = new Set((mod.records ?? []).flatMap(r => r.tuple ? [r.id] : []));
     this.classDefs = new Map((mod.classes ?? []).map(c => [c.name, c]));
@@ -883,13 +891,21 @@ export class GcTypes {
     // a native-dyn record (the $typedrec prefix), last otherwise.
     const jsField = { type: binaryen.externref, packedType: binaryen.notPacked, mutable: true };
     const jsFirst = this.recordJsFirst(id);
+    // A sparse record's struct: its core fields, then one bag (null while no bag field is set) for the rest.
+    const sparse = this.sparse.get(id);
+    const laid = sparse ? fields!.filter(f => !sparse.rest.has(f.name)) : fields!;
+    // (and its presence mask: bit i % 64 set once bag field i was written, so an unset field's read asks nothing more)
+    const bagField = (b: binaryen.TypeBuilder) => sparse ? [{ type: b.getTempRefType(this.htIndex(b, this.slots.get("sparse:bag")!), true), packedType: binaryen.notPacked, mutable: true },
+      { type: binaryen.i64, packedType: binaryen.notPacked, mutable: true }] : [];
+    if (sparse) this.slot("sparse:bag", (b, i) => b.setArrayType(i, binaryen.anyref, binaryen.notPacked, true));
     if (!this.slot(`rec:${id}`, (b, i) => {
       b.setStructType(i, [
         ...(jsFirst ? [jsField] : []),
         ...(jsFirst && this.idFields ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
         ...(jsFirst && this.frozenBit ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
         ...(this.hasTid(id) ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
-        ...fields!.map(f => ({ type: this.fieldTemp(b, f.type, { shape: id }, f.name), packedType: binaryen.notPacked, mutable: true })),
+        ...laid.map(f => ({ type: this.fieldTemp(b, f.type, { shape: id }, f.name), packedType: binaryen.notPacked, mutable: true })),
+        ...bagField(b),
         ...(ovfKey ? [{ type: b.getTempRefType(this.htIndex(b, this.slots.get(ovfKey)!), true), packedType: binaryen.notPacked, mutable: true }] : []),
         ...(this.browser && !jsFirst ? [jsField] : []),
       ]);
@@ -907,7 +923,8 @@ export class GcTypes {
           ...(jsFirst && this.idFields ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
           ...(jsFirst && this.frozenBit ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
           ...(this.hasTid(id) ? [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }] : []),
-          ...fields!.map(f => ({ type: this.fieldTemp(b, f.type, { shape: id }, f.name), packedType: binaryen.notPacked, mutable: true })),
+          ...laid.map(f => ({ type: this.fieldTemp(b, f.type, { shape: id }, f.name), packedType: binaryen.notPacked, mutable: true })),
+          ...bagField(b),
           ...(this.browser && !jsFirst ? [jsField] : []),
           { type: binaryen.anyref, packedType: binaryen.notPacked, mutable: true },
         ]);
@@ -957,7 +974,7 @@ export class GcTypes {
    * own `%` classes keep their fixed layouts); `shape`: the owning record (a tuple keeps its elements as values). */
   inlineField(t: IrType, owner?: { cls?: string; shape?: string }): InlineField | null {
     if (t.kind !== "union" || !this.inlineFields || this.sharedRuntime || this.unionBoxAll) return null;
-    if (owner?.shape !== undefined && this.isTupleShape(owner.shape)) return null;
+    if (owner?.shape !== undefined && (this.isTupleShape(owner.shape) || this.sparse.has(owner.shape))) return null;
     for (let c = owner?.cls; c !== undefined; c = this.classDefs.get(c)?.base) if (c.startsWith("%")) return null;
     const cached = this.inlineCache.get(t.unionId);
     if (cached !== undefined) return cached;
@@ -1260,17 +1277,32 @@ export class GcTypes {
       if (key.startsWith("arr<")) this.arrays.set(key, { ref: ref(key), data: ref(`data:${key}`), states: ref(`states:${key}`), elem: 0 });
       else if (key.startsWith("rec:")) {
         const id = key.slice(4), jsFirst = this.recordJsFirst(id), shift = (jsFirst ? 1 + (this.idFields ? 1 : 0) + (this.frozenBit ? 1 : 0) : 0) + (this.hasTid(id) ? 1 : 0);
-        const info = this.structInfo(key, this.recordDefs.get(id)!.map(f => f.name), shift);
+        const sparse = this.sparse.get(id);
+        const all = this.recordDefs.get(id)!.map(f => f.name);
+        const coreCount = sparse ? all.length - sparse.rest.size : all.length;
+        const laidCount = coreCount + (sparse ? 2 : 0);
+        const info = this.structInfo(key, all, shift);
+        // Every field keeps its name in `fields` (in shape order: membership and enumeration answer as before); a bag
+        // field's index is -1, and recordField refuses it (it has no struct field: its reads and writes go through the bag).
+        if (sparse) {
+          let at = shift;
+          for (const n of all) info.fields.set(n, sparse.rest.has(n) ? -1 : at++);
+          info.bag = coreCount + shift;
+          info.bagMask = coreCount + shift + 1;
+          info.rest = sparse.rest;
+        }
         if (this.hasTid(id)) { info.tid = this.tidIndex; info.tidValue = this.recordTids.get(id)!; }
-        if (this.indexValues.has(id)) info.ovf = this.recordDefs.get(id)!.length + shift;
+        if (this.indexValues.has(id)) info.ovf = laidCount + shift;
         if (jsFirst) { info.js = 0; info.jsFirst = true; if (this.idFields) info.id = 1; if (this.frozenBit) info.frozen = this.idFields ? 2 : 1; }
-        else if (this.browser) info.js = this.recordDefs.get(id)!.length + (this.indexValues.has(id) ? 1 : 0) + (this.hasTid(id) ? 1 : 0);
+        else if (this.browser) info.js = laidCount + (this.indexValues.has(id) ? 1 : 0) + (this.hasTid(id) ? 1 : 0);
         this.records.set(id, info);
       }
       else if (key.startsWith("recx:")) {
         const id = key.slice(5), heap = this.heaps[this.slots.get(key)!]!;
         const jsFirst = this.recordJsFirst(id), shift = (jsFirst ? 1 + (this.idFields ? 1 : 0) + (this.frozenBit ? 1 : 0) : 0) + (this.hasTid(id) ? 1 : 0);
-        const base = this.recordDefs.get(id)!.length + shift + (this.browser && !jsFirst ? 1 : 0);
+        const sparse = this.sparse.get(id);
+        const laidCount = sparse ? this.recordDefs.get(id)!.length - sparse.rest.size + 2 : this.recordDefs.get(id)!.length;
+        const base = laidCount + shift + (this.browser && !jsFirst ? 1 : 0);
         this.recordExts.set(id, { ref: binaryen.getTypeFromHeapType(heap, true), heap, src: base });
       }
       else if (key.startsWith("cls:")) {
@@ -1363,6 +1395,11 @@ export class GcTypes {
   /** The record shape has a struct in this module (some reachable code builds it): a type test against it is only valid then. */
   hasRecord(id: string): boolean { return this.records.has(id); }
   recordOf(id: string): StructInfo { return this.records.get(id) ?? this.unsupported(`record ${id}`); }
+  /** The sparse records' bag type, (array (mut anyref)) of [field id (i31), value] pairs (after build; sparse records only). */
+  sparseBag(): { ref: number; heap: number } {
+    const heap = this.heaps[this.slots.get("sparse:bag")!]!;
+    return { heap, ref: binaryen.getTypeFromHeapType(heap, true) };
+  }
   /** AggregateError (wasmgc only): a subtype of the runtime %Error class with one more slot, `errors`. Registered before the type group is built. */
   aggregateErrorSlot(): void {
     if (this.slots.has("aggerr") || !this.classDefs.has("%Error")) return;
@@ -1442,7 +1479,12 @@ export class GcTypes {
   }
   recordField(id: string, field: string): number {
     const index = this.recordOf(id).fields.get(field);
+    if (index === -1) return this.unsupported(`sparse record field ${field} read as a struct field (a bag field: see sparse-records.ts)`);
     return index ?? this.unsupported(`record field ${field}`);
+  }
+  /** A sparse record's bag field: its id in the bag, or undefined for a field of the struct itself. */
+  restField(id: string, field: string): number | undefined {
+    return this.records.get(id)?.rest?.get(field);
   }
 
   /** Add a function whose type is a rec-group signature from the start.

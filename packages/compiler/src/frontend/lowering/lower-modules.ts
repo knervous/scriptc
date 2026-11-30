@@ -36,6 +36,7 @@ import { isUnitOnlyTsType, unitOnlyUnion } from "../type-mapper.js";
 import { checkHostModuleImport } from "./lower-host-modules.js";
 import type { ClassInfo } from "./lower-classes.js";
 import { collectInheritedJsFieldWrites, collectVirtualJsMethods, decoratorNodesOf, genericIfaceBindingKeepsClass, guaranteedDecorationThrow, storedClassValueType } from "./lower-classes.js";
+import { collectReassignedJsStatics } from "./class-static-data.js";
 import { isMixinFnBinding, mixinResultBindingClassOf } from "./lower-mixins.js";
 import { cjsModuleRef, cjsModuleRegistryPrelude } from "./lower-node-module.js";
 import { forkTargetPaths } from "../fork-target.js";
@@ -358,6 +359,7 @@ function appendEntryModules(
     try {
       collectVirtualJsMethods(lowerer, parts.map((part) => part.sf));
       collectInheritedJsFieldWrites(lowerer, parts.map((part) => part.sf));
+      collectReassignedJsStatics(lowerer, parts.map((part) => part.sf));
       for (const fp of parts) for (const decl of fp.classDecls) if (!computed.has(decl)) lowerer.collectClassShape(decl);
       // Classes of modules reached only through types: layout and method
       // signatures (bodies stay reachability-gated); the module never runs.

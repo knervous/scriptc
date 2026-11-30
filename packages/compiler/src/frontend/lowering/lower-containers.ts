@@ -1,5 +1,5 @@
 import { keyedHelperName } from "./stable-names.js";
-import { browserTarget, hostHandlesEnabled, isDomLibFile, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, hostHandlesEnabled, isDomLibFile, nativeDyn, undefinedSlots, wasmGcLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Container-surface call lowering: array methods (including the HOF family
@@ -2156,6 +2156,72 @@ export function lowerTupleReadMethodCall(
     }
     return { kind: "call", callee: name, args: [arr, index], type: resultT, loc };
   }
+
+/** `xs[i]!` on the WasmGC lanes: the element when `i` is a present index, else what JavaScript reads there (undefined)
+ * where the element type can hold it exactly (a union with undefined; a number or string slot under
+ * experimentalUndefinedSlots), and otherwise a catchable TypeError naming the read. `!` is a type assertion: it is not
+ * taken as proof that the index is in range (a lifted helper, so the receiver and index evaluate once). */
+export function lowerAssertedIndexRead(lowerer: Lowerer, arr: IrExpr, index: IrExpr, loc: SrcLoc): IrExpr | null {
+  if (arr.type.kind !== "array") return null;
+  const elem = arr.type.elem;
+  if (elem.kind === "void") return null;
+  const key = `idxBang:${typeKey(elem)}`;
+  let name = lowerer.arrHofHelpers.get(key);
+  if (!name) {
+    name = keyedHelperName(lowerer, "%arr.idxBang", key);
+    lowerer.arrHofHelpers.set(key, name);
+    const arrT = arr.type;
+    const a = varRef("a.0", arrT, loc), i = varRef("i.0", F64, loc);
+    const text = (e: IrExpr): IrExpr => ({ kind: "toString", operand: e, type: STRING, loc });
+    const concat = (...parts: IrExpr[]): IrExpr => parts.reduce((l, r) => ({ kind: "strConcat", left: l, right: r, type: STRING, loc }));
+    const length: IrExpr = { kind: "arrIntrinsic", method: "length", receiver: a, args: [], type: F64, loc };
+    const missName = (): string => {
+      const missKey = `idxBangMiss:${typeKey(elem)}`;
+      let miss = lowerer.arrHofHelpers.get(missKey);
+      if (miss) return miss;
+      miss = keyedHelperName(lowerer, "%arr.idxBangMiss", missKey);
+      lowerer.arrHofHelpers.set(missKey, miss);
+      lowerer.liftedFns.push({
+        name: miss,
+        params: [{ localId: "a.0", name: "a", type: arrT }, { localId: "i.0", name: "i", type: F64 }],
+        returnType: elem,
+        locals: [{ id: "a.0", name: "a", type: arrT, mutable: false }, { id: "i.0", name: "i", type: F64, mutable: false }],
+        body: [{ kind: "return", loc, value: {
+          kind: "libCall", fn: "error.nodeThrow", type: elem, loc,
+          args: [numLit(1, loc), strLit("ERR_ASSERTED_INDEX", loc),
+            concat(strLit("Cannot read index ", loc), text(i), strLit(" of an array of length ", loc), text(length), strLit(" asserted present with '!'", loc))],
+        } }],
+        loc,
+      });
+      return miss;
+    };
+    const fallback: IrExpr =
+      (elem.kind === "union" ? lowerer.wrappedUndefined(elem, loc) : null) ??
+      (elem.kind === "f64" && undefinedSlots() ? { kind: "libCall", fn: "num.undefined", args: [], type: F64, loc } : null) ??
+      (elem.kind === "string" && undefinedSlots() ? { kind: "libCall", fn: "str.undefined", args: [], type: STRING, loc } : null) ??
+      // The TypeError is built out of line (`%arr.idxBangMiss.*`): a loop site that expands this helper in place keeps
+      // one call for the rare miss instead of the message's construction.
+      { kind: "call", callee: missName(), args: [a, i], type: elem, loc };
+    lowerer.liftedFns.push({
+      name,
+      params: [
+        { localId: "a.0", name: "a", type: arrT },
+        { localId: "i.0", name: "i", type: F64 },
+      ],
+      returnType: elem,
+      locals: [
+        { id: "a.0", name: "a", type: arrT, mutable: false },
+        { id: "i.0", name: "i", type: F64, mutable: false },
+      ],
+      // (the condition is the safe read's own, `arrayState === VALUE`: the WasmGC emitter expands both at a loop site)
+      body: [{ kind: "return", value: { kind: "ternary",
+        cond: { kind: "bin", op: "===", left: { kind: "arrayState", arr: a, index: i, type: F64, loc }, right: numLit(1, loc), type: BOOL, loc },
+        then: { kind: "arrayGet", arr: a, index: i, type: elem, loc }, else_: fallback, type: elem, loc }, loc }],
+      loc,
+    });
+  }
+  return { kind: "call", callee: name, args: [arr, index], type: elem, loc };
+}
 
 /** A typed array's element read as JavaScript answers it past the end (`bytes[i + 1] ?? 0`): the element when `i` is
  * an integer index inside the array, else undefined (a lifted helper, so the receiver and index evaluate once). The

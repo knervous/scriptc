@@ -39,7 +39,7 @@ import { dynStringReceiver, lowerArrayConstructor, lowerArrayFromCall, lowerArra
 import { lowerBytesStaticCall } from "./containers/bytes.js";
 import { lowerRegexMethodCall, lowerStringIndexCall, lowerStringMethodCall, lowerStringPaddingCall, lowerStringSplitCall } from "./containers/string-and-regexp.js";
 import { createRequireSpecOf, lowerChildStreamMethodCall, lowerChildWriterMethodCall, lowerCreateRequireCall, lowerCryptoHashMethodCall, lowerDirentMethodCall, lowerFileHandleMethodCall, lowerImportMetaResolveCall, lowerNodeModuleCall, lowerPagePerformanceNow, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectCall, lowerRequireResolveCall, lowerWatcherMethodCall } from "./lower-builtins.js";
-import { awaitPromiseOrUnit, fieldTargetOnValue, callableBaseInstanceAsDyn, lowerUnionIdentity } from "./lower-exprs.js";
+import { awaitPromiseOrUnit, fieldTargetOnValue, lowerBrandedPrivateCall, callableBaseInstanceAsDyn, lowerUnionIdentity } from "./lower-exprs.js";
 import { lowerAbsenceProbe, pageIdentityGlobal, lowerPromiseAllTupleCall, lowerPromiseRejectCall, stringWrapperToString, symbolFieldInfo, templateRawTextOf } from "./lower-exprs.js";
 import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
@@ -1016,6 +1016,8 @@ export function completeFuncValueArgs(
     // synthesized union), so every func-type spelling of the signature
     // already matches and short calls through the value complete with the
     // tier's undefined (omittedArgFor).
+    if (lowerer.dynStaticSlotValues.has(blame) &&
+        canBoxFuncIntoDyn(funcType, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))) return;
     if (
       shapes.every(
         (s) =>
@@ -2564,6 +2566,31 @@ function runtimeOptionalHofGenericBinding(
         });
       }
       if (returnsBroadCallback) return null;
+      // A promise reaction whose handler is one of these untyped parameters (`lifecycle.then(operation)`): the checker
+      // infers the reaction's result from `any`, which for a `Promise<void>` receiver is `Promise<void>`, while the
+      // reaction settles with whatever the handler returns. The declared return would carry that wrong type out (a
+      // caller would read undefined), so the instance infers its result from the specialized body.
+      const implicitSymbols = new Set(info.implicitParams?.filter((symbol): symbol is ts.Symbol => symbol !== null && symbol !== undefined));
+      let reactsThroughParam = false;
+      if (implicitSymbols.size > 0 && info.decl.body !== undefined) {
+        ts.walkPreorder(info.decl.body, (node) => {
+          if (node !== info.decl.body && ts.isFunctionLike(node)) return "skip";
+          if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined;
+          const member = node.expression.name.text;
+          if (member !== "then" && member !== "catch" && member !== "finally") return undefined;
+          if (node.arguments.some((arg) => {
+            let a: ts.Expression = arg;
+            while (ts.isParenthesizedExpression(a)) a = a.expression;
+            const symbol = ts.isIdentifier(a) ? lowerer.checker.getSymbolAtLocation(a) : undefined;
+            return symbol !== undefined && implicitSymbols.has(symbol);
+          })) {
+            reactsThroughParam = true;
+            return "stop";
+          }
+          return undefined;
+        });
+      }
+      if (reactsThroughParam) return null;
       const declSig = lowerer.checker.getSignatureFromDeclaration(info.decl);
       if (!declSig) return null;
       const retTs = lowerer.checker.getReturnTypeOfSignature(declSig);
@@ -4037,6 +4064,8 @@ function dynMemberCall(lowerer: Lowerer, callee: IrExpr, build: (callee: IrExpr,
 }
 
 export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
+  const brandedPrivate = lowerBrandedPrivateCall(lowerer, expr);
+  if (brandedPrivate) return brandedPrivate;
     const loc = locOf(expr);
 
     // A function imported from a typed host module (an ambient `declare module "host:..."`): a wasm import call.
@@ -8916,7 +8945,11 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         const rejectedNode = call.arguments[1]!;
         const fulfilledAbsent = isAbsentHandler(fulfilledNode);
         const rejectedAbsent = isAbsentHandler(rejectedNode);
-        const resultT = promiseCallResultType(lowerer, call);
+        // An untyped handler (an `any`/`unknown` value): the checker inferred the result from `any`; the derived promise
+        // settles with whatever a handler returns, so the result is a promise of an untyped value and both handlers are
+        // called through the checked-dynamic tree, their results adopted.
+        const untypedHandlers = (!fulfilledAbsent && untypedHandler(lowerer, fulfilledNode)) || (!rejectedAbsent && untypedHandler(lowerer, rejectedNode));
+        const resultT = untypedHandlers ? { kind: "promise" as const, inner: DYN } : promiseCallResultType(lowerer, call);
         if (resultT?.kind !== "promise") {
           lowerer.noLowering("then with these handlers", call, "the result must be a representable promise");
         }
@@ -8928,6 +8961,13 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
           (ret.kind === "union" && (lowerer.unions.get(ret.unionId)?.arms.some((arm) => arm.kind === "promise") ?? false));
         const boxHandler = (node: ts.Expression, allowDirect: boolean): { value: IrExpr; direct: boolean; returnsPromise: boolean } => {
           const value = lowerer.lowerExpr(node);
+          if (untypedHandlers) {
+            if (value.type.kind === "dyn") return { value, direct: false, returnsPromise: true };
+            if (value.type.kind === "func" && value.type.params.length <= 1 &&
+                canBoxFuncIntoDyn(value.type, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))) {
+              return { value: { kind: "dynFrom", value, type: DYN, loc }, direct: false, returnsPromise: true };
+            }
+          }
           if (allowDirect && value.type.kind === "func" && value.type.params.length <= 1 &&
               (value.type.params.length === 0 || (inner.kind !== "void" && typeEquals(value.type.params[0]!, inner)))) {
             return { value, direct: true, returnsPromise: mayReturnPromise(value.type.ret) };
@@ -9060,6 +9100,14 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
       if (inner.kind === "jsval") markJsvalHandlerParams(lowerer, call.arguments[0]!);
       if (inner.kind === "moduleNs") markModuleNsHandlerParams(lowerer, call.arguments[0]!, inner);
       let cb = lowerer.lowerExpr(call.arguments[0]!);
+      // An UNTYPED handler (an `any`/`unknown` parameter or value, whatever function a call site handed in): the checker
+      // inferred the result from `any` (for a `Promise<void>` receiver, `Promise<void>`), which is not what the handler
+      // returns. JavaScript settles the derived promise with the handler's result, adopting a thenable it returns, so the
+      // handler rides the dyn-handler desugar below, whose result is `Promise<dyn>`.
+      if (cb.type.kind === "func" && untypedHandler(lowerer, call.arguments[0]!) &&
+          canBoxFuncIntoDyn(cb.type, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))) {
+        cb = { kind: "dynFrom", value: cb, type: DYN, loc };
+      }
       // A TYPED handler on a DYN-settling promise (the tracePromise
       // result's `.then((value) => ...)` — the checker's generic
       // instantiation typed the parameter, but the settled value is a
@@ -9120,15 +9168,19 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
             body.push({ kind: "varDecl", localId: vLocal.id, init: awaitE, loc });
             handlerArgs = [settledToDyn({ kind: "varRef", localId: vLocal.id, type: inner, loc })];
           }
+          // The derived promise adopts what the handler returns (a promise or any thenable), as JavaScript resolves it.
           body.push({
             kind: "return",
             value: {
-              kind: "dynCall",
-              callee: { kind: "varRef", localId: cbLocal.id, type: DYN, loc },
-              calleeName: jsFuncNameOf(call.arguments[0]!, lowerer) ?? "onFulfilled",
-              args: handlerArgs,
-              type: DYN,
-              loc,
+              kind: "libCall", fn: "async.awaitDyn", type: DYN, loc,
+              args: [{
+                kind: "dynCall",
+                callee: { kind: "varRef", localId: cbLocal.id, type: DYN, loc },
+                calleeName: jsFuncNameOf(call.arguments[0]!, lowerer) ?? "onFulfilled",
+                args: handlerArgs,
+                type: DYN,
+                loc,
+              }],
             },
             loc,
           });
@@ -9310,6 +9362,14 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
             type: cbRet,
             loc,
           };
+          // An untyped callback (an `any`/`unknown` value): whatever it returns goes through PromiseResolve, so a
+          // thenable is adopted and awaited (its rejection replaces the outcome) and any other value is ignored.
+          if (untypedHandler(lowerer, call.arguments[0]!)) {
+            const asDyn: IrExpr = cbRet.kind === "dyn" ? invoke
+              : cbRet.kind === "void" ? { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: invoke, loc }], result: dynUndefinedExpr(loc), type: DYN, loc }
+              : lowerer.coerceToExpected(invoke, DYN);
+            return { kind: "exprStmt", expr: { kind: "libCall", fn: "async.awaitDyn", args: [asDyn], type: DYN, loc }, loc };
+          }
           // A returned promise is awaited (a rejection replaces the outcome);
           // any other result is ignored.
           // A promise-bearing union (`void | Promise<void>`) is awaited by its
@@ -9438,23 +9498,27 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
             vLocal ? { kind: "varDecl", localId: vLocal.id, init: awaited, loc } : { kind: "exprStmt", expr: awaited, loc },
             { kind: "return", value: vLocal ? lowerer.coerceToExpected(varRef(vLocal.id, inner, loc), DYN) : dynUndefinedExpr(loc), loc },
           ];
+          // The derived promise adopts what the handler returns (a promise or any thenable), as JavaScript resolves it.
           const catchBody: IrStmt[] = [
             {
               kind: "return",
               value: {
-                kind: "dynCall",
-                callee: { kind: "varRef", localId: cbLocal.id, type: DYN, loc },
-                calleeName: jsFuncNameOf(call.arguments[0]!, lowerer) ?? "onRejected",
-                args: [
-                  {
-                    kind: "caughtToDyn",
-                    value: { kind: "varRef", localId: eLocal.id, type: CAUGHT, loc },
-                    type: DYN,
-                    loc,
-                  },
-                ],
-                type: DYN,
-                loc,
+                kind: "libCall", fn: "async.awaitDyn", type: DYN, loc,
+                args: [{
+                  kind: "dynCall",
+                  callee: { kind: "varRef", localId: cbLocal.id, type: DYN, loc },
+                  calleeName: jsFuncNameOf(call.arguments[0]!, lowerer) ?? "onRejected",
+                  args: [
+                    {
+                      kind: "caughtToDyn",
+                      value: { kind: "varRef", localId: eLocal.id, type: CAUGHT, loc },
+                      type: DYN,
+                      loc,
+                    },
+                  ],
+                  type: DYN,
+                  loc,
+                }],
               },
               loc,
             },
@@ -13242,6 +13306,12 @@ function hasUseStrictPrologue(sf: ts.SourceFile): boolean {
 /** The promise a `.then(...)` call produces. Through an optional chain
  * (`d?.lost?.then(f)`) the checker spells `Promise<R> | undefined`; the
  * present arm is the call's own promise (the chain supplies the absent arm). */
+/** A promise reaction's handler argument whose checker type is `any` or `unknown` (an untyped parameter or value): the
+ * checker's result type for the reaction is not the handler's. */
+function untypedHandler(lowerer: Lowerer, node: ts.Expression): boolean {
+  return (lowerer.typeOf(node).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+}
+
 function promiseCallResultType(lowerer: Lowerer, call: ts.CallExpression): IrType | null {
   const mapped = lowerer.mapTypeOf(lowerer.typeOf(call));
   if (mapped?.kind === "union") {

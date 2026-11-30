@@ -22,6 +22,6 @@
       "default": "./dist/dom.js"
     }
   },
-  "files": ["src", "dist", "docs", "README.md", "LICENSE", "NOTICE"],
+  "files": ["src", "dist", "docs", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
   "publishConfig": { "access": "public" }
 }

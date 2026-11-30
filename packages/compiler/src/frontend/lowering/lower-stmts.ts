@@ -32,7 +32,7 @@ import { bindingContextualGenericFnNodeOf, bindingGenericFnAliasInfoOf, bindingG
 import { isMixinFnBinding, mixinResultBindingClassOf } from "./lower-mixins.js";
 import type { ClassInfo, ClassIteratorInfo } from "./lower-classes.js";
 import { isCompiledPrototypeMember } from "./class-prototypes.js";
-import { classStaticDataFor } from "./class-static-data.js";
+import { classStaticDataFor, classStaticStorageOf, lowerStaticSlotValue } from "./class-static-data.js";
 import { objectFactorySignature } from "./object-factory-new.js";
 import { isClassCallback, lowerClassCallbackAssign } from "./class-callbacks.js";
 import { classForInHasKey, classPropertiesHelper } from "./class-dynamic-dispatch.js";
@@ -44,6 +44,7 @@ import { lowerEnumDeclaration } from "./lower-enums.js";
 import { abstractPropertyDeclOf, aliasTypeofNarrows, isMatchSliceType, lowerAbsenceProbe, lowerCompoundValueToTarget, lowerElementCompound, lowerIncDec, lowerGroupsProjection, lowerMatchProp, matchResultNamedGroupsOf, refuseMatchResultWrite, runtimeOptionalGuardIds, runtimeOptionalTrueIds, symbolFieldInfo, withRuntimeOptionalNarrowed } from "./lower-exprs.js";
 import { globalSymbolKey } from "./expressions/global-symbols.js";
 import { lowerShortCircuitAssignment } from "./expressions/nullish-assignment.js";
+import { lowerBrandedPrivateWrite } from "./lower-exprs.js";
 import { incDecOperand, jsIncDecOfDyn, lowerOptionalNumber, optionalNumberSlot } from "./lower-exprs.js";
 import { lowerEnvironmentKey, lowerNativeFunctionAssignment, pageErrorHookOf, unionMemberRead } from "./lower-exprs.js";
 import { isNativeProxyInitializer } from "./expressions/native-proxy.js";
@@ -4362,6 +4363,11 @@ export function lowerVarDecl(lowerer: Lowerer, decl: ts.VariableDeclaration, isL
       (init.type.kind === "moduleNs" ? init.type : null) ??
       (init.type.kind === "dyn" ? DYN : null);
     if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) && init.type.kind === "func") type = init.type;
+    // A JS binding of a promise the checker calls `Promise<void>` whose initializer lowered as a promise of an untyped
+    // value (a reaction whose handler is untyped: the checker inferred its result from `any`): the binding holds the
+    // value the promise settles with, so it keeps the initializer's type rather than discarding the value.
+    if (isJsSourceFile(decl.getSourceFile()) && !decl.type && !hasJsTypeAnnotation(decl) &&
+        init.type.kind === "promise" && init.type.inner.kind === "dyn" && type?.kind === "promise" && type.inner.kind === "void") type = init.type;
     if (
       lowerer.implicitParamTypes !== null &&
       init.type.kind === "dyn" &&
@@ -5785,6 +5791,8 @@ export function isStrictDelete(node: ts.DeleteExpression): boolean {
     if (ts.isVoidExpression(expr)) return lowerExprStatement(lowerer, expr.expression);
     if (ts.isBinaryExpression(expr)) {
       const opKind = expr.operatorToken.kind;
+      const privateWrite = lowerBrandedPrivateWrite(lowerer, expr);
+      if (privateWrite) return { kind: "block", body: privateWrite.stmts, loc: locOf(expr) };
       // Statement-position comma (`({} = a, [] = a);`, `i++, j++` in a
       // for-incrementor): both operands run for effect in source order and
       // both values are discarded — a block of the two statement
@@ -5953,6 +5961,17 @@ export function isStrictDelete(node: ts.DeleteExpression): boolean {
           // SUBCLASS name (`D.x = v` creates an OWN property on D in JS —
           // different storage) and through class VALUES (the same dynamic
           // story) are named fences, never a silently-wrong global write.
+          if (!expr.left.questionDotToken) {
+            // A static the class body never declares as a field: the class value's own property (live statics) or
+            // the class's static bag, written by key.
+            const storage = classStaticStorageOf(lowerer, expr.left.expression, expr.left.name.text, locOf(expr.left));
+            if (storage) {
+              const loc = locOf(expr);
+              const key: IrExpr = { kind: "strLit", value: expr.left.name.text, type: STRING, loc };
+              const value = lowerStaticSlotValue(lowerer, expr.right);
+              return { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.keySet", args: [storage, key, value], type: VOID, loc }, loc };
+            }
+          }
           if (!expr.left.questionDotToken && (ts.isIdentifier(expr.left.expression) || expr.left.expression.kind === ts.SyntaxKind.ThisKeyword)) {
             // The receiver must BE the class exactly (its name, or a
             // const binding holding a class expression) — a general class

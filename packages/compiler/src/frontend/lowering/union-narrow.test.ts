@@ -78,3 +78,11 @@ test("a deferred read requires a real undefined tag", () => {
   const value: IrExpr = { kind: "boolLit", value: false, type: BOOL, loc };
   expect(buildUnionNarrow("bad", from, BOOL, loc, () => "", value)).toBeNull();
 });
+
+test("a string slot takes only the null string as its undefined default", () => {
+  const nullString: IrExpr = { kind: "libCall", fn: "str.undefined", args: [], type: STRING, loc };
+  const from: IrUnionDef = { id: "su", arms: [STRING, UNDEFINED_T] };
+  expect(buildUnionNarrow("ok", from, STRING, loc, () => "", nullString)).not.toBeNull();
+  const text: IrExpr = { kind: "strLit", value: "", type: STRING, loc };
+  expect(buildUnionNarrow("bad", from, STRING, loc, () => "", text)).toBeNull();
+});

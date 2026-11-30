@@ -263,3 +263,63 @@ The compiled object model's shapes now carry accessors and attributes, and the a
 </table>
 
 - **Solid and Svelte, published** (`receipts/object-model-quick.json`, 1 page per operation, then select, remove, clear and create1k again at 3 pages): no regression. At 3 pages the ratios before and after were solid 3.31 and 2.81 (select), 2.10 and 2.05 (remove), 1.24 and 1.18 (clear), 1.78 and 1.71 (create1k); svelte 8.81 and 7.32, 2.35 and 2.22, 2.00 and 2.09, 2.76 and 2.68.
+
+## LUI tuned for WasmGC (1130)
+
+LUI (`packages/lui`) kept its Elm API (a model, messages, a pure `update`, a `view` of `h()` trees) and changed underneath it. The design is in `private/docs-draft/DESIGN-lui-wasmgc-1130.md` and `DESIGN-sparse-records-1130.md`.
+
+What changed:
+
+- **No `instanceof` per element.** The SVG context is passed down in compiled code, the class is set as an attribute, and the page globals are held in a compiled object. These were 80 of the 116 host calls per row of create1k.
+- **A minimal-move keyed diff.** A longest-increasing-subsequence pass means swapping rows 1 and 998 moves 2 rows instead of 997. A list whose children all leave is cleared with one `textContent` write.
+- **Templates by shape** (`templates.ts`):
+  - The first subtree of a shape (its tags, child counts and node kinds) becomes the prototype, and the second builds a template from it, which the page parses once.
+  - The parse is checked node by node, and a shape the page parses differently is never templated.
+  - Later subtrees of the shape are a clone, patched from the prototype. The DOM is the same as without templates, outerHTML and attribute order included: an instance whose attributes are not an ordered subset of the prototype's goes through create().
+  - Per call, a clone is one `cloneNode(true)` (now a named host import). On the stream it is the existing `cloneTemplate`.
+- **Delegated events on the stream.** Each bubbling type has one listener at the document. The path is fixed at dispatch, `currentTarget` is the element whose handler runs, and a non-bubbling synthetic event is caught at its target by a capture listener.
+- **Lazy memory by position** instead of two map operations per row.
+- **No hole for whole-children `null`.** An element whose children are null, undefined or a boolean has no children: it used to hold one empty text node, which HTML cannot express. This and the two bug fixes below are in `packages/lui/CHANGELOG.md`.
+- **Two bug fixes:** a repeated key no longer leaves an orphaned node, and a repeated lazy key no longer shares one subtree.
+
+The compiler gained two things:
+- a named host import for `cloneNode`;
+- sparse records, opt-in (`SCRIPTC_WASMGC_SPARSE_RECORDS=1`). A record type with many optional fields keeps the fields its literals set often inline, and the rest in a bag with a presence mask. LUI's `Attrs` literal falls from 288 to 32 bytes, and create1k's allocation from 5,035 to 3,073 bytes per row. No other app here has a qualifying shape, and their modules are byte-identical with it on.
+
+New tests are in `packages/lui/test/patcher.ts`, run in three lanes (JavaScript, and compiled per call and on the stream). The lanes must agree.
+
+Results, from `receipts/lui-1130-final.json` (4 fresh pages per operation and lane, interleaved, 0 errors), in milliseconds:
+- "before" for LUI's compiled lanes is `receipts/lui-1130-base.json`, an earlier run of the same machine type;
+- the LUI JavaScript "before" is the baseline JavaScript build, measured in the same run as "after";
+- the sparse-records columns are built with the variable on.
+
+<table>
+<thead><tr><th>Operation</th><th>solid js</th><th>lui js, before → after</th><th>lui port, before → after</th><th>lui stream, before → after</th><th>lui port, sparse records</th><th>lui stream, sparse records</th></tr></thead>
+<tbody>
+<tr><td>create1k</td><td>4.12 ms</td><td>8.12 → 7.02</td><td>12.0 → 9.86</td><td>11.9 → 10.6</td><td>10.3</td><td>9.72</td></tr>
+<tr><td>replace1k</td><td>7.29 ms</td><td>12.4 → 10.2</td><td>16.2 → 12.8</td><td>17.8 → 13.5</td><td>12.3</td><td>12.8</td></tr>
+<tr><td>update10th</td><td>0.430 ms</td><td>1.09 → 1.01</td><td>1.12 → 1.31</td><td>1.24 → 1.51</td><td>1.14</td><td>1.33</td></tr>
+<tr><td>select</td><td>0.155 ms</td><td>0.470 → 0.385</td><td>0.480 → 0.530</td><td>0.500 → 0.672</td><td>0.560</td><td>0.720</td></tr>
+<tr><td>swap</td><td>0.428 ms</td><td>5.00 → 0.577</td><td>4.66 → 0.745</td><td>4.79 → 0.882</td><td>0.793</td><td>0.885</td></tr>
+<tr><td>remove</td><td>0.320 ms</td><td>0.377 → 0.378</td><td>0.515 → 0.548</td><td>0.565 → 0.673</td><td>0.527</td><td>0.727</td></tr>
+<tr><td>create10k</td><td>38.6 ms</td><td>85.0 → 79.2</td><td>164.5 → 132.6</td><td>176.0 → 145.8</td><td>116.7</td><td>116.8</td></tr>
+<tr><td>append1k</td><td>4.64 ms</td><td>8.29 → 7.62</td><td>13.1 → 10.2</td><td>12.6 → 12.1</td><td>9.25</td><td>9.57</td></tr>
+<tr><td>clear</td><td>3.55 ms</td><td>4.41 → 3.49</td><td>3.97 → 3.54</td><td>6.15 → 4.22</td><td>3.54</td><td>4.82</td></tr>
+<tr><td>cycle</td><td>0.006 ms</td><td>0.013 → 0.012</td><td>0.019 → 0.023</td><td>0.026 → 0.029</td><td>0.025</td><td>0.048</td></tr>
+</tbody>
+</table>
+
+How to read the table:
+
+- **This run was slower than the baseline run.** In the baseline run, select took 0.333 ms in LUI's JavaScript lane, and the same build took 0.470 ms here. So for the sub-millisecond operations, compare against the baseline JavaScript build in the same run:
+  - per call: select 1.44 → 1.13, update10th 1.03 → 1.21, remove 1.34 → 1.45, swap 0.93 → 0.15;
+  - on the stream: select 1.50 → 1.43, update10th 1.14 → 1.39.
+  These operations are dominated by garbage collection (53–66% of their CPU profiles) and by the click itself, and they move with heap layout from run to run.
+- **Solid's JavaScript lane is not matched on creation.** LUI compiled is 2.2–2.5 times Solid's JavaScript on create1k, replace1k and create10k (2.0–2.4 with sparse records), and 1.2–2.9 times on the row operations. On clear it is at parity (per call).
+- **What remains of creation is LUI's virtual DOM itself.** Compiled LUI builds about 90 objects per row: vnodes, Attrs records, union boxes for `Children` values, child lists and closures. LUI's own JavaScript lane, which runs the same diff, is 1.7 times Solid's JavaScript on create1k. The union boxes and child lists (31% of the bytes per row) are the next compiler lever, assigned to the closure-environments work.
+- **Host calls per operation** (`receipts/lui-1130-final-counts.json`):
+  - per call, create1k fell from 116,011 to 17,015 (6,000 `firstChild` and 3,000 `nextSibling` of the clone binding, 2,000 text writes, 4,000 listeners, 1,000 clones and 1,000 inserts);
+  - on the stream, from 1,014 to 28, about 16 of them per event (the delegated dispatch);
+  - swap fell from 2,007 to 17, and clear from 1,010 to 11.
+- **Delegation's cost per event.** On the stream it took create1k from 10.2 to 8.9 ms in its own A/B. The row operations' extra 16 host calls are per event, not per row. My step-5 commit message blamed lazily cloned rows for that operations' increase, but that is wrong: dom-stream settles only the clone at the event's target.
+- **Sparse records** take create10k from 133 to 117 ms per call and from 146 to 117 on the stream, and append1k from 10.2 to 9.2 and from 12.1 to 9.6. The other operations stay within the run's spread. The module is 6.4% larger. 99.4% of bag reads are answered by the presence mask without a search (`receipts/lui-1130-sparse-reads.json`).

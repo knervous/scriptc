@@ -8,9 +8,10 @@ import { arrayValueRead, arrayValueStore } from "../array-values.js";
 import { fenceNodeModuleMutation } from "../lower-node-module.js";
 import { globalSymbolKey } from "./global-symbols.js";
 import { tryLowerExpression } from "./try-lower-expression.js";
+import { classStaticStorageOf } from "../class-static-data.js";
 import { browserTarget } from "../../browser-target.js";
 import { planUnionFieldWrite } from "./union-field-write.js";
-import { lowerRecordPropertyKey, unionMemberRead } from "../lower-exprs.js";
+import { brandedPrivateTarget, lowerRecordPropertyKey, unionMemberRead, untypedPrivateAccess } from "../lower-exprs.js";
 
 /** The reference and its read evaluate once; the write exists only in the
  * selected branch. In particular an accessor setter never runs for a kept value. */
@@ -35,6 +36,12 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
     storage = binding.type;
     read = varRef(binding.id, binding.type, locOf(target));
     write = (value) => ({ kind: "assign", localId: binding.id, value, loc });
+  } else if (untypedPrivateAccess(lowerer, target)) {
+    // `o.#x ??= v` through an untyped receiver: the private brand decides (brandedPrivateTarget).
+    const t = brandedPrivateTarget(lowerer, target, prefix);
+    read = t.read;
+    storage = t.storage;
+    write = t.write;
   } else if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
     fenceNodeModuleMutation(lowerer, target, "assignment");
     if (target.questionDotToken || target.expression.kind === ts.SyntaxKind.SuperKeyword) {
@@ -48,8 +55,10 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
       write = (value) => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.globalSymbolSet", args: [key, value], type: VOID, loc }, loc });
     } else if (ts.isPropertyAccessExpression(target)) {
       const probed = tryLowerExpression(lowerer, target.expression);
-      if (probed?.type.kind === "dyn") {
-        const receiver = save(probed, "%shortCircuitReceiver");
+      const staticStorage = probed?.type.kind === "dyn" ? null : classStaticStorageOf(lowerer, target.expression, target.name.text, loc);
+      if (probed?.type.kind === "dyn" || staticStorage) {
+        // A dynamic receiver, or a static the class body never declares as a field (its class value or static bag).
+        const receiver = save(staticStorage ?? probed!, "%shortCircuitReceiver");
         const key: IrExpr = { kind: "strLit", value: target.name.text, type: STRING, loc };
         storage = DYN;
         read = { kind: "dynKeyGet", key, value: receiver, type: DYN, loc };

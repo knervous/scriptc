@@ -21,6 +21,12 @@ export const browserTarget = (): boolean => browser;
 let native = false;
 export const setNativeDyn = (on: boolean): void => { native = on; };
 export const nativeDyn = (): boolean => native;
+/** Undefined slots (SCRIPTC_WASMGC_UNDEFINED_SLOTS=1, opt-in while it is measured): on the WasmGC lanes, JavaScript's
+ * undefined reaching a slot declared `number` (an element read past the end, a missing dictionary key, a checked value
+ * from untyped code) is held there as the reserved undefined NaN, as JavaScript holds it, instead of trapping. */
+let undefinedSlotsOption = false;
+export const setUndefinedSlots = (on: boolean): void => { undefinedSlotsOption = on; };
+export const undefinedSlots = (): boolean => undefinedSlotsOption || process.env["SCRIPTC_WASMGC_UNDEFINED_SLOTS"] === "1";
 /** Typed JavaScript class instances (browser target with native dyn): a JS class instance held by a never-reassigned
  * `const x = new C(…)` keeps its class type where it is used as a method uses `this`. On by default;
  * SCRIPTC_NO_JS_TYPED_OBJECTS=1 turns it off (A/B measurement). */

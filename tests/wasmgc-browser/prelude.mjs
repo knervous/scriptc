@@ -262,6 +262,25 @@ globalThis.auditExpandoPass = (node, key, cb) => cb(node[key]);
 }
 // Page-made bigints (opaque to compiled code): equal by value, made separately, in the order a page bridge would hand them out (a physics body id).
 globalThis.auditBig = () => ({ ids: [12345678901234567890n, 1n << 70n, -5n, 0n], again: [BigInt("12345678901234567890"), 2n ** 70n, -5n, -0n], text: "12345678901234567890" });
+// Page-side receivers of cloneNode() and cloneNode(deep) (DOM_DIRECT, js.dom.cloneNode.<argc>): a node-like class whose
+// clones copy their children when deep, an own-property method, and an object without the method.
+globalThis.auditClone = () => {
+  class FakeNode {
+    constructor(name, kids = []) { this.name = name; this.kids = kids; this.deep = undefined; }
+    cloneNode(deep) {
+      const copy = new FakeNode(this.name + "'", deep ? this.kids.map((k) => k.cloneNode(true)) : []);
+      copy.deep = arguments.length === 0 ? "none" : String(deep);
+      return copy;
+    }
+  }
+  const describe = (n) => n.name + "(" + n.kids.map(describe).join(",") + ")" + (n.deep === undefined ? "" : ":" + n.deep);
+  return {
+    tree: new FakeNode("row", [new FakeNode("td"), new FakeNode("td", [new FakeNode("a")])]),
+    own: { cloneNode: (d) => ({ own: true, deep: String(d) }) },
+    missing: { name: "missing" },
+    describe,
+  };
+};
 // A page-side DOM stand-in (DOM_DIRECT, js.dom.*): prototype methods and
 // accessors as the DOM has them, plus the receivers a by-name call must
 // still treat exactly: own and subclass overrides, a prototype patched

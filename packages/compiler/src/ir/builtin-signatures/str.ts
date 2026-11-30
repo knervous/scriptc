@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { arrayOf, BOOL, DYN, F64, STRING } from "../ir.js";
 import { defineLibFnSignatures } from "./shared.js";
 
@@ -18,6 +19,18 @@ export const strSignatures = defineLibFnSignatures({
   // chain of global one-character replacements.
   "str.replaceChars": { argTypes: [STRING, STRING, STRING], result: STRING },
   "str.codePoints": { argTypes: [STRING], result: arrayOf(STRING) },
+  /** The code unit `s[i]` reads (WasmGC char-unit-locals-wasmgc.ts): NaN where `s[i]` is undefined (an index out of
+   * range, negative, fractional or NaN). */
+  "str.unitAt": { argTypes: [STRING, F64], result: F64 },
+  /** experimentalUndefinedSlots (WasmGC): JavaScript's undefined in a string slot (the null string), a test for it,
+   * and typeof of a string slot ("undefined" or "string"). */
+  "str.undefined": { argTypes: [], result: STRING },
+  "str.isUndefined": { argTypes: [STRING], result: BOOL },
+  "str.typeof": { argTypes: [STRING], result: STRING },
+  /** A string slot's text: "undefined" for undefined, the string otherwise (String(v), `${v}`). */
+  "str.text": { argTypes: [STRING], result: STRING },
+  /** A string method's receiver (the method's name second): undefined throws Node's TypeError. Emitter-built only. */
+  "str.receiver": { argTypes: [STRING, STRING], result: STRING },
   /** The static URI component codecs (scr_string.c), ECMA-262 Encode/
    * Decode with the component sets over the runtime's UTF-8 strings.
    * str.encodeUriComponent percent-encodes every byte outside the

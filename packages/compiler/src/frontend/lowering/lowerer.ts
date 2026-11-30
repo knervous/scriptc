@@ -9,7 +9,7 @@ import { intrinsicPragma } from "../../ir/intrinsic-libraries.js";
 import { checkContracts } from "../../contracts/check.js";
 import { collectContractAnnotations } from "../contract-types.js";
 import { HEADER_PLACEHOLDER_CODE, objectModuleHash, objectModuleTag, type ObjectUnit } from "../../link/module-tag.js";
-import { nativeAnyEnabled, browserTarget, jsTypedObjectsEnabled, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, pageBuffersStayPageEnabled, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath } from "../browser-target.js";
+import { nativeAnyEnabled, undefinedSlots, browserTarget, jsTypedObjectsEnabled, wasmGcLaneTarget, defines, isDomLibFile, isNodeWebGlobalMirror, nativeDyn, pageBuffersStayPageEnabled, hostHandlesEnabled, interfaceClassArmsEnabled, stripSourceSites, sourcePathPrefixMap, sourceSitePath } from "../browser-target.js";
 import { trapUnimplementedVirtualCalls } from "./unimplemented-virtual.js";
 import { ensureArrayConstructorValue, ensureObjectConstructorValue, ensurePrimitiveCtorValues, ensureSymbolCtorValue, lowerReflectValue, lowerUtilTypeValue, pathModuleValue, utilTypesModuleValue } from "./lower-builtin-values.js";
 import { everyExprChild, everyStmtChild, transformStmtList } from "../../ir/traverse.js";
@@ -858,6 +858,15 @@ export function dynUndefinedExpr(loc: SrcLoc): IrExpr {
  * symbol-to-string TypeError). kind 0 Error / 1 TypeError / 2 RangeError;
  * an empty code means no code slot. `type` is the replaced expression's
  * own (never materialized — the global.undefRead pattern). */
+/** Whether a statement list opens with the "use strict" directive (the directive prologue). */
+function strictDirective(statements: readonly ts.Statement[]): boolean {
+  for (const statement of statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) return false;
+    if (statement.expression.text === "use strict") return true;
+  }
+  return false;
+}
+
 export function nodeThrowExpr(kind: 0 | 1 | 2 | 5, code: string, message: string, type: IrType, loc: SrcLoc): IrExpr {
   return {
     kind: "libCall",
@@ -1255,6 +1264,48 @@ function byName(fns: readonly IrFunction[]): IrFunction[] {
  * and for instances whose checker type does not map (experiment, off by default). */
 export function typedJsLocals(): boolean {
   return jsTypedObjectsEnabled() && process.env["SCRIPTC_JS_TYPED_LOCALS"] === "1";
+}
+
+/** A map keyed by AST node whose entries are visible only while the function context that set them is current (see
+ * Lowerer.chainRecvByNode). */
+export class FnScopedNodeMap<V> {
+  /** Per node, the value per owning function context: a context's set and delete never touch another's entry. */
+  private readonly entries = new Map<ts.Node, Map<unknown, V>>();
+  private count = 0;
+  constructor(private readonly current: () => unknown) {}
+  get(node: ts.Node): V | undefined {
+    return this.entries.get(node)?.get(this.current());
+  }
+  has(node: ts.Node): boolean {
+    return this.entries.get(node)?.has(this.current()) ?? false;
+  }
+  set(node: ts.Node, value: V): this {
+    let owners = this.entries.get(node);
+    if (owners === undefined) this.entries.set(node, (owners = new Map()));
+    const owner = this.current();
+    if (!owners.has(owner)) this.count++;
+    owners.set(owner, value);
+    return this;
+  }
+  delete(node: ts.Node): boolean {
+    const owners = this.entries.get(node);
+    if (owners === undefined || !owners.delete(this.current())) return false;
+    this.count--;
+    if (owners.size === 0) this.entries.delete(node);
+    return true;
+  }
+  /** Entries of every context (a change in it says an entry was set or deleted somewhere). */
+  get size(): number {
+    return this.count;
+  }
+}
+/** The set form of FnScopedNodeMap. */
+export class FnScopedNodeSet {
+  private readonly map: FnScopedNodeMap<true>;
+  constructor(current: () => unknown) { this.map = new FnScopedNodeMap<true>(current); }
+  has(node: ts.Node): boolean { return this.map.has(node); }
+  add(node: ts.Node): this { this.map.set(node, true); return this; }
+  delete(node: ts.Node): boolean { return this.map.delete(node); }
 }
 
 export class Lowerer {
@@ -2011,9 +2062,14 @@ export class Lowerer {
    * of re-lowering, its checker type reads non-nullish (typeOf), and the
    * node carrying the ?. token is marked handled so the receiver-typed
    * lowerings stop declining it (chainBlocked). */
-  readonly chainRecvByNode = new Map<ts.Node, IrExpr>();
-  readonly chainNarrowedType = new Map<ts.Node, ts.Type>();
-  readonly chainHandled = new Set<ts.Node>();
+  //
+  // The entries belong to the function being lowered when they were set (the top of fnStack). A chain's body can lower
+  // another copy of the same function, for instance when the function passes itself as an argument of the chained call
+  // (`o.f?.(build)` inside `build`) and the reference lowers its body again: that copy sees none of the outer chain's
+  // entries, so its own chain over the same nodes lowers as its own.
+  readonly chainRecvByNode = new FnScopedNodeMap<IrExpr>(() => this.fnStack[this.fnStack.length - 1]);
+  readonly chainNarrowedType = new FnScopedNodeMap<ts.Type>(() => this.fnStack[this.fnStack.length - 1]);
+  readonly chainHandled = new FnScopedNodeSet(() => this.fnStack[this.fnStack.length - 1]);
   /** for-of-over-matchAll bindings whose `.index` reads the companion-index
    * array: binding SYMBOL → the hidden number[] of match start indices plus
    * the hidden cursor holding THIS iteration's position (registered while
@@ -2050,6 +2106,13 @@ export class Lowerer {
   /** Descendant writes must widen the original JS field before collecting
    * any class layout; base and derived instances share its storage ABI. */
   readonly inheritedJsFieldWrites = new Map<ts.ClassDeclaration | ts.ClassExpression, Map<string, ts.Expression[]>>();
+  /** JS classes a statement outside the body reassigns a declared static method or accessor of (`C.Parse = fn`):
+   * their statics are live constructor properties, so the reassignment is the one every call then reads. */
+  readonly reassignedStaticClasses = new Map<ts.ClassDeclaration | ts.ClassExpression, Set<string>>();
+  /** Expressions whose value lands in untyped static storage (a class value's own property or its static bag): a
+   * function value there is called with JS arity, missing arguments arriving as undefined, so its optional and
+   * defaulted parameters need no completed-signature slot. */
+  readonly dynStaticSlotValues = new Set<ts.Node>();
   /** Largest fixed argument list below a JS method, discovered before any
    * base vtable signature is collected. Unused checked slots carry undefined. */
   readonly virtualJsMethodArity = new Map<ts.MethodDeclaration, number>();
@@ -3443,8 +3506,24 @@ export class Lowerer {
    * flag at their global, classes are refused (their uses have no checked form). */
   /** Sloppy-mode JavaScript sources of the program (IrModule.sloppyFiles). */
   sloppyFiles: string[] = [];
+  /** The strict regions of the sloppy files (IrModule.sloppyStrictRanges). */
+  sloppyStrictRanges: SrcLoc[] = [];
   computeSloppyFiles(parts: FileParts[]): void {
-    this.sloppyFiles = parts.filter((fp) => !isStrictSourceFile(fp.sf)).map((fp) => fp.sf.fileName);
+    const sloppy = parts.filter((fp) => !isStrictSourceFile(fp.sf));
+    this.sloppyFiles = sloppy.map((fp) => fp.sf.fileName);
+    this.sloppyStrictRanges = [];
+    const visit = (node: ts.Node): void => {
+      // A class body, and a function whose own body opens with the directive: strict code inside a sloppy file (its
+      // nested functions with it, which the outer range covers).
+      if (ts.isClassDeclaration(node) || ts.isClassExpression(node) ||
+          (ts.isFunctionLike(node) && "body" in node && node.body !== undefined && ts.isBlock(node.body as ts.Node) &&
+            strictDirective((node.body as ts.Block).statements))) {
+        this.sloppyStrictRanges.push(locOf(node));
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const fp of sloppy) ts.forEachChild(fp.sf, visit);
   }
 
   analyzeEarlyTdz(parts: FileParts[]): void {
@@ -5342,6 +5421,7 @@ export class Lowerer {
             // Node runs a CommonJS main synchronously: its first checkpoint drains nextTick callbacks before promise jobs.
             ...(!wasmGcLaneTarget() && entryIsCommonJs(this.entry) ? { commonJsEntry: true } : {}),
             ...(this.sloppyFiles.length > 0 ? { sloppyFiles: this.sloppyFiles } : {}),
+            ...(this.sloppyStrictRanges.length > 0 ? { sloppyStrictRanges: this.sloppyStrictRanges } : {}),
             sourceFile: this.entry.fileName,
             functions,
             classes: artifacts.classes,
@@ -6610,6 +6690,16 @@ export class Lowerer {
     return fenceStaticReadableStreamMember(this, access, use);
   }
 
+  /** `C.name` where `name` is a declared static of a JS class that code outside the body reassigns. */
+  isReassignedStatic(access: ts.PropertyAccessExpression): boolean {
+    const symbol = this.checker.getSymbolAtLocation(access.name);
+    for (const decl of symbol ? this.checker.declarationsOf(symbol) : []) {
+      const cls = decl.parent;
+      if ((ts.isClassDeclaration(cls) || ts.isClassExpression(cls)) && this.reassignedStaticClasses.get(cls)?.has(access.name.text)) return true;
+    }
+    return false;
+  }
+
   typeOf(node: ts.Node): ts.Type {
     if (ts.isPropertyAccessExpression(node) && isJsSourceFile(node.getSourceFile())) {
       const receiver = node.expression.kind === ts.SyntaxKind.ThisKeyword && this.fnStack.length > 0
@@ -6618,6 +6708,14 @@ export class Lowerer {
         ? this.currentClass : null;
       if (receiver?.kind === "object" && this.classes.get(receiver.className)?.fields.get(node.name.text)?.kind === "dyn" ||
           checkedThis?.fields.get(node.name.text)?.kind === "dyn") {
+        return this.checker.getUnknownType();
+      }
+    }
+    // A reassigned static (`VertexData.CreatePlane = CreatePlaneVertexData` over a throwing placeholder) reads and
+    // answers whatever was assigned: the placeholder declaration's type says nothing about it.
+    if (this.reassignedStaticClasses.size > 0 && isJsSourceFile(node.getSourceFile())) {
+      const access = ts.isCallExpression(node) ? node.expression : node;
+      if (ts.isPropertyAccessExpression(access) && ts.isIdentifier(access.name) && this.isReassignedStatic(access)) {
         return this.checker.getUnknownType();
       }
     }
@@ -9926,7 +10024,10 @@ export class Lowerer {
     if (!from || isUnitType(target)) return null;
     const tag = this.armTag(fromId, target);
     if (tag < 0) return null;
-    const key = `${fromId}:${tag}`;
+    // Undefined slots: a number slot holds the undefined arm as JavaScript's undefined (num.undefined) instead of trapping.
+    // A string slot holds it as the null string (str.undefined), the representation `string | undefined` already has.
+    const holdsUndefined = (target.kind === "f64" || target.kind === "string") && undefinedSlots() && wasmGcLaneTarget() && from.arms.some((a) => a.kind === "undefinedT");
+    const key = `${fromId}:${tag}${holdsUndefined ? ":u" : ""}`;
     const existing = this.narrowHelpers.get(key);
     if (existing) {
       this.checkedNarrowHelpers.add(existing);
@@ -9935,7 +10036,8 @@ export class Lowerer {
     const name = keyedHelperName(this, "%union.narrow", key);
     this.narrowHelpers.set(key, name);
     this.checkedNarrowHelpers.add(name);
-    const fn = buildUnionNarrow(name, from, target, loc, (type) => this.fmt(type));
+    const fn = buildUnionNarrow(name, from, target, loc, (type) => this.fmt(type),
+      holdsUndefined ? (target.kind === "string" ? { kind: "libCall", fn: "str.undefined", args: [], type: STRING, loc } : { kind: "libCall", fn: "num.undefined", args: [], type: F64, loc }) : null);
     if (!fn) throw new InternalCompilerError("lowerer bug: invalid checked union extraction");
     this.liftedFns.push(fn);
     return name;

@@ -274,6 +274,13 @@ export interface CompileBaseOptions {
    * variable keeps the page's buffer: the page gets its own buffer back, and later views see the page's writes
    * made before them, but writes through a compiled view stay in the copy. */
   experimentalPageBuffersStayPage?: boolean;
+  /** WasmGC lanes: JavaScript's undefined reaching a slot declared `number` is held there (the reserved undefined NaN)
+   * instead of trapping. Also SCRIPTC_WASMGC_UNDEFINED_SLOTS=1. Opt-in while it is measured. */
+  experimentalUndefinedSlots?: boolean;
+  /** WasmGC native lanes: a cast of an untyped object to a pure dictionary (`unknown as Record<string, T>`) is a view of
+   * that object (reads checked per read, writes, deletes and keys the object's own) instead of a checked copy. Also
+   * SCRIPTC_WASMGC_CAST_WRITE_THROUGH=1. Opt-in while it is measured. */
+  experimentalCastWriteThrough?: boolean;
   /** Native-host builds (docs/HOST_IMPORT_ABI.md §5/§7): page nodes arrive as the host's
    * handle struct; compiled-value tests treat it as a page value. */
   hostHandles?: boolean;

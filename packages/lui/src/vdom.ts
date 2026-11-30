@@ -5,11 +5,13 @@
 // event handlers are closures read through the node's current vnode, so a new closure each render costs nothing.
 
 import {
-  type LElement, type LNode, type LText, FIELD_INPUT, FIELD_NONE, FIELD_SELECT, appendChild, committed, createElement, createPortalContainer,
-  createText, dispatchError, fieldChecked, fieldKind, fieldValue, firstChildOf, inSvg, insertBefore, isConnected, listen, nextSiblingOf,
+  type LElement, type LNode, type LText, FIELD_INPUT, FIELD_NONE, FIELD_SELECT, appendChild, appendText, committed, createElement, createPortalContainer,
+  cleared, clearChildren, cloneTemplate, createText, firstChildOf, dispatchError, fieldChecked, fieldKind, fieldValue, inSvg, insertBefore, isConnected, listen, nextSiblingOf,
   parentOf, removeAttribute, removeChild, removeNode as removeDomNode, replaceChild, setAttribute, setClass, setDefaultChecked,
   setFieldChecked, setFieldValue, setText, unlisten,
 } from '#dom';
+
+import { shapeFor } from './templates';
 
 export type { LElement, LNode, LText };
 
@@ -134,15 +136,23 @@ export interface VElement {
 /** An element's one DOM listener and the vnode it reads: the vnode the element stands for now. */
 export class Listener {
   readonly fn: (event: Event) => void;
-  /** The capture-phase click listener (a separate function: both listeners see the event at the target). */
-  readonly captureFn: (event: Event) => void;
+  private capture: ((event: Event) => void) | null = null;
   constructor(public vnode: VElement) {
     this.fn = (event: Event) => handleEvent(this, event);
-    this.captureFn = (event: Event) => {
-      const a = this.vnode.attrs;
-      if (event.type === 'click' && a.onClickCapture !== undefined && (event instanceof MouseEvent || elsewhere(event))) a.onClickCapture(event as MouseEvent);
-      else if (event.type === 'keydown' && a.onKeyDownCapture !== undefined && (event instanceof KeyboardEvent || elsewhere(event))) a.onKeyDownCapture(event as KeyboardEvent);
-    };
+  }
+  /** The capture-phase listener (a separate function: both listeners see the event at the target), made when first
+   * needed: few elements have one. */
+  get captureFn(): (event: Event) => void {
+    let f = this.capture;
+    if (f === null) {
+      f = (event: Event) => {
+        const a = this.vnode.attrs;
+        if (event.type === 'click' && a.onClickCapture !== undefined && (event instanceof MouseEvent || elsewhere(event))) a.onClickCapture(event as MouseEvent);
+        else if (event.type === 'keydown' && a.onKeyDownCapture !== undefined && (event instanceof KeyboardEvent || elsewhere(event))) a.onKeyDownCapture(event as KeyboardEvent);
+      };
+      this.capture = f;
+    }
+    return f;
   }
 }
 
@@ -215,15 +225,28 @@ const NO_CHILDREN: readonly VNode[] = [];
  * An element vnode; `children` are flattened (text and numbers become text nodes). A null or boolean child keeps its
  * place among unkeyed siblings as an empty text node, as React keeps its hole: a sibling that appears or vanishes
  * must not shift the others onto each other's elements (a stateful element patched into its neighbour keeps its
- * own state). Among keyed siblings the keys carry identity, and holes are dropped.
+ * own state). Among keyed siblings the keys carry identity, and holes are dropped. With no siblings to keep apart (the
+ * children themselves null, undefined or a boolean), there is no hole: the element has no children.
  */
 export function h(tag: string, attrs: Attrs | null, children: Children, key: string | number | null = null): VElement {
   let list: VNode[] = [];
-  flatten(children, list);
-  if (list.some(isHole) && list.some(isKeyed)) list = list.filter((v) => !isHole(v));
+  if (children !== null && children !== undefined && typeof children !== 'boolean') flatten(children, list);
+  if (holesAmongKeyed(list)) list = list.filter((v) => !isHole(v));
   const a = attrs ?? NO_ATTRS;
   return { kind: 'element', tag, key: typeof key === 'string' ? key : null, numKey: typeof key === 'number' ? key : NaN,
-    attrs: a, children: list.length === 0 ? NO_CHILDREN : list, lazyArg: null, handlers: handlerMask(a), handlersHi: handlerMaskHi(a), dom: null, listener: null };
+    attrs: a, children: list.length === 0 ? NO_CHILDREN : list, lazyArg: null, handlers: a === NO_ATTRS ? 0 : handlerMask(a),
+    handlersHi: a === NO_ATTRS ? 0 : handlerMaskHi(a), dom: null, listener: null };
+}
+
+/** Whether `list` has both a hole and a keyed element (one pass). */
+function holesAmongKeyed(list: readonly VNode[]): boolean {
+  let holes = false, keyed = false;
+  for (const v of list) {
+    if (v.kind === 'text') holes ||= v.hole;
+    else keyed ||= v.key !== null || !Number.isNaN(v.numKey);
+    if (holes && keyed) return true;
+  }
+  return false;
 }
 
 /** The <body> containers of live portals, by their placeholder (each removed with its portal). */
@@ -313,26 +336,98 @@ function isLeafList(child: Child): child is readonly Leaf[] {
  * `memory` holds the previous render's subtrees by key; the caller swaps it for the new map after each view.
  */
 export function lazy<A extends object>(key: number, arg: A, view: (arg: A) => VElement, memory: LazyMemory): VElement {
-  const old = memory.previous.get(key);
-  if (old !== undefined && old.lazyArg === arg) {
-    memory.next.set(key, old);
+  const old = memory.find(key);
+  if (old !== null && old.lazyArg === arg) {
+    memory.keep(key, old);
     return old;
   }
   const made = view(arg);
   const node: VElement = { kind: 'element', tag: made.tag, key: null, numKey: key, attrs: made.attrs, children: made.children, lazyArg: arg,
     handlers: made.handlers, handlersHi: made.handlersHi, dom: null, listener: null };
-  memory.next.set(key, node);
+  memory.keep(key, node);
   return node;
 }
 
-/** The subtrees of one lazy list across renders, by numeric key (an id). */
+/**
+ * The subtrees of one lazy list across renders, by numeric key (an id). A view asks for its keys in much the same
+ * order every render, so the previous render's subtrees are kept in order, and a key is looked for where the order
+ * says it should be (and a few places either side); only a view whose order changed a lot falls back to a map.
+ */
 export class LazyMemory {
-  previous = new Map<number, VElement>();
-  next = new Map<number, VElement>();
+  private prevKeys: number[] = [];
+  private prevNodes: VElement[] = [];
+  private nextKeys: number[] = [];
+  private nextNodes: VElement[] = [];
+  /** How far this render's positions are from the previous render's (an insertion or a removal shifts them). */
+  private shift = 0;
+  /** The last previous position found by position: those are found in increasing order, so none is found twice (a
+   * key repeated in one view gets a subtree of its own). */
+  private last = -1;
+  /** The previous render's positions by key, past `last` when made: made at a render's first key not found by
+   * position, and used for those only. A key found is taken out, so nothing is handed out twice. */
+  private byKey: Map<number, number> | null = null;
+
+  /** The previous render's subtree for `key`, or null. */
+  find(key: number): VElement | null {
+    const here = this.nextKeys.length;
+    const at = here + this.shift;
+    const keys = this.prevKeys;
+    // Where the order says, then a few places either side: a row inserted, removed or drawn apart (a selected row).
+    for (let d = 0; d <= 4; d++) {
+      const up = at + d;
+      if (up > this.last && up < keys.length && keys[up] === key) return this.take(key, up, here);
+      const down = at - d;
+      if (d > 0 && down > this.last && down < keys.length && keys[down] === key) return this.take(key, down, here);
+    }
+    let map = this.byKey;
+    if (map === null) {
+      map = new Map<number, number>();
+      for (let i = this.last + 1; i < keys.length; i++) if (!map.has(keys[i]!)) map.set(keys[i]!, i);
+      this.byKey = map;
+    }
+    const found = map.get(key);
+    return found === undefined ? null : this.take(key, found, here);
+  }
+
+  private take(key: number, at: number, here: number): VElement {
+    this.shift = at - here;
+    if (at > this.last) this.last = at;
+    const map = this.byKey;
+    if (map !== null) map.delete(key);
+    return this.prevNodes[at]!;
+  }
+
+  /** `node` is this render's subtree for `key`. */
+  keep(key: number, node: VElement): void {
+    this.nextKeys.push(key);
+    this.nextNodes.push(node);
+  }
+
   /** Called once per render, after the view: this render's subtrees become the previous ones. */
   swap(): void {
-    this.previous = this.next;
-    this.next = new Map<number, VElement>();
+    this.prevKeys = this.nextKeys;
+    this.prevNodes = this.nextNodes;
+    this.nextKeys = [];
+    this.nextNodes = [];
+    this.shift = 0;
+    this.last = -1;
+    this.byKey = null;
+  }
+
+  /** The previous render's subtrees by key (made when asked). */
+  get previous(): Map<number, VElement> {
+    return LazyMemory.mapOf(this.prevKeys, this.prevNodes);
+  }
+
+  /** This render's subtrees so far, by key (made when asked). */
+  get next(): Map<number, VElement> {
+    return LazyMemory.mapOf(this.nextKeys, this.nextNodes);
+  }
+
+  private static mapOf(keys: readonly number[], nodes: readonly VElement[]): Map<number, VElement> {
+    const m = new Map<number, VElement>();
+    for (let i = 0; i < keys.length; i++) m.set(keys[i]!, nodes[i]!);
+    return m;
   }
 }
 
@@ -698,22 +793,90 @@ function selectValue(e: LElement, a: Attrs): void {
 }
 
 export function create(v: VNode, parent: LNode | null = null): LNode {
+  return createIn(v, v.kind === 'text' || v.tag === 'svg' ? SVG_CHILDREN : inSvg(parent) ? SVG_CHILDREN : HTML_CHILDREN);
+}
+
+// Where a node is made, as the patcher knows it without asking the page: its siblings are SVG elements (inside an
+// <svg>, outside a <foreignObject>), HTML elements, or not known yet (a patch from the root: asked of the page once,
+// when the first element is made there).
+const HTML_CHILDREN = 0, SVG_CHILDREN = 1, UNKNOWN_CHILDREN = 2;
+
+/** Whether the children of element `v`, made where `at` says, are SVG (inSvg, from what this side knows). */
+function childrenAt(v: VElement, at: number): number {
+  if (v.tag === 'svg') return SVG_CHILDREN;
+  if (v.tag === 'foreignObject' || v.tag === PORTAL) return HTML_CHILDREN;
+  return at;
+}
+
+/** `at` known: UNKNOWN_CHILDREN asked of the page (the children of `parent`). */
+function known(at: number, parent: LNode): number {
+  return at !== UNKNOWN_CHILDREN ? at : inSvg(parent) ? SVG_CHILDREN : HTML_CHILDREN;
+}
+
+/** create(), with the namespace of the place `v` is made in (`at`, never UNKNOWN_CHILDREN). */
+function createIn(v: VNode, at: number): LNode {
   if (v.kind === 'text') {
     const t = createText(v.text);
     v.dom = t;
     return t;
   }
-  const e = createElement(v.tag, v.tag === 'svg' || inSvg(parent));
+  if (at === HTML_CHILDREN && v.children.length > 1) {
+    const shape = shapeFor(v, urlResolver !== null);
+    if (shape !== null) {
+      const e = cloneTemplate(shape.template!);
+      bindClone(e, shape.proto, v);
+      return e;
+    }
+  }
+  const e = createElement(v.tag, v.tag === 'svg' || at === SVG_CHILDREN);
   applyAttrs(e, NO_ATTRS, v.attrs);
   syncListeners(e, null, v);
   const host = childHost(v, e);
-  for (const c of v.children) appendChild(host, create(c, host));
+  const kids = v.children;
+  const only = kids.length === 1 ? kids[0]! : null;
+  if (only !== null && only.kind === 'text' && only.text !== '' && host === e) {
+    // One text child (a cell, a label): made and appended at once.
+    only.dom = appendText(e, only.text);
+  } else {
+    const inner = childrenAt(v, at);
+    for (const c of kids) appendChild(host, createIn(c, inner));
+  }
   selectValue(e, v.attrs);
   v.dom = e;
   if (v.attrs.onRemove !== undefined) removalWatchers++;
   if (v.attrs.ref !== undefined) v.attrs.ref(e);
   if (v.attrs.onMount !== undefined) pendingMounts.set(e, new PendingMount(e, v.attrs.onMount));
   return e;
+}
+
+/**
+ * `v`'s subtree as a clone of its shape's template (`e`, holding what create(proto) would make): each vnode takes its
+ * node, and becomes what create(v) would make through a patch from the prototype, with every hook create() runs, in
+ * the order it runs them.
+ */
+function bindClone(e: LElement, proto: VElement, v: VElement): void {
+  applyAttrs(e, proto.attrs, v.attrs);
+  syncListeners(e, null, v);
+  const pc = proto.children, vc = v.children;
+  const n = vc.length;
+  // Each read of the clone's structure can be a call to the page: none past the last child.
+  let node = n > 0 ? firstChildOf(e) : null;
+  for (let i = 0; i < n; i++) {
+    const c = vc[i]!, p = pc[i]!;
+    const d = node!;
+    if (i + 1 < n) node = nextSiblingOf(d);
+    if (c.kind === 'text') {
+      const t = d as LText;
+      if (p.kind === 'text' && p.text !== c.text) setText(t, c.text);
+      c.dom = t;
+    } else if (p.kind === 'element') {
+      bindClone(d as LElement, p, c);
+    }
+  }
+  v.dom = e;
+  if (v.attrs.onRemove !== undefined) removalWatchers++;
+  if (v.attrs.ref !== undefined) v.attrs.ref(e);
+  if (v.attrs.onMount !== undefined) pendingMounts.set(e, new PendingMount(e, v.attrs.onMount));
 }
 
 /**
@@ -725,7 +888,8 @@ export function create(v: VNode, parent: LNode | null = null): LNode {
 export function adopt(root: LElement, v: VElement): void {
   applyAttrs(root, NO_ATTRS, v.attrs);
   syncListeners(root, null, v);
-  for (const c of v.children) appendChild(root, create(c, root));
+  const at = v.children.length === 0 ? HTML_CHILDREN : known(UNKNOWN_CHILDREN, root);
+  for (const c of v.children) appendChild(root, createIn(c, at));
   v.dom = root;
   if (v.attrs.ref !== undefined) v.attrs.ref(root);
   if (v.attrs.onMount !== undefined) pendingMounts.set(root, new PendingMount(root, v.attrs.onMount));
@@ -746,6 +910,15 @@ export function release(root: LElement, v: VElement): void {
 
 /** Patches `old` (in the DOM) to look like `next`; `next` takes over its node. */
 export function patch(old: VNode, next: VNode): void {
+  // The root may be an element the program adopted, which can hold the page's own nodes beside the view's.
+  patchAt(old, next, UNKNOWN_CHILDREN, false);
+}
+
+/**
+ * patch(), where `at` says what the place of `old` makes (UNKNOWN_CHILDREN: ask the page if an element is made), and
+ * `exclusive` whether the element's children are all its vnode children's nodes (false only for a program's root).
+ */
+function patchAt(old: VNode, next: VNode, at: number, exclusive: boolean = true): void {
   if (old === next) return;
   if (old.kind === 'text') {
     const t = old.dom;
@@ -754,7 +927,7 @@ export function patch(old: VNode, next: VNode): void {
       next.dom = t;
       return;
     }
-    replace(old, next);
+    replace(old, next, at);
     return;
   }
   const e = old.dom;
@@ -763,7 +936,7 @@ export function patch(old: VNode, next: VNode): void {
     next.dom = e;
     applyAttrs(e, old.attrs, next.attrs);
     syncListeners(e, old, next);
-    patchChildren(childHost(next, e), old.children, next.children);
+    patchChildren(childHost(next, e), old.children, next.children, childrenAt(next, at), exclusive);
     selectValue(e, next.attrs);
     // The removal hook moves to the vnode that now owns the element.
     if (old.attrs.onRemove !== undefined && next.attrs.onRemove === undefined) removalWatchers--;
@@ -776,18 +949,18 @@ export function patch(old: VNode, next: VNode): void {
     if (next.attrs.onPatch !== undefined) next.attrs.onPatch(e);
     return;
   }
-  replace(old, next);
+  replace(old, next, at);
 }
 
 function sameKey(a: VElement, b: VElement): boolean {
   return a.key === b.key && (a.numKey === b.numKey || (Number.isNaN(a.numKey) && Number.isNaN(b.numKey)));
 }
 
-function replace(old: VNode, next: VNode): void {
+function replace(old: VNode, next: VNode, at: number): void {
   const node = domOf(old);
   const parent = node === null ? null : parentOf(node);
   if (node !== null && parent !== null) {
-    replaceChild(parent, create(next, parent), node);
+    replaceChild(parent, createIn(next, known(at, parent)), node);
     removed(old);
   }
 }
@@ -812,9 +985,12 @@ function sameSlot(o: VNode, n: VNode): boolean {
 /**
  * Children: keyed when the new first child carries a key (numeric or string), else by position. A keyed list first
  * patches its unchanged ends in place (the common case: rows updated, none moved), and only the middle that changed
- * goes through the key maps.
+ * goes through the keyed diff.
+ *
+ * A parent's DOM children are exactly its vnode children's nodes, in order, so the node after a stretch of children
+ * is known from the vnodes (the next child's node, or none at the end) without asking the DOM.
  */
-function patchChildren(parent: LElement, old: readonly VNode[], next: readonly VNode[]): void {
+function patchChildren(parent: LElement, old: readonly VNode[], next: readonly VNode[], at: number, exclusive: boolean): void {
   if (old === next) return;
   const numeric = next.length > 0 && !Number.isNaN(numKeyOf(next[0]!));
   const keyed = numeric || (next.length > 0 && keyOf(next[0]!) !== null);
@@ -822,110 +998,197 @@ function patchChildren(parent: LElement, old: readonly VNode[], next: readonly V
     let start = 0;
     const shortest = Math.min(old.length, next.length);
     while (start < shortest && sameSlot(old[start]!, next[start]!)) {
-      patch(old[start]!, next[start]!);
+      patchAt(old[start]!, next[start]!, at);
       start++;
     }
     let oldEnd = old.length;
     let nextEnd = next.length;
     while (oldEnd > start && nextEnd > start && sameSlot(old[oldEnd - 1]!, next[nextEnd - 1]!)) {
-      patch(old[oldEnd - 1]!, next[nextEnd - 1]!);
+      patchAt(old[oldEnd - 1]!, next[nextEnd - 1]!, at);
       oldEnd--;
       nextEnd--;
     }
     if (start === oldEnd && start === nextEnd) return;
-    // The middle's walk starts after the kept head (the last element of the unchanged start); it ends at the kept tail.
-    const head = start > 0 ? domOf(next[start - 1]!) : null;
-    const oldMid = start === 0 && oldEnd === old.length ? old : old.slice(start, oldEnd);
-    const nextMid = start === 0 && nextEnd === next.length ? next : next.slice(start, nextEnd);
-    if (numeric) patchNumKeyed(parent, oldMid, nextMid, head);
-    else patchStrKeyed(parent, oldMid, nextMid, head);
+    // The middle goes before the kept tail's first node; with no tail, at the end, or (when the page's own nodes may
+    // follow) before the node after the last old child.
+    const anchor = nextEnd < next.length ? domOf(next[nextEnd]!) : exclusive || old.length === 0 ? null : after(old[old.length - 1]!);
+    patchKeyedMiddle(parent, old, start, oldEnd, next, start, nextEnd, anchor, numeric, at, exclusive);
     return;
   }
-  {
-    const common = Math.min(old.length, next.length);
-    for (let i = 0; i < common; i++) patch(old[i]!, next[i]!);
-    for (let i = common; i < next.length; i++) appendChild(parent, create(next[i]!, parent));
-    for (let i = common; i < old.length; i++) removeNode(parent, old[i]!);
+  // Every old child leaves and none stays beside them: one clear instead of a removal per child.
+  if (exclusive && next.length === 0 && old.length > 1) {
+    clearAll(parent, old);
     return;
+  }
+  const common = Math.min(old.length, next.length);
+  for (let i = 0; i < common; i++) patchAt(old[i]!, next[i]!, at);
+  if (next.length > common) {
+    const made = known(at, parent);
+    for (let i = common; i < next.length; i++) appendChild(parent, createIn(next[i]!, made));
+  }
+  for (let i = common; i < old.length; i++) removeNode(parent, old[i]!);
+}
+
+/** Every child of `parent` leaves (`old` is all of them): the DOM clears at once, then each subtree is told. */
+function clearAll(parent: LElement, old: readonly VNode[]): void {
+  clearChildren(parent);
+  for (const o of old) {
+    const d = domOf(o);
+    if (d !== null) cleared(d);
+    removed(o);
+  }
+}
+
+/** Keys of one list's middle, numeric or string: the old position each key stands at. */
+class KeyIndex {
+  readonly nums = new Map<number, number>();
+  readonly strs = new Map<string, number>();
+  constructor(readonly numeric: boolean) {}
+  set(v: VNode, at: number): boolean {
+    if (this.numeric) {
+      const k = numKeyOf(v);
+      if (Number.isNaN(k) || this.nums.has(k)) return false;
+      this.nums.set(k, at);
+      return true;
+    }
+    const k = keyOf(v);
+    if (k === null || this.strs.has(k)) return false;
+    this.strs.set(k, at);
+    return true;
+  }
+  /** The old position of `v`'s key, or -1. */
+  get(v: VNode): number {
+    if (this.numeric) {
+      const k = numKeyOf(v);
+      if (Number.isNaN(k)) return -1;
+      const i = this.nums.get(k);
+      return i === undefined ? -1 : i;
+    }
+    const k = keyOf(v);
+    if (k === null) return -1;
+    const i = this.strs.get(k);
+    return i === undefined ? -1 : i;
   }
 }
 
 /**
- * The keyed diff over string keys, for the children after `head` (null: from the first), patchChildren having patched
- * the unchanged ends.
+ * The keyed diff of old[oldStart, oldEnd) into next[nextStart, nextEnd), the stretch before `anchor` (null: the end of
+ * `parent`), with the fewest moves: the new children whose old nodes already stand in order (the longest increasing
+ * run of their old positions) stay where they are, and only the others move (Inferno's and ivi's method).
+ *
+ * Order of work, as before: the old children that leave go first (a key whose tag changed leaves too, and so does an
+ * unkeyed child or a repeated key), then the new children are patched or created in their new order, then the nodes
+ * are put in place from the end backwards.
  */
-function patchStrKeyed(parent: LElement, old: readonly VNode[], next: readonly VNode[], head: LNode | null): void {
-  const byKey = new Map<string, VNode>();
-  for (const o of old) {
-    const k = keyOf(o);
-    if (k !== null) byKey.set(k, o);
-    else removeNode(parent, o); // An unkeyed child among keyed ones leaves.
+function patchKeyedMiddle(parent: LElement, old: readonly VNode[], oldStart: number, oldEnd: number, next: readonly VNode[],
+  nextStart: number, nextEnd: number, anchor: LNode | null, numeric: boolean, at: number, exclusive: boolean): void {
+  const oldCount = oldEnd - oldStart;
+  const nextCount = nextEnd - nextStart;
+  // Nothing new: the old stretch leaves (all at once when it is the whole list).
+  if (nextCount === 0) {
+    if (exclusive && oldCount === old.length && oldCount > 1) clearAll(parent, old);
+    else for (let i = oldStart; i < oldEnd; i++) removeNode(parent, old[i]!);
+    return;
   }
-  // What leaves goes first, so it never sits in the walk below and forces moves. A key whose tag changed leaves too:
-  // patched, it would be replaced in place behind the walk's cursor.
-  const kept = new Map<string, string>();
-  for (const n of next) {
-    const k = keyOf(n);
-    if (k !== null && n.kind === 'element') kept.set(k, n.tag);
-  }
-  for (const [k, gone] of byKey) {
-    if (gone.kind === 'element' && kept.get(k) === gone.tag) continue;
-    removeNode(parent, gone);
-    byKey.delete(k);
-  }
-  // Walk the new order against the DOM's current order: reuse by key, move or create as needed.
-  // After the removals above: the node after the kept head is now the middle's first survivor (or the kept tail).
-  let cursor: LNode | null = head === null ? firstChildOf(parent) : nextSiblingOf(head);
-  for (const n of next) {
-    const k = keyOf(n);
-    const o = k === null ? undefined : byKey.get(k);
-    let node: LNode | null;
-    if (o !== undefined && k !== null) {
-      byKey.delete(k);
-      patch(o, n);
-      node = domOf(n);
-    } else {
-      node = create(n, parent);
+  // The old position each new child takes over (-1: made new), and which old children are taken.
+  const sources = new Int32Array(nextCount);
+  const taken = new Uint8Array(oldCount);
+  let kept = 0;
+  if (oldCount > 0) {
+    const index = new KeyIndex(numeric);
+    for (let i = 0; i < oldCount; i++) index.set(old[oldStart + i]!, i);
+    for (let j = 0; j < nextCount; j++) {
+      const n = next[nextStart + j]!;
+      const i = index.get(n);
+      if (i >= 0 && taken[i] === 0 && sameTag(old[oldStart + i]!, n)) {
+        sources[j] = i;
+        taken[i] = 1;
+        kept++;
+      } else {
+        sources[j] = -1;
+      }
     }
+  } else {
+    sources.fill(-1);
+  }
+  if (exclusive && kept === 0 && oldCount === old.length && oldCount > 1) clearAll(parent, old);
+  else for (let i = 0; i < oldCount; i++) if (taken[i] === 0) removeNode(parent, old[oldStart + i]!);
+  // Patch or create in the new order (creation order is the order refs run and mounts queue).
+  let moved = false;
+  let last = -1;
+  let made = at;
+  for (let j = 0; j < nextCount; j++) {
+    const n = next[nextStart + j]!;
+    const i = sources[j]!;
+    if (i >= 0) {
+      patchAt(old[oldStart + i]!, n, at);
+      if (i < last) moved = true;
+      else last = i;
+    } else {
+      made = known(made, parent);
+      createIn(n, made);
+    }
+  }
+  // From the end backwards: a new node goes in before the one after it; a kept node moves only when it is not in the
+  // increasing run (with no move at all, none is).
+  const stay = moved ? increasingRun(sources) : null;
+  let s = stay === null ? -1 : stay.length - 1;
+  let before = anchor;
+  for (let j = nextCount - 1; j >= 0; j--) {
+    const node = domOf(next[nextStart + j]!);
     if (node === null) continue;
-    if (node === cursor) cursor = nextSiblingOf(cursor);
-    else insertBefore(parent, node, cursor);
+    if (sources[j] === -1) insertBefore(parent, node, before);
+    else if (stay !== null) {
+      if (s >= 0 && stay[s] === j) s--;
+      else insertBefore(parent, node, before);
+    }
+    before = node;
   }
 }
 
-/** The keyed diff over numeric keys (patchStrKeyed's walk, with number maps). */
-function patchNumKeyed(parent: LElement, old: readonly VNode[], next: readonly VNode[], head: LNode | null): void {
-  const byKey = new Map<number, VNode>();
-  for (const o of old) {
-    const k = numKeyOf(o);
-    if (!Number.isNaN(k)) byKey.set(k, o);
-    else removeNode(parent, o);
-  }
-  const kept = new Map<number, string>();
-  for (const n of next) {
-    const k = numKeyOf(n);
-    if (!Number.isNaN(k) && n.kind === 'element') kept.set(k, n.tag);
-  }
-  for (const [k, gone] of byKey) {
-    if (gone.kind === 'element' && kept.get(k) === gone.tag) continue;
-    removeNode(parent, gone);
-    byKey.delete(k);
-  }
-  // After the removals above: the node after the kept head is now the middle's first survivor (or the kept tail).
-  let cursor: LNode | null = head === null ? firstChildOf(parent) : nextSiblingOf(head);
-  for (const n of next) {
-    const k = numKeyOf(n);
-    const o = Number.isNaN(k) ? undefined : byKey.get(k);
-    let node: LNode | null;
-    if (o !== undefined) {
-      byKey.delete(k);
-      patch(o, n);
-      node = domOf(n);
-    } else {
-      node = create(n, parent);
+/** The DOM node after `v`'s (null: none). */
+function after(v: VNode): LNode | null {
+  const d = domOf(v);
+  return d === null ? null : nextSiblingOf(d);
+}
+
+function sameTag(o: VNode, n: VNode): boolean {
+  return o.kind === 'element' && n.kind === 'element' && o.tag === n.tag;
+}
+
+/**
+ * The positions (into `sources`) of a longest strictly increasing run of the old positions in `sources`, ignoring -1:
+ * the kept children that need not move. Patience sorting with predecessors, O(n log n).
+ */
+function increasingRun(sources: Int32Array): Int32Array {
+  const n = sources.length;
+  const prev = new Int32Array(n);
+  // tails[k]: the position whose old position ends the best run of length k + 1 found so far.
+  const tails = new Int32Array(n);
+  let length = 0;
+  for (let j = 0; j < n; j++) {
+    const v = sources[j]!;
+    if (v < 0) continue;
+    if (length > 0 && sources[tails[length - 1]!]! < v) {
+      prev[j] = tails[length - 1]!;
+      tails[length++] = j;
+      continue;
     }
-    if (node === null) continue;
-    if (node === cursor) cursor = nextSiblingOf(cursor);
-    else insertBefore(parent, node, cursor);
+    let lo = 0, hi = length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sources[tails[mid]!]! < v) lo = mid + 1;
+      else hi = mid;
+    }
+    prev[j] = lo > 0 ? tails[lo - 1]! : -1;
+    tails[lo] = j;
+    if (lo === length) length++;
   }
+  const run = new Int32Array(length);
+  let j = length > 0 ? tails[length - 1]! : -1;
+  for (let k = length - 1; k >= 0; k--) {
+    run[k] = j;
+    j = prev[j]!;
+  }
+  return run;
 }

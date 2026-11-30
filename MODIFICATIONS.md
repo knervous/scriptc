@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1150 files are modified from that upstream commit and 4569 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 4696 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -451,6 +451,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/compiler/src/ir/builtin-signatures/num.ts`
 - `packages/compiler/src/ir/builtin-signatures/record.ts`
 - `packages/compiler/src/ir/builtin-signatures/rl.ts`
+- `packages/compiler/src/ir/builtin-signatures/str.ts`
 - `packages/compiler/src/ir/char-unit-locals.test.ts`
 - `packages/compiler/src/ir/codec.generated.ts`
 - `packages/compiler/src/ir/codec.test.ts`
@@ -1346,6 +1347,24 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `benchmarks/frameworks/receipts/final-lui.json`
 - `benchmarks/frameworks/receipts/final.json`
 - `benchmarks/frameworks/receipts/lanes-1.json`
+- `benchmarks/frameworks/receipts/lui-1130-allocs-sparse.json`
+- `benchmarks/frameworks/receipts/lui-1130-allocs.json`
+- `benchmarks/frameworks/receipts/lui-1130-base.json`
+- `benchmarks/frameworks/receipts/lui-1130-final-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-final.json`
+- `benchmarks/frameworks/receipts/lui-1130-s12-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-s12.json`
+- `benchmarks/frameworks/receipts/lui-1130-s3-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-s3.json`
+- `benchmarks/frameworks/receipts/lui-1130-s4-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-s4.json`
+- `benchmarks/frameworks/receipts/lui-1130-s4b-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-s4b.json`
+- `benchmarks/frameworks/receipts/lui-1130-s5-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-s5.json`
+- `benchmarks/frameworks/receipts/lui-1130-s6-counts.json`
+- `benchmarks/frameworks/receipts/lui-1130-sparse-ab2.json`
+- `benchmarks/frameworks/receipts/lui-1130-sparse-reads.json`
 - `benchmarks/frameworks/receipts/object-model-quick.json`
 - `benchmarks/frameworks/receipts/react-after-codegen.json`
 - `benchmarks/frameworks/receipts/react-compiled-counts.json`
@@ -2809,6 +2828,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/compiler/src/backend/wasmgc/simd.ts`
 - `packages/compiler/src/backend/wasmgc/site-profile.ts`
 - `packages/compiler/src/backend/wasmgc/source-map.test.ts`
+- `packages/compiler/src/backend/wasmgc/sparse-records.ts`
 - `packages/compiler/src/backend/wasmgc/static-plain-sites.ts`
 - `packages/compiler/src/backend/wasmgc/strip-source-sites.test.ts`
 - `packages/compiler/src/backend/wasmgc/task-ring.ts`
@@ -2993,6 +3013,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/intrinsics/package.json`
 - `packages/intrinsics/test/fallbacks.test.ts`
 - `packages/lui/.gitignore`
+- `packages/lui/CHANGELOG.md`
 - `packages/lui/LICENSE`
 - `packages/lui/NOTICE`
 - `packages/lui/README.md`
@@ -3017,8 +3038,11 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `packages/lui/src/stream/host-stream/src/host.js`
 - `packages/lui/src/stream/host-stream/src/stream.ts`
 - `packages/lui/src/sub.ts`
+- `packages/lui/src/templates.ts`
 - `packages/lui/src/vdom.ts`
 - `packages/lui/test/lui.test.ts`
+- `packages/lui/test/patcher.test.ts`
+- `packages/lui/test/patcher.ts`
 - `packages/lui/test/scenarios.ts`
 - `packages/lui/test/stream-copy.test.ts`
 - `packages/lui/tsconfig.json`
@@ -3765,6 +3789,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/catch-any-name-message.ts`
 - `tests/wasmgc-browser/fixtures/catch-binding-to-console.ts`
 - `tests/wasmgc-browser/fixtures/chained-member-assignment.ts`
+- `tests/wasmgc-browser/fixtures/char-unit-locals-undefined.ts`
 - `tests/wasmgc-browser/fixtures/char-unit-locals.ts`
 - `tests/wasmgc-browser/fixtures/class-arm-compound-assign.ts`
 - `tests/wasmgc-browser/fixtures/class-arm-empty-array-literal.ts`
@@ -3938,6 +3963,12 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/descriptor-dispatch-arms.ts`
 - `tests/wasmgc-browser/fixtures/destructure-assign-await-page.ts`
 - `tests/wasmgc-browser/fixtures/destructure-union-arms.ts`
+- `tests/wasmgc-browser/fixtures/dictionary-cast-view-reads-helper.js`
+- `tests/wasmgc-browser/fixtures/dictionary-cast-view-reads.ts`
+- `tests/wasmgc-browser/fixtures/dictionary-cast-write-identity.ts`
+- `tests/wasmgc-browser/fixtures/dictionary-cast-write-through-untyped.ts`
+- `tests/wasmgc-browser/fixtures/dictionary-cast-write-through.ts`
+- `tests/wasmgc-browser/fixtures/dictionary-null-cell-assertion.ts`
 - `tests/wasmgc-browser/fixtures/dom-mirror-double-document.ts`
 - `tests/wasmgc-browser/fixtures/dom-mirror-expandos-helper.js`
 - `tests/wasmgc-browser/fixtures/dom-mirror-expandos.ts`
@@ -4181,6 +4212,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/dyncheck-array-paths.ts`
 - `tests/wasmgc-browser/fixtures/dyncheck-union-class-arms.ts`
 - `tests/wasmgc-browser/fixtures/early-read-body-let.ts`
+- `tests/wasmgc-browser/fixtures/element-past-end-typed-return-string.ts`
+- `tests/wasmgc-browser/fixtures/element-past-end-typed-return.ts`
 - `tests/wasmgc-browser/fixtures/entries-computed-write-typed-read.ts`
 - `tests/wasmgc-browser/fixtures/error-cause-helper.js`
 - `tests/wasmgc-browser/fixtures/error-cause-web-helper.js`
@@ -4217,6 +4250,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/filter-lying-predicate.ts`
 - `tests/wasmgc-browser/fixtures/fix-1127-abstract-property-implementations.ts`
 - `tests/wasmgc-browser/fixtures/freeze-facade-arrays.ts`
+- `tests/wasmgc-browser/fixtures/frozen-array-sloppy-typed-helper.cjs`
+- `tests/wasmgc-browser/fixtures/frozen-array-sloppy-typed.ts`
 - `tests/wasmgc-browser/fixtures/func-rest-to-fixed-slot.ts`
 - `tests/wasmgc-browser/fixtures/func-value-optional-surplus-dyn.ts`
 - `tests/wasmgc-browser/fixtures/function-cast-identity.ts`
@@ -4644,6 +4679,8 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/js-object-first-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-page-delete-helper.js`
 - `tests/wasmgc-browser/fixtures/js-page-delete.ts`
+- `tests/wasmgc-browser/fixtures/js-page-dom-clone-node-helper.js`
+- `tests/wasmgc-browser/fixtures/js-page-dom-clone-node.ts`
 - `tests/wasmgc-browser/fixtures/js-page-dom-direct-helper.js`
 - `tests/wasmgc-browser/fixtures/js-page-dom-direct.ts`
 - `tests/wasmgc-browser/fixtures/js-page-expandos-array-helper.js`
@@ -4688,12 +4725,15 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/js-typed-function-slot.ts`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function-helper.js`
 - `tests/wasmgc-browser/fixtures/js-typeof-page-function.ts`
+- `tests/wasmgc-browser/fixtures/js-undeclared-statics-helper.js`
+- `tests/wasmgc-browser/fixtures/js-undeclared-statics.ts`
 - `tests/wasmgc-browser/fixtures/js-untyped-bigint-arithmetic-helper.js`
 - `tests/wasmgc-browser/fixtures/js-untyped-bigint-arithmetic.ts`
 - `tests/wasmgc-browser/fixtures/js-weak-ref-registry-helper.js`
 - `tests/wasmgc-browser/fixtures/js-weak-ref-registry.ts`
 - `tests/wasmgc-browser/fixtures/json-number-in-module.ts`
 - `tests/wasmgc-browser/fixtures/json-optional-scalars.ts`
+- `tests/wasmgc-browser/fixtures/json-parse-as-record.ts`
 - `tests/wasmgc-browser/fixtures/json-reviver-helper.js`
 - `tests/wasmgc-browser/fixtures/json-reviver-web.ts`
 - `tests/wasmgc-browser/fixtures/json-reviver.ts`
@@ -4869,6 +4909,19 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/native-builtin-globals.ts`
 - `tests/wasmgc-browser/fixtures/native-number-of-page-values.ts`
 - `tests/wasmgc-browser/fixtures/never-narrowed-assertion-box.ts`
+- `tests/wasmgc-browser/fixtures/nonnull-element-past-end-typed.ts`
+- `tests/wasmgc-browser/fixtures/nonnull-element-past-end-undefined-slots.ts`
+- `tests/wasmgc-browser/fixtures/nonnull-element-past-end.ts`
+- `tests/wasmgc-browser/fixtures/nonnull-reference-null-nonnull-destination.ts`
+- `tests/wasmgc-browser/fixtures/nonnull-reference-null.ts`
+- `tests/wasmgc-browser/fixtures/npm-aggregate-error-untyped-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-aggregate-error-untyped-lib/node_modules/aggu/index.js`
+- `tests/wasmgc-browser/fixtures/npm-aggregate-error-untyped-lib/node_modules/aggu/package.json`
+- `tests/wasmgc-browser/fixtures/npm-aggregate-error-untyped.ts`
+- `tests/wasmgc-browser/fixtures/npm-allsettled-array-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-allsettled-array-lib/node_modules/allset/index.js`
+- `tests/wasmgc-browser/fixtures/npm-allsettled-array-lib/node_modules/allset/package.json`
+- `tests/wasmgc-browser/fixtures/npm-allsettled-array.ts`
 - `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/node_modules/assignhasown/index.js`
 - `tests/wasmgc-browser/fixtures/npm-assign-hasown-lib/node_modules/assignhasown/package.json`
@@ -4877,6 +4930,22 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened-lib/node_modules/asyncm/index.js`
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened-lib/node_modules/asyncm/package.json`
 - `tests/wasmgc-browser/fixtures/npm-async-method-widened.ts`
+- `tests/wasmgc-browser/fixtures/npm-async-return-rejected-page-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-async-return-rejected-page-lib/node_modules/awrej/index.js`
+- `tests/wasmgc-browser/fixtures/npm-async-return-rejected-page-lib/node_modules/awrej/package.json`
+- `tests/wasmgc-browser/fixtures/npm-async-return-rejected-page.ts`
+- `tests/wasmgc-browser/fixtures/npm-async-return-untyped-thenable-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-async-return-untyped-thenable-lib/node_modules/asyncthen/index.js`
+- `tests/wasmgc-browser/fixtures/npm-async-return-untyped-thenable-lib/node_modules/asyncthen/package.json`
+- `tests/wasmgc-browser/fixtures/npm-async-return-untyped-thenable.ts`
+- `tests/wasmgc-browser/fixtures/npm-await-thenable-then-throws-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-await-thenable-then-throws-lib/node_modules/awthrow/index.js`
+- `tests/wasmgc-browser/fixtures/npm-await-thenable-then-throws-lib/node_modules/awthrow/package.json`
+- `tests/wasmgc-browser/fixtures/npm-await-thenable-then-throws.ts`
+- `tests/wasmgc-browser/fixtures/npm-biguint64-mapped-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-biguint64-mapped-lib/node_modules/bu64/index.js`
+- `tests/wasmgc-browser/fixtures/npm-biguint64-mapped-lib/node_modules/bu64/package.json`
+- `tests/wasmgc-browser/fixtures/npm-biguint64-mapped.ts`
 - `tests/wasmgc-browser/fixtures/npm-decorated-class-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-decorated-class-lib/node_modules/decoshape/index.js`
 - `tests/wasmgc-browser/fixtures/npm-decorated-class-lib/node_modules/decoshape/log.js`
@@ -4965,6 +5034,10 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection-lib/node_modules/decoreflect/package.json`
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection-lib/node_modules/decoreflect/tslib.js`
 - `tests/wasmgc-browser/fixtures/npm-decorated-reflection.ts`
+- `tests/wasmgc-browser/fixtures/npm-dyn-call-shape-reuse-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-dyn-call-shape-reuse-lib/node_modules/shapereuse/index.js`
+- `tests/wasmgc-browser/fixtures/npm-dyn-call-shape-reuse-lib/node_modules/shapereuse/package.json`
+- `tests/wasmgc-browser/fixtures/npm-dyn-call-shape-reuse.ts`
 - `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/node_modules/earlyhasown/index.js`
 - `tests/wasmgc-browser/fixtures/npm-early-hasown-lib/node_modules/earlyhasown/package.json`
@@ -4996,14 +5069,46 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/index.js`
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint-lib/node_modules/hintlib/package.json`
 - `tests/wasmgc-browser/fixtures/npm-jsdoc-class-hint.ts`
+- `tests/wasmgc-browser/fixtures/npm-literal-tuple-map-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-literal-tuple-map-lib/node_modules/tmap/index.js`
+- `tests/wasmgc-browser/fixtures/npm-literal-tuple-map-lib/node_modules/tmap/package.json`
+- `tests/wasmgc-browser/fixtures/npm-literal-tuple-map.ts`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-nested-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-nested-lib/node_modules/optnest/index.js`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-nested-lib/node_modules/optnest/package.json`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-nested.ts`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-ref-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-ref-lib/node_modules/optself/index.js`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-ref-lib/node_modules/optself/package.json`
+- `tests/wasmgc-browser/fixtures/npm-optcall-self-ref.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-array-iterable-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-array-iterable-lib/node_modules/parr/index.js`
+- `tests/wasmgc-browser/fixtures/npm-promise-array-iterable-lib/node_modules/parr/package.json`
+- `tests/wasmgc-browser/fixtures/npm-promise-array-iterable.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-mixed-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-mixed-lib/node_modules/racemix/index.js`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-mixed-lib/node_modules/racemix/package.json`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-mixed.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-untyped-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-untyped-lib/node_modules/raceu/index.js`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-untyped-lib/node_modules/raceu/package.json`
+- `tests/wasmgc-browser/fixtures/npm-promise-race-untyped.ts`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/node_modules/setteronly/index.js`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override-lib/node_modules/setteronly/package.json`
 - `tests/wasmgc-browser/fixtures/npm-setter-only-override.ts`
+- `tests/wasmgc-browser/fixtures/npm-string-field-undefined-write-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-string-field-undefined-write-lib/node_modules/strfield/index.js`
+- `tests/wasmgc-browser/fixtures/npm-string-field-undefined-write-lib/node_modules/strfield/package.json`
+- `tests/wasmgc-browser/fixtures/npm-string-field-undefined-write.ts`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata-lib/node_modules/symmeta/index.js`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata-lib/node_modules/symmeta/package.json`
 - `tests/wasmgc-browser/fixtures/npm-symbol-metadata.ts`
+- `tests/wasmgc-browser/fixtures/npm-then-untyped-callback-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-then-untyped-callback-lib/node_modules/thenop/index.js`
+- `tests/wasmgc-browser/fixtures/npm-then-untyped-callback-lib/node_modules/thenop/package.json`
+- `tests/wasmgc-browser/fixtures/npm-then-untyped-callback.ts`
 - `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/node_modules/tuplem/index.d.ts`
 - `tests/wasmgc-browser/fixtures/npm-tuple-return-destructure-lib/node_modules/tuplem/index.js`
@@ -5013,6 +5118,14 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store-lib/node_modules/tafield/index.js`
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store-lib/node_modules/tafield/package.json`
 - `tests/wasmgc-browser/fixtures/npm-typed-array-field-store.ts`
+- `tests/wasmgc-browser/fixtures/npm-untyped-bool-arith-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-untyped-bool-arith-lib/node_modules/ubool/index.js`
+- `tests/wasmgc-browser/fixtures/npm-untyped-bool-arith-lib/node_modules/ubool/package.json`
+- `tests/wasmgc-browser/fixtures/npm-untyped-bool-arith.ts`
+- `tests/wasmgc-browser/fixtures/npm-untyped-index-callback-lib/entry.ts`
+- `tests/wasmgc-browser/fixtures/npm-untyped-index-callback-lib/node_modules/uidx/index.js`
+- `tests/wasmgc-browser/fixtures/npm-untyped-index-callback-lib/node_modules/uidx/package.json`
+- `tests/wasmgc-browser/fixtures/npm-untyped-index-callback.ts`
 - `tests/wasmgc-browser/fixtures/npm-void-default-lib/entry.ts`
 - `tests/wasmgc-browser/fixtures/npm-void-default-lib/node_modules/voiddefault/index.js`
 - `tests/wasmgc-browser/fixtures/npm-void-default-lib/node_modules/voiddefault/package.json`
@@ -5025,6 +5138,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/num-to-string-small-helper.js`
 - `tests/wasmgc-browser/fixtures/num-to-string-small.ts`
 - `tests/wasmgc-browser/fixtures/number-of-page-values.ts`
+- `tests/wasmgc-browser/fixtures/number-slot-undefined-tonumber.ts`
 - `tests/wasmgc-browser/fixtures/numeric-call-specialization.ts`
 - `tests/wasmgc-browser/fixtures/numeric-named-props-element.ts`
 - `tests/wasmgc-browser/fixtures/object-assign-asserted-literal.ts`
@@ -5123,6 +5237,10 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/plain-any-error-subclass.ts`
 - `tests/wasmgc-browser/fixtures/plain-any-map-set.ts`
 - `tests/wasmgc-browser/fixtures/post-message-transfer-compiled-buffer.ts`
+- `tests/wasmgc-browser/fixtures/private-brand-logical-helper.js`
+- `tests/wasmgc-browser/fixtures/private-brand-logical.ts`
+- `tests/wasmgc-browser/fixtures/private-brand-untyped-helper.js`
+- `tests/wasmgc-browser/fixtures/private-brand-untyped.ts`
 - `tests/wasmgc-browser/fixtures/promise-adopts-promise-dyn-inner.ts`
 - `tests/wasmgc-browser/fixtures/promise-all-discarded-array.ts`
 - `tests/wasmgc-browser/fixtures/promise-all-dyn-entries.ts`
@@ -5390,6 +5508,9 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/silent-primitive-constructor.ts`
 - `tests/wasmgc-browser/fixtures/simd-f64x2.ts`
 - `tests/wasmgc-browser/fixtures/simd-relaxed-madd.ts`
+- `tests/wasmgc-browser/fixtures/sparse-records-dyn.ts`
+- `tests/wasmgc-browser/fixtures/sparse-records-exact-helper.js`
+- `tests/wasmgc-browser/fixtures/sparse-records-exact.ts`
 - `tests/wasmgc-browser/fixtures/spread-array-callback-element.ts`
 - `tests/wasmgc-browser/fixtures/spread-before-args.ts`
 - `tests/wasmgc-browser/fixtures/spread-class-instance.ts`
@@ -5428,6 +5549,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/stdlib-structured-clone-record.ts`
 - `tests/wasmgc-browser/fixtures/storage-setter-value-abi.ts`
 - `tests/wasmgc-browser/fixtures/string-from-char-code-typed-spread.ts`
+- `tests/wasmgc-browser/fixtures/string-index-past-end.ts`
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare-helper.js`
 - `tests/wasmgc-browser/fixtures/string-key-atom-compare.ts`
 - `tests/wasmgc-browser/fixtures/string-key-chain.ts`
@@ -5553,6 +5675,10 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/ui-typed-collections-dyn.ts`
 - `tests/wasmgc-browser/fixtures/ui-typed-collections.ts`
 - `tests/wasmgc-browser/fixtures/undef-discipline.ts`
+- `tests/wasmgc-browser/fixtures/undefined-number-slot-null.ts`
+- `tests/wasmgc-browser/fixtures/undefined-number-slot.ts`
+- `tests/wasmgc-browser/fixtures/undefined-string-slot-plus-number.ts`
+- `tests/wasmgc-browser/fixtures/undefined-string-slot.ts`
 - `tests/wasmgc-browser/fixtures/union-arm-field-write.ts`
 - `tests/wasmgc-browser/fixtures/union-arm-getter-read.ts`
 - `tests/wasmgc-browser/fixtures/union-arm-method-call.ts`
@@ -5586,6 +5712,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/upstream-generic-optional-returns.ts`
 - `tests/wasmgc-browser/fixtures/upstream-indexed-access-unchecked.ts`
 - `tests/wasmgc-browser/fixtures/upstream-inferred-return-overlapping-records.ts`
+- `tests/wasmgc-browser/fixtures/upstream-json-null-arm-missing-read.ts`
 - `tests/wasmgc-browser/fixtures/upstream-logical-and-truthy-index.ts`
 - `tests/wasmgc-browser/fixtures/upstream-missing-element-arrow-result-and-argument.ts`
 - `tests/wasmgc-browser/fixtures/upstream-missing-element-async-lambda.ts`
@@ -5595,6 +5722,7 @@ As section 4(b) of the license requires, the files below carry changes. 1150 fil
 - `tests/wasmgc-browser/fixtures/upstream-non-null-assertion-nullish-destination.ts`
 - `tests/wasmgc-browser/fixtures/upstream-object-assign-argument-order.ts`
 - `tests/wasmgc-browser/fixtures/upstream-optional-string-plus-read-order.ts`
+- `tests/wasmgc-browser/fixtures/upstream-record-missing-key-dynamic.ts`
 - `tests/wasmgc-browser/fixtures/upstream-record-shape-order-rebuild.ts`
 - `tests/wasmgc-browser/fixtures/upstream-typeof-effectful-operand-fold.ts`
 - `tests/wasmgc-browser/fixtures/upstream-union-instanceof-array-arms.ts`

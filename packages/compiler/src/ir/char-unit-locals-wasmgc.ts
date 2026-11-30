@@ -22,7 +22,7 @@ type UnitUse = IrExpr & { kind: "strEq" | "strCmp" };
 export function holdCharLocalsAsUnits(mod: IrModule): IrModule {
   let changed = false;
   const functions = mod.functions.map((fn) => {
-    const next = rewriteFunction(fn);
+    const next = rewriteOptionalFunction(rewriteFunction(fn));
     if (next !== fn) changed = true;
     return next;
   });
@@ -118,4 +118,142 @@ function unitUse(e: UnitUse): { id: string; code: number; left: boolean } | null
   const other = literalRight ? e.left : e.right;
   if (literal.kind !== "strLit" || literal.value.length !== 1 || other.kind !== "varRef") return null;
   return { id: other.localId, code: literal.value.charCodeAt(0), left: literalRight };
+}
+
+/** The same for a `string | undefined` character local (experimentalUndefinedSlots lowers a `string`-typed `s[i]` to
+ * JavaScript's value: undefined past the end, at a negative, fractional or NaN index). `const c = s[i]` used only in
+ * `c === "x"` / `c !== "x"` (unionEq), ordered tests against a one-unit literal (dyn.compare) and `c === undefined`
+ * holds `str.unitAt(s, i)`: the code unit, or NaN where `s[i]` is undefined. NaN equals no unit and fails every
+ * ordered test, as undefined does in JavaScript (`undefined < "x"` and `undefined >= "x"` are both false: the
+ * comparison converts both sides to numbers, and undefined is NaN). A literal of two or more units keeps the local a
+ * union (the general path). */
+type OptionalRead = { s: IrExpr; i: IrExpr; undefTag: number; unionId: string };
+
+/** `s[i]` as experimentalUndefinedSlots lowers it: the string and index in hidden locals, then the in-range test
+ * choosing charAt (wrapped as the union's string arm) or undefined. */
+function optionalRead(init: IrExpr | null | undefined): OptionalRead | null {
+  if (!init || init.kind !== "seqExpr" || init.stmts.length !== 2) return null;
+  const [a, b] = init.stmts;
+  if (a?.kind !== "varDecl" || b?.kind !== "varDecl" || !a.init || !b.init) return null;
+  const r = init.result;
+  if (r.kind !== "ternary" || r.then.kind !== "unionWrap" || r.else_.kind !== "unionWrap" || r.then.unionId !== r.else_.unionId) return null;
+  const read = r.then.value;
+  if (read.kind !== "strIntrinsic" || read.method !== "charAt" || read.args.length !== 1) return null;
+  if (read.receiver.kind !== "varRef" || read.receiver.localId !== a.localId) return null;
+  if (read.args[0]!.kind !== "varRef" || read.args[0]!.localId !== b.localId) return null;
+  if (r.else_.value.kind !== "unitLit" || r.else_.value.unit !== "undefined") return null;
+  return { s: a.init, i: b.init, undefTag: r.else_.tag, unionId: r.then.unionId };
+}
+
+const ORDERED = new Set(["<", "<=", ">", ">="]);
+/** A one-unit literal as the union's string arm, or as a bare literal under dynFrom. */
+const unitLiteral = (e: IrExpr): number | null => {
+  const lit = e.kind === "unionWrap" || e.kind === "dynFrom" ? e.value : null;
+  return lit?.kind === "strLit" && lit.value.length === 1 ? lit.value.charCodeAt(0) : null;
+};
+const localOf = (e: IrExpr): string | null => {
+  const v = e.kind === "dynFrom" ? e.value : e;
+  return v.kind === "varRef" ? v.localId : null;
+};
+/** A test of an optional character local against a one-unit literal, or against undefined. */
+function optionalUse(n: IrExpr): { id: string; code: number | null; left: boolean } | null {
+  if (n.kind === "unionEq" && !n.sameValue) {
+    const lc = unitLiteral(n.right), rc = unitLiteral(n.left);
+    if (lc !== null && localOf(n.left) !== null && n.left.kind === "varRef") return { id: n.left.localId, code: lc, left: true };
+    if (rc !== null && n.right.kind === "varRef") return { id: n.right.localId, code: rc, left: false };
+    return null;
+  }
+  if (n.kind === "libCall" && n.fn === "dyn.compare" && n.args.length === 3) {
+    const op = n.args[2]!;
+    if (op.kind !== "strLit" || !ORDERED.has(op.value)) return null;
+    const [l, r] = n.args as [IrExpr, IrExpr];
+    if (l.kind !== "dynFrom" || r.kind !== "dynFrom") return null;
+    const lc = unitLiteral(r), rc = unitLiteral(l);
+    if (lc !== null && localOf(l) !== null) return { id: localOf(l)!, code: lc, left: true };
+    if (rc !== null && localOf(r) !== null) return { id: localOf(r)!, code: rc, left: false };
+    return null;
+  }
+  if (n.kind === "unionIsTag" && n.value.kind === "varRef") return { id: n.value.localId, code: null, left: true };
+  return null;
+}
+
+function rewriteOptionalFunction(fn: IrFunction): IrFunction {
+  const candidates = new Map<string, string>();
+  for (const l of fn.locals) if (!l.mutable && !l.boxed && !l.tdz && l.type.kind === "union") candidates.set(l.id, l.type.unionId);
+  for (const p of fn.params) candidates.delete(p.localId);
+  for (const p of fn.captures ?? []) candidates.delete(p.localId);
+  if (candidates.size === 0) return fn;
+  const reads = new Map<string, OptionalRead>();
+  const mentions = new Map<string, number>(), understood = new Map<string, number>(), declarations = new Map<string, number>();
+  const note = (map: Map<string, number>, id: string): void => { map.set(id, (map.get(id) ?? 0) + 1); };
+  const count = (value: unknown): void => {
+    if (typeof value === "string") {
+      if (candidates.has(value)) note(mentions, value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) count(item);
+    } else if (value !== null && typeof value === "object") {
+      const node = value as Record<string, unknown>;
+      const n = node as unknown as IrExpr | IrStmt;
+      if (n.kind === "varDecl" && candidates.has(n.localId)) {
+        const read = optionalRead(n.init);
+        if (read && read.unionId === candidates.get(n.localId)) { reads.set(n.localId, read); note(understood, n.localId); note(declarations, n.localId); }
+      } else if (n.kind === "unionEq" || n.kind === "libCall" || n.kind === "unionIsTag") {
+        const use = optionalUse(n as IrExpr);
+        if (use && candidates.has(use.id)) {
+          // `c === undefined`: the tag test must be of the undefined arm (checked once the declaration is known).
+          note(understood, use.id);
+        }
+      }
+      for (const key in node) if (key !== "loc") count(node[key]);
+    }
+  };
+  count(fn.body);
+  const held = new Set<string>();
+  for (const [id] of candidates)
+    if (declarations.get(id) === 1 && reads.has(id) && (mentions.get(id) ?? 0) > 1 && mentions.get(id) === understood.get(id)) held.add(id);
+  // A tag test of another arm, or of another union, keeps the local a union.
+  const tagOk = (n: unknown): boolean => {
+    if (Array.isArray(n)) return n.every(tagOk);
+    if (n === null || typeof n !== "object") return true;
+    const e = n as IrExpr;
+    if (e.kind === "unionIsTag" && e.value.kind === "varRef" && held.has(e.value.localId)) {
+      const read = reads.get(e.value.localId)!;
+      if (e.unionId !== read.unionId || e.tag !== read.undefTag) { held.delete(e.value.localId); }
+    }
+    if ((e.kind === "unionEq") && ((e.left.kind === "varRef" && held.has(e.left.localId)) || (e.right.kind === "varRef" && held.has(e.right.localId)))) {
+      const id = e.left.kind === "varRef" && held.has(e.left.localId) ? e.left.localId : (e.right as { localId: string }).localId;
+      if (e.unionId !== reads.get(id)!.unionId) held.delete(id);
+    }
+    for (const key in n as object) if (key !== "loc") tagOk((n as Record<string, unknown>)[key]);
+    return true;
+  };
+  tagOk(fn.body);
+  if (held.size === 0) return fn;
+
+  const unitRef = (id: string, loc: IrExpr["loc"]): IrExpr => ({ kind: "varRef", localId: id, type: F64, loc });
+  const rewriteExpr = (e: IrExpr): IrExpr => {
+    const use = e.kind === "unionEq" || e.kind === "libCall" || e.kind === "unionIsTag" ? optionalUse(e) : null;
+    if (use && held.has(use.id)) {
+      const c = unitRef(use.id, e.loc);
+      if (use.code === null) {
+        // `c === undefined` / `c !== undefined`: the NaN test.
+        const negated = e.kind === "unionIsTag" && e.negated;
+        return { kind: "bin", op: negated ? "===" : "!==", left: c, right: unitRef(use.id, e.loc), type: BOOL, loc: e.loc };
+      }
+      const code: IrExpr = { kind: "numLit", value: use.code, type: F64, loc: e.loc };
+      if (e.kind === "unionEq") return { kind: "bin", op: e.negated ? "!==" : "===", left: c, right: code, type: BOOL, loc: e.loc };
+      const written = ((e as IrExpr & { kind: "libCall" }).args[2] as { value: "<" | "<=" | ">" | ">=" }).value;
+      const op = use.left ? written : ({ "<": ">", "<=": ">=", ">": "<", ">=": "<=" } as const)[written];
+      return { kind: "bin", op, left: c, right: code, type: BOOL, loc: e.loc };
+    }
+    return mapExprChildren(e, rewriteExpr, rewriteStmt);
+  };
+  const rewriteStmt = (s: IrStmt): IrStmt => {
+    if (s.kind === "varDecl" && held.has(s.localId)) {
+      const read = reads.get(s.localId)!;
+      return { ...s, init: { kind: "libCall", fn: "str.unitAt", args: [rewriteExpr(read.s), rewriteExpr(read.i)], type: F64, loc: s.init!.loc } };
+    }
+    return mapStmtChildren(s, rewriteExpr, rewriteStmt);
+  };
+  return { ...fn, body: fn.body.map(rewriteStmt), locals: fn.locals.map((l) => (held.has(l.id) ? { ...l, type: F64 } : l)) };
 }

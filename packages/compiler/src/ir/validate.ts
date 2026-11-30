@@ -6909,7 +6909,13 @@ function validateFunction(
     switch (e.kind) {
       case "jsonStringify": {
         checkExpr(e.value);
-        if (e.type.kind !== "string") {
+        // string, or string | undefined where the value may serialize to nothing (a number slot holding the WasmGC
+        // lanes' undefined NaN; the backend answers the undefined arm).
+        const optionalString = e.type.kind === "union" && (() => {
+          const arms: IrType[] = unions.get(e.type.unionId)?.arms ?? [];
+          return arms.length === 2 && arms.some((a) => a.kind === "string") && arms.some((a) => a.kind === "undefinedT");
+        })();
+        if (e.type.kind !== "string" && !optionalString) {
           err(`jsonStringify must be string, got ${e.type.kind}`, e.loc);
         }
         // The value's STATIC type drives the emitted serializer — it must be

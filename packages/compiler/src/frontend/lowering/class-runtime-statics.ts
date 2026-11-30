@@ -34,7 +34,10 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
   ];
   const previousThis = lowerer.ctx.thisLocal;
   try {
-    const members = [...(info.runtimeStatics ?? []), ...(info.runtimePrototypeMembers ?? [])];
+    // Prototype members are defined here only on a function-local class's own prototype object; a mixin instance (a
+    // function-local class body instantiated at module level) compiles them as methods and has no such object.
+    const prototypeMembers = info.localClass ? info.runtimePrototypeMembers ?? [] : [];
+    const members = [...(info.runtimeStatics ?? []), ...prototypeMembers];
     const computedKeys = new Map<ts.ClassElement, IrExpr>();
     for (const member of members) {
       if (!member.name || !ts.isComputedPropertyName(member.name)) continue;
@@ -74,7 +77,7 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
           ? lowerer.coerceToExpected(lowerer.lowerLambda(member), DYN)
           : member.initializer ? lowerer.lowerExprExpecting(member.initializer, DYN) : dynUndefinedExpr(memberLoc) });
       }
-      const target = info.runtimePrototypeMembers?.includes(member) ? classPrototypeData(lowerer, info, memberLoc, receiver)! : boxed;
+      const target = prototypeMembers.includes(member) ? classPrototypeData(lowerer, info, memberLoc, receiver)! : boxed;
       statements.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.defineProperty", args: [target, key,
         { kind: "dynObjLit", fields: fields.map((field) => ({ key: { kind: "strLit", value: field.key, type: STRING, loc: memberLoc }, value: field.value })), type: DYN, loc: memberLoc },
       ], type: DYN, loc: memberLoc }, loc: memberLoc });

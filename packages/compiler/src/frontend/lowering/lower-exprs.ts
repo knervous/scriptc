@@ -6,7 +6,7 @@ import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
+import { browserTarget, undefinedSlots, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget } from "../browser-target.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
 import { literalValues } from "../literal-values.js";
@@ -29,8 +29,9 @@ import { cjsClassExprWholeExportOf, cjsExportAssignmentOf, cjsExportDiscardReaso
 import { lowerSymbolMetadataRead } from "./symbol-metadata.js";
 import { ARRAY_METHODS, builtinConstLit, builtinFenceHintOf, builtinModuleConstOf, builtinModulesArrayLit, builtinModuleFnOf, COMPOUND_ASSIGN_OPS, type CompoundOp, ISLAND_SURFACE, isChildSurfaceMember, MAP_METHODS, NARROW_FIRST, SET_METHODS, STRING_INDEX_METHODS, STR_METHODS, UNSUPPORTED_EXPR, sideEffectFreeOptionValue, stdlibGlobalNameOf } from "./surfaces.js";
 import { UNSUPPORTED, blockedBindingUseDiag, requiresDynamicPackageDiag, strictFrontendAnyDiag, unsupportedDiag } from "../../diagnostics/diagnostic.js";
+import type { ClassInfo } from "./lower-classes.js";
 import { PoisonError, dynFallbackType, dynUndefinedExpr, jsFuncNameOf, neverTaintedJsType, nodeThrowExpr, own } from "./lowerer.js";
-import { lowerCollectionSpread, nullishCollectionOrEmpty, lowerNpmStaticSafeIndexRead, lowerSafeBytesRead, lowerSafeIndexRead, strCharsCall, tryLowerNumberComparedRead, tryLowerNumericIndexRead } from "./lower-containers.js";
+import { lowerCollectionSpread, nullishCollectionOrEmpty, lowerNpmStaticSafeIndexRead, lowerSafeBytesRead, lowerSafeIndexRead, lowerAssertedIndexRead, strCharsCall, tryLowerNumberComparedRead, tryLowerNumericIndexRead } from "./lower-containers.js";
 import { arrayValueRead, arrayValueStore, arrayValueType } from "./array-values.js";
 import { lowerOptionalStringIndex } from "./string-index.js";
 import { tryLowerIndexedComparison } from "./indexed-comparison.js";
@@ -64,7 +65,7 @@ import { lowerAbstractEquality } from "./abstract-equality.js";
 import { coerceStringSearchValue, defaultAfterUndefined, lowerStaticallyUndefinedArgument } from "./optional-arguments.js";
 import { recordTextCodecClass } from "../../ir/ir.js";
 import { classSymbolKeyOf } from "./symbol-fields.js";
-import { lowerClassMethodValue } from "./class-method-values.js";
+import { classMethodValue, lowerClassMethodValue } from "./class-method-values.js";
 import { classInstanceOf } from "./class-dynamic-dispatch.js";
 import { lowerGlobalValue } from "./lower-global-value.js";
 import { browserImportMeta, importMetaField, isImportMeta } from "./import-meta.js";
@@ -1074,6 +1075,8 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       };
       // A number slot may hold an undefined typed-array read.
       if (operand.type.kind === "f64" && (wasmGcLaneTarget() || llvmLaneTarget())) return { kind: "libCall", fn: "num.typeof", args: [operand], type: STRING, loc };
+      // Undefined slots: a string slot may hold undefined (the null string).
+      if (operand.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget()) return { kind: "libCall", fn: "str.typeof", args: [operand], type: STRING, loc };
       const folded = FOLD[operand.type.kind];
       if (folded) {
         const result: IrExpr = { kind: "strLit", value: folded, type: STRING, loc };
@@ -1975,6 +1978,8 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     if (ts.isConditionalExpression(expr)) return lowerTernaryFenced(lowerer, expr);
 
     if (ts.isPropertyAccessExpression(expr)) {
+      const brandedRead = lowerBrandedPrivateRead(lowerer, expr);
+      if (brandedRead) return brandedRead;
       // Browser target, page semantics: no `process` global, so reading a member evaluates the name and throws its
       // ReferenceError (`typeof process.emit` included: typeof protects only a bare name). process.env keeps its
       // static lowering, as the bundler replaces it.
@@ -3756,7 +3761,10 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     const holdsUndefined = lowerer.armTag(inner.unionId, UNDEFINED_T) >= 0;
     if (!holdsNull && !holdsUndefined) return false;
     let outer: ts.Expression = node;
-    while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+    // A conditional's branch has the conditional's destination (`return ok ? own[type]! : null` from a function
+    // returning `T | null`, dom-stream's handlerOf): the value reaches the same return, argument or body.
+    while (ts.isParenthesizedExpression(outer.parent) ||
+      (ts.isConditionalExpression(outer.parent) && outer.parent.condition !== outer)) outer = outer.parent;
     const parent = outer.parent;
     const destination =
       (ts.isReturnStatement(parent) && parent.expression === outer) ||
@@ -3865,8 +3873,8 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     if (other.type.kind === "void") return null;
     // A number can hold JS's undefined when it came from an out-of-range
     // typed-array read: test the slot instead of folding.
-    if (other.type.kind === "f64" && unit.unit === "undefined" && (wasmGcLaneTarget() || llvmLaneTarget())) {
-      const test: IrExpr = { kind: "libCall", fn: "num.isUndefined", args: [other], type: BOOL, loc };
+    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget())) && unit.unit === "undefined" && (wasmGcLaneTarget() || llvmLaneTarget())) {
+      const test: IrExpr = { kind: "libCall", fn: other.type.kind === "string" ? "str.isUndefined" : "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
     // Non-union operand: it can never hold undefined/null at runtime (the
@@ -3952,8 +3960,8 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // `null == null`, `undefined == null`: units are mutually loose-equal.
       return decidedAfter(other, !negated, loc);
     }
-    if (other.type.kind === "f64" && (wasmGcLaneTarget() || llvmLaneTarget())) {
-      const test: IrExpr = { kind: "libCall", fn: "num.isUndefined", args: [other], type: BOOL, loc };
+    if ((other.type.kind === "f64" || (other.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget())) && (wasmGcLaneTarget() || llvmLaneTarget())) {
+      const test: IrExpr = { kind: "libCall", fn: other.type.kind === "string" ? "str.isUndefined" : "num.isUndefined", args: [other], type: BOOL, loc };
       return negated ? { kind: "ternary", cond: test, then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc } : test;
     }
     if (other.type.kind === "dyn") {
@@ -4094,6 +4102,16 @@ function lowerNullishPair(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcL
       const right = lowerSkippableOperand(lowerer, expr.right, left.type);
       const both = right.type.kind === "f64" ? F64 : DYN;
       const pick: IrExpr = { kind: "ternary", cond: { kind: "libCall", fn: "num.isUndefined", args: [ref()], type: BOOL, loc },
+        then: lowerer.coerceToExpected(right, both), else_: lowerer.coerceToExpected(ref(), both), type: both, loc };
+      return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: tmp.id, init: left, loc }], result: pick, type: both, loc };
+    }
+    // Undefined slots: a string slot may hold undefined too (the null string).
+    if (undefinedSlots() && wasmGcLaneTarget() && left.type.kind === "string") {
+      const tmp = lowerer.declareHiddenLocal("%nullishStr", STRING);
+      const ref = (): IrExpr => ({ kind: "varRef", localId: tmp.id, type: STRING, loc });
+      const right = lowerSkippableOperand(lowerer, expr.right, left.type);
+      const both = right.type.kind === "string" ? STRING : DYN;
+      const pick: IrExpr = { kind: "ternary", cond: { kind: "libCall", fn: "str.isUndefined", args: [ref()], type: BOOL, loc },
         then: lowerer.coerceToExpected(right, both), else_: lowerer.coerceToExpected(ref(), both), type: both, loc };
       return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: tmp.id, init: left, loc }], result: pick, type: both, loc };
     }
@@ -6131,7 +6149,8 @@ export function lowerOptionalNumber(
           }
         }
         if (receiver?.type.kind === "dyn" || receiver && isJsSourceFile(expr.getSourceFile()) &&
-            (receiver.type.kind === "union" || receiver.type.kind === "bytes") && lowerer.dynConvertible(receiver.type)) {
+            (receiver.type.kind === "union" || receiver.type.kind === "bytes") && lowerer.dynConvertible(receiver.type) ||
+            receiver && liveStaticsClassValue(lowerer, receiver.type, expr)) {
           const key = lowerRecordPropertyKey(lowerer, lowerer.lowerExpr(expr.argumentExpression), expr.argumentExpression);
           return lowerer.maybeNarrow({ kind: "dynKeyGet", value: lowerer.coerceInto(expr.expression, receiver, DYN), key, type: DYN, loc: locOf(expr) }, expr);
         }
@@ -6145,14 +6164,13 @@ export function lowerOptionalNumber(
         }
       }
       if (receiverIr?.kind === "string") {
-        // `s[i]` with a number index reads a UTF-16 code unit — charAt's
-        // exact job (the UTF-16-exact runtime). Without
-        // noUncheckedIndexedAccess the checker types the read `string`,
-        // and charAt's "" is the only string-typed answer for an
-        // out-of-range or fractional index where JS reads `undefined` —
-        // SEMANTICS.md documents the divergence; in-range integer reads
-        // (the loop pattern) are JS-exact. Optional results instead retain
-        // undefined for missing string properties.
+        // `s[i]` with a number index reads a UTF-16 code unit (charAt, the
+        // UTF-16-exact runtime) at an integer index in range, and undefined
+        // anywhere else in JavaScript. Without noUncheckedIndexedAccess the
+        // checker types the read `string`; with experimentalUndefinedSlots
+        // the read keeps its undefined arm (string | undefined), as an array
+        // element read does, and the runtime-optional uses (optional chains,
+        // `??`, member reads that throw) see it.
         // A receiver the checker narrowed past its undefined arm (`if (!words[0]) return;
         // words[0][0]`) lowers as the stored union: narrow it to the string it is here.
         const recv = lowerer.maybeNarrow(lowerer.lowerExpr(expr.expression), expr.expression);
@@ -6160,7 +6178,12 @@ export function lowerOptionalNumber(
         const resultType = lowerer.mapTypeOf(lowerer.typeOf(expr));
         if (index.type.kind === "f64" && recv.type.kind === "string") {
           if (resultType?.kind === "string") {
-            return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+            // Undefined slots (opt-in): the read keeps its undefined arm. Off, charAt's "" stands for it (in-range
+            // integer reads are exact, and the code-unit rewrites of char-unit-locals keep lexer loops on numbers);
+            // the union form's comparisons go through dyn.compare, so it stays opt-in until they have a fast path.
+            if (!undefinedSlots()) return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+            const optional: IrType = { kind: "union", unionId: lowerer.unions.intern([STRING, UNDEFINED_T]) };
+            return lowerOptionalStringIndex(lowerer, recv, index, optional, locOf(expr));
           }
           if (resultType?.kind === "union") {
             const arms = lowerer.unions.get(resultType.unionId)?.arms;
@@ -6310,6 +6333,12 @@ export function lowerOptionalNumber(
       // into an optional union would change library ABI checks and the
       // existing catchable RangeError contract for an out-of-bounds assert.
       const provenPresent = ts.isNonNullExpression(expr.parent) && expr.parent.expression === expr;
+      // On the WasmGC lanes an index past the end reads what JavaScript reads (or throws a catchable TypeError where
+      // the element type cannot hold undefined), never the bounds trap.
+      if (provenPresent && wasmGcLaneTarget()) {
+        const asserted = lowerAssertedIndexRead(lowerer, arr, index, locOf(expr));
+        if (asserted) return lowerer.maybeNarrow(asserted, expr);
+      }
       if (provenPresent) {
         return lowerer.maybeNarrow(
           { kind: "arrayGet", arr, index, type: elemT, loc: locOf(expr) },
@@ -7106,6 +7135,14 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
     return lowerDynMemberAssignment(lowerer, expr, boxed);
   }
 
+  /** A JS class value whose statics are live constructor properties (static accessors, a callable base): keyed reads
+   * and writes by a runtime key are the class value's own, on the JS object itself. */
+  function liveStaticsClassValue(lowerer: Lowerer, type: IrType, at: ts.Node): boolean {
+    if (type.kind !== "classval" || !isJsSourceFile(at.getSourceFile())) return false;
+    const info = lowerer.classes.get(type.className);
+    return !!info && (hasRuntimeStatics(info) || info.callableBase !== undefined);
+  }
+
   export function lowerElementWrite(lowerer: Lowerer, expr: ts.BinaryExpression): IrStmt {
     const prototype = lowerClassPrototypeComputedAssignment(lowerer, expr);
     if (prototype) return { kind: "exprStmt", expr: prototype, loc: locOf(expr) };
@@ -7163,6 +7200,10 @@ export function lowerElementCompound(lowerer: Lowerer, expr: ts.BinaryExpression
     const checkedReceiver = tryLowerExpression(lowerer, target.expression);
     if (checkedReceiver?.type.kind === "dyn") {
       return { kind: "exprStmt", expr: lowerDynMemberAssignment(lowerer, expr, checkedReceiver), loc: locOf(expr) };
+    }
+    // `C[name] = v` on a JS class whose statics are live constructor properties: the class value's own keyed write.
+    if (checkedReceiver && liveStaticsClassValue(lowerer, checkedReceiver.type, expr)) {
+      return { kind: "exprStmt", expr: lowerDynMemberAssignment(lowerer, expr, lowerer.coerceToExpected(checkedReceiver, DYN)), loc: locOf(expr) };
     }
     if (checkedReceiver?.type.kind === "object" && isJsSourceFile(expr.getSourceFile())) {
       const info = lowerer.classes.get(checkedReceiver.type.className);
@@ -7601,6 +7642,9 @@ export function lowerEnvironmentKey(lowerer: Lowerer, node: ts.Expression): IrEx
 }
 
 export function ensureString(lowerer: Lowerer, e: IrExpr, node: ts.Node): IrExpr {
+    // Undefined slots: a string slot may hold undefined, whose text is "undefined" (String(v), `${v}`).
+    if (e.type.kind === "string" && undefinedSlots() && wasmGcLaneTarget() && e.kind !== "strLit" && e.kind !== "strConcat" && e.kind !== "toString" && !(e.kind === "libCall" && e.fn === "str.text"))
+      return { kind: "libCall", fn: "str.text", args: [e], type: STRING, loc: e.loc };
     if (e.type.kind === "string") return e;
     if (e.type.kind === "url") return { kind: "libCall", fn: "url.href", args: [e], type: STRING, loc: e.loc };
     if (e.type.kind === "regex") {
@@ -8183,8 +8227,11 @@ export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpressio
         const operand = boolishToNumber(lowerer, raw, loc) ?? lowerOptionalNumber(lowerer, raw, loc, expr.operand);
         if (operand.type.kind !== "f64") lowerer.unsupported("SC1043", expr);
         // A number operand may be JS's undefined (an out-of-range typed-array
-        // read's reserved NaN on the native lane), which ToNumber makes NaN.
-        if (raw.type.kind === "f64" && llvmLaneTarget() && raw.kind !== "numLit")
+        // read's reserved NaN on the native lane, a missing key of a number
+        // dictionary on the WasmGC lanes), which ToNumber makes NaN. An
+        // arithmetic result is already a number.
+        if (raw.type.kind === "f64" && (llvmLaneTarget() || wasmGcLaneTarget()) && raw.kind !== "numLit" &&
+            raw.kind !== "bin" && raw.kind !== "unary")
           return { kind: "libCall", fn: "num.canon", args: [operand], type: F64, loc };
         return operand;
       }
@@ -8226,6 +8273,8 @@ export function lowerPrefixUnary(lowerer: Lowerer, expr: ts.PrefixUnaryExpressio
     expr: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression,
     prefix: boolean,
   ): IrExpr {
+    const brandedPrivate = lowerBrandedPrivateIncDec(lowerer, expr, prefix);
+    if (brandedPrivate) return brandedPrivate;
     const loc = locOf(expr);
     const op = expr.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
     const operand = incDecOperand(expr.operand);
@@ -8488,6 +8537,8 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
     if (cacheHas) return cacheHas;
 
     if (op === ts.SyntaxKind.EqualsToken || (op >= ts.SyntaxKind.FirstCompoundAssignment && op <= ts.SyntaxKind.LastCompoundAssignment)) {
+      const privateWrite = lowerBrandedPrivateWrite(lowerer, expr);
+      if (privateWrite) return { kind: "seqExpr", stmts: privateWrite.stmts, result: privateWrite.value, type: privateWrite.value.type, loc };
       const urlWrite = lowerUrlAssignment(lowerer, expr);
       if (urlWrite) return urlWrite;
       if (op === ts.SyntaxKind.EqualsToken) {
@@ -9163,13 +9214,21 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
         arms.some((arm) => arm.kind === "string") &&
         arms.some((arm) => arm.kind === "undefinedT");
     };
+    // A boolean operand of an arithmetic, bitwise or relational operator is its ToNumber (1 or 0), as in JavaScript
+    // (`2 * !!flag`); strict equality (the only equality here) never converts. The `+` string path reads the operands
+    // before this conversion, so `"x" + true` still concatenates "true".
     const arithmeticNumber = (operand: IrExpr, node: ts.Expression): IrExpr =>
-      lowerOptionalNumber(lowerer, operand, loc, node);
+      operand.type.kind === "bool"
+        ? { kind: "ternary", cond: operand, then: numLit(1, loc), else_: numLit(0, loc), type: F64, loc }
+        : lowerOptionalNumber(lowerer, operand, loc, node);
     const arithmeticLeft = strictEquality ? left : arithmeticNumber(left, expr.left);
     const arithmeticRight = strictEquality ? right : arithmeticNumber(right, expr.right);
     const plainBothNum = left.type.kind === "f64" && right.type.kind === "f64";
     const bothNum = arithmeticLeft.type.kind === "f64" && arithmeticRight.type.kind === "f64";
     const bothStr = left.type.kind === "string" && right.type.kind === "string";
+    /** The SC1043 text for an arithmetic or bitwise operator whose operands are not both numbers (nothing is compared). */
+    const arithmeticFeature = (what: string): string =>
+      `${what} on '${lowerer.fmt(arithmeticLeft.type)}' and '${lowerer.fmt(arithmeticRight.type)}' operands`;
 
     const lowerOptionalStringPlus = (): IrExpr | null => {
       const leftOptional = optionalStringType(left.type);
@@ -9293,7 +9352,7 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
       case ts.SyntaxKind.SlashToken:
       case ts.SyntaxKind.PercentToken:
       case ts.SyntaxKind.AsteriskAsteriskToken: {
-        if (!bothNum) lowerer.unsupported("SC1043", expr);
+        if (!bothNum) lowerer.unsupported("SC1043", expr, arithmeticFeature("arithmetic"));
         const binOp = op === ts.SyntaxKind.MinusToken ? "-"
           : op === ts.SyntaxKind.AsteriskToken ? "*"
           : op === ts.SyntaxKind.SlashToken ? "/"
@@ -9310,7 +9369,7 @@ export function lowerBinary(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr
       case ts.SyntaxKind.LessThanLessThanToken:
       case ts.SyntaxKind.GreaterThanGreaterThanToken:
       case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: {
-        if (!bothNum) lowerer.unsupported("SC1043", expr);
+        if (!bothNum) lowerer.unsupported("SC1043", expr, arithmeticFeature("bitwise operators"));
         const bitOp = op === ts.SyntaxKind.AmpersandToken ? "&"
           : op === ts.SyntaxKind.BarToken ? "|"
           : op === ts.SyntaxKind.CaretToken ? "^"
@@ -10949,6 +11008,241 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
    * brands DURING construction, so a check reachable from a base
    * constructor can observe false mid-construction where this answers
    * true (SEMANTICS.md). */
+  /** The class that declares the private name `priv` (the nearest enclosing class whose body declares it, as JS scopes
+   * private names), the declaring member, and whether it is static. Null outside such a class or without a lowering. */
+  /** The receiver's mapped type says untyped and the member is a private name: the brand-checked forms below apply
+   * (native object model only; see brandedPrivateReceiver). */
+  export function untypedPrivateAccess(lowerer: Lowerer, access: ts.Expression): access is ts.PropertyAccessExpression & { name: ts.PrivateIdentifier } {
+    if (!nativeDyn() || !ts.isPropertyAccessExpression(access) || !ts.isPrivateIdentifier(access.name) || access.questionDotToken) return false;
+    const mapped = lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind;
+    if (mapped !== "dyn" && mapped !== "jsval") return false;
+    const decl = privateNameDeclarer(lowerer, access.name);
+    return decl !== null && !decl.isStatic && !decl.info.generic && !decl.info.genericInstance;
+  }
+
+  /** `o.#x` read through an untyped receiver: the declaring class's field, or its private getter. */
+  export function lowerBrandedPrivateRead(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
+    if (!untypedPrivateAccess(lowerer, expr)) return null;
+    const loc = locOf(expr);
+    const recv = brandedPrivateReceiver(lowerer, expr.name, () => lowerer.lowerExpr(expr.expression), "read", loc)!;
+    const className = (recv.type as IrType & { kind: "object" }).className;
+    const info = lowerer.classes.get(className)!;
+    const field = info.fields.get(expr.name.text);
+    if (field) return { kind: "fieldGet", obj: recv, className, field: expr.name.text, type: field, loc };
+    const getter = lowerer.findMethodOn(info, `get:${expr.name.text}`);
+    if (getter) return lowerer.accessorCall(className, `get:${expr.name.text}`, recv, [], getter.sig.ret, loc);
+    // A private method read as a value: the brand check, then the class's one function value (the same value on every
+    // read, as the method is one function shared by every instance).
+    const method = classMethodValue(lowerer, expr, info, expr.name.text, loc);
+    if (method) return { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: recv, loc }], result: method, type: method.type, loc };
+    return lowerer.unsupported("SC1090", expr, `reading the private member '${expr.name.text}' through an untyped receiver (type the receiver as the class)`);
+  }
+
+  /** The read-modify-write of `o.#x` through an untyped receiver (`o.#x += v`, `o.#x++`): the receiver once, the brand
+   * check with the read's message, the old value, then `compute` (which lowers the right operand, in JavaScript's
+   * order after the read), and the write to the same instance. Returns the statements, the stored value and the old
+   * value's local. */
+  function brandedPrivateUpdate(lowerer: Lowerer, left: ts.PropertyAccessExpression & { name: ts.PrivateIdentifier }, blame: ts.Node,
+    compute: (old: { id: string; type: IrType }) => IrExpr): { stmts: IrStmt[]; value: IrExpr; old: IrExpr } {
+    const loc = locOf(blame);
+    const recv = brandedPrivateReceiver(lowerer, left.name, () => lowerer.lowerExpr(left.expression), "read", loc)!;
+    const o = lowerer.declareHiddenLocal("%privateUpdateRecv", recv.type);
+    const stmts: IrStmt[] = [{ kind: "varDecl", localId: o.id, init: recv, loc }];
+    const target = fieldTargetOnValue(lowerer, left.expression, varRef(o.id, recv.type, loc), left.name.text);
+    if (!target) return lowerer.unsupported("SC1090", blame, `updating the private member '${left.name.text}' through an untyped receiver (a private method is not writable)`);
+    const className = (recv.type as IrType & { kind: "object" }).className;
+    const info = lowerer.classes.get(className)!;
+    const field = info.fields.get(left.name.text);
+    const getter = lowerer.findMethodOn(info, `get:${left.name.text}`);
+    const read: IrExpr | null = field ? { kind: "fieldGet", obj: varRef(o.id, recv.type, loc), className, field: left.name.text, type: field, loc }
+      : getter ? lowerer.accessorCall(className, `get:${left.name.text}`, varRef(o.id, recv.type, loc), [], getter.sig.ret, loc) : null;
+    if (!read) return lowerer.unsupported("SC1090", blame, `updating the write-only private accessor '${left.name.text}' through an untyped receiver`);
+    const old = lowerer.declareHiddenLocal("%privateUpdateOld", read.type);
+    stmts.push({ kind: "varDecl", localId: old.id, init: read, loc });
+    const computed = lowerer.coerceInto(blame, compute({ id: old.id, type: read.type }), target.fieldType);
+    const v = lowerer.declareHiddenLocal("%privateUpdateValue", computed.type);
+    stmts.push({ kind: "varDecl", localId: v.id, init: computed, loc });
+    stmts.push(lowerer.fieldSetStmt(target, varRef(v.id, computed.type, loc), loc, left));
+    return { stmts, value: varRef(v.id, computed.type, loc), old: varRef(old.id, read.type, loc) };
+  }
+
+  /** `o.#x++` / `--o.#x` through an untyped receiver (native object model): read, ToNumber, step, write. */
+  export function lowerBrandedPrivateIncDec(lowerer: Lowerer, expr: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression, prefix: boolean): IrExpr | null {
+    const operand = incDecOperand(expr.operand);
+    if (!untypedPrivateAccess(lowerer, operand)) return null;
+    const loc = locOf(expr);
+    const step = expr.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
+    let oldNumber: IrExpr | null = null;
+    const update = brandedPrivateUpdate(lowerer, operand, expr, (old) => {
+      const held: IrExpr = { kind: "varRef", localId: old.id, type: old.type, loc };
+      // A dyn field (a JavaScript field the number paths keep untyped): ToNumeric, as `+x` does.
+      oldNumber = old.type.kind === "dyn"
+        ? { kind: "dynCheck", value: { kind: "libCall", fn: "dyn.toNumeric", args: [held], type: DYN, loc }, type: F64, loc }
+        : lowerOptionalNumber(lowerer, held, loc);
+      if (oldNumber.type.kind !== "f64") lowerer.unsupported("SC1045", expr, "increment/decrement of a private member holding a non-number through an untyped receiver");
+      return { kind: "bin", op: step, left: oldNumber, right: { kind: "numLit", value: 1, type: F64, loc }, type: F64, loc };
+    });
+    // Postfix answers the old value as ToNumber made it.
+    const result = prefix ? update.value : lowerOptionalNumber(lowerer, update.old, loc);
+    return { kind: "seqExpr", stmts: update.stmts, result, type: result.type, loc };
+  }
+
+  /** `o.#x = v` through an untyped receiver: the receiver, then the value, then the brand check and the write, in
+   * JavaScript's order. The statements, and the assigned value (the expression's result). A compound assignment through
+   * an untyped receiver keeps a fence. */
+  export function lowerBrandedPrivateWrite(lowerer: Lowerer, expr: ts.BinaryExpression): { stmts: IrStmt[]; value: IrExpr } | null {
+    if (!untypedPrivateAccess(lowerer, expr.left)) return null;
+    const left = expr.left;
+    if (expr.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+      const compound = COMPOUND_ASSIGN_OPS[expr.operatorToken.kind];
+      // Logical assignment (??=, ||=, &&=) is lowerShortCircuitAssignment's, which takes brandedPrivateTarget.
+      if (compound === undefined) return null;
+      const update = brandedPrivateUpdate(lowerer, left, expr, (old) => lowerCompoundValueToTarget(lowerer, expr, compound, old));
+      return { stmts: update.stmts, value: update.value };
+    }
+    const loc = locOf(expr);
+    const r = lowerer.declareHiddenLocal("%privateWriteRecv", DYN);
+    const stmts: IrStmt[] = [{ kind: "varDecl", localId: r.id, init: lowerer.coerceToExpected(lowerer.lowerExpr(left.expression), DYN), loc }];
+    const rhs = lowerer.lowerExpr(expr.right);
+    const v = lowerer.declareHiddenLocal("%privateWriteValue", rhs.type);
+    stmts.push({ kind: "varDecl", localId: v.id, init: rhs, loc });
+    const recv = brandedPrivateReceiver(lowerer, left.name, varRef(r.id, DYN, loc), "write", loc)!;
+    const target = fieldTargetOnValue(lowerer, left.expression, recv, left.name.text);
+    if (!target) return lowerer.unsupported("SC1090", expr, `writing the private member '${left.name.text}' through an untyped receiver (a private method is not writable)`);
+    stmts.push(lowerer.fieldSetStmt(target, lowerer.coerceInto(expr.right, varRef(v.id, rhs.type, loc), target.fieldType), loc, left));
+    return { stmts, value: varRef(v.id, rhs.type, loc) };
+  }
+
+  /** The read and the write of `o.#x` through an untyped receiver for a short-circuit assignment: the receiver once and
+   * the brand check (the read's message) in `prefix`, then the field or the private getter as the read, and the field
+   * or the private setter as the write (a getter-only accessor throws Node's TypeError, only when the write runs). */
+  export function brandedPrivateTarget(lowerer: Lowerer, target: ts.PropertyAccessExpression & { name: ts.PrivateIdentifier }, prefix: IrStmt[]):
+    { read: IrExpr; storage: IrType; write: (value: IrExpr) => IrStmt } {
+    const loc = locOf(target);
+    const recv = brandedPrivateReceiver(lowerer, target.name, () => lowerer.lowerExpr(target.expression), "read", loc)!;
+    const o = lowerer.declareHiddenLocal("%privateShortCircuitRecv", recv.type);
+    prefix.push({ kind: "varDecl", localId: o.id, init: recv, loc });
+    const obj = (): IrExpr => varRef(o.id, recv.type, loc);
+    const className = (recv.type as IrType & { kind: "object" }).className;
+    const info = lowerer.classes.get(className)!;
+    const name = target.name.text;
+    const field = info.fields.get(name);
+    if (field) {
+      const t = fieldTargetOnValue(lowerer, target.expression, obj(), name)!;
+      return { read: { kind: "fieldGet", obj: obj(), className, field: name, type: field, loc }, storage: field,
+        write: (value) => lowerer.fieldSetStmt(t, value, loc, target) };
+    }
+    const getter = lowerer.findMethodOn(info, `get:${name}`);
+    const setter = lowerer.findMethodOn(info, `set:${name}`);
+    if (!getter) return lowerer.unsupported("SC1090", target, `short-circuit assignment to the private method '${name}' (a private method is not writable)`);
+    const storage = getter.sig.ret;
+    return {
+      read: lowerer.accessorCall(className, `get:${name}`, obj(), [], storage, loc),
+      storage,
+      write: (value) => setter
+        ? { kind: "exprStmt", expr: lowerer.accessorCall(className, `set:${name}`, obj(), [lowerer.coerceToExpected(value, setter.sig.params[0]?.type ?? storage)], setter.sig.ret, loc), loc }
+        : { kind: "exprStmt", expr: nodeThrowExpr(1, "", `'${name}' was defined without a setter`, VOID, loc), loc },
+    };
+  }
+
+  /** `o.#m(args)` through an untyped receiver: the brand check (before the arguments, as JavaScript reads the method
+   * first), then the declaring class's method. */
+  export function lowerBrandedPrivateCall(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
+    if (call.questionDotToken || !untypedPrivateAccess(lowerer, call.expression)) return null;
+    const access = call.expression;
+    const loc = locOf(call);
+    const decl = privateNameDeclarer(lowerer, access.name)!;
+    const found = lowerer.findMethodOn(decl.info, access.name.text);
+    if (!found) return lowerer.unsupported("SC1090", call, `calling the private field '${access.name.text}' through an untyped receiver (type the receiver as the class)`);
+    const recv = brandedPrivateReceiver(lowerer, access.name, () => lowerer.lowerExpr(access.expression), "read", loc)!;
+    const r = lowerer.declareHiddenLocal("%privateCallRecv", recv.type);
+    const args = lowerer.completeArgs(call.arguments, found.sig.params, loc, call);
+    return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: r.id, init: recv, loc }],
+      result: lowerer.accessorCall(decl.info.def.name, access.name.text, varRef(r.id, recv.type, loc), args, found.sig.ret, loc), type: found.sig.ret, loc };
+  }
+
+  export function privateNameDeclarer(lowerer: Lowerer, priv: ts.PrivateIdentifier): { info: ClassInfo; member: ts.ClassElement; isStatic: boolean } | null {
+    for (let n: ts.Node | undefined = priv.parent; n; n = n.parent) {
+      if (!ts.isClassDeclaration(n) && !ts.isClassExpression(n)) continue;
+      const member = n.members.find((m) => {
+        const name = (m as { name?: ts.PropertyName }).name;
+        return name !== undefined && ts.isPrivateIdentifier(name) && name.text === priv.text;
+      });
+      if (!member) continue;
+      const isStatic = ts.canHaveModifiers(member) && ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) === true;
+      const info = lowerer.currentClass?.decl === n ? lowerer.currentClass : (() => {
+        const sym = n.name ? lowerer.checker.getSymbolAtLocation(n.name) : undefined;
+        return sym ? lowerer.classBySymbol.get(sym) : undefined;
+      })();
+      return info ? { info, member, isStatic } : null;
+    }
+    return null;
+  }
+
+  /** A private member reached through an untyped (dyn) receiver, in the native object model: JavaScript checks the
+   * private BRAND, so the access lands on the declaring class's own slot when the value is an instance of that class
+   * (or of a subclass; one subtype test, whatever the instance's prototype is), and throws Node's TypeError for any other
+   * object. Without this the access was an ordinary string-keyed property named "#x": it missed a genuine instance's
+   * private field and quietly added a property to a foreign object. `mode` picks Node's message: a field read or write
+   * names the member, a method or accessor names the class. Returns the receiver as the declaring class's object (the
+   * caller lowers the member access on it as on a typed instance), or null where this does not apply (engine dyn, a
+   * typed receiver, a private static, a generic class). */
+  export function brandedPrivateReceiver(lowerer: Lowerer, priv: ts.PrivateIdentifier, recvOrLower: IrExpr | (() => IrExpr), mode: "read" | "write", loc: SrcLoc): IrExpr | null {
+    const untyped = (t: IrType): boolean => t.kind === "dyn" || t.kind === "jsval";
+    if (!nativeDyn() || (typeof recvOrLower !== "function" && !untyped(recvOrLower.type))) return null;
+    const decl = privateNameDeclarer(lowerer, priv);
+    if (!decl || decl.isStatic || decl.info.generic || decl.info.genericInstance) return null;
+    const lowered = typeof recvOrLower === "function" ? recvOrLower() : recvOrLower;
+    if (!untyped(lowered.type)) throw new InternalCompilerError("lowerer bug: a branded private receiver that is not untyped");
+    // A page value (the plain native lane's untyped binding) enters dyn as the compiled instance it may be.
+    const recv = lowered.type.kind === "dyn" ? lowered : lowerer.coerceToExpected(lowered, DYN);
+    const objT: IrType = { kind: "object", className: decl.info.def.name };
+    const field = ts.isPropertyDeclaration(decl.member);
+    const className = decl.info.decl?.name?.text ?? decl.info.def.name;
+    const tmp = lowerer.declareHiddenLocal("%privateRecv", DYN);
+    const value = (): IrExpr => varRef(tmp.id, DYN, loc);
+    const fail = (message: string): IrExpr => nodeThrowExpr(1, "", message, objT, loc);
+    const nullish = (unit: "null" | "undefined"): IrExpr => fail(!field ? `Cannot read properties of ${unit} (reading '${className}')`
+      : mode === "write" ? `Cannot set properties of ${unit} (setting '${priv.text}')` : `Cannot read properties of ${unit} (reading '${priv.text}')`);
+    const brand = !field ? `Receiver must be an instance of class ${className}`
+      : mode === "write" ? `Cannot write private member ${priv.text} to an object whose class did not declare it`
+      : `Cannot read private member ${priv.text} from an object whose class did not declare it`;
+    const branded: IrExpr = {
+      kind: "ternary",
+      cond: { kind: "libCall", fn: "dyn.classInstanceOf", args: [value(), { kind: "strLit", value: typeKey(objT), type: STRING, loc }], type: BOOL, loc },
+      then: { kind: "dynCheck", value: value(), type: objT, loc },
+      else_: { kind: "ternary", cond: { kind: "dynTest", test: "null", value: value(), type: BOOL, loc }, then: nullish("null"),
+        else_: { kind: "ternary", cond: { kind: "dynTest", test: "undefined", value: value(), type: BOOL, loc }, then: nullish("undefined"),
+          else_: fail(brand), type: objT, loc }, type: objT, loc },
+      type: objT,
+      loc,
+    };
+    return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: tmp.id, init: recv, loc }], result: branded, type: objT, loc };
+  }
+
+  /** `#x in o` on an untyped receiver (native object model): the brand test itself. A non-object right operand throws
+   * Node's TypeError, as the `in` operator does for any key. */
+  function brandedPrivateIn(lowerer: Lowerer, priv: ts.PrivateIdentifier, recv: IrExpr, declName: string, loc: SrcLoc): IrExpr {
+    const tmp = lowerer.declareHiddenLocal("%privateIn", DYN);
+    const value = (): IrExpr => varRef(tmp.id, DYN, loc);
+    const prefix = `Cannot use 'in' operator to search for '${priv.text}' in `;
+    const throwIn = (text: IrExpr): IrExpr => ({ kind: "libCall", fn: "error.nodeThrow", args: [
+      { kind: "numLit", value: 1, type: F64, loc }, { kind: "strLit", value: "", type: STRING, loc },
+      { kind: "strConcat", left: { kind: "strLit", value: prefix, type: STRING, loc }, right: text, type: STRING, loc }], type: BOOL, loc });
+    const test: IrExpr = {
+      kind: "ternary",
+      // `typeof null` is "object", but null has no brand to test: it throws, as undefined does.
+      cond: { kind: "logical", op: "&&", left: { kind: "unary", op: "!", operand: { kind: "dynTest", test: "nullish", value: value(), type: BOOL, loc }, type: BOOL, loc },
+        right: { kind: "logical", op: "||", left: { kind: "dynTest", test: "object", value: value(), type: BOOL, loc },
+          right: { kind: "dynTest", test: "function", value: value(), type: BOOL, loc }, type: BOOL, loc }, type: BOOL, loc },
+      then: { kind: "libCall", fn: "dyn.classInstanceOf", args: [value(), { kind: "strLit", value: typeKey({ kind: "object", className: declName }), type: STRING, loc }], type: BOOL, loc },
+      else_: throwIn(lowerer.ensureString(value(), priv)),
+      type: BOOL,
+      loc,
+    };
+    return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: tmp.id, init: recv, loc }], result: test, type: BOOL, loc };
+  }
+
   function lowerPrivateIn(lowerer: Lowerer, expr: ts.BinaryExpression, priv: ts.PrivateIdentifier, loc: SrcLoc): IrExpr {
     const pname = priv.text;
     // The declaring class: the nearest enclosing class declaring the name
@@ -11069,6 +11363,8 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
         );
       }
     }
+    if ((recv.type.kind === "dyn" || recv.type.kind === "jsval") && nativeDyn())
+      return brandedPrivateIn(lowerer, priv, recv.type.kind === "dyn" ? recv : lowerer.coerceToExpected(recv, DYN), declName, loc);
     if (recv.type.kind !== "object") {
       lowerer.unsupported(
         "SC1090",

@@ -3,7 +3,7 @@
 // - builds dist/ (plain JavaScript for the default condition; the `wasmgc` condition keeps the TypeScript sources);
 // - writes the published manifest: package.json without `private`, with author, repository, homepage and bugs from
 //   npm/wasmgc/identity.json (the publisher's identity, kept in that one file);
-// - copies src, dist, docs, README.md, LICENSE and NOTICE, and runs npm pack in the stage.
+// - copies src, dist, docs, README.md, CHANGELOG.md, LICENSE and NOTICE, and runs npm pack in the stage.
 //
 //   node packages/lui/scripts/assemble.mjs [--stage <dir>] [--no-pack]
 import fs from "node:fs";

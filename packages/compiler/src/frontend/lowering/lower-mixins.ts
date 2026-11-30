@@ -471,7 +471,9 @@ function instantiateMixinCall(lowerer: Lowerer, call: ts.CallExpression, shape: 
   // (before the statement; every allowed shape evaluates nothing
   // observable ahead of the call). Anything subtler is a named fence,
   // never a reordering.
-  if (info.staticFields.length > 0 || (info.staticBlocks?.length ?? 0) > 0) {
+  // Live statics (a JS mixin over a class whose statics are constructor properties) chain the instance's class value to
+  // its base's there too, so reads through a subclass reach the base's statics.
+  if (info.staticFields.length > 0 || (info.staticBlocks?.length ?? 0) > 0 || info.runtimeStatics !== undefined) {
     const holder = staticsEvalStatementOf(call);
     if (!holder) {
       lowerer.unsupported(

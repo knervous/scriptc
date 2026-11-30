@@ -24,8 +24,11 @@ export function buildUnionNarrow(
   const targetTag = from.arms.findIndex((arm) => typeEquals(arm, target));
   if (targetTag < 0) return null;
   if (undefinedDefault !== null) {
-    if (target.kind !== "bool" && target.kind !== "f64") return null;
+    if (target.kind !== "bool" && target.kind !== "f64" && target.kind !== "string") return null;
     if (!typeEquals(undefinedDefault.type, target) || !from.arms.some((arm) => arm.kind === "undefinedT")) return null;
+    // A string slot holds undefined only as the null string (str.undefined), the representation `string | undefined`
+    // already has; any other string default would stand in for undefined with a real string, a silent wrong value.
+    if (target.kind === "string" && !(undefinedDefault.kind === "libCall" && undefinedDefault.fn === "str.undefined")) return null;
   }
   const inputType: IrType = { kind: "union", unionId: from.id };
   const input: IrExpr = { kind: "varRef", localId: "u.0", type: inputType, loc };

@@ -5213,7 +5213,12 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
             `(only number, string, boolean, records, arrays, unions of those, and 'unknown' stringify)`,
         );
       }
-      const node: IrExpr = { kind: "jsonStringify", value, type: STRING, loc };
+      // A number read on the WasmGC lanes may hold JavaScript's undefined (a missing dictionary key, a typed read past
+      // an array's end: the reserved undefined NaN), whose JSON.stringify is undefined, not a string. An arithmetic
+      // result or a literal is a number.
+      const maybeUndefinedNumber = wasmGcLaneTarget() && value.type.kind === "f64" &&
+        value.kind !== "numLit" && value.kind !== "bin" && value.kind !== "unary";
+      const node: IrExpr = { kind: "jsonStringify", value, type: maybeUndefinedNumber ? lowerer.withUndefinedArm(STRING) : STRING, loc };
       if (indent !== "") node.indent = indent;
       return node;
     }
@@ -9761,13 +9766,31 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
     return { kind: "libCall", fn: "string.lastIndexOfFrom", args: [receiver, needle, position], type: F64, loc };
   }
 
-/** `Promise.race([...])` on THE Promise global: the entries lower
+  /** Promise.race calls lowered through the dynamic call (lowerRaceDynamically): the static path declines them. */
+  const untypedRaceCalls = new WeakSet<ts.CallExpression>();
+  /** `Promise.race(...)` as JavaScript's own call on the Promise global, the generic dynamic member call. Entries already
+   * lowered are reused through exprSubstitutions, so none is lowered twice. */
+  function lowerRaceDynamically(lowerer: Lowerer, call: ts.CallExpression, entries: readonly (readonly [ts.Expression, IrExpr])[]): IrExpr {
+    untypedRaceCalls.add(call);
+    for (const [node, entry] of entries) lowerer.exprSubstitutions.set(node, () => entry);
+    try {
+      return lowerer.lowerExpr(call);
+    } finally {
+      untypedRaceCalls.delete(call);
+      for (const [node] of entries) lowerer.exprSubstitutions.delete(node);
+    }
+  }
+
+  /** `Promise.race([...])` on THE Promise global: the entries lower
    * individually (the array never materializes — promise-element arrays
    * have no representation) into a promise.race intrinsic; the result
    * type is the checker's combined promise, and each entry's inner type
    * must be that inner type, one of its union arms, or a sub-union of it
    * (the backend's interned adapters wrap/re-tag fulfillments; a wider
-   * entry would need machinery that doesn't exist and fences).
+   * entry would need machinery that doesn't exist and fences). Any other
+   * argument (an iterable, `[]`) or an entry that is not a typed promise
+   * (an untyped value, a thenable, a plain value) is JavaScript's dynamic
+   * Promise.race call instead.
    * Promise.all/allSettled/any fence with the sequential-await hint;
    * resolve/reject and the rest fall to the member fence. Null for
    * non-Promise receivers. */
@@ -9778,30 +9801,34 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
     if (member === null) return null;
     const loc = locOf(call);
     if (member === "race") {
+      if (untypedRaceCalls.has(call)) return null;
       const argNode = call.arguments.length === 1 ? call.arguments[0]! : null;
-      if (
-        !argNode ||
-        !ts.isArrayLiteralExpression(argNode) ||
-        argNode.elements.some(ts.isSpreadElement) ||
-        argNode.elements.length === 0
-      ) {
-        lowerer.noLowering(
-          "Promise.race over this argument shape",
-          call,
-          "a non-empty array LITERAL of promises is the supported form: Promise.race([p, q])",
-        );
+      // An argument that is not a non-empty, spread-free array literal (a variable, an iterable, `[]`) is JavaScript's own
+      // Promise.race over whatever it holds: the dynamic call, which adopts each entry in iteration order and stays
+      // pending on an empty iterable.
+      if (!argNode || !ts.isArrayLiteralExpression(argNode) || argNode.elements.some(ts.isSpreadElement) || argNode.elements.length === 0) {
+        // The LLVM lane keeps its refusals (here and below): its programs are typed, and its dynamic island is a
+        // separate opt-in.
+        if (llvmLaneTarget()) {
+          lowerer.noLowering(
+            "Promise.race over this argument shape",
+            call,
+            "a non-empty array LITERAL of promises is the supported form: Promise.race([p, q])",
+          );
+        }
+        return lowerRaceDynamically(lowerer, call, []);
       }
+      // Entries are lowered once. The typed intrinsic takes typed promises whose inner types are the result's inner type,
+      // one of its arms or a sub-union of it (the backend's adapters re-tag fulfillments). Any other entry (an untyped
+      // value, a thenable, a plain value, or a promise of a wider type), or a result type with no promise mapping, is
+      // JavaScript's dynamic Promise.race over the entries as lowered, each adopted as JavaScript adopts it.
+      const lowered = argNode.elements.map((el) => lowerer.lowerExpr(el));
       const resultT = lowerer.mapTypeOf(lowerer.typeOf(call));
-      if (resultT?.kind !== "promise") {
-        lowerer.noLowering(
-          "Promise.race with this combined result type",
-          call,
-          "the entries' value types must combine into a representable union",
-        );
-      }
       const resultArms =
-        resultT.inner.kind === "union" ? (lowerer.unions.get(resultT.inner.unionId)?.arms ?? []) : null;
-      const compatible = (inner: IrType): boolean => {
+        resultT?.kind === "promise" && resultT.inner.kind === "union" ? (lowerer.unions.get(resultT.inner.unionId)?.arms ?? []) : null;
+      const compatible = (entry: IrExpr): boolean => {
+        if (resultT?.kind !== "promise" || entry.type.kind !== "promise") return false;
+        const inner = entry.type.inner;
         if (typeEquals(inner, resultT.inner)) return true;
         if (!resultArms) return false;
         if (inner.kind === "union") {
@@ -9810,26 +9837,30 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
         }
         return resultArms.some((a) => typeEquals(a, inner));
       };
-      const entries = argNode.elements.map((el) => {
-        const entry = lowerer.lowerExpr(el);
-        if (entry.type.kind !== "promise") {
-          lowerer.noLowering(
-            "Promise.race over non-promise entries",
-            el,
-            "JS would resolve plain values — wrap them: new Promise((r) => r(v))",
-          );
+      if (llvmLaneTarget()) {
+        if (resultT?.kind !== "promise") {
+          lowerer.noLowering("Promise.race with this combined result type", call, "the entries' value types must combine into a representable union");
         }
-        if (!compatible(entry.type.inner)) {
-          lowerer.unsupported(
-            "SC1090",
-            el,
-            `Promise.race entries of inner type '${lowerer.fmt(entry.type.inner)}' under a ` +
-              `'${lowerer.fmt(resultT.inner)}' result (every entry must be the result type, one ` +
-              `of its arms, or a sub-union of it)`,
-          );
-        }
-        return entry;
-      });
+        argNode.elements.forEach((el, i) => {
+          const entry = lowered[i]!;
+          if (entry.type.kind !== "promise") {
+            lowerer.noLowering("Promise.race over non-promise entries", el, "JS would resolve plain values — wrap them: new Promise((r) => r(v))");
+          }
+          if (!compatible(entry)) {
+            lowerer.unsupported(
+              "SC1090",
+              el,
+              `Promise.race entries of inner type '${lowerer.fmt(entry.type.inner)}' under a ` +
+                `'${lowerer.fmt(resultT.inner)}' result (every entry must be the result type, one ` +
+                `of its arms, or a sub-union of it)`,
+            );
+          }
+        });
+      }
+      if (resultT?.kind !== "promise" || !lowered.every(compatible)) {
+        return lowerRaceDynamically(lowerer, call, argNode.elements.map((el, i) => [el, lowered[i]!] as const));
+      }
+      const entries = lowered;
       return { kind: "intrinsic", name: "promise.race", args: entries, type: resultT, loc };
     }
     // `Promise.all(ps)` over ONE promise type: the argument is any

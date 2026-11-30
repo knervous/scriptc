@@ -1,9 +1,10 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, type IrExpr, type IrFunction, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, DYN, type IrExpr, type IrFunction, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { isJsSourceFile } from "../program.js";
-import { findStaticOn, findGenericStaticOn, type ClassInfo } from "./lower-classes.js";
+import { classValueRef, findStaticOn, findGenericStaticOn, type ClassInfo } from "./lower-classes.js";
+import { hasRuntimeStatics } from "./class-runtime-statics.js";
 import type { Lowerer } from "./lowerer.js";
 
 const constructorMembers = new Set([
@@ -30,8 +31,12 @@ export function classStaticData(lowerer: Lowerer, info: ClassInfo, loc: SrcLoc):
   if (info.callableBase) return null;
   if (info.localClass || info.runtimeStatics || info.mixinInstance || info.generic || info.genericInstance || info.classDecorators || info.def.runtime || info.builtinEmitter || info.builtinStream || info.builtinError) return null;
   if (info.staticDataHelper === undefined) {
-    const base = info.base && !info.base.builtinError ? classStaticData(lowerer, info.base, loc) : null;
-    if (info.base && !info.base.builtinError && base === null) return null;
+    // A mixin instance in the chain (`class B extends Mixin(A)`) declares its statics in its body; the bag chain goes on
+    // to the class the mixin extends, where undeclared statics written on that class live.
+    let baseInfo = info.base;
+    while (baseInfo?.mixinInstance && !hasRuntimeStatics(baseInfo)) baseInfo = baseInfo.base;
+    const base = baseInfo && !baseInfo.builtinError ? classStaticData(lowerer, baseInfo, loc) : null;
+    if (baseInfo && !baseInfo.builtinError && base === null) return null;
     const name = `%static.data.${info.def.name}`;
     const globalId = `%g.${name}`;
     const readyId = `${globalId}.ready`;
@@ -53,4 +58,76 @@ export function classStaticData(lowerer: Lowerer, info: ClassInfo, loc: SrcLoc):
     lowerer.liftedFns.push(helper);
   }
   return { kind: "call", callee: info.staticDataHelper, args: [], type: DYN, loc };
+}
+
+/** The dynamic storage of a static a class body does not declare as a field (`C.x = v` after the class, from another
+ * module, or through `this` in a static method): the object a keyed write and read go to, or null when the access is
+ * not one. A class whose statics are live constructor properties (runtime statics, a callable base) keeps them on the
+ * class value itself, so the value read through any receiver of that class (its name, `this`, a class-valued binding)
+ * is the JS object, setters and the constructor chain included. Other JS classes keep them in the per-class bag. */
+export function classStaticStorageOf(lowerer: Lowerer, receiver: ts.Expression, name: string, loc: SrcLoc): IrExpr | null {
+  if (name.startsWith("#")) return null;
+  const exact = lowerer.exactClassOfReceiver(receiver);
+  if (exact) {
+    if (exact.classDecorators?.valueGlobalId !== undefined) return null;
+    if (findStaticOn(lowerer, exact, name)?.field || findGenericStaticOn(lowerer, exact, name)) return null;
+    if (liveStatics(exact)) {
+      if (findStaticOn(lowerer, exact, name)) return null;
+      return lowerer.coerceToExpected(classValueRef(lowerer, exact, receiver), DYN);
+    }
+    return classStaticDataFor(lowerer, exact, name, loc);
+  }
+  const before = lowerer.diags.length;
+  let type: IrType | null = null;
+  try { type = lowerer.mapTypeOf(lowerer.typeOf(receiver)); } catch { type = null; } finally { lowerer.diags.length = before; }
+  if (type?.kind !== "classval") return null;
+  const info = lowerer.classes.get(type.className);
+  if (!info || !liveStatics(info) || !isJsSourceFile(receiver.getSourceFile())) return null;
+  if (findStaticOn(lowerer, info, name) || findGenericStaticOn(lowerer, info, name)) return null;
+  return lowerer.coerceToExpected(lowerer.lowerExpr(receiver), DYN);
+}
+
+function liveStatics(info: ClassInfo): boolean {
+  return hasRuntimeStatics(info) || info.callableBase !== undefined;
+}
+
+/** A pre-pass over the program's JS files: a class whose declared static method or accessor is assigned outside its
+ * body (`VertexData.CreatePlane = CreatePlaneVertexData` from a builder module, replacing a throwing placeholder) keeps
+ * its statics as live constructor properties, so calls read the assigned function. A compiled static method would go
+ * on answering the declaration's body. */
+export function collectReassignedJsStatics(lowerer: Lowerer, files: readonly ts.SourceFile[]): void {
+  const declaredStatic = (decl: ts.ClassLikeDeclaration, name: string): boolean => decl.members.some((m) =>
+    (ts.isMethodDeclaration(m) || ts.isAccessor(m)) && m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) &&
+    m.name.text === name && ts.getModifiers(m)?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword));
+  for (const file of files) {
+    if (!isJsSourceFile(file)) continue;
+    ts.walkPreorder(file, (node) => {
+      if (!ts.isBinaryExpression(node)) return;
+      const op = node.operatorToken.kind;
+      if (op !== ts.SyntaxKind.EqualsToken && (op < ts.SyntaxKind.FirstCompoundAssignment || op > ts.SyntaxKind.LastCompoundAssignment)) return;
+      const left = node.left;
+      if (!ts.isPropertyAccessExpression(left) || !ts.isIdentifier(left.expression) || !ts.isIdentifier(left.name)) return;
+      let symbol = lowerer.checker.getSymbolAtLocation(left.expression);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = lowerer.checker.getAliasedSymbol(symbol);
+      const decl = symbol ? lowerer.checker.valueDeclarationOf(symbol) : undefined;
+      if (!decl || !ts.isClassDeclaration(decl) || !isJsSourceFile(decl.getSourceFile())) return;
+      // Inside the class's own body, a static method writing a sibling is the same story; outside is the common one.
+      if (!declaredStatic(decl, left.name.text)) return;
+      const names = lowerer.reassignedStaticClasses.get(decl) ?? lowerer.reassignedStaticClasses.set(decl, new Set()).get(decl)!;
+      names.add(left.name.text);
+    });
+  }
+}
+
+/** Lowers a value stored into untyped static storage (see Lowerer.dynStaticSlotValues). */
+export function lowerStaticSlotValue(lowerer: Lowerer, value: ts.Expression): IrExpr {
+  let inner: ts.Expression = value;
+  while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+  const marked = !lowerer.dynStaticSlotValues.has(inner);
+  if (marked) lowerer.dynStaticSlotValues.add(inner);
+  try {
+    return lowerer.lowerExprExpecting(value, DYN);
+  } finally {
+    if (marked) lowerer.dynStaticSlotValues.delete(inner);
+  }
 }

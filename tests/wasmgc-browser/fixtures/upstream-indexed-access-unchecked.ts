@@ -1,4 +1,4 @@
-// @known-defect(engine,native,native-any): a string index read past the end (`text[9]?.toUpperCase() ?? "absent"`, which the checker types as string with noUncheckedIndexedAccess off) answers an empty string where Node reads undefined, so the optional chain does not short-circuit and the fallback is never taken
+// @known-defect(engine,native,native-any): a string index read past the end (`text[9]?.toUpperCase() ?? "absent"`, which the checker types as string with noUncheckedIndexedAccess off) answers charAt's "" where Node reads undefined, so the optional chain does not short-circuit; experimentalUndefinedSlots answers undefined (string-index-past-end), opt-in until the union's comparisons have a fast path
 // @known-defect-expect: stdout: string index B 
 // From upstream scriptc's corpus (commit 59c2e64251), where it pins the fixed behavior.
 // noUncheckedIndexedAccess ON: every array, tuple and index-signature read

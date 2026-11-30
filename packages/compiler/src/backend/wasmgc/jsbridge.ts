@@ -186,7 +186,9 @@ export function jsBridge(ctx: JsBridgeContext) {
     switch (t.kind) {
       case "f64": return ctx.numToJs(ctx.expr(value));
       case "bool": return call("js.fromBool", [I], E, [ctx.expr(value)]);
-      case "string": case "jsval": case "symbol": case "bigint": case "regex": case "date": return ctx.expr(value);
+      // (a string slot's null string, under undefined slots, is the page's undefined: valueToJs)
+      case "string": return ctx.valueToJs ? ctx.valueToJs(ctx.expr(value), t) : ctx.expr(value);
+      case "jsval": case "symbol": case "bigint": case "regex": case "date": return ctx.expr(value);
       case "dyn": if (ctx.engineDyn) return ctx.expr(value); if (stored && ctx.dynToJsStored) return ctx.dynToJsStored(ctx.expr(value)); if (ctx.dynToJs) return ctx.dynToJs(ctx.expr(value)); return ctx.unsupported("marshalling dyn to JavaScript", loc);
       case "undefinedT": case "void": { const v = ctx.expr(value); return m.block(null, [binaryen.getExpressionType(v) === binaryen.none ? v : m.drop(v), call("js.undefined", [], E, [])], E); }
       case "nullT": { const v = ctx.expr(value); return m.block(null, [binaryen.getExpressionType(v) === binaryen.none ? v : m.drop(v), m.ref.null(E)], E); }
@@ -284,7 +286,8 @@ export function jsBridge(ctx: JsBridgeContext) {
     switch (t.kind) {
       case "f64": return ctx.numToJs(v);
       case "bool": return call("js.fromBool", [I], E, [v]);
-      case "string": case "jsval": case "symbol": case "bigint": return v;
+      case "string": return ctx.valueToJs ? ctx.valueToJs(v, t) : v;
+      case "jsval": case "symbol": case "bigint": return v;
       case "dyn": if (ctx.engineDyn) return v; if (ctx.dynToJs) return ctx.dynToJs(v); return ctx.unsupported("returning dyn to JavaScript");
       case "func": return ctx.fnToJs ? ctx.fnToJs(v, t) : call("js.fromFn", [E, E], E, [ctx.externConvertAny(v), ctx.stringConst(invoker(t))]);
       default: return ctx.valueToJs ? ctx.valueToJs(v, t) : ctx.unsupported(`returning ${t.kind} to JavaScript`);

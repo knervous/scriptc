@@ -1,4 +1,4 @@
-// @known-defect(engine,native,native-any): a non-null-asserted dictionary read of a missing key holds null or undefined where the value type says number: unary minus answers undefined, a template prints null, and a later write traps with 'null is not representable'; Node keeps the undefined
+// @known-defect(engine,native,native-any): two defects remain in this program: a non-null assertion on a `number | null` cell that holds null traps (dictionary-null-cell-assertion), and in the native lanes a write through the cast lands on a copy (dictionary-cast-write-identity); unary + and JSON.stringify of a missing key now answer as Node does (number-slot-undefined-tonumber)
 // @known-defect-expect: run: exit:1 null is not representable in the target union
 // From upstream scriptc's corpus (commit 1fad31ec8), where it pins the fixed behavior.
 // A non-null asserted read of a checked-dynamic dictionary keeps its runtime

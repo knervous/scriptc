@@ -1,0 +1,263 @@
+{
+ "date": "2026-11-30T06:51:42.546Z",
+ "browser": "158.0.8127.36",
+ "pages": 3,
+ "warmup": 5,
+ "iterations": 10,
+ "lanes": [
+  "lui.port"
+ ],
+ "ops": {
+  "create1k": {
+   "lui.port": {
+    "callsPerOp": 17015,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.dom.cloneNode.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 2000,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 897154.3,
+    "allocs": {
+     "bag|reads:read": 892077.5,
+     "bag|lookups:read": 5076.8
+    }
+   }
+  },
+  "replace1k": {
+   "lui.port": {
+    "callsPerOp": 17015.7,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.dom.set.textContent": 1,
+     "host.js.dom.cloneNode.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 1999.7,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 1790068,
+    "allocs": {
+     "bag|reads:read": 1779991.5,
+     "bag|lookups:read": 10076.5
+    }
+   }
+  },
+  "update10th": {
+   "lui.port": {
+    "callsPerOp": 110,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.nodeValue": 100,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 967868,
+    "allocs": {
+     "bag|reads:read": 962391.5,
+     "bag|lookups:read": 5476.5
+    }
+   }
+  },
+  "select": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.setAttribute.2": 1,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 897776,
+    "allocs": {
+     "bag|reads:read": 892695.5,
+     "bag|lookups:read": 5080.5
+    }
+   }
+  },
+  "swap": {
+   "lui.port": {
+    "callsPerOp": 17,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 5,
+     "host.js.dom.insertBefore.2": 2,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 897068,
+    "allocs": {
+     "bag|reads:read": 891991.5,
+     "bag|lookups:read": 5076.5
+    }
+   }
+  },
+  "remove": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.removeChild.1": 1,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 897068,
+    "allocs": {
+     "bag|reads:read": 891991.5,
+     "bag|lookups:read": 5076.5
+    }
+   }
+  },
+  "create10k": {
+   "lui.port": {
+    "callsPerOp": 170013.3,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.dom.cloneNode.1": 10000,
+     "host.js.dom.get.firstChild": 60000,
+     "host.js.dom.get.nextSibling": 30000,
+     "host.js.dom.set.nodeValue": 19998.3,
+     "host.js.fromDynFn": 20000,
+     "host.js.dom.addEventListener.3": 20000,
+     "host.js.dom.insertBefore.2": 10000,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 8934068,
+    "allocs": {
+     "bag|reads:read": 8883991.5,
+     "bag|lookups:read": 50076.5
+    }
+   }
+  },
+  "append1k": {
+   "lui.port": {
+    "callsPerOp": 17014.7,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 4,
+     "host.js.instanceOf": 2,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.bytes.track": 2,
+     "host.js.dom.cloneNode.1": 1000,
+     "host.js.dom.get.firstChild": 6000,
+     "host.js.dom.get.nextSibling": 3000,
+     "host.js.dom.set.nodeValue": 1999.7,
+     "host.js.fromDynFn": 2000,
+     "host.js.dom.addEventListener.3": 2000,
+     "host.js.dom.insertBefore.2": 1000,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 1791876,
+    "allocs": {
+     "bag|reads:read": 1781765.5,
+     "bag|lookups:read": 10110.5
+    }
+   }
+  },
+  "clear": {
+   "lui.port": {
+    "callsPerOp": 11,
+    "calls": {
+     "host.js.get": 1,
+     "host.js.toStr": 1,
+     "host.js.global.MouseEvent": 1,
+     "host.js.classify": 2,
+     "host.js.instanceOf": 1,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.textContent": 1,
+     "host.js.iterPristine": 2
+    },
+    "allocsPerOp": 897068,
+    "allocs": {
+     "bag|reads:read": 891991.5,
+     "bag|lookups:read": 5076.5
+    }
+   }
+  },
+  "cycle": {
+   "lui.port": {
+    "callsPerOp": 177,
+    "calls": {
+     "host.js.global.document": 10,
+     "host.js.dom.createElement.1": 15,
+     "host.js.dom.get.body": 5,
+     "host.js.dom.appendChild.1": 20,
+     "host.js.eq": 15,
+     "host.js.classify": 10,
+     "host.js.instanceOf": 5,
+     "host.js.dom.setAttribute.2": 5,
+     "host.js.dom.createTextNode.1": 5,
+     "host.js.iterPristine": 30,
+     "host.js.dom.get.textContent": 15,
+     "host.js.toStr": 15,
+     "host.js.global.queueMicrotask": 1,
+     "host.js.callFn.1": 1,
+     "host.js.dom.set.nodeValue": 5,
+     "host.js.dom.get.parentNode": 5,
+     "host.js.dom.removeChild.1": 5,
+     "host.js.isCallableMember": 5,
+     "host.js.callMethod.0": 5
+    },
+    "allocsPerOp": 1377,
+    "allocs": {
+     "bag|reads:read": 1368.5,
+     "bag|lookups:read": 8.5
+    }
+   }
+  }
+ },
+ "errors": []
+}
