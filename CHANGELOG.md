@@ -12,6 +12,7 @@ All notable changes to scriptc will be documented in this file.
   - a JavaScript `null` reaching a `number` slot throws;
   - `v + 1` with an undefined string `v` concatenates instead of adding;
   - `x!` into a slot of the asserted class or function type throws where Node keeps null or undefined.
+- **The deterministic math library (`@scriptc/intrinsics/math`) is current again and type-checks.** It is regenerated from the in-module math source, whose argument reduction now hands back its two results through out parameters; the generator passes them through module-level slots, so every result keeps its bits. The library also no longer declares constants, tables or routines its functions never use, which the compiler's own type check rejected when a program imported it.
 
 ## 0.2.4
 

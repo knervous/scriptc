@@ -699,7 +699,10 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
       expr.properties.some((p) => ts.isSpreadAssignment(p) && tryLowerExpression(lowerer, p.expression)?.type.kind === "jsval")) {
     return lowerIslandObjectLiteral(lowerer, expr);
   }
-  const unionClone = lowerUnionRecordClone(lowerer, expr);
+  // A literal built into one expected record (`timing: { ...timing, delay, iterations, ... }` returned at a closed
+  // record type while `timing` holds one of an interface's record arms, a UI renderer's motion) takes the expected layout
+  // below (the union-source spread desugar), not a clone preserving the source's variant.
+  const unionClone = expected !== undefined && !lowerer.shapes.get(expected.shapeId)?.indexValue ? null : lowerUnionRecordClone(lowerer, expr);
   if (unionClone !== null) return unionClone;
   // The RUNTIME-KEYED literal (JS): a computed key that doesn't fold to a
   // compile-time string means the literal's shape is not a compile-time
@@ -861,6 +864,25 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
     const ctxShape = lowerer.shapes.get(mapped.shapeId);
     if (ctxShape && ctxShape.fields.length === 0 && !ctxShape.indexValue && !ctxShape.tuple) {
       mapped = lowerer.mapTypeOf(lowerer.typeOf(expr)) ?? mapped;
+    }
+  }
+  // A `Record` over literal keys (`Readonly<Record<"strength" | "speed", Range>>`, a generic's `Record<P, Range>` at a call
+  // that infers P from this literal) describes the literal's members in key-union order and claims no key order of
+  // its own (see mapRecordTypeInner): the literal offers the order it writes, which the shape's values then keep
+  // (Object.keys, and a string-keyed record's copy of them).
+  if (mapped?.kind === "record" && expr.properties.length > 0 && !lowerer.shapes.get(mapped.shapeId)?.indexValue) {
+    const unwrap = (t: ts.Type, name: string): ts.Type | null => {
+      const alias = t.getAliasSymbol(), args = t.getAliasTypeArguments();
+      return alias?.name === name && lowerer.checker.declarationsOf(alias).some((d) => lowerer.isStdlibFile(d.getSourceFile()))
+        ? (args[name === "Record" ? 1 : 0] ?? null) : null;
+    };
+    const inner = unwrap(tsType, "Readonly") ?? tsType;
+    const shape = lowerer.shapes.get(mapped.shapeId)!;
+    const names = expr.properties.map((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
+      (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null);
+    if (unwrap(inner, "Record") !== null && !shape.tuple && names.every((n) => n !== null && shape.fields.some((f) => f.name === n)) &&
+        new Set(names).size === shape.fields.length) {
+      lowerer.shapes.intern(shape.fields, false, undefined, names as string[]);
     }
   }
   // A literal with a property the contextual TYPE ITSELF lacks — only
@@ -2133,6 +2155,53 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
   return spreadStmts.length === 0 ? result : { kind: "seqExpr", stmts: spreadStmts, result, type, loc };
 }
 
+/** An override asserted to a type the checker reduces to never, or to an intersection with no representation
+ * (`change as ReliefScene & StageScene`, whose
+ * conflicting `format` literals leave no value: A UI renderer's material update spreads it over whichever scene material
+ * the handle holds): the assertion's operand. Each arm of a union clone asserts it to that arm's own field type. */
+function neverAssertionOperand(lowerer: Lowerer, node: ts.Expression): ts.Expression | null {
+  let e = node;
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  if (!ts.isAsExpression(e) && !ts.isTypeAssertion(e)) return null;
+  const asserted = lowerer.checker.getTypeFromTypeNode(e.type);
+  // (The checker keeps such an intersection as written at the assertion and reduces it to never where it is used.)
+  const impossible = (asserted.flags & ts.TypeFlags.Never) !== 0 ||
+    (asserted.isIntersectionType() && lowerer.mapTypeOf(asserted) === null);
+  return impossible ? e.expression : null;
+}
+
+/** Can a never-asserted operand be asserted to a clone arm's field type: a union holding that type as an arm (the
+ * checked arm extraction) or holding each arm of a union field type (the checked re-tag), a dynamic or page value
+ * (the checked exit), or the type itself? */
+function assertableToField(lowerer: Lowerer, operand: ts.Expression, fieldType: IrType): boolean {
+  const t = lowerer.mapTypeOf(lowerer.typeOf(operand));
+  if (!t) return false;
+  if (typeEquals(t, fieldType) || t.kind === "dyn" || t.kind === "jsval") return true;
+  if (t.kind !== "union") return false;
+  const arms = lowerer.unions.get(t.unionId)?.arms ?? [];
+  // A field type that is itself a union (an interface's record layouts, interfaceClassArms) takes the checked re-tag
+  // when each of its arms is one of the operand's.
+  if (fieldType.kind === "union") {
+    return lowerer.unions.get(fieldType.unionId)?.arms.every((want) => arms.some((arm) => typeEquals(arm, want))) ?? false;
+  }
+  return arms.some((arm) => typeEquals(arm, fieldType));
+}
+
+/** The never-asserted operand as `operand as <field type>`: the checked single-arm extraction from a union (another
+ * arm throws the catchable TypeError, as a lying `u as Arm` does), the checked exit from a dynamic value. */
+function assertToField(lowerer: Lowerer, operand: ts.Expression, fieldType: IrType, blame: ts.Node): IrExpr {
+  const inner = lowerer.lowerExpr(operand);
+  const loc = locOf(operand);
+  if (inner.type.kind === "union" && !typeEquals(inner.type, fieldType)) {
+    const helper = fieldType.kind === "union"
+      ? lowerer.checkedRetagHelper(inner.type.unionId, fieldType.unionId, loc)
+      : lowerer.narrowedArmHelper(inner.type.unionId, fieldType, loc);
+    if (helper) return { kind: "call", callee: helper, args: [inner], type: fieldType, loc };
+  }
+  if (inner.type.kind === "dyn" || inner.type.kind === "jsval") return lowerer.coerceToExpected(inner, fieldType);
+  return lowerer.coerceInto(blame, inner, fieldType);
+}
+
 /** A union of plain records can preserve its existing variant while
  * replacing shared fields. Dispatch before constructing the copy: only
  * the selected arm evaluates overrides, and recordClone snapshots fields
@@ -2150,6 +2219,9 @@ function lowerUnionRecordClone(lowerer: Lowerer, expr: ts.ObjectLiteralExpressio
   if (ts.isConditionalExpression(sourceNode)) return null;
   const sourceType = lowerer.mapTypeOf(lowerer.typeOf(spread.expression));
   if (sourceType?.kind !== "union") return null;
+  let outer: ts.Node | undefined = expr.parent;
+  while (outer && ts.isParenthesizedExpression(outer)) outer = outer.parent;
+  const asserted = outer !== undefined && (ts.isAsExpression(outer) || ts.isTypeAssertion(outer));
   const def = lowerer.unions.get(sourceType.unionId);
   if (!def || def.arms.length < 2 || !def.arms.every((arm) => arm.kind === "record")) return null;
   const props: (ts.PropertyAssignment | ts.ShorthandPropertyAssignment)[] = [];
@@ -2170,9 +2242,22 @@ function lowerUnionRecordClone(lowerer: Lowerer, expr: ts.ObjectLiteralExpressio
     for (let index = 0; index < props.length; index++) {
       const prop = props[index]!;
       const node = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
-      const valueType = lowerer.mapTypeOf(lowerer.typeOf(node));
       const fieldType = shape.fields.find((field) => field.name === names[index])!.type;
+      const neverOperand = ts.isPropertyAssignment(prop) ? neverAssertionOperand(lowerer, prop.initializer) : null;
+      if (neverOperand) {
+        if (!assertableToField(lowerer, neverOperand, fieldType)) return null;
+        continue;
+      }
+      const valueType = lowerer.mapTypeOf(lowerer.typeOf(node));
       const lift = valueType ? lowerer.widthLiftPlan(valueType, fieldType) : null;
+      // An asserted literal (a UI renderer's effect update: `({ ...value, parameters: parameters[index]! }) as
+      // EffectDescriptor`, a `Record<string, number>` for each variant's own parameters): the assertion names each
+      // variant's field type, so a string-keyed record takes it by the checked key copy (%idx.rec: a missing key traps).
+      if (!lift && asserted && valueType?.kind === "record" && fieldType.kind === "record" &&
+          lowerer.indexRecordClosedHelper(valueType.shapeId, fieldType.shapeId, locOf(node)) !== null) continue;
+      // (An untyped override, `parameters[index]!` after `Array.isArray(parameters)` widened the elements to any: the
+      // checked exit into each variant's field type, from a dynamic value or a page value.)
+      if (asserted && (lift?.how === "dynOut" || valueType?.kind === "jsval")) continue;
       // The inferred result must retain an override's own fields and
       // aliases. A structural copy into the source field's narrower shape
       // would silently reshape an unannotated spread expression.
@@ -2209,6 +2294,16 @@ function lowerUnionRecordClone(lowerer: Lowerer, expr: ts.ObjectLiteralExpressio
     const helper = lowerer.narrowedRetagHelper(spread.expression, source.type.unionId, sourceType.unionId, source.loc);
     if (helper) source = { kind: "call", callee: helper, args: [source], type: sourceType, loc: source.loc };
   }
+  // A source the checker types present (`{ ...face.primitives[n + index], material }`, a UI renderer's instrument:
+  // TypeScript's indexed reads omit the missing element the storage keeps): the held record arm, trapping on a hole as
+  // other unchecked element reads do.
+  // (Any other source the checker proves present takes the same checked re-tag: `({ ...entry, material })` over an array
+  // method's element parameter, which the method never passes a hole.)
+  if (!typeEquals(source.type, sourceType) && source.type.kind === "union" &&
+      !ts.constituentTypes(lowerer.typeOf(spread.expression)).some((t) => (t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0)) {
+    const helper = lowerer.narrowedRetagHelper(spread.expression, source.type.unionId, sourceType.unionId, source.loc);
+    if (helper) source = { kind: "call", callee: helper, args: [source], type: sourceType, loc: source.loc };
+  }
   if (!typeEquals(source.type, sourceType)) {
     lowerer.unsupported("SC1090", spread, "a union record clone whose stored source still includes absence");
   }
@@ -2225,7 +2320,9 @@ function lowerUnionRecordClone(lowerer: Lowerer, expr: ts.ObjectLiteralExpressio
       const prop = props[index]!;
       const name = names[index]!;
       const fieldType = shape.fields.find((field) => field.name === name)!.type;
-      const value = ts.isPropertyAssignment(prop)
+      const neverOperand = ts.isPropertyAssignment(prop) ? neverAssertionOperand(lowerer, prop.initializer) : null;
+      const value = neverOperand ? assertToField(lowerer, neverOperand, fieldType, prop)
+        : ts.isPropertyAssignment(prop)
         ? lowerer.lowerExprExpecting(prop.initializer, fieldType)
         : lowerer.coerceInto(prop, lowerer.lowerShorthandValue(prop), fieldType);
       overrides.push({ name, value });

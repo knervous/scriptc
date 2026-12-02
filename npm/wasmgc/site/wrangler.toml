@@ -1,0 +1,12 @@
+# The scriptw demo site as a Cloudflare Worker with static assets only: no Worker code, no bindings, no secrets.
+# `npm run build` writes dist/; `npx wrangler deploy` (from this directory, after `wrangler login`) publishes it.
+name = "scriptw-site"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+# A custom domain goes here, for example:
+# routes = [{ pattern = "demo.example.com", custom_domain = true }]
+
+[assets]
+directory = "./dist"
+not_found_handling = "404-page"

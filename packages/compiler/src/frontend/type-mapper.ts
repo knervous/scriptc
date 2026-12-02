@@ -4,6 +4,7 @@ import { hasNumberArm, numberTaintFor } from "./lowering/js-number-taint.js";
 import { keyedId, opaqueModuleId } from "./lowering/stable-names.js";
 import { browserTarget, isPageOwnedDecl, nativeAnyEnabled, nativeDyn, runtimeModuleId, stripSourceSites, wasmGcLaneTarget } from "./browser-target.js";
 import { InternalCompilerError } from "../errors.js";
+import { isCheckerPanic } from "../diagnostics/diagnostic.js";
 import * as ts from "./ts7/adapter.js";
 import { bodyReadsArguments, bodyReturnsValue } from "./arguments-usage.js";
 import type { IrRecordShape, IrType, IrUnionDef, IrUnionDiscriminant } from "../ir/ir.js";
@@ -1614,8 +1615,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (immutableSource !== null) return mapTypeInner(immutableSource, ctx);
     // The standard library's Readonly/Partial/Required over a page-owned or package-declared
     // type (GPUSamplerDescriptor, Vite's ImportMetaEnv): the page's object, still one, whatever
-    // the modifier does to its members' optionality.
-    if (alias && args?.length === 1 && ctx.dynamic && browserTarget() && MODIFIER_ALIASES.has(alias.name) &&
+    // the modifier does to its members' optionality. Pick and Omit too (a UI renderer's `Pick<MutationRecord, "type" |
+    // "target">`, `Pick<DOMMatrixReadOnly, "a" | "b">`): the members they keep are the page object's own.
+    if (alias && ctx.dynamic && browserTarget() &&
+        ((args?.length === 1 && MODIFIER_ALIASES.has(alias.name)) || (args?.length === 2 && (alias.name === "Pick" || alias.name === "Omit"))) &&
         !(args[0]!.flags & ts.TypeFlags.TypeParameter) &&
         checker.declarationsOf(alias).some((d) => ts.isTypeAliasDeclaration(d) && ctx.isStdlibFile(d.getSourceFile())) &&
         mapTypeInner(args[0]!, ctx)?.kind === "jsval") return JSVAL;
@@ -1630,6 +1633,12 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // A member of one (`encoder.encodeInto`'s method type): the codec's own surface, not a page function.
     (npmDecls!.length > 0 && npmDecls!.every((d) => d.parent !== undefined && ts.isInterfaceDeclaration(d.parent) && codecNames.includes(d.parent.name.text))));
   if (ctx.dynamic && browserTarget() && !compiledCodec && npmDecls?.some((d) => isPageOwnedDecl(d))) return JSVAL;
+  // Browser target: an interface of the program's own extending a page type (a UI renderer's `DrawableCanvas extends
+  // HTMLCanvasElement`, the members of an experimental API the DOM library does not declare yet) is that page type,
+  // widened: its values are the page's objects, and its extra members are read and called on them like the base's.
+  if (ctx.dynamic && browserTarget() && npmSym !== undefined && (widened.flags & ts.TypeFlags.Object) !== 0 &&
+      npmDecls!.length > 0 && npmDecls!.every((d) => ts.isInterfaceDeclaration(d)) &&
+      checker.getBaseTypes(widened as ts.InterfaceType).some((base) => mapTypeInner(base, ctx)?.kind === "jsval")) return JSVAL;
   // Browser target: an intersection with an island part (a JS dependency's
   // types, a DOM type) is an island value as a whole -- BabylonAPI's
   // namespace merge, mitt's Emitter & { once }.
@@ -1780,6 +1789,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       // A jsval member keeps this tuple in the island as a real JS array.
       // Object records may instead keep ambient abort handles in slots.
       if (et.kind === "jsval") return JSVAL;
+      et = namespaceSlot(et);
       fields.push({ name: String(i), type: et });
     }
     fields.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -3460,7 +3470,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (childShaped && core >= 2) return CHILD_T;
   }
   if (flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection) && callSigs.length === 0) {
-    const viaAlias = mapGenericUtilityAlias(widened, ctx);
+    const viaAlias = mapGenericUtilityAlias(widened, ctx) ?? mapGenericRecordAlias(widened, ctx);
     if (viaAlias) return viaAlias;
     const record = mapRecordType(widened, ctx);
     if (record) return record;
@@ -3616,6 +3626,74 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         !unions.recursivePending(widened)
       ) {
         return DYN;
+      }
+      // Promises alone (`Promise<void> | Promise<Status>`: a callback answering either of two async calls, a UI renderer's
+      // runtime): one promise of their values' union, as JavaScript sees one thenable either way. A void value is the
+      // undefined it settles with.
+      if (!unions.recursivePending(widened) && arms.length >= 2 && arms.every((a) => a.kind === "promise")) {
+        const inners: IrType[] = [];
+        for (const arm of arms as (IrType & { kind: "promise" })[]) {
+          const inner = arm.inner.kind === "void" ? UNDEFINED_T : arm.inner;
+          if (!inners.some((x) => typeEquals(x, inner))) inners.push(inner);
+        }
+        if (inners.some((x) => x.kind === "dyn")) return { kind: "promise", inner: DYN };
+        if (inners.length === 1) return { kind: "promise", inner: inners[0]! };
+        if (!inners.some((x) => x.kind === "union" || x.kind === "void" || x.kind === "generator" || x.kind === "promise") && unionContainerArmsOk(inners)) {
+          return { kind: "promise", inner: { kind: "union", unionId: unions.intern(sortArms([...inners])) } };
+        }
+      }
+      // Arrays and fixed-length tuples of ONE element type (a UI renderer's `Affine | Projective`: a 6-tuple beside a
+      // number[]) are that array: `.length`, indexing, `join` and `Array.from` read it as the array it is in
+      // JavaScript. A tuple flowing in rebuilds as the array (widthCoerce's tuple-to-array copy), and a narrowing back
+      // (`matrix as Affine`) rebuilds the tuple from it. Unit arms stay beside it.
+      if (!unions.recursivePending(widened)) {
+        const valued = arms.filter((a) => !isUnitType(a));
+        const array = valued.find((a): a is IrType & { kind: "array" } => a.kind === "array");
+        const tupleOf = (a: IrType): boolean => {
+          if (a.kind !== "record" || array === undefined) return false;
+          const shape = ctx.shapes.get(a.shapeId);
+          return shape?.tuple === true && shape.fields.every((f) => typeEquals(f.type, array.elem));
+        };
+        // Tuples alone of one element type (`readonly ["transform", "opacity"] | readonly ["transform", "opacity",
+        // "transform-origin"]` in a UI renderer's animation) are the array of that element type too.
+        const tupleElement = (a: IrType): IrType | null => {
+          if (a.kind !== "record") return null;
+          const shape = ctx.shapes.get(a.shapeId);
+          if (shape?.tuple !== true || shape.fields.length === 0) return null;
+          return shape.fields.every((f) => typeEquals(f.type, shape.fields[0]!.type)) ? shape.fields[0]!.type : null;
+        };
+        const firstElement = array === undefined && valued.length >= 2 ? tupleElement(valued[0]!) : null;
+        const elementArray: (IrType & { kind: "array" }) | undefined = array ??
+          (firstElement !== null && valued.every((a) => { const e = tupleElement(a); return e !== null && typeEquals(e, firstElement); })
+            ? { kind: "array", elem: firstElement } : undefined);
+        const tupleOfElement = (a: IrType): boolean => elementArray !== undefined && a.kind === "record" &&
+          ctx.shapes.get(a.shapeId)?.tuple === true && ctx.shapes.get(a.shapeId)!.fields.every((f) => typeEquals(f.type, elementArray.elem));
+        if (elementArray !== undefined && valued.some(tupleOfElement) &&
+            valued.every((a) => (a.kind === "array" && typeEquals(a, elementArray)) || tupleOfElement(a))) {
+          const units = arms.filter((a) => isUnitType(a));
+          if (units.length === 0) return elementArray;
+          arms.splice(0, arms.length, elementArray, ...units);
+        }
+      }
+      // An index record of V beside closed records whose fields are all V (a UI renderer's effect parameters:
+      // `Record<string, number> | { amplitude: number } | { amount: number; speed: number }`, read across a
+      // discriminated union's arms) is that index record: reads, keys and spreads see the dictionary it is in
+      // JavaScript. A closed record flowing in is copied into it, the copy stance of the dyn collapse above.
+      if (!unions.recursivePending(widened)) {
+        const valued = arms.filter((a) => !isUnitType(a));
+        const indexShapeOf = (a: IrType) => a.kind === "record" ? ctx.shapes.get(a.shapeId) : undefined;
+        const indexArm = valued.find((a) => { const sh = indexShapeOf(a); return sh !== undefined && !sh.tuple && sh.indexValue !== undefined; });
+        const iv = indexArm ? indexShapeOf(indexArm)!.indexValue! : undefined;
+        if (iv !== undefined && valued.length >= 2 && valued.every((a) => {
+          const sh = indexShapeOf(a);
+          return sh !== undefined && !sh.tuple && (sh.indexValue === undefined || typeEquals(sh.indexValue, iv)) &&
+            sh.fields.every((f) => typeEquals(f.type, iv));
+        })) {
+          const dictionary: IrType = { kind: "record", shapeId: ctx.shapes.intern([], false, iv) };
+          const units = arms.filter((a) => isUnitType(a));
+          if (units.length === 0) return dictionary;
+          arms.splice(0, arms.length, dictionary, ...units);
+        }
       }
       if (
         arms.some(
@@ -4070,6 +4148,80 @@ function mapGenericIndexedAccess(type: ts.Type, ctx: TypeMapperCtx): IrType | nu
   return covered.every((t) => typeEquals(t, first)) ? first : null;
 }
 
+/** A record or tuple slot of a module namespace type on the web host under native dyn: the slot holds the namespace
+ * object untyped code reads (Lowerer.moduleNamespaceObject builds it where the value is stored), a dyn value, so code
+ * that meets the record through untyped access (a `Promise<[typeof ns]>` tuple the checker inferred for
+ * `Promise.all([Promise.resolve(ns)])`) reads an object, never a bare namespace reference. */
+function namespaceSlot(t: IrType): IrType {
+  return t.kind === "moduleNs" && browserTarget() && nativeDyn() ? DYN : t;
+}
+
+/** `Record<K, V>` inside a generic body whose K is a type parameter bound to string (a UI renderer's
+ * `defineEffect<P extends string>` building `Record<P, ParameterRange>`): the checker keeps the mapped type symbolic,
+ * with no members and no index signature, but under the binding it is `Record<string, V>`, a pure index-signature
+ * record, the shape the same alias over plain string interns. */
+function mapGenericRecordAlias(widened: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const { resolveTypeParam } = ctx;
+  if (!resolveTypeParam) return null;
+  const record = stdlibRecordAliasArgs(widened, ctx);
+  if (!record) return null;
+  const [key, value] = record;
+  if (!(key.flags & ts.TypeFlags.TypeParameter) || resolveTypeParam(key)?.kind !== "string") return null;
+  return stringKeyedRecord(value, ctx);
+}
+
+/** The key and value arguments of the standard library's `Record<K, V>` (under a `Readonly<…>` too), or null. */
+function stdlibRecordAliasArgs(type: ts.Type, ctx: TypeMapperCtx): [ts.Type, ts.Type] | null {
+  const stdlibAlias = (t: ts.Type, name: string): readonly ts.Type[] | null => {
+    const alias = t.getAliasSymbol(), args = t.getAliasTypeArguments();
+    if (!alias || alias.name !== name || !args?.length) return null;
+    return ctx.checker.declarationsOf(alias).some((d) => ts.isTypeAliasDeclaration(d) && ctx.isStdlibFile(d.getSourceFile())) ? args : null;
+  };
+  const inner = stdlibAlias(type, "Readonly");
+  if (inner?.length === 1) type = inner[0]!;
+  if (!isMappedShape(type)) return null;
+  const args = stdlibAlias(type, "Record");
+  return args?.length === 2 ? [args[0]!, args[1]!] : null;
+}
+
+/** `Record<string, V>`: the pure index-signature record over V's mapping (null when V cannot be an index value). */
+function stringKeyedRecord(valueTs: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const value = mapType(valueTs, ctx);
+  if (value?.kind === "jsval") return JSVAL;
+  if (!value || !isSupportedIndexValue(value)) return null;
+  return { kind: "record", shapeId: ctx.shapes.intern([], false, value, []) };
+}
+
+/** A member whose declared type keys a `Record` by its declaration's own type parameter (a UI renderer's
+ * `interface ApplicationEffect<P extends string> { readonly parameters: Readonly<Record<P, ParameterRange>> }`): a
+ * string-keyed record in every instantiation, `ApplicationEffect<"speed" | "strength">` at a call site as much as
+ * `ApplicationEffect<string>` in the generic body that builds it, so the two agree on one shape (the body's
+ * instantiation is shared by every literal key set). Null for every other member. */
+function typeParamKeyedRecordMember(p: ts.Symbol, fieldTs: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const decls = ctx.checker.declarationsOf(p);
+  if (decls.length !== 1) return null;
+  const decl = decls[0]!;
+  if (!(ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) || !decl.type) return null;
+  const owner = decl.parent;
+  const ownerParams = owner && (ts.isInterfaceDeclaration(owner) || ts.isClassDeclaration(owner)) ? owner.typeParameters
+    : owner && ts.isTypeLiteralNode(owner) && owner.parent && ts.isTypeAliasDeclaration(owner.parent) ? owner.parent.typeParameters : undefined;
+  if (!ownerParams?.length) return null;
+  let node: ts.TypeNode = decl.type;
+  while (ts.isParenthesizedTypeNode(node)) node = node.type;
+  const refName = (n: ts.TypeNode): string | undefined => ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) ? n.typeName.text : undefined;
+  if (refName(node) === "Readonly" && (node as ts.TypeReferenceNode).typeArguments?.length === 1) node = (node as ts.TypeReferenceNode).typeArguments![0]!;
+  if (refName(node) !== "Record" || (node as ts.TypeReferenceNode).typeArguments?.length !== 2) return null;
+  const keyName = refName((node as ts.TypeReferenceNode).typeArguments![0]!);
+  if (keyName === undefined || !ownerParams.some((tp) => tp.name.text === keyName)) return null;
+  const record = stdlibRecordAliasArgs(fieldTs, ctx);
+  if (!record) return null;
+  const [key, value] = record;
+  const stringKey = (k: ts.Type): boolean => (k.flags & (ts.TypeFlags.String | ts.TypeFlags.StringLiteral)) !== 0 ||
+    ((k.flags & ts.TypeFlags.TypeParameter) !== 0 && ctx.resolveTypeParam?.(k)?.kind === "string") ||
+    (k.isUnionType() && ts.constituentTypes(k).every(stringKey));
+  return stringKey(key) ? stringKeyedRecord(value, ctx) : null;
+}
+
 function mapGenericUtilityAlias(widened: ts.Type, ctx: TypeMapperCtx): IrType | null {
   const { resolveTypeParam, shapes, unions } = ctx;
   if (!resolveTypeParam) return null;
@@ -4209,7 +4361,15 @@ export function isUnitOnlyIrType(t: IrType, unions: UnionRegistry): boolean {
 
 export function isUnitOnlyTsType(t: ts.Type, resolveTypeParam?: TypeParamResolver): boolean {
   const UNIT = ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null;
-  const parts: readonly ts.Type[] = t.isUnionType() ? ts.constituentTypes(t) : [t];
+  let parts: readonly ts.Type[];
+  try {
+    parts = t.isUnionType() ? ts.constituentTypes(t) : [t];
+  } catch (e) {
+    // typescript-go panics describing some unions' members (isBufferViewType's note): such a union is not known to
+    // be unit-only, the conservative answer.
+    if (isCheckerPanic(e)) return false;
+    throw e;
+  }
   return parts.every((p) => (p.flags & UNIT) !== 0 ||
     ((p.flags & ts.TypeFlags.TypeParameter) !== 0 && resolveTypeParam?.(p)?.kind === "void"));
 }
@@ -4968,7 +5128,7 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
       // its data fields, and calls of the member monomorphize per call
       // site against the defining object literal's declaration.
       if (isGenericCallableMemberType(fieldTs, checker)) continue;
-      let pt = mapType(fieldTs, ctx);
+      let pt = typeParamKeyedRecordMember(p, fieldTs, ctx) ?? mapType(fieldTs, ctx);
       // tsgo PANICS computing `readonly []` through the symbol-type query
       // (the TupleType conversion — the facade's panic fence answers
       // `any`), which would absorb the whole shape into the dynamic tier.
@@ -5006,6 +5166,7 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
       // Elsewhere, other bare jsval fields absorb the record into one island
       // object.
       if (pt.kind === "jsval" && !(ctx.dynamic && (browserTarget() || isAmbientAbortHandleType(fieldTs, ctx)))) return JSVAL;
+      pt = namespaceSlot(pt);
       fields.push({ name: p.name, type: pt });
       // A string field declared as a union of string literals (the closed set a discriminant or mode field holds).
       if (pt.kind === "string" && ((fieldTs.flags & ts.TypeFlags.StringLiteral) !== 0
@@ -5036,6 +5197,9 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
     const declaredOrder = esOwnKeyOrder(fields.filter((f) => accessorSlotProp(f.name) === null).map((f) => f.name));
     if (literal.site !== undefined) declaredOrderSites.set(declaredOrder, literal.site);
     fields.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    // A `Record` over a union of literal keys claims no key order: its members follow the key union, an order no
+    // program wrote, and the values of the type take the order of the literal or code that built them.
+    if (stdlibRecordAliasArgs(widened, ctx) !== null) return { fields, ...(indexValue ? { indexValue } : {}) };
     return { fields, ...(indexValue ? { indexValue } : {}), declaredOrder };
   }
 }

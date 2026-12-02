@@ -162,3 +162,38 @@ test("a counter's update reads the range its condition proved: for (k = -3; k <=
   g.locals.push({ id: "y", name: "y", type: F64, mutable: true });
   expect(analyzeIntegerRanges(g).get(yUpdate)).toBeNull();
 });
+
+test("strided counters reach only start + n·step: for (c = 0; c < 16; c += 4) reads c as [0, 12]", () => {
+  const loop = (start: number, op: "<" | "<=" | ">" | ">=", limit: number, update: IrExpr, body: IrStmt[]): IrStmt => ({
+    loc, kind: "for", init: { loc, kind: "varDecl", localId: "x", init: num(start) }, cond: condition(op, ref(), num(limit)),
+    update: { loc, kind: "assign", localId: "x", value: update }, body,
+  });
+  const read = (): IrExpr => ref();
+  const cases: [number, "<" | "<=" | ">" | ">=", number, IrExpr, { min: number; max: number } | null][] = [
+    [0, "<", 16, bin("+", ref(), num(4)), { min: 0, max: 12 }],
+    [1, "<", 17, bin("+", ref(), num(4)), { min: 1, max: 13 }],
+    [0, "<=", 12, bin("+", ref(), num(3)), { min: 0, max: 12 }],
+    [0, "<=", 13, bin("+", ref(), num(3)), { min: 0, max: 12 }],
+    [-8, "<", 8, bin("+", ref(), num(8)), { min: -8, max: 0 }],
+    [15, ">=", 0, bin("-", ref(), num(4)), { min: 3, max: 15 }],
+    [12, ">", -1, bin("+", ref(), num(-4)), { min: 0, max: 12 }],
+    // Moving away from its bound, a non-literal bound, or a step past MAX_STRIDE: no range, as before.
+    [0, ">", -10, bin("+", ref(), num(4)), null],
+    [0, "<", 16, bin("+", ref(), num(8192)), null],
+  ];
+  for (const [start, op, limit, update, want] of cases) {
+    const inBody = read();
+    expect(analyzeIntegerRanges(fn([loop(start, op, limit, update, [observe(inBody)])])).get(inBody)).toEqual(want);
+  }
+  // A body that writes the counter, or a start that is not one value, keeps no strided fact.
+  const written = read();
+  expect(analyzeIntegerRanges(fn([loop(0, "<", 16, bin("+", ref(), num(4)), [observe(written), assign(num(1))])])).get(written)).toBeNull();
+  const unknownStart = read();
+  const f = fn([{ loc, kind: "for", init: { loc, kind: "varDecl", localId: "x", init: ref("y") }, cond: condition("<", ref(), num(16)),
+    update: { loc, kind: "assign", localId: "x", value: bin("+", ref(), num(4)) }, body: [observe(unknownStart)] }]);
+  f.locals.push({ id: "y", name: "y", type: F64, mutable: true });
+  expect(analyzeIntegerRanges(f).get(unknownStart)).toBeNull();
+  // The empty loop: the head holds only the start (the body, never reached, keeps it).
+  const never = read();
+  expect(analyzeIntegerRanges(fn([loop(20, "<", 16, bin("+", ref(), num(4)), [observe(never)])])).get(never)).toEqual({ min: 20, max: 20 });
+});

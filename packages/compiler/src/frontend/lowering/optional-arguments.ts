@@ -5,6 +5,7 @@ import { BOOL, F64, isUnitType, typeEquals } from "../../ir/ir.js";
 import { numLit, strLit } from "../../ir/build.js";
 import type { Lowerer } from "./lowerer.js";
 import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
+import { isJsSourceFile } from "../program.js";
 
 /** Lower an expression whose checker type is statically `undefined`/`void`. */
 export function lowerStaticallyUndefinedArgument(lowerer: Lowerer, node: ts.Expression): IrExpr | null {
@@ -23,6 +24,15 @@ export function lowerStaticallyUndefinedArgument(lowerer: Lowerer, node: ts.Expr
   let expr = node;
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   if ((lowerer.typeOf(expr).flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) === 0) return null;
+  // In JavaScript the checker's `undefined` describes a declaration, not the value: `let el = void 0` keeps that type
+  // after `el = document.createElement("div")` (an assignment cannot narrow it), so a later `f(el)` would pass
+  // undefined. Only the syntax proves it there: `void e` or the global `undefined`.
+  if (isJsSourceFile(expr.getSourceFile())) {
+    const bare = peelErasableWrappers(expr);
+    const syntactic = ts.isVoidExpression(bare) ||
+      (ts.isIdentifier(bare) && bare.text === "undefined" && !lowerer.peekLocal(bare) && !lowerer.globalOf(bare));
+    if (!syntactic) return null;
+  }
   // A caller may already have evaluated the entire argument (including a
   // void operand) before receiver coercion. Do not evaluate it again.
   const stabilized = lowerer.chainRecvByNode.get(node);

@@ -186,11 +186,22 @@ export interface CompileBaseOptions {
    * other numbers keep the host path. On by default; `false` (or SCRIPTC_NO_WASMGC_INT_STRINGS=1) takes every number's text
    * from the host again. */
   inModuleIntStrings?: boolean;
-  /** Experimental, browser builds (off by default): `Math.sin`, `Math.cos` and `Math.tan` are the host's own (the page's
-   * `Math.sin`, passed to the module unwrapped as its `math.sin` import), so their bits are those of the engine the
-   * program runs beside, on every engine and architecture; the other transcendentals stay in the module.
-   * SCRIPTC_WASMGC_HOST_TRIG=1 is the same. The functions are bound when the module is instantiated, as the in-module
-   * kernels are fixed: a later reassignment of `Math.sin` is not seen either way. */
+  /** Browser builds (on by default): `Math.sin`, `Math.cos` and `Math.tan` are the host's own (the page's `Math.sin`,
+   * passed to the module unwrapped as its `math.sin` import), so their bits are those of the engine the program runs
+   * beside, on every engine and architecture, and a call costs the same at any argument; the other transcendentals stay
+   * in the module. `false` computes them in the module instead (fdlibm, the same double on every engine). A math=strict
+   * build (one that imports `scriptw/math`, or asks for it) keeps them in the module whatever this says.
+   * SCRIPTC_WASMGC_HOST_TRIG=1 forces it on, SCRIPTC_WASMGC_NO_HOST_TRIG=1 off. The functions are bound when the module is
+   * instantiated, as the in-module kernels are fixed: a later reassignment of `Math.sin` is not seen either way. */
+  hostMath?: boolean;
+  /** WasmGC (on by default): `Math.sin` and `Math.cos` are the module's fast routines: one branch-free argument reduction,
+   * both polynomial kernels and the quadrant chosen by select, within 2 ulp of the exact result (most results equal;
+   * arguments past 2^20*pi/2, near multiples of pi/2, and non-finite ones take the exact routine). Faster, since no branch
+   * depends on the argument's quadrant. It takes precedence over `hostMath` for these two. `false` keeps them exact (the
+   * host's with `hostMath`, else fdlibm); a math=strict build, or one importing `scriptw/math`, always does.
+   * SCRIPTC_WASMGC_NO_FAST_MATH=1 turns it off for a test run. */
+  fastMath?: boolean;
+  /** @deprecated The former name of `hostMath` (which is now on by default): `true` is `hostMath: true`. */
   experimentalHostMath?: boolean;
   /** Experimental WasmGC option (off by default; RESULTS MAY DIFFER IN THE
    * LOW BITS): the SIMD library's `relaxed_*` operations (f32x4.relaxed_madd,
@@ -280,6 +291,11 @@ export interface CompileBaseOptions {
    * variable keeps the page's buffer: the page gets its own buffer back, and later views see the page's writes
    * made before them, but writes through a compiled view stay in the copy. */
   experimentalPageBuffersStayPage?: boolean;
+  /** Exploratory (non-release) builds only: a TypeScript statement whose construct has no lowering compiles to a
+   * runtime fence (a TypeError naming it when that statement runs), as JavaScript statements already do, instead of a
+   * compile error, so a program with a few unlowered TypeScript statements can run and be measured. Release builds
+   * ignore it: every refusal still fails them. */
+  experimentalTsFences?: boolean;
   /** WasmGC lanes: JavaScript's undefined reaching a slot declared `number` or `string` is held there (the reserved
    * undefined NaN, the null string) instead of trapping. On by default; false (or SCRIPTC_NO_UNDEFINED_SLOTS=1) turns
    * it off. */

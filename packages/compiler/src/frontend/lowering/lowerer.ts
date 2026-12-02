@@ -210,7 +210,16 @@ export type StaticCallableProjection =
 /** The standard library's typed-array and DataView instance types (each member of a union one of them). */
 const BUFFER_VIEW_TYPE_NAMES = new Set(["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array", "DataView"]);
 function isBufferViewType(lowerer: Lowerer, t: ts.Type): boolean {
-  const members = (t.flags & ts.TypeFlags.Union) !== 0 ? t.getTypes() ?? [] : [t];
+  let members: readonly ts.Type[];
+  try {
+    members = (t.flags & ts.TypeFlags.Union) !== 0 ? t.getTypes() ?? [] : [t];
+  } catch (e) {
+    // typescript-go panics describing some unions' members (a flatMap answering `[[k, v]]` or `[]`: "TypeData is
+    // *checker.TypeReference, not *checker.TupleType"). A union the checker cannot describe is no page buffer;
+    // the value keeps the type it has without this rule.
+    if (isCheckerPanic(e)) return false;
+    throw e;
+  }
   return members.length > 0 && members.every((m) => {
     const sym = m.getSymbol();
     return sym !== undefined && BUFFER_VIEW_TYPE_NAMES.has(sym.name) && lowerer.isStdlibSymbol(sym);
@@ -2701,7 +2710,7 @@ export class Lowerer {
     const moduleSymbol = source ? this.checker.getSymbolAtLocation(source) : undefined;
     if (!moduleSymbol) return null;
     const exports = new Map<string, ts.Symbol>();
-    moduleSymbol.getExports().forEach((candidate, key) => exports.set(String(key), candidate));
+    for (const candidate of this.checker.getExportsOfModule(moduleSymbol)) exports.set(candidate.name, candidate);
     const reads: { name: string; declared: ts.Identifier; type: IrType }[] = [];
     for (const field of shape.fields) {
       const exported = exports.get(field.name);
@@ -2747,6 +2756,45 @@ export class Lowerer {
         locals: [{ id: "p.0", name: "p", type: from, mutable: false }, ...ctx.locals],
         captures: ctx.captures ?? [],
         body: [{ kind: "exprStmt", expr: awaited, loc }, { kind: "return", value: built, loc }],
+        async: true,
+        loc,
+      });
+    } finally {
+      this.fnStack.pop();
+    }
+    return name;
+  }
+
+  /** A promise of a program module's namespace into a promise untyped code holds (Babylon Lite's `Promise.all([import(
+   * "./fragments/local-cubemap-fragment.js"), ...])`, whose entries the checker types `Promise<unknown>`): it settles
+   * with the module's namespace object (moduleNamespaceObject), as JavaScript's import() does. Null when the namespace
+   * has no object. */
+  private moduleNamespacePromiseObject(from: IrType & { kind: "promise" }): string | null {
+    const ns = from.inner;
+    if (ns.kind !== "moduleNs") return null;
+    const key = `nsObjectPromise:${ns.moduleId}`;
+    const existing = this.unionCallHelpers.get(key);
+    if (existing) return existing;
+    const builder = this.moduleNamespaceObject(ns);
+    if (builder === null) return null;
+    const name = keyedHelperName(this, "%promise.nsObject", key);
+    this.unionCallHelpers.set(key, name);
+    const loc = { file: this.entry.fileName, start: 0, end: 0 } as SrcLoc;
+    const to: IrType & { kind: "promise" } = { kind: "promise", inner: DYN };
+    const fnType: IrType & { kind: "func" } = { kind: "func", params: [from], ret: to };
+    const ctx = newFnCtx(true, null, fnType, DYN);
+    ctx.isAsync = true;
+    this.fnStack.push(ctx);
+    try {
+      const source: IrExpr = { kind: "varRef", localId: "p.0", type: from, loc };
+      const awaited: IrExpr = { kind: "awaitExpr", value: source, type: ns, loc };
+      this.liftedFns.push({
+        name,
+        params: [{ localId: "p.0", name: "p", type: from }],
+        returnType: DYN,
+        locals: [{ id: "p.0", name: "p", type: from, mutable: false }, ...ctx.locals],
+        captures: ctx.captures ?? [],
+        body: [{ kind: "exprStmt", expr: awaited, loc }, { kind: "return", value: { kind: "call", callee: builder, args: [], type: DYN, loc }, loc }],
         async: true,
         loc,
       });
@@ -2825,8 +2873,24 @@ export class Lowerer {
       const ctx = newFnCtx(true, null, getterType, DYN);
       this.fnStack.push(ctx);
       try {
-        const value = this.coerceToExpected(entry.read(), DYN);
-        this.liftedFns.push({ name: getter, params: [], returnType: DYN, locals: [...ctx.locals], captures: ctx.captures ?? [], body: [{ kind: "return", value, loc }], loc });
+        // An export untyped code cannot hold as one value (a generic function: each call site instantiates it) reads as
+        // a TypeError naming it; the namespace's other exports keep their getters.
+        const savedSink = this.diagSink;
+        const captured: ScrDiagnostic[] = [];
+        this.diagSink = captured;
+        let getterBody: IrStmt[];
+        try {
+          getterBody = [{ kind: "return", value: this.coerceToExpected(entry.read(), DYN), loc }];
+          this.diagSink = savedSink;
+          for (const diagnostic of captured) this.pushDiag(diagnostic);
+        } catch (error) {
+          if (!(error instanceof PoisonError)) throw error;
+          const message = `the export '${entry.name}' cannot be read from the module namespace by untyped code (a generic function is instantiated per call: call it where it is imported)`;
+          getterBody = [{ kind: "throw", value: { kind: "libCall", fn: "error.new", args: [{ kind: "strLit", value: message, type: STRING, loc }], type: { kind: "object", className: "%TypeError" }, loc }, loc }];
+        } finally {
+          this.diagSink = savedSink;
+        }
+        this.liftedFns.push({ name: getter, params: [], returnType: DYN, locals: [...ctx.locals], captures: ctx.captures ?? [], body: getterBody, loc });
       } finally {
         this.fnStack.pop();
       }
@@ -7098,6 +7162,10 @@ export class Lowerer {
     // locals at null/undefined despite later writes. Keep mutable native
     // storage instead of a slot restricted to the initializer's unit value.
     if (isJsSourceFile(node.getSourceFile()) && (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return DYN;
+    // A JS binding the checker narrowed to never on the web host under native dyn (`const { publish } = useScene()`,
+    // where useScene returns a context value the checker believed always null, React being page JavaScript): never
+    // describes no value, and the page's object is there at runtime, so the binding holds any value.
+    if (isJsSourceFile(node.getSourceFile()) && browserTarget() && nativeDyn() && (t.flags & ts.TypeFlags.Never) !== 0) return DYN;
     // A never-tainted JS type (neverTaintedJsType) maps — never rides as
     // f64 — but must not: pre-empt the mapping so the JS fallback below
     // answers instead.
@@ -7192,6 +7260,12 @@ export class Lowerer {
           note(n.operand, "number");
         } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
           note(n.name, classify(n.initializer));
+        } else if (ts.isForInStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
+          // `for (k in o)` into an existing binding writes each key, a string (React's cloneElement reuses its
+          // `var propName`, declared below with a number, as the key).
+          let target: ts.Node = n.initializer;
+          while (ts.isParenthesizedExpression(target)) target = target.expression;
+          if (ts.isIdentifier(target)) note(target, "string");
         }
         ts.forEachChild(n, visit);
       };
@@ -7504,6 +7578,16 @@ export class Lowerer {
     if (expr.type.kind === "promise" && expr.type.inner.kind === "moduleNs" && expected.kind === "promise" && expected.inner.kind === "record") {
       const adapter = this.moduleNamespacePromiseAdapter(expr.type, expected);
       if (adapter) return { kind: "call", callee: adapter, args: [expr], type: expected, loc: expr.loc };
+    }
+    // (Into a promise of an untyped value, or an untyped value itself: Babylon Lite's `needsEsm ?
+    // import("./shadow-fragment-esm.js") : null`, joined with null into one untyped value.)
+    if (expr.type.kind === "promise" && expr.type.inner.kind === "moduleNs" &&
+        (expected.kind === "promise" && expected.inner.kind === "dyn" || expected.kind === "dyn")) {
+      const adapter = this.moduleNamespacePromiseObject(expr.type);
+      if (adapter) {
+        const settled: IrExpr = { kind: "call", callee: adapter, args: [expr], type: { kind: "promise", inner: DYN }, loc: expr.loc };
+        return expected.kind === "dyn" ? this.coerceToExpected(settled, DYN) : settled;
+      }
     }
     // A program module's namespace into a slot untyped code holds (a dyn or page value): the module's namespace
     // object (moduleNamespaceObject), the same object for every import.
@@ -7940,6 +8024,17 @@ export class Lowerer {
       // (divergence 38's stance: the catchable TypeError at the flow,
       // where Node lets the impossible value ride). AMBIGUOUS width
       // candidates stay compile fences: honest code lands there.
+      // An ARRAY flowing into a union whose one array-like arm is a TUPLE (`matrix as Affine` where the asserted type
+      // keeps an undefined arm, and `matrix` is the array the tuple-or-array union maps to): the tuple built from the
+      // array (widthCoerce's %arr.tup), wrapped into its arm.
+      if (expr.type.kind === "array") {
+        const arms = this.unions.get(expected.unionId)?.arms ?? [];
+        const tuples = arms.map((arm, at) => ({ arm, at })).filter(({ arm }) => arm.kind === "record" && this.shapes.get(arm.shapeId)?.tuple === true);
+        if (tuples.length === 1 && !arms.some((arm) => arm.kind === "array")) {
+          const built = this.widthCoerce(expr, tuples[0]!.arm);
+          if (built) return { kind: "unionWrap", unionId: expected.unionId, tag: tuples[0]!.at, value: built, type: expected, loc: expr.loc };
+        }
+      }
       {
         const trap = this.strandedCoercionTrap(expr, expected, expr.loc);
         if (trap) return trap;
@@ -7976,7 +8071,8 @@ export class Lowerer {
       // width helper. Each declines the other's shapes.
       const helper =
         this.recordWidthHelper(expr.type.shapeId, expected.shapeId, expr.loc) ??
-        lowerRecordOvfCaptureHelper(this, expr.type.shapeId, expected.shapeId, expr.loc);
+        lowerRecordOvfCaptureHelper(this, expr.type.shapeId, expected.shapeId, expr.loc) ??
+        this.indexRecordClosedHelper(expr.type.shapeId, expected.shapeId, expr.loc);
       if (!helper) return null;
       return { kind: "call", callee: helper, args: [expr], type: expected, loc: expr.loc };
     }
@@ -8023,6 +8119,15 @@ export class Lowerer {
     // stance as every width coercion — later mutations don't alias).
     if (expected.kind === "array" && expr.type.kind === "record" && expected.elem.kind !== "jsval") {
       const helper = this.tupleArrayWidthHelper(expr.type.shapeId, expected, expr.loc);
+      if (!helper) return null;
+      return { kind: "call", callee: helper, args: [expr], type: expected, loc: expr.loc };
+    }
+    // An ARRAY asserted to a TUPLE (`[1, 3, 5].map(...) as Vec3`, `numbers(v, "vanish", 2) as [number, number]`):
+    // the tuple builds from the array's leading positions, each lifted into its slot (the copy stance of the tuple
+    // into array rule above: later writes through the array do not reach it). An array shorter than the tuple throws
+    // a RangeError rather than leaving a typed slot without a value.
+    if (expected.kind === "record" && expr.type.kind === "array") {
+      const helper = this.arrayTupleWidthHelper(expr.type, expected.shapeId, expr.loc);
       if (!helper) return null;
       return { kind: "call", callee: helper, args: [expr], type: expected, loc: expr.loc };
     }
@@ -8657,6 +8762,101 @@ export class Lowerer {
    * read in order, each lifted into the element type under widthLiftPlan.
    * Null unless the source shape really is a tuple whose every position
    * lifts (records with named fields never relate to arrays). */
+  /** Interned `%idx.rec(r)`: a STRING-KEYED record (`Object.fromEntries(POST_STAGES.map(...))`) asserted to a CLOSED
+   * record of named fields (`as Record<PostStage, boolean>`): each declared field reads its key (a missing key traps, as
+   * recordKeyGet does for declared-only reads) and lifts into the field's type. Null unless the source is a pure index
+   * record and the target a closed, non-tuple shape whose every field the index value lifts into. */
+  indexRecordClosedHelper(fromId: string, toId: string, loc: SrcLoc): string | null {
+    const from = this.shapes.get(fromId), to = this.shapes.get(toId);
+    if (!from || !to || !from.indexValue || from.fields.length > 0 || from.tuple || to.indexValue || to.tuple || to.fields.length === 0) return null;
+    const indexValue = from.indexValue;
+    const lifts: WidthLift[] = [];
+    for (const f of to.fields) {
+      const lift = this.widthLiftPlan(indexValue, f.type);
+      if (!lift) return null;
+      lifts.push(lift);
+    }
+    const key = `idxrec:${fromId}:${toId}`;
+    const existing = this.widthHelpers.get(key);
+    if (existing) return existing;
+    const name = keyedHelperName(this, "%idx.rec", key);
+    this.widthHelpers.set(key, name);
+    const fromT: IrType = { kind: "record", shapeId: fromId }, toT: IrType = { kind: "record", shapeId: toId };
+    const r: IrExpr = { kind: "varRef", localId: "r.0", type: fromT, loc };
+    this.liftedFns.push({
+      name,
+      params: [{ localId: "r.0", name: "r", type: fromT }],
+      returnType: toT,
+      locals: [{ id: "r.0", name: "r", type: fromT, mutable: true }],
+      body: [{
+        kind: "return", loc,
+        value: {
+          kind: "recordLit", type: toT, loc,
+          fields: to.fields.map((f, i) => ({
+            name: f.name,
+            value: this.applyWidthLift(lifts[i]!, { kind: "recordKeyGet", obj: r, shapeId: fromId, key: { kind: "strLit", value: f.name, type: STRING, loc }, overflowOnly: true, type: indexValue, loc }, f.type, loc),
+          })),
+        },
+      }],
+      loc,
+    });
+    return name;
+  }
+
+  /** Interned `%arr.tup.<n>(a)`: an ARRAY rebuilt as a TUPLE (widthCoerce's array-asserted-to-tuple rule): positions
+   * 0..n-1 read and lifted into their slots, a RangeError when the array is shorter. Null unless the target shape is a
+   * tuple whose every slot the element lifts into. */
+  arrayTupleWidthHelper(fromT: IrType & { kind: "array" }, toId: string, loc: SrcLoc): string | null {
+    const to = this.shapes.get(toId);
+    if (!to || !to.tuple || to.fields.length === 0) return null;
+    const fields = [...to.fields].sort((a, b) => Number(a.name) - Number(b.name));
+    if (fields.some((f, i) => f.name !== String(i))) return null;
+    const lifts: WidthLift[] = [];
+    for (const f of fields) {
+      const lift = this.widthLiftPlan(fromT.elem, f.type);
+      if (!lift) return null;
+      lifts.push(lift);
+    }
+    const key = `arrtup:${typeKey(fromT)}:${toId}`;
+    const existing = this.widthHelpers.get(key);
+    if (existing) return existing;
+    const name = keyedHelperName(this, "%arr.tup", key);
+    this.widthHelpers.set(key, name);
+    const toT: IrType = { kind: "record", shapeId: toId };
+    const a: IrExpr = { kind: "varRef", localId: "a.0", type: fromT, loc };
+    const length: IrExpr = { kind: "arrIntrinsic", method: "length", receiver: a, args: [], type: F64, loc };
+    this.liftedFns.push({
+      name,
+      params: [{ localId: "a.0", name: "a", type: fromT }],
+      returnType: toT,
+      locals: [{ id: "a.0", name: "a", type: fromT, mutable: true }],
+      body: [
+        {
+          kind: "if",
+          cond: { kind: "bin", op: "<", left: length, right: { kind: "numLit", value: fields.length, type: F64, loc }, type: BOOL, loc },
+          then: [{ kind: "exprStmt", expr: nodeThrowExpr(2, "", `An array shorter than ${fields.length} elements cannot be read as a ${fields.length}-element tuple`, VOID, loc), loc }],
+          else_: null,
+          loc,
+        },
+        {
+          kind: "return",
+          value: {
+            kind: "recordLit",
+            fields: fields.map((f, i) => ({
+              name: f.name,
+              value: this.applyWidthLift(lifts[i]!, { kind: "arrayGet", arr: a, index: { kind: "numLit", value: i, type: F64, loc }, type: fromT.elem, loc }, f.type, loc),
+            })),
+            type: toT,
+            loc,
+          },
+          loc,
+        },
+      ],
+      loc,
+    });
+    return name;
+  }
+
   tupleArrayWidthHelper(fromId: string, toT: IrType & { kind: "array" }, loc: SrcLoc): string | null {
     const from = this.shapes.get(fromId);
     if (!from || !from.tuple) return null;
@@ -9036,7 +9236,7 @@ export class Lowerer {
       returnType: toT,
       locals: [{ id: "r.0", name: "r", type: fromT, mutable: true }],
       body: [
-        { kind: "return", value: constructedValue(this, info, { kind: "new", className, args, type: toT, loc }), loc },
+        { kind: "return", value: this.coerceToExpected(constructedValue(this, info, { kind: "new", className, args, type: toT, loc }), toT), loc },
       ],
       loc,
     });
@@ -10546,6 +10746,40 @@ export class Lowerer {
    * lowering goes through here (via lowerExprExpecting) or calls this
    * directly when the expression was already lowered. */
   coerceInto(node: ts.Node, expr: IrExpr, expected: IrType): IrExpr {
+    // A Set of promises into a Set of `Promise<unknown>` (a UI renderer's `settledAll(retirements)`, which re-reads the live
+    // set while it waits, so a copy would miss later additions): one runtime type, as every promise is one reference
+    // whatever it settles with, so the same set passes as it is. A promise of void settles with undefined, which an
+    // untyped reader takes as it is.
+    if (expr.type.kind === "set" && expected.kind === "set" && expr.type.elem.kind === "promise" && expected.elem.kind === "promise" &&
+        expected.elem.inner.kind === "dyn" && (expr.type.elem.inner.kind === "void" || expr.type.elem.inner.kind === "dyn")) {
+      return { kind: "upcast", value: expr, type: expected, loc: expr.loc };
+    }
+    // A call typed `never` where a value is expected (`typeof v === "number" ? v : fail(path, "a number")`, a UI renderer's
+    // stage validators): the call is the exit (it throws or never comes back), so it runs as a statement, and the throw
+    // after it, typed as the slot, is unreachable.
+    if (expr.type.kind === "void" && expected.kind !== "void") {
+      let bare: ts.Node = node;
+      while (ts.isParenthesizedExpression(bare)) bare = bare.expression;
+      if (ts.isCallExpression(bare) && (this.typeOf(bare).flags & ts.TypeFlags.Never) !== 0) {
+        return {
+          kind: "seqExpr", stmts: [{ kind: "exprStmt", expr, loc: expr.loc }],
+          result: nodeThrowExpr(1, "", "unreachable: a never-returning call returned", expected, expr.loc), type: expected, loc: expr.loc,
+        };
+      }
+    }
+    // A value stored as `T | undefined` (an element read the analysis keeps a hole arm for) that the checker proves
+    // present (`rows ? rows[2] : [0, 0, 1]` spread into a number[], a UI renderer's composition), flowing into a slot of
+    // another type: the held arm, then that arm's conversion.
+    if (expr.type.kind === "union" && expected.kind !== "union" && expected.kind !== "dyn" && expected.kind !== "jsval" && expected.kind !== "void") {
+      const arms = this.unions.get(expr.type.unionId)?.arms ?? [];
+      const valued = arms.filter((a) => !isUnitType(a));
+      const proven = !ts.constituentTypes(this.typeOf(node)).some((t) => (t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) !== 0);
+      if (valued.length === 1 && proven && !typeEquals(valued[0]!, expected) && (valued[0]!.kind === "record" || valued[0]!.kind === "array")) {
+        const arm = valued[0]!;
+        const held: IrExpr = { kind: "unionNarrow", unionId: expr.type.unionId, tag: this.armTag(expr.type.unionId, arm), value: expr, type: arm, loc: expr.loc };
+        return this.coerceInto(node, held, expected);
+      }
+    }
     // A comma sequence's value is its last element (`return f(), null`):
     // coerce that element, not the sequence as a whole.
     if (expr.kind === "seqExpr" && !expr.generatorDelegate && !typeEquals(expr.type, expected)) {

@@ -23,7 +23,8 @@ export function lowerModuleNamespaceElement(lowerer: Lowerer, expr: ts.ElementAc
     try {
       const body: IrStmt[] = [];
       const symbol = lowerer.checker.getSymbolAtLocation(source);
-      symbol?.getExports().forEach((exported, key) => {
+      (symbol ? lowerer.checker.getExportsOfModule(symbol) : []).forEach((exported) => {
+        const key = exported.name;
         const target = exported.flags & ts.SymbolFlags.Alias ? lowerer.checker.getAliasedSymbol(exported) : exported;
         if (!(target.flags & ts.SymbolFlags.Value)) return;
         const declaration = lowerer.checker.valueDeclarationOf(target);

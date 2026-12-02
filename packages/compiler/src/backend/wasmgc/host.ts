@@ -244,6 +244,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "num.toPrecision": (value: number, digits: number) => value.toPrecision(digits),
     "num.toLocaleString": (value: number, locales: string) => value.toLocaleString(locales === "" ? undefined : locales),
     "str.localeCompare": (value: string, that: string) => value.localeCompare(that),
+    "str.localeCompareWith": (value: string, that: string, locales: any, options: any) => value.localeCompare(that, locales, options),
     // bigint (a page bigint: an opaque externref to compiled code). binop codes: 0 add, 1 sub, 2 mul, 3 div, 4 mod, 5 pow, 6 and, 7 or, 8 xor, 9 shl, 10 shr
     // (RangeError on a zero divisor or a negative exponent, as JS); unop: 0 neg, 1 not; cmp answers -1, 0 or 1; cmpNumber is NaN against NaN.
     "bigint.parse": (text: string) => BigInt(text),
@@ -1372,7 +1373,25 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.delete5": (o: any, strict: number, a: any, b: any, c: any, d: any, e: any) => { pageDelete(o, a, strict); pageDelete(o, b, strict); pageDelete(o, c, strict); pageDelete(o, d, strict); pageDelete(o, e, strict); },
     "js.hasProp": (o: any, k: any) => (K(k) in o ? 1 : 0),
     "js.newSet": (v: any) => new Set(v),
-    "js.construct": (C: any, args: any) => { const a = joined(args); return a.some(rv) ? viewConstruct(C, a) : Reflect.construct(C, a); },
+    // A JavaScript class extending a page class (page-class-base.ts): a page constructor over `base` whose body runs the
+    // compiled constructor as init(superCall, ...args). superCall builds the object as base does, with new.target's
+    // prototype (Reflect.construct, so a subclass chain of these ends in the page's own object), and answers it. No init
+    // (no constructor of its own) passes the arguments on, as a default constructor does.
+    "js.pageSubclass": (base: any, init: any, name: string) => {
+      const C = function (this: unknown, ...a: unknown[]): unknown {
+        if (new.target === undefined) throw new TypeError(`Class constructor ${name} cannot be invoked without 'new'`);
+        if (init === undefined || init === null) return reflectConstruct(base, a, new.target);
+        let made: unknown;
+        init((...s: unknown[]) => (made = reflectConstruct(base, s, new.target)), ...a);
+        if (made === undefined) throw new ReferenceError("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+        return made;
+      };
+      Object.setPrototypeOf(C, base);
+      C.prototype = Object.create(base.prototype, { constructor: { value: C, writable: true, configurable: true } });
+      Object.defineProperty(C, "name", { value: name, configurable: true });
+      return C;
+    },
+    "js.construct": (C: any, args: any) => { const a = joined(args); return constructViews(a) ? viewConstruct(C, a) : Reflect.construct(C, a); },
     "js.keys": (o: any) => Object.keys(o),
     "js.forInKeys": (o: any) => { const keys: string[] = []; for (const k in o) keys.push(k); return keys; },
     "js.builtinMethod": (ctor: string, name: string) => G[ctor].prototype[K(name)],
@@ -2203,18 +2222,39 @@ const isNativeFunction = (f: object): boolean => {
 /** Whether `v` is a view over a module memory's resizable buffer. */
 const rv = (v: unknown): boolean => typeof v === "object" && v !== null && ArrayBuffer.isView(v) && moduleBuffers.has(v.buffer as ArrayBuffer);
 const viewBytes = (v: ArrayBufferView): Uint8Array => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-/** Runs `run` with fixed-length copies of the module-memory views among `args`, copying their bytes back after. */
+/** The longest plain array whose elements are looked at for module views (a Blob or File's parts, one level down). */
+const NESTED_VIEWS_MAX = 64;
+/** Whether `v` is a plain array holding a module view among its first elements (`new Blob([view])`). Index loops: the
+ * page may have replaced Array.prototype's methods. */
+const nestedRv = (v: unknown): boolean => {
+  if (!Array.isArray(v) || v.length > NESTED_VIEWS_MAX) return false;
+  for (let i = 0; i < v.length; i++) if (rv(v[i])) return true;
+  return false;
+};
+/** Whether a constructor's arguments hold a module view, directly or one level down in an array. */
+const constructViews = (args: unknown[]): boolean => {
+  for (let i = 0; i < args.length; i++) if (rv(args[i]) || nestedRv(args[i])) return true;
+  return false;
+};
+/** Runs `run` with fixed-length copies of the module-memory views among `args` (and among the elements of an array
+ * argument: a Blob's parts), copying their bytes back after. */
 const withCopies = (args: unknown[], run: (args: unknown[]) => unknown): unknown => {
   const copies: [ArrayBufferView, ArrayBufferView][] = [], copied: unknown[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i];
-    if (!rv(v)) { copied[i] = v; continue; }
+  const copyOf = (v: unknown): unknown => {
     const view = v as ArrayBufferView & { length?: number };
     const buffer = viewBytes(view).slice().buffer;
     const copy = view instanceof DataView ? new DataView(buffer)
       : new (view.constructor as new (b: ArrayBuffer) => ArrayBufferView)(buffer);
     copies[copies.length] = [view, copy];
-    copied[i] = copy;
+    return copy;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i];
+    if (rv(v)) { copied[i] = copyOf(v); continue; }
+    if (!nestedRv(v)) { copied[i] = v; continue; }
+    const list = v as unknown[], parts: unknown[] = [];
+    for (let j = 0; j < list.length; j++) parts[j] = rv(list[j]) ? copyOf(list[j]) : list[j];
+    copied[i] = parts;
   }
   try { return run(copied); } finally { for (let i = 0; i < copies.length; i++) viewBytes(copies[i]![0]).set(viewBytes(copies[i]![1])); }
 };
@@ -2456,7 +2496,7 @@ const PAGE_LOOP_KINDS = ["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
   callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : callList(o[k], o, a, "o[k]")), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : callList(f, undefined, a, "f")),
   callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
-  construct: (C, ...a) => (a.some(rv) ? viewConstruct(C, a) : constructList(C, a, "C")),
+  construct: (C, ...a) => (constructViews(a) ? viewConstruct(C, a) : constructList(C, a, "C")),
   objLit: (...kv) => { const o: Record<string, unknown> = {}; for (let i = 0; i < kv.length; i += 2) o[kv[i]] = kv[i + 1]; return o; },
   arrLit: (...a) => a,
   dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return a.some(rv) ? viewCall(f, t, a) : f.apply(t, a); },
@@ -2491,10 +2531,10 @@ const FIXED_ARITY_OPS: Record<string, ((...a: any[]) => unknown)[]> = {
     (f, t, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : f.apply(t, [a, b, c, d])),
   ],
   construct: [
-    (C) => new C(), (C, a) => (rv(a) ? viewConstruct(C, [a]) : new C(a)),
-    (C, a, b) => (rv(a) || rv(b) ? viewConstruct(C, [a, b]) : new C(a, b)),
-    (C, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewConstruct(C, [a, b, c]) : new C(a, b, c)),
-    (C, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewConstruct(C, [a, b, c, d]) : new C(a, b, c, d)),
+    (C) => new C(), (C, a) => (rv(a) || nestedRv(a) ? viewConstruct(C, [a]) : new C(a)),
+    (C, a, b) => (constructViews([a, b]) ? viewConstruct(C, [a, b]) : new C(a, b)),
+    (C, a, b, c) => (constructViews([a, b, c]) ? viewConstruct(C, [a, b, c]) : new C(a, b, c)),
+    (C, a, b, c, d) => (constructViews([a, b, c, d]) ? viewConstruct(C, [a, b, c, d]) : new C(a, b, c, d)),
   ],
   dcall: [
     (f, t) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, []); },

@@ -209,6 +209,8 @@ export const dynSignatures = defineLibFnSignatures({
    * wart preserved), boolean/number/string by kind, function→"function".
    * Never throws. */
   "dyn.typeof": { argTypes: [DYN], result: STRING },
+  /** A page subclass of a page constructor over a compiled constructor body (page-class-base.ts): (base, init, name). */
+  "js.pageSubclass": { argTypes: [DYN, DYN, STRING], result: DYN },
   /** Object.prototype.toString.call on a checked-dynamic value. */
   "dyn.objectTag": { argTypes: [DYN], result: STRING },
   // Builtin functions read as values: validateString under Node's argument

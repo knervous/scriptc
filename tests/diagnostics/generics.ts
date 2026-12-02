@@ -19,10 +19,12 @@ function storeGenericSignature(): void {
 // (`const genericArrow = <T>(x: T): T => x` at module scope now COMPILES —
 // the generic value-binding rule; its fences live in
 // generic-value-bindings.ts.)
-function outer(): void {
+// A generic nested function monomorphizes per call; used as a value it has no single ABI.
+function outer(): (x: number) => number {
   function nested<T>(x: T): T {
     return x;
   }
+  return nested;
 }
 // A body construct that only fails for SOME instantiations reports the
 // instantiation that triggered it.

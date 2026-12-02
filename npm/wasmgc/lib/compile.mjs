@@ -25,6 +25,13 @@ export async function compile(entry, options = {}) {
     // (@scriptw/lui) and the framework builds compile with; `dynModel: "engine"` keeps them as engine values behind host
     // calls, for the smallest module. It has no effect without `browser`.
     ...(options.browser === true ? { dynModel: options.dynModel ?? "native" } : {}),
+    // A page program's Math.sin, Math.cos and Math.tan are the page's own (the compiler's default for browser builds):
+    // the bits the page's JavaScript gets, at the same cost for any argument. `hostMath: false` computes them in the
+    // module instead, the same double on every engine.
+    ...(options.browser === true && options.hostMath === false ? { hostMath: false } : {}),
+    // Math.sin and Math.cos are the module's fast routines by default (within 2 ulp, and two at a time in SIMD lanes
+    // inside number loops); `fastMath: false` keeps them exact.
+    ...(options.fastMath === false ? { fastMath: false } : {}),
     // The `wasmgc` condition lets a package ship TypeScript source for compiled builds beside its JavaScript
     // (`"wasmgc": "./src/index.ts"`): that source is compiled into the module rather than run as npm JavaScript.
     conditions: ["wasmgc", ...(options.conditions ?? []).filter((c) => c !== "wasmgc")],

@@ -128,7 +128,12 @@ function translateFunction(f) {
       case "newI": return `new Int32Array(${a(0, "i32")})`;
     }
     const g = program.functions.get(e.name);
-    return `${fnName(e.name)}(${g.params.map((q, i) => value(e.args[i], q.ty)).join(", ")})`;
+    const callText = `${fnName(e.name)}(${g.params.map((q, i) => value(e.args[i], q.ty)).join(", ")})`;
+    const outs = g.params.flatMap((q, i) => (q.out ? [[q, e.args[i]]] : []));
+    if (outs.length === 0) return callText;
+    // An inline routine's out parameter is the caller's local itself: the routine leaves its final value in a slot of
+    // its own, and the caller copies it back before using the result (the order the in-place expansion writes them).
+    return paren([`${outSlot(e.name, "ret")} = ${callText}`, ...outs.map(([q, arg]) => `${arg.name} = ${outSlot(e.name, q.name)}`), outSlot(e.name, "ret")].join(", "));
   };
   const tsType = (ty) => (ty === "f64[]" ? "Float64Array" : ty === "i32[]" ? "Int32Array" : "number");
   const zero = (ty) => (ty === "f64[]" ? "new Float64Array(0)" : ty === "i32[]" ? "new Int32Array(0)" : "0");
@@ -159,7 +164,10 @@ function translateFunction(f) {
         lines.push(`${p}if ${test(s.c)} {`); stmt(s.then, ind + 1);
         if (s.else) { lines.push(`${p}} else {`); stmt(s.else, ind + 1); }
         lines.push(`${p}}`); return;
-      case "return": lines.push(s.e ? `${p}return ${value(s.e, f.ret)};` : `${p}return;`); return;
+      case "return":
+        for (const q of f.params) if (q.out) lines.push(`${p}${outSlot(f.name, q.name)} = ${q.name};`);
+        lines.push(s.e ? `${p}return ${value(s.e, f.ret)};` : `${p}return;`);
+        return;
       case "expr": lines.push(`${p}${value(s.e)};`); return;
       case "break": lines.push(`${p}break;`); return;
       case "continue": lines.push(`${p}continue;`); return;
@@ -181,6 +189,8 @@ function translateFunction(f) {
   const params = f.params.map((q) => `${q.name}: ${tsType(q.ty)}`).join(", ");
   return [`function ${fnName(f.name)}(${params}): ${tsType(f.ret)} {`, ...lines, "}", ...(exported ? [] : [])].join("\n");
 }
+/** The module-level slot an out parameter's final value (or, `ret`, the call's result) passes through. */
+const outSlot = (fn, name) => `${fn}_${name}`;
 /** Internal names: the exported functions wrap them (NaN canonical at the boundary). */
 const fnName = (n) => (FDLIBM_MATH.includes(n) ? `${n}_` : n);
 
@@ -225,11 +235,32 @@ function copysign_(x: number, y: number): number { return __mk((__hi(x) & 0x7fff
 function toI_(x: number): number { return x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x) | 0; }
 const canonical = (x: number): number => (x !== x ? NaN : x);
 `);
-for (const [name, c] of program.consts) out.push(`const ${name} = ${num(c.v, c.float ? "f64" : "i32")};`);
-for (const [name, t] of program.tables) out.push(`const ${name} = new ${t.ty === "f64[]" ? "Float64Array" : "Int32Array"}([${t.values.map((v) => num(v, t.ty === "f64[]" ? "f64" : "i32")).join(", ")}]);`);
-for (const [name, g] of program.globals) out.push(`let ${name} = ${num(g.init, g.ty)};`);
+// The source's named constants are written as their values where they are used, so none is declared here.
+// Only what the exported functions reach: the source also holds routines the WasmGC backend alone uses (the fast,
+// inexact trig of fastMath and the sincos pair behind its one-entry cache), and the library leaves those and the tables
+// and globals only they touch out, so it compiles with no unused declaration.
+// The fast routines use operations (nearest, select) this translation has no exact spelling for; they are never reached.
+const texts = new Map([...program.functions.values()].filter((f) => !f.name.startsWith("fast_")).map((f) => [f.name, translateFunction(f)]));
+const uses = (text, name) => new RegExp(`\\b${name}\\b`).test(text);
+const calls = (text, fn) => new RegExp(`\\b${fnName(fn)}\\(`).test(text);
+const reached = new Set(), queue = [...FDLIBM_MATH];
+while (queue.length) {
+  const n = queue.pop();
+  if (reached.has(n)) continue;
+  reached.add(n);
+  for (const other of texts.keys()) if (!reached.has(other) && calls(texts.get(n), other)) queue.push(other);
+}
+const body = [...texts].filter(([n]) => reached.has(n)).map(([, t]) => t);
+const used = (name) => body.some((t) => uses(t, name));
+for (const [name, t] of program.tables) if (used(name)) out.push(`const ${name} = new ${t.ty === "f64[]" ? "Float64Array" : "Int32Array"}([${t.values.map((v) => num(v, t.ty === "f64[]" ? "f64" : "i32")).join(", ")}]);`);
+for (const [name, g] of program.globals) if (used(name)) out.push(`let ${name} = ${num(g.init, g.ty)};`);
+for (const f of program.functions.values()) {
+  if (!reached.has(f.name) || !f.params.some((q) => q.out)) continue;
+  out.push(`let ${outSlot(f.name, "ret")} = 0;`);
+  for (const q of f.params) if (q.out) out.push(`let ${outSlot(f.name, q.name)} = 0;`);
+}
 out.push("");
-for (const f of program.functions.values()) out.push(translateFunction(f), "");
+for (const t of body) out.push(t, "");
 for (const n of FDLIBM_MATH) {
   const f = program.functions.get(n);
   const ps = f.params.map((q) => q.name);

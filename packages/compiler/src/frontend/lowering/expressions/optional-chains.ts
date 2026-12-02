@@ -5,7 +5,7 @@ import type { IrExpr, IrStmt, IrType, SrcLoc } from "../../../ir/ir.js";
 import { transformExpr } from "../../../ir/traverse.js";
 import { isNodeEsmFile, locOf } from "../../program.js";
 import { dynUndefinedExpr, type Lowerer } from "../lowerer.js";
-import { nativeDyn } from "../../browser-target.js";
+import { browserTarget, nativeDyn } from "../../browser-target.js";
 import { lowerAbsenceProbe } from "../lower-exprs.js";
 
 /** One optional-chain STEP: `a?.b`, `a?.m(...)`, `a?.[i]` (the token on
@@ -274,7 +274,13 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
   let keyed: ts.Expression = recvNode;
   while (ts.isParenthesizedExpression(keyed)) keyed = keyed.expression;
   const loweredReceiver = (ts.isElementAccessExpression(keyed) ? lowerAbsenceProbe(lowerer, keyed) : null) ?? lowerer.lowerExpr(recvNode);
-  const receiver = lowerer.runtimeOptionalSourceValue(recvNode, loweredReceiver) ?? loweredReceiver;
+  let receiver = lowerer.runtimeOptionalSourceValue(recvNode, loweredReceiver) ?? loweredReceiver;
+  // Web host: a page function called with a spread (`callbackRef.current?.(...args)`, a forwarder over a ref React
+  // holds): the dynamic call below spreads the compiled rest array, calling the page's function as a dynamic value.
+  if (receiver.type.kind === "jsval" && dotNode === expr && ts.isCallExpression(expr) && expr.arguments.some(ts.isSpreadElement) &&
+      browserTarget() && nativeDyn()) {
+    receiver = lowerer.coerceToExpected(receiver, DYN);
+  }
   if (receiver.type.kind === "dyn") {
     if (dotNode === expr && ts.isCallExpression(expr)) {
       const id = lowerer.closureName(loc, "", "chain");
@@ -292,7 +298,7 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
         thisValue = lowerer.coerceInto(recvNode.expression, reference, DYN);
         const previous = lowerer.chainRecvByNode.get(recvNode.expression);
         lowerer.chainRecvByNode.set(recvNode.expression, reference);
-        try { guarded = lowerer.lowerExpr(recvNode); }
+        try { guarded = lowerer.coerceToExpected(lowerer.lowerExpr(recvNode), DYN); }
         finally {
           if (previous) lowerer.chainRecvByNode.set(recvNode.expression, previous);
           else lowerer.chainRecvByNode.delete(recvNode.expression);

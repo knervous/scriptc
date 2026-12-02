@@ -1,7 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedHelperName } from "../stable-names.js";
 import * as ts from "../../ts7/adapter.js";
-import { browserTarget, llvmLaneTarget, nativeDyn } from "../../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../../browser-target.js";
 import { BOOL, DYN, F64, type IrExpr, type IrFunction, type IrStmt, type IrType, STRING, type SrcLoc, UNDEFINED_T, arrayOf, isUnitType, typeEquals, typeKey } from "../../../ir/ir.js";
 import { numLit, strLit, varRef } from "../../../ir/build.js";
 import { locOf } from "../../program.js";
@@ -581,6 +581,9 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   if (lowerer.chainBlocked(access, call)) return null;
   if (dynReceiver === undefined && access.name.text === "localeCompare") return lowerLocaleCompareCall(lowerer, call, access);
   if (access.name.text === "concat") return lowerStringConcatCall(lowerer, call, access, dynReceiver, argumentNodes);
+  if (dynReceiver === undefined && access.name.text === "substr" && argumentNodes === call.arguments && stringPrimitiveInvokes(lowerer, access)) {
+    return lowerStringPrimitiveInvoke(lowerer, call, access, STRING);
+  }
   const entry = own(STR_METHODS, access.name.text);
   const indexMethod = STRING_INDEX_METHODS.has(access.name.text) ? access.name.text as "at" | "codePointAt" : null;
   const replaceMethod = STRING_REPLACE_METHODS.has(access.name.text) ? access.name.text as "replace" | "replaceAll" : null;
@@ -753,6 +756,23 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
  * ASCII the orders agree. The WasmGC backend replaces calls to this helper
  * with its host's `str.localeCompare` (the page's ICU collation). Null when
  * the receiver isn't a stdlib string (caller keeps its generic rejection). */
+/** Whether a string method call with no static lowering can run as an untyped receiver's call does (dynInvoke on the
+ * string: the WasmGC backend's primitive-method dispatch), so the method's whole JavaScript behavior applies. */
+function stringPrimitiveInvokes(lowerer: Lowerer, access: ts.PropertyAccessExpression): boolean {
+  if (!nativeDyn() || !wasmGcLaneTarget() || llvmLaneTarget() || !lowerer.isStdlibMember(access)) return false;
+  return lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind === "string";
+}
+
+/** `s.<method>(...args)` as an untyped receiver's call (stringPrimitiveInvokes), its dyn result converted to `result`. */
+function lowerStringPrimitiveInvoke(lowerer: Lowerer, call: ts.CallExpression, access: ts.PropertyAccessExpression, result: IrType): IrExpr {
+  const loc = locOf(call);
+  const receiver = lowerMethodReceiver(lowerer, access.expression, STRING, access.name.text);
+  const args = call.arguments.map((a) => lowerer.lowerExprExpecting(a, DYN));
+  const invoke: IrExpr = { kind: "dynInvoke", recv: lowerer.coerceToExpected(receiver, DYN), method: access.name.text,
+    calleeName: access.getText(), args, type: DYN, loc };
+  return lowerer.coerceToExpected(invoke, result);
+}
+
 /** Whether a value of type `t` may be an object (so a regex, or an object whose Symbol.match says it is one): anything but
  * strings, numbers, booleans, bigints, undefined, null and unions of those. */
 function mayHoldObject(lowerer: Lowerer, t: IrType): boolean {
@@ -767,6 +787,11 @@ function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
   if (receiverIr?.kind !== "string") return null;
   if (!lowerer.isStdlibMember(access)) return null;
   const loc = locOf(call);
+  // Locales or options under native dyn (WasmGC): the string's own method, as an untyped receiver's call runs it (the
+  // host's localeCompare, which takes them).
+  if (call.arguments.length > 1 && call.arguments.length <= 3 && !call.arguments.some(ts.isSpreadElement) && stringPrimitiveInvokes(lowerer, access)) {
+    return lowerStringPrimitiveInvoke(lowerer, call, access, F64);
+  }
   if (call.arguments.length !== 1) {
     lowerer.noLowering(
       `.localeCompare with ${call.arguments.length} arguments`,
@@ -776,7 +801,10 @@ function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
     );
   }
   const receiver = lowerMethodReceiver(lowerer, access.expression, STRING, access.name.text);
-  const arg = lowerer.lowerExpr(call.arguments[0]!);
+  const lowered = lowerer.lowerExpr(call.arguments[0]!);
+  // An untyped argument (a field of records JavaScript built from Object.entries) converts as localeCompare's own
+  // ToString does.
+  const arg = lowered.type.kind === "dyn" ? lowerer.ensureString(lowered, call.arguments[0]!) : lowered;
   if (arg.type.kind !== "string") lowerer.badType(call.arguments[0]!, lowerer.typeOf(call.arguments[0]!));
   // The LLVM lane: the runtime's root-locale collation (scr_str_locale_compare), Node's default with no locales.
   if (llvmLaneTarget()) return { kind: "libCall", fn: "str.localeCompare", args: [receiver, arg], type: F64, loc };

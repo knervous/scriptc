@@ -32,6 +32,14 @@ export interface CompileOptions {
   /** With `browser`: how dynamic values are represented. `native` (the default) compiles them as WasmGC values, which
    * UI libraries and frameworks need; `engine` keeps them as engine values behind host calls, for the smallest module. */
   dynModel?: "native" | "engine";
+  /** With `browser`: `Math.sin`, `Math.cos` and `Math.tan` are the page's own (`true`, the default), so a compiled call
+   * returns the bits the page's JavaScript gets at the same cost for any argument; `false` computes them in the module
+   * (fdlibm), the same double on every engine. A program importing `scriptw/math` always computes them in the module. */
+  hostMath?: boolean;
+  /** `Math.sin` and `Math.cos` are the module's fast routines (`true`, the default): within 2 ulp of the exact result,
+   * faster, and computed two at a time in SIMD lanes inside number loops. `false` keeps them exact (the page's own with
+   * `hostMath`, else fdlibm). A program importing `scriptw/math` always keeps them exact. */
+  fastMath?: boolean;
 }
 
 /** An argument shape for the equivalence check: `num`, `int:<n>,<n>…`, `<kinds>[<length>]` with kinds among `f32`,

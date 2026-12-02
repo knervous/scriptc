@@ -41,7 +41,7 @@ import { lowerBytesStaticCall } from "./containers/bytes.js";
 import { lowerRegexMethodCall, lowerStringIndexCall, lowerStringMethodCall, lowerStringPaddingCall, lowerStringSplitCall } from "./containers/string-and-regexp.js";
 import { createRequireSpecOf, lowerChildStreamMethodCall, lowerChildWriterMethodCall, lowerCreateRequireCall, lowerCryptoHashMethodCall, lowerDirentMethodCall, lowerFileHandleMethodCall, lowerImportMetaResolveCall, lowerNodeModuleCall, lowerPagePerformanceNow, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectCall, lowerRequireResolveCall, lowerWatcherMethodCall } from "./lower-builtins.js";
 import { awaitPromiseOrUnit, fieldTargetOnValue, lowerBrandedPrivateCall, callableBaseInstanceAsDyn, lowerUnionIdentity } from "./lower-exprs.js";
-import { lowerAbsenceProbe, pageExitDeclared, pageIdentityGlobal, lowerPromiseAllTupleCall, lowerPromiseRejectCall, stringWrapperToString, symbolFieldInfo, templateRawTextOf } from "./lower-exprs.js";
+import { anyTypedReceiver, lowerAbsenceProbe, pageExitDeclared, pageIdentityGlobal, lowerPromiseAllTupleCall, lowerPromiseRejectCall, stringWrapperToString, symbolFieldInfo, templateRawTextOf } from "./lower-exprs.js";
 import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 import { hasRuntimeStatics } from "./class-runtime-statics.js";
@@ -53,6 +53,8 @@ import { lowerConsoleInspectArg, lowerFormatCall } from "./lower-inspect.js";
 import { STREAM_API_MEMBERS, lowerStreamMethodCall, lowerStreamModuleCall, lowerStreamStaticCall, streamSidesOf } from "./lower-stream.js";
 import { ambientNsRootOf, ambientUndefReadType, ambientUndefVarRootOf, ambientUndefinedFnSymbolOf, contextualUndefReadType, fenceEarlyAliasUse, fenceEarlyNsMemberRef, nsMemberIdentOf, nsPathPrefix, nsUndefRead } from "./lower-namespaces.js";
 import { declSymbolOf } from "./lower-modules.js";
+import { declareContextLocal, type FnCtx } from "./function-context.js";
+
 import { expandoMemberRead } from "./lower-expando.js";
 import { npmStaticPackageOfPath } from "../npm-static.js";
 import { countedFor, numLit, varRef } from "../../ir/build.js";
@@ -63,7 +65,7 @@ import { defaultAfterUndefined, lowerOptionalArgument, lowerStaticallyUndefinedA
 import { fenceSymbolFieldCopy } from "./symbol-fields.js";
 import { lowerClassDataDescriptor, lowerClassDescriptorRead } from "./class-descriptors.js";
 import { classStaticDataFor } from "./class-static-data.js";
-import { jsBindingHasOpenWrites } from "./lower-stmts.js";
+import { jsBindingHasOpenWrites, predeclareForwardFnDecl } from "./lower-stmts.js";
 import { functionCanReturnUndefined } from "../function-completion.js";
 import { checkedIterableSpread } from "./checked-iterable-spread.js";
 import { lowerUrlFactory } from "./lower-url.js";
@@ -880,7 +882,7 @@ function defaultParameterShape(lowerer: Lowerer, param: ts.ParameterDeclaration,
           }
           // Same-family arrays whose element lifts reshape through the
           // interned width helper (the array-literal spread rule).
-          if (src.type.kind === "array" && !typeEquals(src.type, restType)) {
+          if ((src.type.kind === "array" || (src.type.kind === "record" && lowerer.shapes.get(src.type.shapeId)?.tuple === true)) && !typeEquals(src.type, restType)) {
             const w = lowerer.widthCoerce(src, restType);
             if (w) src = w;
           }
@@ -1080,6 +1082,17 @@ export function completeFuncValueArgs(
         (isJsSourceFile(contextual.getSourceFile()) ? dynFallbackType(lowerer, contextual, ownType) : null);
     }
     if (mappedFn && typeEquals(mappedFn, funcType)) return;
+    // A value that flows under an untyped (dyn) type — a JavaScript function
+    // whose JSDoc or defaults give it optional parameters, bound to a `var`
+    // (aria-hidden's `var hideOthers = function (t, parent, marker)`) or
+    // returned from a getter (a bundler's export-all namespace, `{ f: () =>
+    // f }`): the value is boxed, and the box is called with JS arity, missing
+    // arguments arriving as undefined, so defaults apply as they do for a
+    // value in untyped static storage above.
+    if (mapped?.kind === "dyn" &&
+        canBoxFuncIntoDyn(funcType, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))) {
+      return;
+    }
     // A target signature that agrees on the completed parameters and
     // differs only by RETURNING the structural spawnSync-result record
     // (the CommandRunner shape): the slot coercion bridges with the
@@ -2033,6 +2046,7 @@ export function genericFnOf(lowerer: Lowerer, ident: ts.Identifier): GenericFnIn
       : lowerer.bodyReturnType(isAsync, inst.returnType);
     const fnCtx = newFnCtx(false, null, null, bodyReturn);
     fnCtx.isAsync = isAsync;
+    fnCtx.moduleRoot = true;
     // Implicit-any instances whose declared return did not map lower in
     // return-INFERENCE mode: `return` statements record here bare, and the
     // post-pass (resolveInferredReturn) settles the type and wraps them.
@@ -2607,6 +2621,10 @@ function runtimeOptionalHofGenericBinding(
       const retTs = lowerer.checker.getReturnTypeOfSignature(declSig);
       if (retTs.flags & ts.TypeFlags.Any) return null;
       if (retTs.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return DYN;
+      // Never, as declaredReturnType reads it: a body that only throws returns nothing, while a reachable
+      // `return <expr>` the checker narrowed to never (a value read from a context created from undefined, past its
+      // guard: A UI library's Tabs) returns whatever is there, as a dynamic value.
+      if (retTs.flags & ts.TypeFlags.Never) return bodyReturnsValue(info.decl) ? DYN : VOID;
       if (lowerer.checker.isArrayType(retTs)) {
         // Inferred JavaScript arrays can hold values selected through a
         // mutable constructor registry. The checker may retain only one
@@ -2752,6 +2770,39 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
    * instantiation key. New keys lower EAGERLY (return inference — see the
    * section comment); a same-key re-demand mid-lowering pins the fallback
    * return type. */
+  /** A fresh object literal bound to an untyped JavaScript parameter whose body adds properties to it (Babylon Lite's
+   * `createEffectRenderTask(config, ...)` runs `config.clearColor ??= {...}` on a UI renderer's `{ name, effect, target,
+   * clear: false }`): the instance's record carries each added property as an untyped slot the literal leaves
+   * undefined, so the body's write has a slot. The literal is fresh, so the wider layout changes no identity. Any
+   * other argument keeps its own type. */
+  function withWrittenMembers(lowerer: Lowerer, fn: ts.SignatureDeclaration, param: ts.ParameterDeclaration,
+    arg: ts.Expression, mapped: IrType | null): IrType | null {
+    let literal: ts.Expression = arg;
+    while (ts.isParenthesizedExpression(literal)) literal = literal.expression;
+    if (!ts.isObjectLiteralExpression(literal) || mapped?.kind !== "record" || !ts.isIdentifier(param.name) || !fn.body) return mapped;
+    const shape = lowerer.shapes.get(mapped.shapeId);
+    if (!shape || shape.tuple || shape.indexValue || shapeHasAccessorSlots(shape)) return mapped;
+    const paramSym = lowerer.checker.getSymbolAtLocation(param.name);
+    if (!paramSym) return mapped;
+    const added = new Set<string>();
+    const visit = (n: ts.Node): void => {
+      if (ts.isFunctionLike(n) && n !== fn) return;
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isPropertyAccessExpression(n.left) &&
+          ts.isIdentifier(n.left.expression) && n.left.expression.text === param.name.getText() &&
+          lowerer.checker.getSymbolAtLocation(n.left.expression) === paramSym &&
+          !shape.fields.some((f) => f.name === (n.left as ts.PropertyAccessExpression).name.text)) {
+        added.add(n.left.name.text);
+      }
+      n.forEachChild(visit);
+    };
+    visit(fn.body);
+    if (added.size === 0) return mapped;
+    const fields = [...shape.fields, ...[...added].map((name) => ({ name, type: DYN }))]
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { kind: "record", shapeId: lowerer.shapes.intern(fields, false, undefined, [...(shape.declaredOrder ?? shape.fields.map((f) => f.name)), ...added]) };
+  }
+
   export function implicitCallInstance(lowerer: Lowerer, call: ts.CallExpression, info: GenericFnInfo): GenericInstance {
     const shapes: ParamShape[] = [];
     const argTypes = new Map<ts.Symbol, ts.Type>();
@@ -2764,7 +2815,13 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
       let bound: IrType = DYN;
       const declared = lowerer.paramShape(param);
       if ((lowerer.typeOf(param.name).flags & ts.TypeFlags.Any) === 0) bound = declared.type;
-      const arg = call.arguments[i];
+      // (An argument asserted `as never` passes as its operand: its type binds the parameter.)
+      let arg = call.arguments[i];
+      for (let e = arg; e !== undefined;) {
+        if (ts.isParenthesizedExpression(e)) { e = e.expression; continue; }
+        if ((ts.isAsExpression(e) || ts.isTypeAssertion(e)) && (lowerer.checker.getTypeFromTypeNode(e.type).flags & ts.TypeFlags.Never) !== 0) arg = e.expression;
+        break;
+      }
       if (arg && !ts.isSpreadElement(arg)) {
         const stored = storedImplicitArgumentType(lowerer, arg);
         if (stored?.kind === "dyn") {
@@ -2804,7 +2861,8 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
         // bound param forwarded into another implicit call transitively
         // instantiates it (this._initCommandGroup(command)).
         const t = lowerer.checker.getBaseTypeOfLiteralType(lowerer.typeOf(arg));
-        const mapped = (neverTaintedJsType(lowerer, arg, t) ? null : lowerer.mapTypeOf(t)) ?? dynFallbackType(lowerer, arg, t);
+        const mapped = withWrittenMembers(lowerer, info.decl, param, arg,
+          (neverTaintedJsType(lowerer, arg, t) ? null : lowerer.mapTypeOf(t)) ?? dynFallbackType(lowerer, arg, t));
         if (isJsSourceFile(arg.getSourceFile()) && ts.isArrayLiteralExpression(arg) && mapped?.kind === "array" &&
             (mapped.elem.kind === "classval" || mapped.elem.kind === "union" &&
               lowerer.unions.get(mapped.elem.unionId)?.arms.every((arm) => arm.kind === "classval"))) {
@@ -3001,6 +3059,27 @@ function storedImplicitArgumentType(lowerer: Lowerer, arg: ts.Expression): IrTyp
         .some((d) => d !== decl && ts.isVariableDeclaration(d) && d.initializer !== undefined);
       if (redeclared) return null;
       if (!isConst && !bindingNeverReassigned(lowerer, sym, decl)) return null;
+      // A function-scope binding registers when its statement lowers, in source order. A use that lowers before that
+      // (one written earlier, or one inside a hoisted function declaration, whose body lowers at its first reference:
+      // A UI library's Strata controller, where `function ae() { ... re(t) ... }` is referenced as a value by a
+      // closure created before `let re = (e) => ...`) has lowered as a read of the binding's runtime value, so the
+      // binding keeps one.
+      for (let p: ts.Node | undefined = decl.parent; p !== undefined && !ts.isSourceFile(p); p = p.parent) {
+        if (!ts.isFunctionLike(p)) continue;
+        const container = p, name = (decl.name as ts.Identifier).text;
+        let early = false;
+        const visit = (n: ts.Node, hoisted: boolean): void => {
+          if (early) return;
+          if (ts.isIdentifier(n) && n.text === name && (hoisted || n.end <= decl.pos) && lowerer.checker.getSymbolAtLocation(n) === sym) {
+            early = true;
+            return;
+          }
+          n.forEachChild((c) => visit(c, hoisted || (ts.isFunctionDeclaration(c) && c !== container)));
+        };
+        visit(container, false);
+        if (early) return null;
+        break;
+      }
       // The capture scan: instances are module functions with no frame.
       let captures = false;
       const scan = (n: ts.Node): void => {
@@ -5364,6 +5443,8 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
     // closure object, plain C call). Generic functions route through
     // monomorphization (the call targets a per-instantiation instance).
     if (ts.isIdentifier(expr.expression) && !lowerer.isSelfReference(expr.expression)) {
+      const nestedGeneric = lowerNestedGenericCall(lowerer, expr as ts.CallExpression & { expression: ts.Identifier });
+      if (nestedGeneric) return nestedGeneric;
       // A JS spread argument the compile-time completion cannot take (a
       // fixed position, a dynamic rest slot) sends the call down the
       // VALUE path — the runtime-arity lane (lowerSpreadArgsCall) boxes
@@ -5812,12 +5893,38 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
       // Browser target: an engine-valued receiver takes an engine method call;
       // a member that lowers to an engine value or a function value (a CJS
       // export, an expando) is called as a value.
+      // A method of an untyped receiver called with spread arguments (a UI renderer: `list.splice(0, list.length,
+      // ...next)` over the rendering-context array Babylon Lite answers untyped): the receiver's own method, called with
+      // the spread's elements through the compiled iteration protocol.
+      if (browserTarget() && nativeDyn() && expr.arguments.some(ts.isSpreadElement) &&
+          tryLowerExpression(lowerer, expr.expression.expression)?.type.kind === "dyn") {
+        const callee = lowerer.lowerExpr(expr.expression);
+        if (callee.type.kind === "dyn") {
+          const args: IrExpr[] = [];
+          const spreads: { arg: number; what: string }[] = [];
+          for (const a of expr.arguments) {
+            if (ts.isSpreadElement(a)) {
+              const value = lowerer.lowerExpr(a.expression);
+              if (value.type.kind !== "dyn" && !dynHoldable(value.type, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id))) {
+                lowerer.unsupported("SC1090", a, "spread arguments of this type to an untyped receiver's method");
+              }
+              spreads.push({ arg: args.length, what: a.expression.getText() });
+              args.push(checkedIterableSpread(lowerer, value, a.expression.getText(), loc));
+            } else {
+              args.push(lowerer.coerceInto(a, lowerer.lowerExpr(a), DYN));
+            }
+          }
+          const calleeName = expr.expression.getText();
+          return dynMemberCall(lowerer, callee, (c, receiver) => ({ kind: "dynCall", callee: c, ...(receiver ? { receiver } : {}), calleeName, args, spreads, type: DYN, loc }), loc);
+        }
+      }
       if (browserTarget() && !expr.arguments.some(ts.isSpreadElement)) {
         let recv = tryLowerExpression(lowerer, expr.expression.expression);
         // A receiver the checker types `any` that still holds a typed record/union value (`const d: any = shared.H`): it is a dynamic
         // value (records enter dyn by reference), so the call is a dynamic method call on it.
-        if (recv && nativeDyn() && (recv.type.kind === "union" || recv.type.kind === "record") &&
-            (lowerer.typeOf(expr.expression.expression).flags & ts.TypeFlags.Any) !== 0 && lowerer.dynConvertible(recv.type)) {
+        // (An array too: `animation.frames.entries()` after an `Array.isArray` guard narrowed the typed array to `any[]`.)
+        if (recv && nativeDyn() && (recv.type.kind === "union" || recv.type.kind === "record" || recv.type.kind === "array") &&
+            anyTypedReceiver(lowerer, lowerer.typeOf(expr.expression.expression)) && lowerer.dynConvertible(recv.type)) {
           recv = lowerer.coerceToExpected(recv, DYN);
         }
         if (recv && (recv.type.kind === "dyn" || recv.type.kind === "jsval")) {
@@ -6944,6 +7051,12 @@ function lowerOptionalStringNumber(
     // array: the page spreads it (the island lane below), calling the compiled function through its page wrapper.
     if (anyJsvalSpread && callee.type.kind === "dyn" && browserTarget() && nativeDyn() && !hostHandlesEnabled()) {
       callee = lowerer.coerceToExpected(callee, JSVAL);
+    }
+    // Web host: a page function (`callbackRef.current?.(...args)`, a ref React holds) spread a compiled array (the
+    // forwarder's rest parameter): the page's function is a dynamic value, called with the spread's elements.
+    if (!anyJsvalSpread && callee.type.kind === "jsval" && browserTarget() && nativeDyn() && spreadParts.length > 0 &&
+        spreadParts.every((p) => p.v.type.kind === "dyn" || dynHoldable(p.v.type, getR, getU))) {
+      callee = lowerer.coerceToExpected(callee, DYN);
     }
     if (
       !anyJsvalSpread &&
@@ -8333,6 +8446,153 @@ function loweredTemplateStrings(
     );
   }
 
+/** One generic function declaration nested in a function body, as its enclosing frame lowered it: an instance per
+   * instantiation the enclosing function calls, each a closure over that frame held in its own local. */
+interface NestedGenericTable {
+  /** The enclosing function's context the instance locals live in (a later lowering of the same body builds anew). */
+  ctx: FnCtx;
+  /** Binding key → the instance's local (keyed in the frame's scope by a synthetic symbol) and its parameter shapes. */
+  byKey: Map<string, { key: ts.Symbol; params: ParamShape[] }>;
+  /** Each call site the prescan saw → its binding key. */
+  byCall: Map<ts.CallExpression, string>;
+}
+const nestedGenericTables = new WeakMap<Lowerer, Map<ts.FunctionDeclaration | ts.VariableDeclaration, NestedGenericTable>>();
+/** The nested generic declaration whose instance is lowering: lambdaSignature admits its type parameters (bound). */
+let nestedGenericInstanceDecl: ts.Node | null = null;
+
+/** A generic function declared inside a function (`function sample<T>(values: T[], value: T)` in a UI renderer's
+   * createRuntime): it captures the enclosing frame, so it has no module-level home to monomorphize into. Every call of
+   * it in the enclosing scope is found up front, its type arguments inferred exactly as a top-level generic call's
+   * (inferTypeParamBindings), and each distinct instantiation lowers here as its own closure, the type parameters bound
+   * while its signature and body lower, held in a local of the enclosing frame. Calls then call that local
+   * (lowerNestedGenericCall). A use of the function other than a call, and a call from its own body to another
+   * instantiation, stay refused. */
+function lowerNestedGenericFunctionDecl(lowerer: Lowerer, stmt: ts.FunctionDeclaration & { name: ts.Identifier }): IrStmt {
+  const symbol = declSymbolOf(lowerer, stmt);
+  if (!symbol) lowerer.unsupported("SC1090", stmt, "this function form");
+  return lowerNestedGeneric(lowerer, stmt, stmt, stmt.name, symbol, stmt);
+}
+
+/** A generic arrow or function expression bound by a `const` inside a function (`const mandatory = <T>(what: string,
+   * make: () => T): T => ...` in a UI renderer's instrument pass): its instances as lowerNestedGenericFunctionDecl's,
+   * from the declaration on (a const is not hoisted). */
+export function lowerNestedGenericBinding(lowerer: Lowerer, decl: ts.VariableDeclaration & { name: ts.Identifier }, fnNode: ts.ArrowFunction | ts.FunctionExpression): IrStmt {
+  const symbol = lowerer.checker.getSymbolAtLocation(decl.name);
+  const statement = decl.parent?.parent;
+  if (!symbol || !statement || !ts.isVariableStatement(statement)) lowerer.unsupported("SC1090", decl, "this binding form");
+  return lowerNestedGeneric(lowerer, decl, fnNode, decl.name, symbol, statement);
+}
+
+/** True when `decl` is a const binding of a generic arrow or function expression inside a function. */
+export function isNestedGenericBinding(decl: ts.Node): decl is ts.VariableDeclaration & { name: ts.Identifier } {
+  if (!ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || bindingGenericFnNodeOf(decl) === null) return false;
+  if ((ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) === 0) return false;
+  for (let n: ts.Node | undefined = decl.parent; n !== undefined && !ts.isSourceFile(n); n = n.parent) if (ts.isFunctionLike(n)) return true;
+  return false;
+}
+
+function lowerNestedGeneric(lowerer: Lowerer, key: ts.FunctionDeclaration | ts.VariableDeclaration,
+  stmt: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression, nameNode: ts.Identifier, symbol: ts.Symbol,
+  statement: ts.Statement): IrStmt {
+  const loc = locOf(statement);
+  const name = nameNode.text;
+  const typeParams = stmt.typeParameters!.map((tp) => {
+    const sym = lowerer.checker.getSymbolAtLocation(tp.name);
+    if (!sym) lowerer.unsupported("SC1090", stmt, "this function form");
+    return sym;
+  });
+  const info: GenericFnInfo = { decl: stmt, baseName: name, qualifiedName: name, typeParams, instances: new Map() };
+  let entry: (typeof lowerer.activeStmtLists)[number] | undefined;
+  for (let i = lowerer.activeStmtLists.length - 1; i >= 0; i--) {
+    const candidate = lowerer.activeStmtLists[i]!;
+    if (candidate.ctx === lowerer.ctx && candidate.stmts.includes(statement)) { entry = candidate; break; }
+  }
+  if (!entry) throw new InternalCompilerError("lowerer bug: nested generic declaration has no active statement list");
+  // The calls: every reference in the declaring scope, outside the function's own body (a self call there is the
+  // selfRef of the instance that makes it).
+  const calls: ts.CallExpression[] = [];
+  const visit = (n: ts.Node): void => {
+    if (n === stmt.body) return;
+    if (ts.isIdentifier(n) && n !== nameNode && lowerer.resolveValueSymbol(n) === symbol) {
+      // Other uses (a value) are refused where they lower (lowerIdentifier).
+      if (ts.isCallExpression(n.parent) && n.parent.expression === n) calls.push(n.parent);
+    }
+    ts.forEachChild(n, visit);
+  };
+  if (statement.parent) visit(statement.parent);
+  const table: NestedGenericTable = { ctx: lowerer.ctx, byKey: new Map(), byCall: new Map() };
+  let tables = nestedGenericTables.get(lowerer);
+  if (!tables) nestedGenericTables.set(lowerer, (tables = new Map()));
+  tables.set(key, table);
+  const pending = new Map<string, { bindings: Map<ts.Symbol, IrType>; tsBindings: Map<ts.Symbol, ts.Type>; text: string }>();
+  for (const call of calls) {
+    const rsig = lowerer.checker.getResolvedSignature(call);
+    if (!rsig || rsig.getParameters().length !== stmt.parameters.length) lowerer.unsupported("SC1090", call, "this call form");
+    const tsBindings = new Map<ts.Symbol, ts.Type>();
+    const bindings = inferTypeParamBindings(lowerer, call, info, rsig, tsBindings);
+    const key = typeParams.map((tp) => { const t = bindings.get(tp); return t ? typeKey(t) : "?"; }).join(",");
+    table.byCall.set(call, key);
+    if (!pending.has(key)) {
+      const text = `<${typeParams.map((tp) => { const t = bindings.get(tp); return t ? lowerer.fmt(t) : "?"; }).join(", ")}>`;
+      pending.set(key, { bindings, tsBindings, text });
+    }
+  }
+  const out: IrStmt[] = [];
+  let ordinal = 0;
+  for (const [key, { bindings, tsBindings, text }] of pending) {
+    const prevBindings = lowerer.typeParamBindings, prevTs = lowerer.typeParamTsBindings;
+    const prevContext = lowerer.instantiationContext, prevDecl = nestedGenericInstanceDecl;
+    lowerer.typeParamBindings = new Map([...(prevBindings ?? []), ...bindings]);
+    lowerer.typeParamTsBindings = new Map([...(prevTs ?? []), ...tsBindings]);
+    lowerer.instantiationContext = `instantiating '${name}' with ${text}`;
+    nestedGenericInstanceDecl = stmt;
+    try {
+      const { shapes, funcType } = lambdaSignature(lowerer, stmt);
+      const instanceName = `${name}%${ordinal++}`;
+      const keySymbol = { escapedName: instanceName, name: instanceName, flags: 0 } as unknown as ts.Symbol;
+      const local = declareContextLocal(lowerer.ctx, instanceName, funcType, true, keySymbol, undefined);
+      // Declared before the body lowers, as lowerNestedFunctionDecl does: a sibling may capture the slot.
+      entry.out.push({ kind: "varDecl", localId: local.id, init: null, loc });
+      const init = lowerer.lowerLambda(stmt);
+      if (init.type.kind === "func" && !typeEquals(local.type, init.type)) local.type = init.type;
+      out.push({ kind: "assign", localId: local.id, value: init, loc });
+      table.byKey.set(key, { key: keySymbol, params: shapes });
+    } finally {
+      lowerer.typeParamBindings = prevBindings;
+      lowerer.typeParamTsBindings = prevTs;
+      lowerer.instantiationContext = prevContext;
+      nestedGenericInstanceDecl = prevDecl;
+    }
+  }
+  return { kind: "block", body: out, loc };
+}
+
+/** A call of a generic function nested in a function body: a call of the instance closure its binding key names
+   * (lowerNestedGenericFunctionDecl), lowering the declaration first when the call comes before it (JS hoists it).
+   * Null when the callee is no such function. */
+function lowerNestedGenericCall(lowerer: Lowerer, expr: ts.CallExpression & { expression: ts.Identifier }): IrExpr | null {
+  const symbol = lowerer.resolveValueSymbol(expr.expression);
+  const decl = symbol ? lowerer.checker.valueDeclarationOf(symbol) : undefined;
+  if (!symbol || !decl) return null;
+  if (!(ts.isFunctionDeclaration(decl) && decl.typeParameters && decl.body && !lowerer.isTopLevelFnSymbol(expr.expression)) && !isNestedGenericBinding(decl)) return null;
+  const live = (): NestedGenericTable | undefined => {
+    const table = nestedGenericTables.get(lowerer)?.get(decl);
+    return table && lowerer.fnStack.includes(table.ctx) ? table : undefined;
+  };
+  let table = live();
+  if (!table && ts.isFunctionDeclaration(decl) && predeclareForwardFnDecl(lowerer, symbol)) table = live();
+  const name = decl.name && ts.isIdentifier(decl.name) ? decl.name.text : "?";
+  if (!table) lowerer.unsupported("SC1090", expr, `this call of the generic nested function '${name}'`);
+  const key = table.byCall.get(expr);
+  const instance = key === undefined ? undefined : table.byKey.get(key);
+  if (!instance) lowerer.unsupported("SC1090", expr, `a call of the generic nested function '${name}' from its own body with other type arguments`);
+  const local = lowerer.resolveKey(instance.key);
+  if (!local || local.type.kind !== "func") throw new InternalCompilerError(`lowerer bug: no instance local for '${name}'`);
+  const loc = locOf(expr);
+  const args = lowerer.completeArgs(expr.arguments, instance.params, loc, expr);
+  return { kind: "callValue", callee: { kind: "varRef", localId: local.id, type: local.type, loc }, args, type: local.type.ret, loc };
+}
+
 /** Nested `function name(...) {...}`: declare the mutable function binding
    * before lowering its body, then initialize it with the lifted closure.
    * The early declaration is observable only when another nested closure
@@ -8343,6 +8603,7 @@ function loweredTemplateStrings(
    * holding its own closure would be an RC cycle. */
   export function lowerNestedFunctionDecl(lowerer: Lowerer, stmt: ts.FunctionDeclaration): IrStmt {
     if (!stmt.name) lowerer.unsupported("SC1090", stmt, "anonymous function declarations");
+    if (stmt.typeParameters) return lowerNestedGenericFunctionDecl(lowerer, stmt as ts.FunctionDeclaration & { name: ts.Identifier });
     const { funcType } = lowerer.lambdaSignature(stmt);
     // Function declaration bindings are mutable in JavaScript. More
     // importantly, putting the empty slot into the owning statement list
@@ -8372,6 +8633,22 @@ function loweredTemplateStrings(
       }
     }
     return { kind: "assign", localId: local.id, value: init, loc: locOf(stmt) };
+  }
+
+/** A `.then`/`.catch` handler (arrow or function expression) whose result is a promise on some paths and a plain value
+   * on others (`idle.then(outcome => outcome.kind === "rejected" ? loss : outcome)`, a UI renderer's device teardown): under
+   * native dyn it returns that value untyped, and the derived promise adopts it as JavaScript adopts any thenable. */
+  function thenHandlerMixedResult(lowerer: Lowerer, node: ts.Node): boolean {
+    if (!(ts.isArrowFunction(node) || ts.isFunctionExpression(node)) || node.type || !nativeDyn() || !browserTarget()) return false;
+    const call = node.parent;
+    if (!call || !ts.isCallExpression(call) || !call.arguments.includes(node as ts.Expression) || !ts.isPropertyAccessExpression(call.expression)) return false;
+    const member = call.expression.name.text;
+    if (member !== "then" && member !== "catch") return false;
+    const signatures = lowerer.checker.getCallSignatures(lowerer.typeOf(node));
+    if (signatures.length !== 1) return false;
+    const parts = ts.constituentTypes(lowerer.checker.getReturnTypeOfSignature(signatures[0]!));
+    const isPromise = (t: ts.Type): boolean => t.getSymbol()?.name === "Promise";
+    return parts.some(isPromise) && parts.some((t) => !isPromise(t));
   }
 
 /** Signature checks + param shapes + IR func type for any lambda-like
@@ -8406,7 +8683,7 @@ function loweredTemplateStrings(
         return { shapes, funcType: funcTypeFromParamShapes(shapes, DYN) };
       }
     }
-    if (node.typeParameters) {
+    if (node.typeParameters && nestedGenericInstanceDecl !== node) {
       // Generic function-like forms monomorphize only where a static home
       // exists: top-level generic function declarations, generic methods
       // (class and object-literal), and module-scope never-reassigned
@@ -8449,6 +8726,7 @@ function loweredTemplateStrings(
     let ret =
       ts.isArrowFunction(node) && !ts.isBlock(node.body) && isStreamUndefCallExpr(lowerer, node.body)
         ? VOID
+        : thenHandlerMixedResult(lowerer, node) ? DYN
         : lowerer.declaredReturnType(node, node);
     ret = lowerer.runtimeOptionalFunctionReturnType(node, ret);
     // A contextually-typed arrow/function EXPRESSION whose slot signature
@@ -8614,9 +8892,88 @@ function loweredTemplateStrings(
   /** The checker's name of a typed array type. */
   const TYPED_ARRAY_TYPE = /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float16|Float32|Float64|BigInt64|BigUint64)Array$/;
 
+/** The references to a nested function declaration in its scope that use it as a value: every one but a call's callee
+   * (the declaration's own name excluded). */
+  function nestedDeclValueReferences(lowerer: Lowerer, decl: ts.FunctionDeclaration & { name: ts.Identifier }): ts.Identifier[] {
+    const symbol = lowerer.checker.getSymbolAtLocation(decl.name);
+    const refs: ts.Identifier[] = [];
+    if (!symbol || !decl.parent) return refs;
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && n !== decl.name && lowerer.resolveValueSymbol(n) === symbol) {
+        let site: ts.Node = n;
+        while (ts.isParenthesizedExpression(site.parent)) site = site.parent;
+        if (!(ts.isCallExpression(site.parent) && site.parent.expression === site)) refs.push(n);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(decl.parent);
+    return refs;
+  }
+
+/** The type-parameter bindings a generic arrow's contextual signature fixes: each parameter spelled `T` (or `T | undefined`
+   * / `T | null`) takes the contextual parameter's type (less its nullish part). Null unless every type parameter binds
+   * and maps. */
+  function contextualGenericBindings(lowerer: Lowerer, node: ts.ArrowFunction | ts.FunctionExpression):
+    { bindings: Map<ts.Symbol, IrType>; tsBindings: Map<ts.Symbol, ts.Type> } | null {
+    const contextual = lowerer.checker.getContextualType(node);
+    if (!contextual) return null;
+    const signatures = lowerer.checker.getCallSignatures(contextual);
+    if (signatures.length !== 1) return null;
+    const contextParams = signatures[0]!.getParameters();
+    const typeParams = node.typeParameters!.map((tp) => lowerer.checker.getSymbolAtLocation(tp.name));
+    if (typeParams.some((tp) => tp === undefined)) return null;
+    const tsBindings = new Map<ts.Symbol, ts.Type>();
+    const typeParamOf = (typeNode: ts.TypeNode): ts.Symbol | undefined => {
+      if (!ts.isTypeReferenceNode(typeNode) || !ts.isIdentifier(typeNode.typeName) || typeNode.typeArguments) return undefined;
+      const symbol = lowerer.checker.getSymbolAtLocation(typeNode.typeName);
+      return typeParams.find((tp) => tp === symbol);
+    };
+    node.parameters.forEach((param, i) => {
+      const contextParam = contextParams[i];
+      if (!param.type || !contextParam) return;
+      const actual = lowerer.checker.getTypeOfSymbol(contextParam);
+      const direct = typeParamOf(param.type);
+      if (direct && !tsBindings.has(direct)) { tsBindings.set(direct, actual); return; }
+      if (ts.isUnionTypeNode(param.type)) {
+        const others = param.type.types.filter((t) => typeParamOf(t) === undefined);
+        const tp = param.type.types.map(typeParamOf).find((t) => t !== undefined);
+        const nullishOnly = others.every((t) => t.kind === ts.SyntaxKind.UndefinedKeyword ||
+          (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword));
+        if (tp && nullishOnly && !tsBindings.has(tp)) tsBindings.set(tp, lowerer.checker.getNonNullableType(actual));
+      }
+    });
+    const bindings = new Map<ts.Symbol, IrType>();
+    for (const tp of typeParams) {
+      const bound = tsBindings.get(tp!);
+      const mapped = bound ? lowerer.mapTypeOf(bound) : null;
+      if (!mapped) return null;
+      bindings.set(tp!, mapped);
+    }
+    return { bindings, tsBindings };
+  }
+
   export function lowerLambda(lowerer: Lowerer, node: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.MethodDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration,): IrExpr {
     const prepared = (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) ? lowerer.preparedClassFactories.get(node) : undefined;
     if (prepared) return prepared;
+    // A generic arrow or function expression whose context instantiates it (`.filter(<T,>(entry: T | undefined): entry is
+    // T => entry !== undefined)` in a UI renderer's instrument pass): one instance, its type parameters bound from the
+    // contextual signature's parameter types.
+    if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && node.typeParameters && nestedGenericInstanceDecl !== node) {
+      const bound = contextualGenericBindings(lowerer, node);
+      if (bound) {
+        const prevBindings = lowerer.typeParamBindings, prevTs = lowerer.typeParamTsBindings, prevDecl = nestedGenericInstanceDecl;
+        lowerer.typeParamBindings = new Map([...(prevBindings ?? []), ...bound.bindings]);
+        lowerer.typeParamTsBindings = new Map([...(prevTs ?? []), ...bound.tsBindings]);
+        nestedGenericInstanceDecl = node;
+        try {
+          return lowerLambda(lowerer, node);
+        } finally {
+          lowerer.typeParamBindings = prevBindings;
+          lowerer.typeParamTsBindings = prevTs;
+          nestedGenericInstanceDecl = prevDecl;
+        }
+      }
+    }
     const loc = locOf(node);
     const signature = lowerer.lambdaSignature(node);
     const { shapes } = signature;
@@ -8634,7 +8991,12 @@ function loweredTemplateStrings(
     // signature), anything else is fenced. Nested function declarations
     // aren't expressions and are always fenced; an object-literal method
     // judges by its member's type in the literal's contextual type.
-    if (!(ts.isMethodDeclaration(node) && isJsSourceFile(node.getSourceFile()) &&
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      // A nested function declaration is a value only where a reference uses it as one: a call completes omitted
+      // arguments itself (completeArgs over the local's ABI). Each other reference is judged by the type it flows
+      // into, as a lambda is at birth (`return { frames }` under the runtime interface's `frames(count?: number)`).
+      for (const ref of nestedDeclValueReferences(lowerer, node as ts.FunctionDeclaration & { name: ts.Identifier })) lowerer.requireExactArityValue(ref, ref, shapes, funcType);
+    } else if (!(ts.isMethodDeclaration(node) && isJsSourceFile(node.getSourceFile()) &&
         canBoxFuncIntoDyn(funcType, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id)))) lowerer.requireExactArityValue(
       node,
       ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
@@ -9068,7 +9430,7 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         if (!fulfilledAbsent && inner.kind === "jsval") markJsvalHandlerParams(lowerer, fulfilledNode);
         if (!fulfilledAbsent && inner.kind === "moduleNs") markModuleNsHandlerParams(lowerer, fulfilledNode, inner);
         // A handler whose result may be a promise (`Promise<T>`, or a union with a promise arm): its result adopts.
-        const mayReturnPromise = (ret: IrType): boolean => ret.kind === "promise" ||
+        const mayReturnPromise = (ret: IrType): boolean => ret.kind === "promise" || (ret.kind === "dyn" && nativeDyn()) ||
           (ret.kind === "union" && (lowerer.unions.get(ret.unionId)?.arms.some((arm) => arm.kind === "promise") ?? false));
         const boxHandler = (node: ts.Expression, allowDirect: boolean): { value: IrExpr; direct: boolean; returnsPromise: boolean } => {
           const value = lowerer.lowerExpr(node);
@@ -9399,6 +9761,11 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
           body.push({ kind: "return", value: lowerer.coerceInto(call, awaited, R), loc });
         } else if (awaitedUnion) {
           body.push({ kind: "return", value: lowerer.coerceInto(call, awaitedUnion, R), loc });
+        } else if (handlerCall.type.kind === "dyn" && nativeDyn() && R.kind !== "dyn") {
+          // An untyped result (a handler answering a promise or a plain value: thenHandlerMixedResult) is adopted as
+          // JavaScript adopts any thenable, then checked into the result's type.
+          const adopted: IrExpr = { kind: "libCall", fn: "async.awaitDyn", args: [handlerCall], type: DYN, loc };
+          body.push({ kind: "return", value: lowerer.coerceInto(call, adopted, R), loc });
         } else {
           body.push({ kind: "return", value: lowerer.coerceInto(call, handlerCall, R), loc });
         }
@@ -10993,6 +11360,25 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         const descriptor: IrExpr = { kind: "jsOp", op: "callMethod", name: member, args: [objectGlobal, target, key], type: JSVAL, loc: locOf(call) };
         return lowerer.coerceToExpected(descriptor, DYN);
       }
+      // A typed record target (a UI renderer's instrument meshes: `Object.defineProperty(result, "toJSON", { value: () =>
+      // json, enumerable: false })` over a generic `T extends object`): the definition runs on the record itself
+      // (entering untyped code by reference), where a new non-enumerable data property is a hidden property reads find
+      // and enumeration never lists; the expression's value is the record.
+      if (target && member === "defineProperty" && target.type.kind === "record" && browserTarget() && nativeDyn() &&
+          !lowerer.shapes.get(target.type.shapeId)?.tuple) {
+        const loc = locOf(call);
+        const held = lowerer.declareHiddenLocal("%defineTarget", target.type);
+        const ref = varRef(held.id, target.type, loc);
+        const key = lowerer.lowerExprExpecting(call.arguments[1]!, DYN);
+        const descriptor = lowerer.lowerExprExpecting(call.arguments[2]!, DYN);
+        if (key.type.kind === "dyn" && descriptor.type.kind === "dyn") {
+          return { kind: "seqExpr", stmts: [
+            { kind: "varDecl", localId: held.id, init: target, loc },
+            { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.defineProperty",
+              args: [{ kind: "dynFrom", value: ref, type: DYN, liveRef: true, loc }, key, descriptor], type: DYN, loc }, loc },
+          ], result: ref, type: target.type, loc };
+        }
+      }
       const descriptorPrimitive = member === "getOwnPropertyDescriptor" && target &&
         (target.type.kind === "bool" || target.type.kind === "f64" || target.type.kind === "string");
       if (!target || (target.type.kind !== "dyn" && !isUnitType(target.type) && !descriptorPrimitive)) return null;
@@ -11254,8 +11640,8 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
         }
         const moduleSymbol = source ? lowerer.checker.getSymbolAtLocation(source) : undefined;
         const names: string[] = [];
-        moduleSymbol?.getExports().forEach((symbol, key) => {
-          const name = String(key);
+        (moduleSymbol ? lowerer.checker.getExportsOfModule(moduleSymbol) : []).forEach((symbol) => {
+          const name = symbol.name;
           if (name.startsWith("__") || name === "export=") return;
           const target = symbol.flags & ts.SymbolFlags.Alias
             ? lowerer.checker.getAliasedSymbol(symbol)
@@ -11350,6 +11736,13 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
     }
     const loc = locOf(call);
     const resultT = lowerer.irTypeOf(call);
+    // JavaScript whose untyped parameter a call specialized to a typed record (Babylon Lite's `setEffectUniforms(wrapper,
+    // data)` walking `Object.keys(data)` over a UI renderer's `{ 2: block, 3: relief }`): the result is the record's keys
+    // as a string array, entering the untyped value JavaScript holds there.
+    if (member === "keys" && resultT.kind === "dyn" && isJsSourceFile(call.getSourceFile())) {
+      const receiver = objectEnumerationReceiver(lowerer, receiverIn ?? lowerer.lowerExpr(argNode), argIr, loc);
+      return lowerer.coerceToExpected(recordKeysArrayCall(lowerer, receiver, argIr, shape, loc), DYN);
+    }
     if (resultT.kind !== "array") lowerer.badType(call, lowerer.typeOf(call)); // defensive
     const receiver = objectEnumerationReceiver(lowerer, receiverIn ?? lowerer.lowerExpr(argNode), argIr, loc);
     if (member === "keys") {
@@ -12708,6 +13101,17 @@ function lowerArrayPrototypeAliasCall(lowerer: Lowerer, expr: ts.CallExpression)
     return { kind: "seqExpr", stmts, result, type: DYN, loc };
   }
 
+  /** Whether a member receiver is read off a value the page holds: some step of its spine (`handlers` in
+   * `handlers.current`) maps to a page value. */
+  function pageHeldReceiver(lowerer: Lowerer, e: ts.Expression): boolean {
+    for (;;) {
+      if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) { e = e.expression; continue; }
+      if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return false;
+      e = e.expression;
+      if (lowerer.mapTypeOf(lowerer.typeOf(e))?.kind === "jsval") return true;
+    }
+  }
+
   function lowerObjLitGenericMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (lowerer.chainBlocked(access, call)) return null;
@@ -12749,6 +13153,10 @@ function lowerArrayPrototypeAliasCall(lowerer: Lowerer, expr: ts.CallExpression)
     const propSym = lowerer.checker.getPropertyOfType(recvT, name);
     if (!propSym) return null;
     const propertyDecl = lowerer.checker.valueDeclarationOf(propSym);
+    // Web host: a receiver the page holds (`handlers.current.onDrag()`, the literal stored in a ref React made, React
+    // being page JavaScript) is the page's object, whatever literal the checker saw stored there: the call is the
+    // page's own member call, below.
+    if (browserTarget() && nativeDyn() && isJsSourceFile(call.getSourceFile()) && pageHeldReceiver(lowerer, access.expression)) return null;
     if (propertyDecl && ts.isShorthandPropertyAssignment(propertyDecl) && ts.isIdentifier(propertyDecl.name) && ts.isObjectLiteralExpression(propertyDecl.parent)) {
       requireObjLitGenericReceiver(lowerer, call, access.expression, propertyDecl.parent, name);
       const targetSymbol = lowerer.checker.getShorthandAssignmentValueSymbol(propertyDecl);

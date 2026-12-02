@@ -6,6 +6,7 @@ import { lowerPageWorkerNew } from "./builtins/page-workers.js";
 import { lowerWorkerChannelNew, lowerWorkerNew } from "./builtins/workers.js";
 import { isWorkerHandleType } from "../type-mapper.js";
 import { constructedFromValue, constructedValue, refuseSuperIntoResultSlot } from "./constructor-returns.js";
+import { isPageClassBase, lowerPageClassBase } from "./page-class-base.js";
 import { keyedHelperName } from "./stable-names.js";
 import { constructionExposesThis, exposedFields } from "./construction-exposure.js";
 import { browserTarget, checkedJsdocEnabled, nativeDyn } from "../browser-target.js";
@@ -4293,6 +4294,8 @@ export function staticFieldWriteTarget(lowerer: Lowerer, access: ts.PropertyAcce
    * throws identically, which is why the once-evaluated restriction and
    * the member fences don't apply. */
   export function lowerClassExpression(lowerer: Lowerer, expr: ts.ClassLikeDeclaration): IrExpr {
+    // A class extending a page class (Tabster's `class extends CustomEvent_`): the host's page subclass (page-class-base.ts).
+    if (ts.isClassExpression(expr) && isPageClassBase(lowerer, expr)) return lowerPageClassBase(lowerer, expr, namedEvaluationName(expr));
     if (
       decoratorNodesOf(expr).length > 0 ||
       expr.members.some((m) => decoratorNodesOf(m).length > 0)
@@ -7009,7 +7012,8 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
       // fenced, so copying the scalar cannot create an observable lie.
       if (symbol && symbol.name === "Date" && lowerer.isStdlibSymbol(symbol)) {
         const args = expr.arguments ?? [];
-        if (args.some(ts.isSpreadElement) || args.length > (browserTarget() && !isJsSourceFile(expr.getSourceFile()) ? 7 : 1)) {
+        // (Browser JavaScript under native dyn constructs the page's own Date, which takes every form: date.nativeNew.)
+        if (args.some(ts.isSpreadElement) || args.length > (browserTarget() && (!isJsSourceFile(expr.getSourceFile()) || nativeDyn()) ? 7 : 1)) {
           lowerer.noLowering(
             `new Date with ${args.length} arguments`,
             expr,
@@ -7339,6 +7343,9 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
           const targ = lowerer.checker.getTypeArguments(lowerer.typeOf(expr) as ts.TypeReference)[0];
           // A JSDoc `@return {Promise<void>}` (resolve() with no value) rides the same dyn arm: its value is undefined.
           if (targ !== undefined && (targ.flags & (ts.TypeFlags.Any | ts.TypeFlags.Void)) !== 0) type = { kind: "promise", inner: DYN };
+          // In JavaScript any settled type rides it: the checker's `Promise<boolean>` (`await new Promise((r) => ...
+          // r(true))`) describes the executor's calls, which JavaScript never checks.
+          else if (isJsSourceFile(expr.getSourceFile())) type = { kind: "promise", inner: DYN };
         }
         if (type.kind !== "promise") lowerer.badType(expr, lowerer.typeOf(expr));
         const args = expr.arguments ?? [];
@@ -7455,9 +7462,12 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
         // Untyped code constructing a builtin the compiled program has no lowering of (AggregateError, the 64-bit
         // integer arrays): JavaScript's own construction through the global's value (the compiled AggregateError
         // constructor, else the page's), as `new C(...)` on that value already is.
-        if (browserTarget() && isJsSourceFile(expr.getSourceFile()) && ts.isIdentifier(expr.expression) &&
+        // Typed code under native dyn takes the same construction (a UI renderer's `throw new AggregateError(errors, ...)`,
+        // `const [start, end] = new BigUint64Array(bytes)`): the value is the page's object, held untyped. A binding typed
+        // as a 64-bit integer array still has no typed lowering (stdlib-bigint64array).
+        if (browserTarget() && (isJsSourceFile(expr.getSourceFile()) || nativeDyn()) && ts.isIdentifier(expr.expression) &&
             PAGE_CONSTRUCTED.has(expr.expression.text) && !(expr.arguments ?? []).some(ts.isSpreadElement)) {
-          const ctor = pageIdentityGlobal(expr.expression, expr.expression.text, loc);
+          const ctor = pageIdentityGlobal(expr.expression, expr.expression.text, loc, true);
           if (ctor) {
             const args = (expr.arguments ?? []).map((a) => lowerer.coerceToExpected(lowerer.lowerExpr(a), DYN));
             return { kind: "libCall", fn: "dyn.construct", args: [lowerer.coerceToExpected(ctor, DYN), { kind: "dynArrLit", elems: args, type: DYN, loc },

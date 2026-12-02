@@ -8,6 +8,11 @@ import { InternalCompilerError } from "../../errors.js";
  * turns into a capture (boxing the binding at its origin and threading it
  * through every function in between). */
 export interface FnCtx {
+  /** A top-level function's body (a generic or implicit-any specialization), lowered while its caller's frames are
+   * still on the stack: no binding below it is lexically visible from it, so a lookup stops here. (The same function
+   * lowered for two specializations at once shares checker symbols: Babylon Lite's `const r = { bind() { ... r ...
+   * } }` in a second specialization of buildSolidSkyboxRenderable resolved to the first one's `r`.) */
+  moduleRoot?: boolean;
   locals: IrLocal[];
   scopes: Map<ts.Symbol, IrLocal>[];
   /** Lexical this has no checker symbol and one binding per function.
@@ -152,6 +157,7 @@ export function captureContextBinding(
   const direct = bindingInContext(current, symbol);
   if (direct !== null) return { local: direct, origin: direct, error: null };
   for (let depth = stack.length - 2; depth >= 0; depth--) {
+    if (stack[depth + 1]!.moduleRoot) break;
     const origin = bindingInContext(stack[depth]!, symbol);
     if (origin === null) continue;
     // dyn/jsval retain their existing untraced box contract. Typed

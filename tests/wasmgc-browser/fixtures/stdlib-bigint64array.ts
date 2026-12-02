@@ -1,4 +1,4 @@
-// @refuse: new BigInt64Array
+// @refuse: BigInt64Array
 // @options: {"interfaceClassArms": true}
 // new BigInt64Array(buffer) read back as bigint elements.
 const buf = new ArrayBuffer(16);

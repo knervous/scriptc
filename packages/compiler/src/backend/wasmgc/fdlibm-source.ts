@@ -7,7 +7,8 @@ export const FDLIBM_SOURCE = `
 /* fdlibm, as V8 ships it (src/base/ieee754.cc), in the subset the compiler's math library translates (math-lib.ts).
  * Every value is f64 or i32 (annotated); an integer literal takes the other operand's type. The intrinsics are
  * hi/lo (the words of a double), mk/setHi/setLo, toI/toF (C casts), idiv/irem, ltu/geu (unsigned compares),
- * newF/newI (zeroed arrays), fabs/sqrt/floor/copysign. Results are bit-identical to V8's. */
+ * newF/newI (zeroed arrays), fabs/sqrt/floor/nearest/copysign. Results are bit-identical to V8's, except fast_sin and
+ * fast_cos (fastMath), which are within 2 ulp. */
 
 const huge = 1.0e300;
 const tiny = 1.0e-300;
@@ -501,6 +502,63 @@ function cos(x: f64): f64 {
   }
   if (((n + 1) & 2) != 0) return -r;
   return r;
+}
+
+/* Fast sin and cos (fastMath, the WasmGC default). For 2^-27 <= |x| <= 2^20*pi/2: one Cody-Waite reduction
+ * (x - n*pi/2 in three exact-product parts, no tail), the sine and cosine kernels both evaluated on the reduced value,
+ * and the quadrant chosen by select, so no branch depends on the argument's quadrant (|x| < pi/4, n = 0, evaluates its one
+ * kernel alone: the same arithmetic). This is the lane form loop vectorization computes, bit for bit. Within 2 ulp of sin and cos (most
+ * results equal). A reduced value within 2^-17 of zero (x near a multiple of pi/2, where the missing tail would cost
+ * relative precision), arguments past 2^20*pi/2, infinities and NaN take the exact routines; tiny arguments are exact. */
+inline function fast_trig(x: f64, phase: i32): f64 {
+  const invpio2 = 6.36619772367581382433e-01;
+  const p1 = 1.57079632673412561417e+00;
+  const p2 = 6.07710050630396597660e-11;
+  const p3 = 2.02226624871116645580e-21;
+  const S1 = -1.66666666666666324348e-01;
+  const S2 = 8.33333333332248946124e-03;
+  const S3 = -1.98412698298579493134e-04;
+  const S4 = 2.75573137070700676789e-06;
+  const S5 = -2.50507602534068634195e-08;
+  const S6 = 1.58969099521155010221e-10;
+  const C1 = 4.16666666666666019037e-02;
+  const C2 = -1.38888888888741095749e-03;
+  const C3 = 2.48015872894767294178e-05;
+  const C4 = -2.75573143513906633035e-07;
+  const C5 = 2.08757232129817482790e-09;
+  const C6 = -1.13596475577881948265e-11;
+  let ix: i32 = hi(x) & 0x7fffffff;
+  if (ix < 0x3e400000) return phase == 0 ? x : 1.0;
+  if (ix > 0x413921fb) return phase == 0 ? sin(x) : cos(x);
+  let fn: f64 = nearest(x * invpio2);
+  let y: f64 = ((x - fn * p1) - fn * p2) - fn * p3;
+  let n: i32 = toI(fn);
+  if (n != 0) {
+    if ((hi(y) & 0x7fffffff) < 0x3ee00000) return phase == 0 ? sin(x) : cos(x);
+  }
+  // The kernels' polynomials by Estrin's scheme (pairs of terms, then z^2 and z^4 times them): half the dependent
+  // steps of Horner's, so the two kernels and neighbouring calls overlap. They enter the result only through the
+  // correction terms y*z*P and z^2*P, so the different rounding stays far below the result's last bit.
+  let z: f64 = y * y;
+  let z2: f64 = z * z;
+  let z4: f64 = z2 * z2;
+  if (n == 0) {
+    if (phase == 0) return y + y * z * (((S1 + z * S2) + z2 * (S3 + z * S4)) + z4 * (S5 + z * S6));
+    return 1.0 - 0.5 * z + z2 * (((C1 + z * C2) + z2 * (C3 + z * C4)) + z4 * (C5 + z * C6));
+  }
+  let s: f64 = y + y * z * (((S1 + z * S2) + z2 * (S3 + z * S4)) + z4 * (S5 + z * S6));
+  let c: f64 = 1.0 - 0.5 * z + z2 * (((C1 + z * C2) + z2 * (C3 + z * C4)) + z4 * (C5 + z * C6));
+  let q: i32 = (n + phase) & 3;
+  let r: f64 = (q & 1) == 0 ? s : c;
+  return (q & 2) == 0 ? r : -r;
+}
+
+function fast_sin(x: f64): f64 {
+  return fast_trig(x, 0);
+}
+
+function fast_cos(x: f64): f64 {
+  return fast_trig(x, 1);
 }
 
 /* Both of x at once (one reduction), into sc_sin and sc_cos: exactly sin(x) and cos(x). */

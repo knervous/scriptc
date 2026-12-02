@@ -38,42 +38,6 @@ function copysign_(x: number, y: number): number { return __mk((__hi(x) & 0x7fff
 function toI_(x: number): number { return x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x) | 0; }
 const canonical = (x: number): number => (x !== x ? NaN : x);
 
-const huge = 1e+300;
-const tiny = 1e-300;
-const two24 = 16777216;
-const twon24 = 5.960464477539063e-8;
-const two54 = 18014398509481984;
-const twom54 = 5.551115123125783e-17;
-const two53 = 9007199254740992;
-const pio2_hi = 1.5707963267948966;
-const pio2_lo = 6.123233995736766e-17;
-const pio4_hi = 0.7853981633974483;
-const ln2_hi = 0.6931471803691238;
-const ln2_lo = 1.9082149292705877e-10;
-const ln2 = 0.6931471805599453;
-const invln2 = 1.4426950408889634;
-const Lg1 = 0.6666666666666735;
-const Lg2 = 0.3999999999940942;
-const Lg3 = 0.2857142874366239;
-const Lg4 = 0.22222198432149784;
-const Lg5 = 0.1818357216161805;
-const Lg6 = 0.15313837699209373;
-const Lg7 = 0.14798198605116586;
-const pS0 = 0.16666666666666666;
-const pS1 = -0.3255658186224009;
-const pS2 = 0.20121253213486293;
-const pS3 = -0.04005553450067941;
-const pS4 = 0.0007915349942898145;
-const pS5 = 0.00003479331075960212;
-const qS1 = -2.403394911734414;
-const qS2 = 2.0209457602335057;
-const qS3 = -0.6882839716054533;
-const qS4 = 0.07703815055590194;
-const P1 = 0.16666666666666602;
-const P2 = -0.0027777777777015593;
-const P3 = 0.00006613756321437934;
-const P4 = -0.0000016533902205465252;
-const P5 = 4.1381367970572385e-8;
 const two_over_pi = new Int32Array([10680707, 7228996, 1387004, 2578385, 16069853, 12639074, 9804092, 4427841, 16666979, 11263675, 12935607, 2387514, 4345298, 14681673, 3074569, 13734428, 16653803, 1880361, 10960616, 8533493, 3062596, 8710556, 7349940, 6258241, 3772886, 3769171, 3798172, 8675211, 12450088, 3874808, 9961438, 366607, 15675153, 9132554, 7151469, 3571407, 2607881, 12013382, 4155038, 6285869, 7677882, 13102053, 15825725, 473591, 9065106, 15363067, 6271263, 9264392, 5636912, 4652155, 7056368, 13614112, 10155062, 1944035, 9527646, 15080200, 6658437, 6231200, 6832269, 16767104, 5075751, 3212806, 1398474, 7579849, 6349435, 12618859]);
 const npio2_hw = new Int32Array([1073291771, 1074340347, 1074977148, 1075388923, 1075800698, 1076025724, 1076231611, 1076437499, 1076643386, 1076849274, 1076971356, 1077074300, 1077177244, 1077280187, 1077383131, 1077486075, 1077589019, 1077691962, 1077794906, 1077897850, 1077968460, 1078019932, 1078071404, 1078122876, 1078174348, 1078225820, 1078277292, 1078328763, 1078380235, 1078431707, 1078483179, 1078534651]);
 const PIo2 = new Float64Array([1.570796251296997, 7.549789415861596e-8, 5.390302529957765e-15, 3.282003415807913e-22, 1.270655753080676e-29, 1.2293330898111133e-36, 2.7337005381646456e-44, 2.1674168387780482e-51]);
@@ -86,6 +50,9 @@ const dp_h = new Float64Array([0, 0.5849624872207642]);
 const dp_l = new Float64Array([0, 1.350039202129749e-8]);
 let red0 = 0;
 let red1 = 0;
+let rem_pio2_ret = 0;
+let rem_pio2_y0 = 0;
+let rem_pio2_y1 = 0;
 
 function scalbn(x: number, n: number): number {
   let hx: number = __hi(x);
@@ -476,7 +443,7 @@ function kernel_rem_pio2(x: Float64Array, e0: number, nx: number): number {
   return (n & 7);
 }
 
-function rem_pio2(x: number): number {
+function rem_pio2(x: number, y0: number, y1: number): number {
   let hx: number = __hi(x);
   let ix: number = (hx & 2147483647);
   let z: number = 0;
@@ -489,8 +456,10 @@ function rem_pio2(x: number): number {
   let j: number = 0;
   if (ix <= 1072243195) {
     {
-      red0 = x;
-      red1 = 0;
+      y0 = x;
+      y1 = 0;
+      rem_pio2_y0 = y0;
+      rem_pio2_y1 = y1;
       return 0;
     }
   }
@@ -501,16 +470,18 @@ function rem_pio2(x: number): number {
           z = (x - 1.5707963267341256);
           if (ix !== 1073291771) {
             {
-              red0 = (z - 6.077100506506192e-11);
-              red1 = ((z - red0) - 6.077100506506192e-11);
+              y0 = (z - 6.077100506506192e-11);
+              y1 = ((z - y0) - 6.077100506506192e-11);
             }
           } else {
             {
               z = (z - 6.077100506303966e-11);
-              red0 = (z - 2.0222662487959506e-21);
-              red1 = ((z - red0) - 2.0222662487959506e-21);
+              y0 = (z - 2.0222662487959506e-21);
+              y1 = ((z - y0) - 2.0222662487959506e-21);
             }
           }
+          rem_pio2_y0 = y0;
+          rem_pio2_y1 = y1;
           return 1;
         }
       } else {
@@ -518,16 +489,18 @@ function rem_pio2(x: number): number {
           z = (x + 1.5707963267341256);
           if (ix !== 1073291771) {
             {
-              red0 = (z + 6.077100506506192e-11);
-              red1 = ((z - red0) + 6.077100506506192e-11);
+              y0 = (z + 6.077100506506192e-11);
+              y1 = ((z - y0) + 6.077100506506192e-11);
             }
           } else {
             {
               z = (z + 6.077100506303966e-11);
-              red0 = (z + 2.0222662487959506e-21);
-              red1 = ((z - red0) + 2.0222662487959506e-21);
+              y0 = (z + 2.0222662487959506e-21);
+              y1 = ((z - y0) + 2.0222662487959506e-21);
             }
           }
+          rem_pio2_y0 = y0;
+          rem_pio2_y1 = y1;
           return ((-1) | 0);
         }
       }
@@ -542,52 +515,70 @@ function rem_pio2(x: number): number {
       w = (fn * 6.077100506506192e-11);
       if ((n < 32) && (ix !== npio2_hw[((n - 1) | 0)]!)) {
         {
-          red0 = (r - w);
+          y0 = (r - w);
         }
       } else {
         {
           j = (ix >> 20);
-          red0 = (r - w);
-          i = ((j - ((__hi(red0) >> 20) & 2047)) | 0);
+          y0 = (r - w);
+          i = ((j - ((__hi(y0) >> 20) & 2047)) | 0);
           if (i > 16) {
             {
               t = r;
               w = (fn * 6.077100506303966e-11);
               r = (t - w);
               w = ((fn * 2.0222662487959506e-21) - ((t - r) - w));
-              red0 = (r - w);
-              i = ((j - ((__hi(red0) >> 20) & 2047)) | 0);
+              y0 = (r - w);
+              i = ((j - ((__hi(y0) >> 20) & 2047)) | 0);
               if (i > 49) {
                 {
                   t = r;
                   w = (fn * 2.0222662487111665e-21);
                   r = (t - w);
                   w = ((fn * 8.4784276603689e-32) - ((t - r) - w));
-                  red0 = (r - w);
+                  y0 = (r - w);
                 }
               }
             }
           }
         }
       }
-      red1 = ((r - red0) - w);
+      y1 = ((r - y0) - w);
       if (hx < 0) {
         {
-          red0 = (-red0);
-          red1 = (-red1);
+          y0 = (-y0);
+          y1 = (-y1);
+          rem_pio2_y0 = y0;
+          rem_pio2_y1 = y1;
           return ((-n) | 0);
         }
       }
+      rem_pio2_y0 = y0;
+      rem_pio2_y1 = y1;
       return n;
     }
   }
   if (ix >= 2146435072) {
     {
-      red0 = (x - x);
-      red1 = red0;
+      y0 = (x - x);
+      y1 = y0;
+      rem_pio2_y0 = y0;
+      rem_pio2_y1 = y1;
       return 0;
     }
   }
+  n = rem_pio2_large(x, hx, ix);
+  y0 = red0;
+  y1 = red1;
+  rem_pio2_y0 = y0;
+  rem_pio2_y1 = y1;
+  return n;
+}
+
+function rem_pio2_large(x: number, hx: number, ix: number): number {
+  let z: number = 0;
+  let n: number = 0;
+  let i: number = 0;
   let e0: number = (((ix >> 20) - 1046) | 0);
   z = __mk(((ix - (e0 << 20)) | 0), __lo(x));
   let tx: Float64Array = new Float64Array(3);
@@ -616,50 +607,62 @@ function rem_pio2(x: number): number {
 
 function sin_(x: number): number {
   let ix: number = (__hi(x) & 2147483647);
-  if (ix <= 1072243195) {
-    return k_sin(x, 0, 0);
+  let a: number = x;
+  let b: number = 0;
+  let n: number = 0;
+  let iy: number = 0;
+  if (ix > 1072243195) {
+    {
+      if (ix >= 2146435072) {
+        return (x - x);
+      }
+      n = ((rem_pio2_ret = rem_pio2(x, a, b), a = rem_pio2_y0, b = rem_pio2_y1, rem_pio2_ret) & 3);
+      iy = 1;
+    }
   }
-  if (ix >= 2146435072) {
-    return (x - x);
+  let r: number = 0;
+  if ((n & 1) === 0) {
+    {
+      r = k_sin(a, b, iy);
+    }
+  } else {
+    {
+      r = k_cos(a, b);
+    }
   }
-  let n: number = rem_pio2(x);
-  let a: number = red0;
-  let b: number = red1;
-  n = (n & 3);
-  if (n === 0) {
-    return k_sin(a, b, 1);
+  if ((n & 2) !== 0) {
+    return (-r);
   }
-  if (n === 1) {
-    return k_cos(a, b);
-  }
-  if (n === 2) {
-    return (-k_sin(a, b, 1));
-  }
-  return (-k_cos(a, b));
+  return r;
 }
 
 function cos_(x: number): number {
   let ix: number = (__hi(x) & 2147483647);
-  if (ix <= 1072243195) {
-    return k_cos(x, 0);
+  let a: number = x;
+  let b: number = 0;
+  let n: number = 0;
+  if (ix > 1072243195) {
+    {
+      if (ix >= 2146435072) {
+        return (x - x);
+      }
+      n = ((rem_pio2_ret = rem_pio2(x, a, b), a = rem_pio2_y0, b = rem_pio2_y1, rem_pio2_ret) & 3);
+    }
   }
-  if (ix >= 2146435072) {
-    return (x - x);
+  let r: number = 0;
+  if ((n & 1) === 0) {
+    {
+      r = k_cos(a, b);
+    }
+  } else {
+    {
+      r = k_sin(a, b, 1);
+    }
   }
-  let n: number = rem_pio2(x);
-  let a: number = red0;
-  let b: number = red1;
-  n = (n & 3);
-  if (n === 0) {
-    return k_cos(a, b);
+  if ((((n + 1) | 0) & 2) !== 0) {
+    return (-r);
   }
-  if (n === 1) {
-    return (-k_sin(a, b, 1));
-  }
-  if (n === 2) {
-    return (-k_cos(a, b));
-  }
-  return k_sin(a, b, 1);
+  return r;
 }
 
 function tan_(x: number): number {
@@ -670,9 +673,9 @@ function tan_(x: number): number {
   if (ix >= 2146435072) {
     return (x - x);
   }
-  let n: number = rem_pio2(x);
-  let a: number = red0;
-  let b: number = red1;
+  let a: number = 0;
+  let b: number = 0;
+  let n: number = (rem_pio2_ret = rem_pio2(x, a, b), a = rem_pio2_y0, b = rem_pio2_y1, rem_pio2_ret);
   return k_tan(a, b, ((1 - ((n & 1) << 1)) | 0));
 }
 

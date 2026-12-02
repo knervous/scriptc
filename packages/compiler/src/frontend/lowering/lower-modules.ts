@@ -565,10 +565,13 @@ function appendEntryModules(
         // order, orderedImportsOf answers it for the %init header, and the
         // checker's alias chains bind the imports to its own exports. The
         // island owns nothing here, in static and --dynamic builds alike.
+        // (A package that ships its TypeScript sources — an exports map naming `./src/index.ts`, a UI renderer's packages —
+        // is a program module the same way: its entry is a TypeScript source, not a declaration. Before, its bare
+        // specifier fell through to the host-provided path below and every import of it bound a page global.)
         if (
           npm !== null &&
           isNpmStaticPackage(npm.packageName) &&
-          isJsSourceFileName(npm.typesFile) &&
+          (isJsSourceFileName(npm.typesFile) || (/\.(?:ts|tsx|mts|cts)$/.test(npm.typesFile) && !/\.d\.[mc]?ts$/.test(npm.typesFile))) &&
           lowerer.program.getSourceFile(npm.typesFile) !== undefined
         ) {
           continue;
@@ -647,7 +650,12 @@ function appendEntryModules(
           // matches, so each import of it owns its storage, keyed by the import binding (resolveValueSymbol reads
           // storage on the pre-alias symbol first); resolving through would give every such import one global.
           if (symbol && symbol.flags & ts.SymbolFlags.Alias && !isWildcardModuleImport(lowerer.checker, symbol)) {
-            symbol = lowerer.checker.getAliasedSymbol(symbol);
+            // A module with no declarations (`scheduler`, imported untyped): every import of it aliases the checker's ONE
+            // unknown symbol, so keying storage by it gave all such imports one global (`unstable_runWithPriority`
+            // read `unstable_NormalPriority`'s slot, and any other unresolved import read it too). Each keeps its own
+            // import binding instead, as wildcard-module imports do.
+            const aliased = lowerer.checker.getAliasedSymbol(symbol);
+            if (lowerer.checker.declarationsOf(aliased).length > 0) symbol = aliased;
           }
           if (!symbol) return;
           let g = lowerer.globalsBySymbol.get(symbol);

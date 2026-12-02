@@ -3137,6 +3137,14 @@ function validateFunction(
         // exactly when D strictly descends from C AND the two completed
         // constructor ABIs agree (what newValue completion rests on).
         checkExpr(e.value);
+        // A Set of promises relabeled as a Set of `Promise<unknown>`: one runtime type (every promise is one reference,
+        // and set types are keyed by their elements' runtime types), the same set passed as it is.
+        if (e.kind === "upcast" && e.type.kind === "set" && e.value.type.kind === "set") {
+          const from = e.value.type.elem, to = e.type.elem;
+          if (from.kind !== "promise" || to.kind !== "promise" || to.inner.kind !== "dyn" || (from.inner.kind !== "void" && from.inner.kind !== "dyn"))
+            err("set upcast requires a Set of void or unknown promises relabeled as a Set of unknown promises", e.loc);
+          break;
+        }
         if (e.kind === "upcast" && e.type.kind === "func" && e.value.type.kind === "func") {
           const source = e.value.type;
           const target = e.type;

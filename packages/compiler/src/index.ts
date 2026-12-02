@@ -6,7 +6,7 @@ import { intrinsicModule } from "./ir/intrinsic-libraries.js";
 import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
 import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
-import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc } from "./frontend/browser-target.js";
+import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setTsFences, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc } from "./frontend/browser-target.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
 import { prepareExecutableModule } from "./executable/prepare.js";
@@ -69,7 +69,8 @@ import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
-import { kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
+import { intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
+import { FAST_ALIASES, FAST_ALIAS_PACKAGES } from "./frontend/fast-aliases.js";
 import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
 import { discoverKernelLoops, instrumentKernelLoops } from "./backend/wgsl/discover.js";
 import { lowerAutoKernels, type AutoLowering } from "./backend/wgsl/auto-lower.js";
@@ -260,6 +261,7 @@ export function analyze(entryPath: string, opts: AnalyzeOptions = {}): AnalyzeRe
   setNativeDyn(browser && opts.dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && (opts as { experimentalPageBuffersStayPage?: boolean }).experimentalPageBuffersStayPage === true);
+  setTsFences((opts as { experimentalTsFences?: boolean }).experimentalTsFences === true && (opts as { release?: boolean }).release !== true);
   setUndefinedSlots((opts as { experimentalUndefinedSlots?: boolean }).experimentalUndefinedSlots !== false);
   setCheckedJsdoc(browser && checkedJsdocRequested(opts as { experimentalCheckedJsdoc?: boolean }));
   setInterfaceClassArms(opts.interfaceClassArms ?? browser);
@@ -375,6 +377,7 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   setNativeDyn(browser && (opts as { dynModel?: string }).dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && opts.experimentalPageBuffersStayPage === true);
+  setTsFences((opts as { experimentalTsFences?: boolean }).experimentalTsFences === true && (opts as { release?: boolean }).release !== true);
   setUndefinedSlots(opts.experimentalUndefinedSlots !== false);
   setCheckedJsdoc(browser && checkedJsdocRequested(opts));
   setHostHandles(browser && opts.dynModel === "native" && opts.hostHandles === true);
@@ -446,6 +449,28 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
       applied: plan.active.map(({ package: pkg, version, module, target, with: by, precision, body, checked }) => ({ package: pkg, version, module, target, with: by, precision, body, checked })),
       warnings: plan.warnings,
     };
+  }
+  // The fastMath aliases (frontend/fast-aliases.ts): compiled-in package functions replaced by scriptw's faster kernels,
+  // planned and checked as manifest entries are. Not under fastMath: false, math=strict or SCRIPTC_WASMGC_NO_FAST_MATH=1;
+  // a function the project's manifest substitutes keeps the manifest's replacement. An alias that does not apply (another
+  // version, a changed function, a failed check) leaves the package's own function, quietly: the build never fails on it.
+  {
+    const caps = opts.capabilities;
+    const strictMath = typeof caps === "string" ? /(^|,)math=strict(,|$)/.test(caps) : caps?.math === "strict";
+    const compiled = opts.npmStatic === "auto" ? [] : [...opts.npmStatic ?? []];
+    if (opts.outputKind === "wasmgc" && opts.fastMath !== false && !strictMath && process.env["SCRIPTC_WASMGC_NO_FAST_MATH"] !== "1"
+      && compiled.some((p) => FAST_ALIAS_PACKAGES.has(p))) {
+      const plan = await planSubstitutions(FAST_ALIASES, entryPath, compiled, { strictMath });
+      const taken = new Set(intrinsicSubstitutions().map((s) => `${s.file}#${s.target}`));
+      // Entry numbers past any manifest's: the rewritten module names each replacement by its entry.
+      const fast = plan.active.filter((s) => !taken.has(`${s.file}#${s.target}`)).map((s) => ({ ...s, entry: s.entry + 100000 }));
+      if (process.env["SCRIPTC_DEBUG_FAST_ALIASES"] === "1") for (const m of [...plan.warnings, ...plan.errors.map((e) => e.message)]) console.error(`fast alias: ${m}`);
+      if (fast.length) {
+        setIntrinsicSubstitutions([...intrinsicSubstitutions(), ...fast]);
+        const applied = fast.map(({ package: pkg, version, module, target, with: by, precision, body, checked }) => ({ package: pkg, version, module, target, with: by, precision, body, checked }));
+        substitutionReport = { applied: [...substitutionReport?.applied ?? [], ...applied], warnings: substitutionReport?.warnings ?? [] };
+      }
+    }
   }
   // Upload kernels (frontend/upload-kernels.ts): the manifest's packages, or the program, scanned for loops that only
   // feed a GPU upload; in "lower" mode the qualifying ones are rewritten to run on the kernel lane.
@@ -1973,6 +1998,14 @@ async function writeKernelSidecars(mod: IrModule, outPath: string, sourceTexts: 
 /** The fences of a module (the release gate's list). */
 const fences0 = (mod: IrModule) => collectFences(mod);
 
+/** Whether Math.sin, Math.cos and Math.tan are the host's (CompileBaseOptions.hostMath): browser builds, on unless
+ * asked off (SCRIPTC_WASMGC_NO_HOST_TRIG=1 turns it off for a test run). The emitter keeps the in-module routines for a
+ * math=strict build. */
+function hostMathOn(opts: CompileRequestOptions): boolean {
+  if (process.env["SCRIPTC_WASMGC_NO_HOST_TRIG"] === "1") return false;
+  return opts.browser === true && opts.hostMath !== false;
+}
+
 async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
   profileSites: SiteProfileIndex | undefined, collected: ReturnType<typeof collectFences>, capabilityMode: CapabilityMode, capabilityVariant: "preferred" | "compat"): Promise<CompileRequestResult> {
   // One list for the release gate and the fence receipt (the emitter copies before it changes the IR), so a fence
@@ -1996,7 +2029,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(opts.experimentalHostMath === true && opts.browser === true ? { hostTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };

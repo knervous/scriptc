@@ -11,9 +11,10 @@ $ npm install @scriptw/lui
 - **[Examples](examples/README.md)**: a counter, a todo list and a stopwatch, each tested as JavaScript and compiled.
 - **[`@scriptw/lui-react`](../lui-react)**: LUI programs inside React, and React components inside LUI.
 
-```ts
-// counter.ts
-import { h, only, program, type Next } from "@scriptw/lui";
+```tsx
+/** @jsxImportSource @scriptw/lui */
+// counter.tsx
+import { only, program, type Next } from "@scriptw/lui";
 
 type Model = { count: number };
 type Msg = { kind: "inc" } | { kind: "dec" };
@@ -22,11 +23,11 @@ const update = (msg: Msg, m: Model): Next<Model, Msg> =>
   only({ count: msg.kind === "inc" ? m.count + 1 : m.count - 1 });
 
 const view = (m: Model, send: (msg: Msg) => void) =>
-  h("div", { class: "counter" }, [
-    h("button", { onClick: () => send({ kind: "dec" }) }, "-"),
-    h("span", null, String(m.count)),
-    h("button", { onClick: () => send({ kind: "inc" }) }, "+"),
-  ]);
+  <div class="counter">
+    <button onClick={() => send({ kind: "dec" })}>-</button>
+    <span>{String(m.count)}</span>
+    <button onClick={() => send({ kind: "inc" })}>+</button>
+  </div>;
 
 program<Model, Msg>({ init: only({ count: 0 }), update, view }, document.getElementById("app")!);
 ```
@@ -34,7 +35,7 @@ program<Model, Msg>({ init: only({ count: 0 }), update, view }, document.getElem
 Compile it with [scriptw](https://www.npmjs.com/package/scriptw) and load it in the page with `scriptw/host`:
 
 ```console
-$ npx scriptw build counter.ts --browser -o public/counter.wasm
+$ npx scriptw build counter.tsx --browser -o public/counter.wasm
 ```
 
 ```js
@@ -44,14 +45,14 @@ const program = await loadWasmGc("/counter.wasm");
 await program.main();
 ```
 
-The same program also runs as JavaScript through any bundler. JSX (`@scriptw/lui/jsx-runtime`, with `/** @jsxImportSource @scriptw/lui */`) works in the JavaScript build only: the compiler does not lower JSX, so a program compiled with scriptw builds its views with `h`.
+The same program also runs as JavaScript through any bundler that compiles JSX with the automatic runtime (esbuild's `jsx: "automatic"`, TypeScript's `"jsx": "react-jsx"`): the pragma names LUI's runtime, `@scriptw/lui/jsx-runtime`. scriptw compiles the same file, rewriting each element into a call of that runtime before it checks the types. JSX writes elements only: a view function is called (`{rowView(row)}`), not written as a tag, and there are no fragments. Views can also be built with `h(tag, attrs, children, key)` directly, which is what the JSX becomes.
 
 ## What it has
 
 - **Programs:** `program(spec, root)` mounts one. `send(msg)` runs `update`; the view and patch run once per task, in a microtask, for all the messages sent in it. A handled DOM event flushes before it returns, and `flushSync()` flushes now.
 - **Commands:** `withCmds(model, cmds)` runs effects after an update. `afterCommit` is for work that needs the patched DOM, `delay` sends a message later, and `scope.onDispose` ties a timer or listener to the program's life.
 - **Subscriptions:** `subscriptions(model)` lists what the program listens to (`every`, `keyDown`, `onPath`, or your own `{ key, start }`), diffed by key after every update.
-- **Views:** `h(tag, attrs, children, key)`, or JSX in a JavaScript build. A key (a number or a string) makes a keyed list. Children that are `null`, `undefined` or a boolean make none; a null child among others keeps its place. Repeated subtrees are cloned from templates the page parses once, with the same DOM as made node by node (`setTemplates`). `lazy` reuses a subtree while its argument is the same object, `portal` draws into `<body>` or another element, and `contents` lets a program adopt the element it was given.
+- **Views:** JSX, or `h(tag, attrs, children, key)`, in JavaScript and compiled builds alike. A key (a number or a string) makes a keyed list. Children that are `null`, `undefined` or a boolean make none; a null child among others keeps its place. Repeated subtrees are cloned from templates the page parses once, with the same DOM as made node by node (`setTemplates`). `lazy` reuses a subtree while its argument is the same object, `portal` draws into `<body>` or another element, and `contents` lets a program adopt the element it was given.
 - **Embedded programs:** `new Embedded(makeSpec)` hosts a program inside an element of another program's view (`host()` gives that element's hooks), or in any element (`attach`).
 - **Element hooks:** `ref`, `onMount`, `onPatch`, `onRemove`.
 - **Static HTML:** `renderToString(view)`.

@@ -1,7 +1,7 @@
-// experimentalHostMath: Math.sin, Math.cos and Math.tan are the host's own, so a compiled program prints the bits
+// hostMath (the browser default): Math.sin, Math.cos and Math.tan are the host's own, so a compiled program prints the bits
 // JavaScript prints beside it, on every architecture: a seeded sweep of [-1e3, 1e3], half angles, multiples of pi/2 and
 // their neighbours, large arguments, tan(+-1e22), +-0, a subnormal, +-Infinity and NaN.
-// @options: {"experimentalHostMath": true}
+// @options: {"hostMath": true, "fastMath": false}
 const out: number[] = [];
 let s = 0x2545f491 | 0;
 for (let i = 0; i < 3000; i++) {

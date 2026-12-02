@@ -1,5 +1,6 @@
 // The SIMD library's f64x2 lanes and the f64/f32-pair loads and stores: every lane is the IEEE double operation, so the
 // compiled instructions give the fallback's bits, including NaN, -0, infinities, subnormals and f32 rounding at a store.
+// @options: {"fastMath": false}
 import { v128, f32x4, f64x2, i32x4 } from "../../../packages/simd/simd.intrinsics.ts";
 
 const num = (x: number): string => (Object.is(x, -0) ? "-0" : x !== x ? "NaN" : String(x));

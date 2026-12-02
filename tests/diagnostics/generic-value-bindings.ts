@@ -19,11 +19,12 @@ console.log(typeof stored);
 const flipAlias = flip;
 console.log(flipAlias(5));
 
-// Declared inside a function: instances are module functions and cannot
-// capture the enclosing frame.
+// Declared inside a function: each call's instantiation is a closure over the
+// enclosing frame, so the calls compile; used as a value it has no single ABI.
 function outer(): number {
   const inner = <T>(x: T): T => x;
-  return inner(3);
+  const pinned: (x: number) => number = inner;
+  return inner(3) + pinned(4);
 }
 console.log(outer());
 

@@ -12,6 +12,7 @@ import { classStaticStorageOf } from "../class-static-data.js";
 import { browserTarget } from "../../browser-target.js";
 import { planUnionFieldWrite } from "./union-field-write.js";
 import { brandedPrivateTarget, lowerRecordPropertyKey, unionMemberRead, untypedPrivateAccess } from "../lower-exprs.js";
+import { literalKeyNames, literalKeyRead, literalKeyRecord, literalKeyWrite } from "../literal-key-dispatch.js";
 
 /** The reference and its read evaluate once; the write exists only in the
  * selected branch. In particular an accessor setter never runs for a kept value. */
@@ -152,6 +153,18 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
           (indexValue.kind === "union" && (lowerer.unions.get(indexValue.unionId)?.arms ?? []).some((arm) => arm.kind === "undefinedT"));
         read = { kind: "recordKeyGet", obj: receiver, shapeId, key, type: hasUndefined ? indexValue : lowerer.withUndefinedArm(indexValue), loc: locOf(target) };
         write = (value) => ({ kind: "recordKeySet", obj: receiver, shapeId, key, value, loc });
+      } else if (literalKeyRecord(lowerer, receiver, target.argumentExpression) !== null && lowerer.mapTypeOf(lowerer.typeOf(target)) !== null) {
+        // A closed record through a key naming its fields (`frame.transform[key] ??= tiltIdentity[key]`): the field the
+        // key names, read and written as itself (literal-key-dispatch.ts).
+        const recordT = literalKeyRecord(lowerer, receiver, target.argumentExpression)!;
+        const record = receiver.type.kind === "record" ? receiver : save(lowerer.coerceInto(target.expression, receiver, recordT), "%shortCircuitRecord");
+        const shapeId = recordT.shapeId, names = literalKeyNames(lowerer, target.argumentExpression, shapeId)!;
+        const access = lowerer.mapTypeOf(lowerer.typeOf(target))!;
+        key = save(lowerer.coerceInto(target.argumentExpression, key, STRING), "%shortCircuitKey");
+        const savedKey = key;
+        storage = access;
+        read = literalKeyRead(lowerer, target, record, savedKey, shapeId, names, access, loc);
+        write = (value) => literalKeyWrite(lowerer, target, record, savedKey, shapeId, names, value, loc);
       } else {
         lowerer.unsupported("SC1090", target, "short-circuit assignment through this indexed receiver");
       }

@@ -231,18 +231,19 @@ export function bytesRuntime(ctx: BytesContext) {
 
   /** Element address with the bounds check: out-of-range access traps (the IR contract). */
   const addr = (elem: IrBytesElem, b: number, i: number) => m.i32.add(base(b), m.i32.shl(i, m.i32.const(SHIFT[elem])));
-  /** `align`: the alignment hint when the address may be unaligned (a DataView's 1), else the element's own. */
-  const load = (elem: IrBytesElem, at: number, align?: number): number => {
+  /** `align`: the alignment hint when the address may be unaligned (a DataView's 1), else the element's own. `offset`:
+   * the load's constant byte offset (an in-bounds access's literal elements, see getAt). */
+  const load = (elem: IrBytesElem, at: number, align?: number, offset = 0): number => {
     const a = (natural: number) => align ?? natural;
     switch (elem) {
-      case "u8": case "u8c": return m.f64.convert_u.i32(m.i32.load8_u(0, 1, at));
-      case "i8": return m.f64.convert_s.i32(m.i32.load8_s(0, 1, at));
-      case "u16": return m.f64.convert_u.i32(m.i32.load16_u(0, a(2), at));
-      case "i16": return m.f64.convert_s.i32(m.i32.load16_s(0, a(2), at));
-      case "u32": return m.f64.convert_u.i32(m.i32.load(0, a(4), at));
-      case "i32": return m.f64.convert_s.i32(m.i32.load(0, a(4), at));
-      case "f32": return m.f64.promote(m.f32.load(0, a(4), at));
-      case "f64": return ctx.canonF64(m.f64.load(0, a(8), at));
+      case "u8": case "u8c": return m.f64.convert_u.i32(m.i32.load8_u(offset, 1, at));
+      case "i8": return m.f64.convert_s.i32(m.i32.load8_s(offset, 1, at));
+      case "u16": return m.f64.convert_u.i32(m.i32.load16_u(offset, a(2), at));
+      case "i16": return m.f64.convert_s.i32(m.i32.load16_s(offset, a(2), at));
+      case "u32": return m.f64.convert_u.i32(m.i32.load(offset, a(4), at));
+      case "i32": return m.f64.convert_s.i32(m.i32.load(offset, a(4), at));
+      case "f32": return m.f64.promote(m.f32.load(offset, a(4), at));
+      case "f64": return ctx.canonF64(m.f64.load(offset, a(8), at));
       // Float16Array is an upstream IR kind this backend never receives.
       case "f16": return ctx.unsupported("Float16Array");
     }
@@ -589,21 +590,30 @@ export function bytesRuntime(ctx: BytesContext) {
     const hb = ctx.hoistedBase?.(recv) ?? null;
     return hb === null ? null : m.i32.add(hb, m.i32.shl(at(), m.i32.const(SHIFT[elem])));
   };
-  const getAt = (recv: IrExpr, at: () => number): number => {
-    const hoisted = hoistedAddr(recv, elemOf(recv.type), at);
-    if (hoisted !== null) return load(elemOf(recv.type), hoisted);
-    const elem = elemOf(recv.type), b = ctx.temp(B());
-    return m.block(null, [m.local.set(b, ctx.expr(recv)), load(elem, addr(elem, m.local.get(b, B()), at()))], f64);
+  /** `offset`: elements the access adds to `at` (a literal term of its index), taken as the load's constant byte offset.
+   * The caller proves `at` itself an index in range (non-negative, at most the access's), so the address before the
+   * offset is in the array too and the effective address is the element's. */
+  const getAt = (recv: IrExpr, at: () => number, offset = 0): number => {
+    const elem = elemOf(recv.type), o = offset << SHIFT[elem];
+    const hoisted = hoistedAddr(recv, elem, at);
+    if (hoisted !== null) return load(elem, hoisted, undefined, o);
+    const b = ctx.temp(B());
+    return m.block(null, [m.local.set(b, ctx.expr(recv)), load(elem, addr(elem, m.local.get(b, B()), at()), undefined, o)], f64);
   };
-  /** The element's raw form, as rawGet: f32, or an integer kind's i32 (null for f64). */
-  const rawAt = (recv: IrExpr, at: () => number): number | null => {
+  /** The byte address of element `at` of a receiver, for an access the caller proved in range (store-pairs.ts). */
+  const provenAddress = (recv: IrExpr, at: () => number): number => {
+    const elem = elemOf(recv.type);
+    return hoistedAddr(recv, elem, at) ?? addr(elem, ctx.expr(recv), at());
+  };
+  /** The element's raw form, as rawGet: f32, or an integer kind's i32 (null for f64). `offset` as getAt. */
+  const rawAt = (recv: IrExpr, at: () => number, offset = 0): number | null => {
     const elem = elemOf(recv.type);
     if (elem === "f64") return null;
     const hoisted = hoistedAddr(recv, elem, at);
-    const b = ctx.temp(B());
+    const b = ctx.temp(B()), o = offset << SHIFT[elem];
     const where = () => hoisted ?? addr(elem, m.local.get(b, B()), at());
-    const value = elem === "f32" ? m.f32.load(0, 4, where()) : elem === "u8" || elem === "u8c" ? m.i32.load8_u(0, 1, where()) : elem === "i8" ? m.i32.load8_s(0, 1, where())
-      : elem === "u16" ? m.i32.load16_u(0, 2, where()) : elem === "i16" ? m.i32.load16_s(0, 2, where()) : m.i32.load(0, 4, where());
+    const value = elem === "f32" ? m.f32.load(o, 4, where()) : elem === "u8" || elem === "u8c" ? m.i32.load8_u(o, 1, where()) : elem === "i8" ? m.i32.load8_s(o, 1, where())
+      : elem === "u16" ? m.i32.load16_u(o, 2, where()) : elem === "i16" ? m.i32.load16_s(o, 2, where()) : m.i32.load(o, 4, where());
     return hoisted !== null ? value : m.block(null, [m.local.set(b, ctx.expr(recv)), value], elem === "f32" ? binaryen.f32 : i32);
   };
   /** ToInt32 of an integer-kind element read (any index): the element's
@@ -642,13 +652,16 @@ export function bytesRuntime(ctx: BytesContext) {
   // Inline at the site, as `get`: through the helper, a release at -O1 (no wasm-opt inlining) paid two calls per store
   // ($bytes.set.<kind>, then $toInt32 on an f64 the site had just widened from an i32). An integer kind stores the value's
   // ToInt32 computed natively (an int-valued expression never round-trips through f64); f32 stores the f32 rounding.
-  const set = (recv: IrExpr, index: IrExpr, value: IrExpr, provenAt?: () => number) => {
+  const set = (recv: IrExpr, index: IrExpr, value: IrExpr, provenAt?: () => number, provenOffset = 0) => {
     // Receiver, index, then value: JS evaluation order; an out-of-range write is ignored, as in JS. `provenAt`: the exact
-    // i32 index of a write proved in bounds (getAt), stored with no compare.
+    // i32 index of a write proved in bounds (getAt), stored with no compare, less `provenOffset` elements (getAt).
     const elem = elemOf(recv.type);
     const b = ctx.temp(B()), i = ctx.temp(i32);
-    const head = [m.local.set(b, ctx.expr(recv)), m.local.set(i, provenAt ? provenAt() : ctx.indexOf(index))];
-    if (BYTES_GET_CALL || elem === "u8c" || !ctx.i32Value || !ctx.f32Value) {
+    const helper = BYTES_GET_CALL || elem === "u8c" || !ctx.i32Value || !ctx.f32Value;
+    // The helper takes the whole index: the offset goes back onto it there.
+    const proven = (): number => helper && provenOffset ? m.i32.add(provenAt!(), m.i32.const(provenOffset)) : provenAt!();
+    const head = [m.local.set(b, ctx.expr(recv)), m.local.set(i, provenAt ? proven() : ctx.indexOf(index))];
+    if (helper || !ctx.i32Value || !ctx.f32Value) {
       return m.block(null, [...head, m.call(setter(elem), [m.local.get(b, B()), m.local.get(i, i32), ctx.expr(value)], binaryen.none)]);
     }
     const vt = elem === "f64" ? f64 : elem === "f32" ? binaryen.f32 : i32;
@@ -656,8 +669,9 @@ export function bytesRuntime(ctx: BytesContext) {
     const computed = elem === "f64" ? canon("f64", ctx.expr(value)) : elem === "f32" ? canon("f32", ctx.f32Value(value)) : ctx.i32Value(value);
     const hb = provenAt ? ctx.hoistedBase?.(recv) ?? null : null;
     const at = hb !== null ? m.i32.add(hb, m.i32.shl(m.local.get(i, i32), m.i32.const(SHIFT[elem]))) : addr(elem, m.local.get(b, B()), m.local.get(i, i32)), got = m.local.get(v, vt);
-    const write = elem === "u8" || elem === "i8" ? m.i32.store8(0, 1, at, got) : elem === "u16" || elem === "i16" ? m.i32.store16(0, 2, at, got)
-      : elem === "u32" || elem === "i32" ? m.i32.store(0, 4, at, got) : elem === "f32" ? m.f32.store(0, 4, at, got) : m.f64.store(0, 8, at, got);
+    const o = provenAt ? provenOffset << SHIFT[elem] : 0;
+    const write = elem === "u8" || elem === "i8" ? m.i32.store8(o, 1, at, got) : elem === "u16" || elem === "i16" ? m.i32.store16(o, 2, at, got)
+      : elem === "u32" || elem === "i32" ? m.i32.store(o, 4, at, got) : elem === "f32" ? m.f32.store(o, 4, at, got) : m.f64.store(o, 8, at, got);
     return m.block(null, [...head, m.local.set(v, computed), provenAt ? write : m.if(m.i32.lt_u(m.local.get(i, i32), len(m.local.get(b, B()))), write)]);
   };
 
@@ -851,6 +865,32 @@ export function bytesRuntime(ctx: BytesContext) {
       m.if(m.i32.or(m.i32.lt_u(len(m.local.get(b, B())), m.i32.const(count)), m.i32.gt_u(m.local.get(i, i32), m.i32.sub(len(m.local.get(b, B())), m.i32.const(count)))), m.unreachable()),
       addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
     ], i32);
+  };
+
+  /** SIMD: `count` elements at element `index` without a trap: `set` evaluates the receiver and the index once, then
+   * `ok()` tells whether all of them are in range (the index an exact non-negative integer) and `addr()` is their byte
+   * address, meaningful only where `ok()` holds. */
+  const vectorRange = (recv: IrExpr, index: IrExpr, count: number): { set: number; ok: () => number; addr: () => number } => {
+    const elem = elemOf(recv.type), b = ctx.temp(B()), i = ctx.temp(i32);
+    return {
+      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index))], binaryen.none),
+      ok: () => m.i32.eqz(m.i32.or(m.i32.lt_u(len(m.local.get(b, B())), m.i32.const(count)), m.i32.gt_u(m.local.get(i, i32), m.i32.sub(len(m.local.get(b, B())), m.i32.const(count))))),
+      addr: () => addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
+    };
+  };
+
+  /** SIMD over a run: `set` evaluates the receiver and the index once; `ok(count, per)` tells whether `count` blocks of
+   * `per` elements from the index are all in range (the index and the count exact non-negative integers: indexOf's -1
+   * for anything else is 2^32 - 1 unsigned, past every length); `addr()` is the run's byte address, meaningful only
+   * where `ok` holds. The sum is taken in i64, so a large count cannot wrap into range. */
+  const vectorRun = (recv: IrExpr, index: IrExpr): { set: number; ok: (count: () => number, per: number) => number; addr: () => number } => {
+    const elem = elemOf(recv.type), b = ctx.temp(B()), i = ctx.temp(i32);
+    const u64 = (x: number) => m.i64.extend_u(x);
+    return {
+      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index))], binaryen.none),
+      ok: (count, per) => m.i64.le_u(m.i64.add(u64(m.local.get(i, i32)), m.i64.mul(u64(count()), c64(per))), u64(len(m.local.get(b, B())))),
+      addr: () => addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
+    };
   };
 
   /* `new DataView(buf, …)` / `new Float32Array(buf, …)` arrive as dynamic
@@ -1109,7 +1149,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const newOwnedOf = (count: number, elem: IrBytesElem): number => { memory(); return newOwned(count, elem); };
   const storeNumber = (elem: IrBytesElem, b: number, i: number, v: () => number): number => store(elem, addr(elem, b, i), v);
   const loadNumber = (elem: IrBytesElem, b: number, i: number): number => load(elem, addr(elem, b, i));
-  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, int32Get, set, method, print, vectorAddress, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, bufferToJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
+  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, provenAddress, int32Get, set, method, print, vectorAddress, vectorRange, vectorRun, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, bufferToJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
 }
 
 /** The host's view of element kinds, by the index print.bytes passes. */

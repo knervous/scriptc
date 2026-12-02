@@ -139,7 +139,12 @@ export function planUnionFieldWrite(
       } else if (typeEquals(slot.type, declared)) {
         fields.push(slot.write);
       } else {
-        const helper = declared.kind !== "union" ? null
+        // A string-keyed record into a variant's closed record (a UI renderer's effect update: `values[index]!.parameters =
+        // value.parameters`, `Record<string, number>` beside `{ amplitude: number }`): the checked key copy (%idx.rec),
+        // a missing key trapping, as the declared type's assertion would.
+        const helper = declared.kind === "record" && slot.type.kind === "record"
+          ? lowerer.indexRecordClosedHelper(declared.shapeId, slot.type.shapeId, loc)
+          : declared.kind !== "union" ? null
           : slot.type.kind === "union" ? subUnionNarrowHelper(lowerer, declared.unionId, slot.type.unionId, loc)
             : lowerer.narrowedArmHelper(declared.unionId, slot.type, loc);
         if (!helper) return null;

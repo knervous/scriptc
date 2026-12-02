@@ -29,6 +29,7 @@
  * — those packages skip the network entirely (harness fixtures ride
  * this); unlisted packages still take the live pipeline. */
 
+import { rewriteJsx } from "./jsx-rewrite.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -82,7 +83,8 @@ function readJson(path: string): Record<string, unknown> | null {
  * native TypeScript syntax service. */
 
 function moduleSpecifiersLite(source: string, fileName: string, parseSourceFile: ProvenanceParser): { spec: string; typeOnly: boolean }[] {
-  return sourceImportsOfFile(parseSourceFile(fileName, source, "ts"));
+  // A .tsx/.jsx file as the checker reads it: its JSX rewritten into runtime calls, the runtime's import included.
+  return sourceImportsOfFile(parseSourceFile(fileName, rewriteJsx(fileName, source, parseSourceFile) ?? source, "ts"));
 }
 
 /** Every bare (non-relative, non-builtin, non-"#") VALUE specifier the

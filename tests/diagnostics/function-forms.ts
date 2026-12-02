@@ -33,12 +33,15 @@ const restRef = rest;
 function unionDefault(x: string | null = "hi"): void {
   console.log(x === null);
 }
-// Nested function declarations are values (const name = lambda) — fenced.
+// A nested function declaration with a defaulted parameter: direct calls (`inner(1) + inner()`) complete the omitted
+// argument; a reference that uses it as a value is judged by the type it flows into — fenced here, where the slot
+// passes more arguments than the function declares.
 function outer(): number {
   function inner(n = 2): number {
     return n;
   }
-  return inner(1) + inner();
+  const handler: (n: number, m: number) => number = inner;
+  return inner(1) + inner() + handler(3, 4);
 }
 // Spread into a REST parameter lowers (the pack copies the spread's
 // elements); the fences that remain live in spread-fences.ts.

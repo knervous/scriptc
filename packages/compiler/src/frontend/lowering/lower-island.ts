@@ -3214,8 +3214,8 @@ export function lowerStaticReadableStreamReaderCall(
       // type-only exports, so only VALUE exports appear.
       const entries: [string, ts.Symbol][] = [];
       const modSym = lowerer.checker.getSymbolAtLocation(dep);
-      modSym?.getExports().forEach((sym: ts.Symbol, key: ts.__String) => {
-        const n = String(key);
+      (modSym ? lowerer.checker.getExportsOfModule(modSym) : []).forEach((sym: ts.Symbol) => {
+        const n = sym.name;
         if (!n.startsWith("__") && n !== "export=") entries.push([n, sym]);
       });
       entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -3626,6 +3626,8 @@ export function lowerStaticReadableStreamReaderCall(
         return { kind: "seqExpr", stmts, type: F64, loc,
           result: { kind: "libCall", fn: name === "max" ? "math.maxArr" : "math.minArr", args: [numbersRef], type: F64, loc } };
       }
+      // A numeric tuple (`Math.max(...emitter.colour)` of a `[number, number, number]`) rebuilds as a number[] first.
+      if (src.type.kind === "record" && lowerer.shapes.get(src.type.shapeId)?.tuple === true) src = lowerer.widthCoerce(src, arrayOf(F64)) ?? src;
       if (src.type.kind !== "array" || src.type.elem.kind !== "f64") {
         lowerer.unsupported(
           "SC1090",

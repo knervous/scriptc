@@ -389,7 +389,7 @@ class FdlibmEmitter {
     return t;
   }
 
-  private static readonly F64_UNARY = new Set(["fabs", "sqrt", "floor"]);
+  private static readonly F64_UNARY = new Set(["fabs", "sqrt", "floor", "nearest"]);
   private callTy(e: Extract<FdExpr, { k: "call" }>, ctx: FnCtx): FdTy {
     const n = e.name;
     if (FdlibmEmitter.F64_UNARY.has(n) || n === "copysign" || n === "mk" || n === "setHi" || n === "setLo" || n === "toF") return "f64";
@@ -505,6 +505,7 @@ class FdlibmEmitter {
       case "fabs": return { e: m.f64.abs(a(0, "f64")), ty: "f64" };
       case "sqrt": return { e: m.f64.sqrt(a(0, "f64")), ty: "f64" };
       case "floor": return { e: m.f64.floor(a(0, "f64")), ty: "f64" };
+      case "nearest": return { e: m.f64.nearest(a(0, "f64")), ty: "f64" };
       case "copysign": return { e: m.f64.copysign(a(0, "f64"), a(1, "f64")), ty: "f64" };
       case "hi": return { e: hi(a(0, "f64")), ty: "i32" };
       case "lo": return { e: lo(a(0, "f64")), ty: "i32" };

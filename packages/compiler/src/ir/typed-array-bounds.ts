@@ -2,6 +2,7 @@ import { BOOL, F64, type IrExpr, type IrFunction, type IrLocal, type IrModule, t
 import { analyzeIntegerRanges, type IntegerRange } from "./integer-ranges-wasmgc.js";
 import { copyWithFreshLocals } from "./fresh-locals.js";
 import { everyExpr, everyStmtList, mapStmtChildren } from "./traverse.js";
+import { isClassMemberName } from "./function-references.js";
 
 /** Typed-array bounds versions (WasmGC backend only; the native backend does not run this pass).
  *
@@ -31,7 +32,26 @@ import { everyExpr, everyStmtList, mapStmtChildren } from "./traverse.js";
  * Bounds: at least MIN_ACCESSES proven accesses, at most MAX_GUARDS guarded (array, base) pairs, the copied region
  * at most MAX_REGION_COST nodes, and MAX_FUNCTION_COST for one function's copies together. A region holding a
  * closure or class value, a try, a yield or an await is never copied (the backend keys capture carriers and frames
- * by site). Once a list is versioned its copies are not versioned again. */
+ * by site). Once a list is versioned its copies are not versioned again.
+ *
+ * The guard is the IR condition above, and also data (`boundsGuards`) for a backend that tests it in int32 form: the
+ * WasmGC backend truncates each base once (`t`, the saturating truncation), tests that `t` converts back to `x` (an
+ * int32, or -0, whose elements are those of 0) and `t + lo >= 0`, `t + hi < 2^31 - 1` as integers, then reads each
+ * length, and the copy's proven accesses index through `t`. Written as the IR condition, each base's integer test
+ * is a ToInt32 with its fallback and a strict equality with its undefined arm, the bounds are double compares, and
+ * every access in the copy truncates the base again (a truncation is five instructions and a branch on arm64): Babylon
+ * Lite's 4x4 product over Float32Array offsets spent about 5 of its 18 ns a call there.
+ *
+ * Cold originals: when the guard is a function's whole body (its arrays and bases are parameters), the original
+ * statements move to a function of their own, `<name>.cold`, which the else arm calls with the parameters as they are
+ * and whose result it returns. Nothing runs before the guard, so the parameters still hold the values the body would
+ * have started with, and the original statements run unchanged on them. The function itself keeps the guard and the
+ * fast copy, so V8, which inlines wasm callees within a size budget (500 bytes by default), can inline a small
+ * kernel's hot part where the original's checked accesses never fitted (a 3-element kernel: 6.6 -> 6.0 ns a call; a
+ * 4x4 product's hot part, 712 bytes, still does not fit). wasm-opt leaves `*.cold*` functions out of line.
+ * Only plain functions qualify (no captures, not a class member, not the module entry, not dynamic-tier), and not in a
+ * program that reads call stacks, where the extra frame would show. SCRIPTC_WASMGC_NO_BOUNDS_COLD=1 keeps the
+ * originals in place. */
 const MIN_ACCESSES = 3;
 const MAX_GUARDS = 6;
 const MAX_REGION_COST = 1200;
@@ -43,6 +63,17 @@ const SIGNED_RANGE: IntegerRange = { min: -2147483648, max: 2147483647 };
  * guard proved an int32 (as the copy names it), or null. */
 export const provenInBounds = new WeakMap<IrExpr | IrStmt, string | null>();
 
+/** A guard's tests as data (see the header). Each group: the accesses of `array` index `x + lo` .. `x + hi`, `x` a
+ * number local the guard proves an int32, or, with `x` null, `lo` .. `hi` (lo >= 0). `assumed`: the parameters the
+ * copy's integer ranges take as int32 (each tested as one). The IR condition tests exactly these, in this order:
+ * the assumed parameters, then per group `x >= -lo`, `x < 2^31 - 1 - hi`, `(x | 0) === x`, `x + hi < array.length`. */
+export interface BoundsGuard {
+  groups: readonly { array: IrExpr; x: string | null; lo: number; hi: number }[];
+  assumed: readonly string[];
+}
+/** The guard `if` of each bounds version, to its tests. */
+export const boundsGuards = new WeakMap<IrStmt, BoundsGuard>();
+
 export function versionTypedArrayBounds(mod: IrModule): IrModule {
   let changed = false;
   const functions = mod.functions.map((fn) => {
@@ -51,6 +82,51 @@ export function versionTypedArrayBounds(mod: IrModule): IrModule {
     return next;
   });
   return changed ? { ...mod, functions } : mod;
+}
+
+/** The suffix of the function holding a versioned function's original statements (see the header). */
+export const BOUNDS_COLD_SUFFIX = ".cold";
+
+/** Moves the original statements of each function whose whole body is one guard into `<name>.cold` (see the header);
+ * after versionTypedArrayBounds. `observesStacks`: whether the program reads call stacks (backend/stack-observations.ts),
+ * asked only when some function qualifies. */
+export function splitColdOriginals(mod: IrModule, observesStacks: (mod: IrModule) => boolean): IrModule {
+  if (typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_BOUNDS_COLD"] === "1") return mod;
+  const classNames = new Set((mod.classes ?? []).map((cls) => cls.name));
+  const members = new Set((mod.classes ?? []).flatMap((cls) => cls.methods ?? []));
+  const candidates = mod.functions.filter((fn) => {
+    const only = fn.body.length === 1 ? fn.body[0]! : null;
+    return only !== null && only.kind === "if" && only.else_ !== null && boundsGuards.has(only)
+      && fn.captures === undefined && !fn.classCaptures?.length && fn.tier !== "dynamic" && fn.name !== mod.entry
+      && !members.has(fn.name) && !isClassMemberName(fn.name, classNames) && !fn.paramModes;
+  });
+  if (candidates.length === 0 || observesStacks(mod)) return mod;
+  const names = new Set(mod.functions.map((fn) => fn.name));
+  const replaced = new Map<IrFunction, IrFunction>();
+  const added: IrFunction[] = [];
+  for (const fn of candidates) {
+    const guard = fn.body[0] as IrStmt & { kind: "if" };
+    let name = `${fn.name}${BOUNDS_COLD_SUFFIX}`;
+    while (names.has(name)) name += "_";
+    names.add(name);
+    const loc = guard.loc;
+    const call: IrExpr = { kind: "call", callee: name, args: fn.params.map((p) => ({ kind: "varRef", localId: p.localId, type: p.type, loc })), type: fn.returnType, loc };
+    const run: IrStmt[] = fn.returnType.kind === "void"
+      ? [{ kind: "exprStmt", expr: call, loc }, { kind: "return", value: null, loc }]
+      : [{ kind: "return", value: call, loc }];
+    const hot: IrStmt = { ...guard, else_: run };
+    boundsGuards.set(hot, boundsGuards.get(guard)!);
+    // The function keeps its parameters and the locals its fast copy reads; the cold one is the original, unnamed as a value.
+    const used = new Set(fn.params.map((p) => p.localId));
+    everyStmtList([hot], {
+      expr: (e) => { const id = (e as { localId?: unknown }).localId; if (typeof id === "string") used.add(id); return true; },
+      stmt: (st) => { const id = (st as { localId?: unknown }).localId; if (typeof id === "string") used.add(id); return true; },
+    });
+    const { ownsPrototype: _p, jsEntry: _j, displayName: _d, sourceText: _t, fastRead: _f, ...plain } = fn;
+    added.push({ ...plain, name, body: guard.else_! });
+    replaced.set(fn, { ...fn, body: [hot], locals: fn.locals.filter((l) => used.has(l.id)) });
+  }
+  return { ...mod, functions: [...mod.functions.map((fn) => replaced.get(fn) ?? fn), ...added] };
 }
 
 type Access = (IrExpr & { kind: "bytesIntrinsic" }) | (IrStmt & { kind: "bytesSet" });
@@ -338,6 +414,7 @@ function versionList(stmts: IrStmt[], visible: ReadonlyMap<string, IrExpr>, fact
   // the index math the assumption proved, as it does without it).
   // A parameter the proofs do not need (every chosen access decomposes within its group's offsets without assuming it)
   // is not tested: a fractional argument there must not keep the region off its fast copy.
+  const assumedIds: string[] = [];
   if (facts.assume !== null) {
     const read = new Set<string>();
     everyStmtList(region, { expr: (e) => { if (e.kind === "varRef" && facts.assume!.has(e.localId)) read.add(e.localId); return true; }, stmt: () => true });
@@ -353,6 +430,7 @@ function versionList(stmts: IrStmt[], visible: ReadonlyMap<string, IrExpr>, fact
       } finally { facts.ranges = saved; }
     }
     for (const id of [...assumed].reverse()) tests.unshift(bin("===", bin("|", ref(id), num(0)), ref(id)));
+    assumedIds.push(...assumed);
   }
   const cond = tests.reduce((all, test): IrExpr => ({ kind: "logical", op: "&&", left: all, right: test, type: BOOL, loc }));
   // The fast copy's own locals (declared in the region, read nowhere else) take fresh ids, so the backend types them
@@ -366,7 +444,9 @@ function versionList(stmts: IrStmt[], visible: ReadonlyMap<string, IrExpr>, fact
     const base = proven.get(node);
     if (base !== undefined) provenInBounds.set(copied[k] as Access, base === null ? null : renames.get(base) ?? base);
   });
-  return { at: best, guarded: { kind: "if", cond, then: fast, else_: region, loc } };
+  const guarded: IrStmt = { kind: "if", cond, then: fast, else_: region, loc };
+  boundsGuards.set(guarded, { groups: kept.map((g) => ({ array: ref(g.p), x: g.x, lo: g.lo, hi: g.hi })), assumed: assumedIds });
+  return { at: best, guarded };
 }
 
 function nodesOf(stmts: IrStmt[]): (IrExpr | IrStmt)[] {

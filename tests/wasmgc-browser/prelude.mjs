@@ -461,8 +461,14 @@ globalThis.auditErrorShape = (e) => [e instanceof Error, e instanceof TypeError,
 // npm-page-ref-*.ts: a page package (left as JavaScript, as an application leaves React) whose generic declarations the
 // checker instantiates from an untyped call site. Each fixture's lib holds an identical copy for its Node oracle.
 import * as pageRefModule from "./fixtures/npm-page-ref-inferred-null-lib/node_modules/pageref/index.js";
+// js-page-ref-writes.ts: React's hooks as page JavaScript (the lib holds the copy its Node oracle runs).
+import * as pageHooksModule from "./fixtures/js-page-ref-writes-lib/node_modules/pagehooks/index.js";
+// npm-context-never-return.ts: React's context hooks as page JavaScript (typed by the package's own declarations).
+import * as ctxCoreModule from "./fixtures/npm-context-never-return-lib/node_modules/ctxcore/index.js";
 globalThis.__fixtureHostModules = {
   pageref: pageRefModule,
+  ctxcore: ctxCoreModule,
+  pagehooks: pageHooksModule,
   // wildcard-module-imports.ts: two page modules behind one `*?pagemod` declaration.
   "./alpha.txt?pagemod": { default: "alpha" },
   "./beta.txt?pagemod": { default: "beta" },

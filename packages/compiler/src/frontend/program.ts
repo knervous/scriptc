@@ -45,6 +45,8 @@ import { readdirSync as browserReaddir, readFileSync as browserRead, statSync as
 import { builtinModules } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import * as ts from "./ts7/adapter.js";
+import { rewriteJsx } from "./jsx-rewrite.js";
+import { parseSourceFile } from "./ts7/source-parser-node.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import {
   commonJsModuleSyntaxDiag,
@@ -136,6 +138,10 @@ const FORCED_OPTIONS: ts.Ts7CompilerOptions = {
   checkJs: true,
   resolveJsonModule: true,
   noEmit: true,
+  // JSX never reaches the checker (jsx-rewrite.ts turns it into runtime calls first), but importing a .tsx or .jsx
+  // file at all needs the option set (TS6142).
+  // The tsconfig spelling: serializeOptions passes the value through as written.
+  jsx: "preserve" as unknown as NonNullable<ts.Ts7CompilerOptions["jsx"]>,
 };
 
 /** The tsconfig's compilerOptions as JSONC (browser target adoption). */
@@ -910,7 +916,8 @@ export function loadProgram(
   // resolve.ts answers the same sibling for scriptc's own edges).
   const npmShadow = npmStaticFsShadow(services);
   const fsShadow = {
-    readFile: (path: string) => npmShadow?.readFile(path),
+    // A .tsx/.jsx file with JSX reaches the checker rewritten into calls of its JSX runtime (jsx-rewrite.ts).
+    readFile: (path: string) => npmShadow?.readFile(path) ?? jsxShadow(path),
     hideFile: (path: string) =>
       (npmShadow?.hideFile(path) ?? false) || projectDtsRuntimeSibling(path) !== null,
   };
@@ -2064,7 +2071,9 @@ function npmStaticProgramDep(
   packageName: string,
   resolvedFile: string,
 ): ts.SourceFile | null {
-  if (!isJsSourceFileName(resolvedFile)) {
+  // (A package that ships its TypeScript sources resolves to a source file, never a declaration: that file compiles.)
+  const tsSource = /\.(?:ts|tsx|mts|cts)$/.test(resolvedFile) && !/\.d\.[mc]?ts$/.test(resolvedFile);
+  if (!isJsSourceFileName(resolvedFile) && !tsSource) {
     reportNpmStaticOffender(
       packageName,
       `its import resolves to '${resolvedFile}', not to runtime JavaScript`,
@@ -3909,4 +3918,18 @@ export function isCjsExportTableLiteral(obj: ts.ObjectLiteralExpression): boolea
     }
   }
   return false;
+}
+
+/** A .tsx or .jsx file's text with its JSX rewritten into runtime calls (jsx-rewrite.ts), or undefined to read it as
+ * it is. One rewrite per file text. */
+const jsxRewrites = new Map<string, { text: string; out: string | null }>();
+function jsxShadow(path: string): string | undefined {
+  if (!/\.(tsx|jsx)$/.test(path)) return undefined;
+  let text: string;
+  try { text = browserRead(path, "utf8"); } catch { return undefined; }
+  const known = jsxRewrites.get(path);
+  if (known && known.text === text) return known.out ?? undefined;
+  const out = rewriteJsx(path, text, parseSourceFile);
+  jsxRewrites.set(path, { text, out });
+  return out ?? undefined;
 }

@@ -360,6 +360,13 @@ export function resolveRelativeModule(fromFile: string, specifier: string): stri
     // The one TypeScript edge a package file has: the import an intrinsics manifest's substitution adds, naming its
     // replacement module exactly (intrinsic-substitutions.ts).
     if (isSubstitutionReplacement(base)) return normalizeResolvedPath(base);
+    // A package that ships its TypeScript sources (exports naming `./src/index.ts`): a source file's relative edge
+    // spells the emitted name (`./effects.js`) and means its TypeScript twin, as TypeScript resolves it. Declaration
+    // files never answer.
+    if (/\.(?:ts|tsx|mts|cts)$/.test(fromFile) && !/\.d\.[mc]?ts$/.test(fromFile)) {
+      const source = loadAsFile(base);
+      if (source !== null && !/\.d\.(?:[mc]?ts|json\.ts)$/.test(source)) return normalizeResolvedAnswer(source);
+    }
     return normalizeResolvedAnswer(loadAsJsFile(base) ?? loadAsJsDirectory(base));
   }
   const answer = loadAsFile(base) ?? loadAsDirectory(base);
@@ -950,7 +957,9 @@ export function resolveBareModule(
   if (mode === "types-only") return passOnce("types");
   if (mode === "runtime-source" || mode === "condition-source") return passOnce("source");
   if (mode === "runtime-js") return passOnce("js");
-  return npmStatic ? passOnce("js") : (passOnce("types") ?? passOnce("js"));
+  // An opted-in package that ships its TypeScript sources and no JavaScript (an exports map naming `./src/index.ts`, the
+  // showcase's typed a UI renderer packages) answers its source: the program compiles it like any program module.
+  return npmStatic ? (passOnce("js") ?? passOnce("source")) : (passOnce("types") ?? passOnce("js"));
 }
 
 /** A workspace-linked bare package whose executable entry is TypeScript,

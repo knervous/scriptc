@@ -65,7 +65,7 @@ export interface AppliedSubstitution {
   module: string;
   target: string;
   with: string;
-  precision: "exact" | "relaxed-f32";
+  precision: "exact" | "relaxed-f32" | "fast-f32";
   body: string;
   /** Rounds the build-time equivalence check ran. */
   checked: number;

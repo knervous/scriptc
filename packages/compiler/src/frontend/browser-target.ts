@@ -35,6 +35,11 @@ export const jsTypedObjectsEnabled = (): boolean => browser && native && process
 /** experimentalPageBuffersStayPage (browser native dyn): a typed-array construction in JavaScript over a buffer the
  * checker cannot prove compiled is decided at run time (containers/bytes.ts), and typed code adopts a page buffer at
  * its binding (arrayBuffer.adopt). */
+/** experimentalTsFences (exploratory wasmgc builds only): a TypeScript statement with no lowering compiles to a runtime
+ * fence, as a JavaScript one does, instead of failing the build. Release builds never set it. */
+let tsFences = false;
+export const setTsFences = (on: boolean): void => { tsFences = on; };
+export const tsFencesEnabled = (): boolean => tsFences;
 let pageBuffersStayPage = false;
 export const setPageBuffersStayPage = (on: boolean): void => { pageBuffersStayPage = on; };
 export const pageBuffersStayPageEnabled = (): boolean => pageBuffersStayPage;

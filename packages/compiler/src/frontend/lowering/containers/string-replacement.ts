@@ -56,8 +56,28 @@ export function lowerStringReplacement(
       return lowerer.coerceInto(call, result, STRING);
     }
   }
+  // Native dyn: a callback the typed helper cannot take (untyped parameters, or a JavaScript callback's own signature:
+  // `"a-b".replace("-", (m, at) => ...)`) runs through the string's own method on the untyped value, spec-exact.
+  if (nativeDyn() && replacement.type.kind === "func" && lowerer.dynConvertible(replacement.type)) {
+    const full = [STRING, F64, STRING];
+    const typedCallback = replacement.type.ret.kind === "string" && replacement.type.params.length <= full.length &&
+      replacement.type.params.every((type, index) => typeEquals(type, full[index]!));
+    if (!typedCallback) {
+      const result: IrExpr = { kind: "dynInvoke", recv: lowerer.coerceToExpected(receiver, DYN), method, calleeName: `${method}`,
+        args: [lowerer.coerceToExpected(search, DYN), lowerer.coerceToExpected(replacement, DYN)], type: DYN, loc };
+      return lowerer.coerceInto(call, result, STRING);
+    }
+  }
   if (search.type.kind === "dyn" || replacement.type.kind === "dyn") {
     if (replacement.type.kind === "func") {
+      // Native dyn: an untyped pattern (a regular expression or a string) with a callback replacement (Babylon Lite's
+      // shader templating: `tpl.replace(SLOT_RE, (_, slot) => ...)`) runs through the string's own method on the untyped
+      // value, spec-exact for either pattern and any callback signature, as the native host's path above does.
+      if (nativeDyn() && lowerer.dynConvertible(replacement.type)) {
+        const result: IrExpr = { kind: "dynInvoke", recv: lowerer.coerceToExpected(receiver, DYN), method, calleeName: `${method}`,
+          args: [lowerer.coerceToExpected(search, DYN), lowerer.coerceToExpected(replacement, DYN)], type: DYN, loc };
+        return lowerer.coerceInto(call, result, STRING);
+      }
       lowerer.noLowering(`string .${method} with checked search values and callbacks`, call);
     }
     // Evaluate all inputs once before choosing the search protocol. Regexes

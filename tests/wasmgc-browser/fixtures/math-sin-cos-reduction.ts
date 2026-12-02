@@ -2,6 +2,7 @@
 // compute both sin and cos of one argument (they share one evaluation). Values whose result is exact on every host print
 // their bits; others print 12 significant digits (V8 built for arm64 fuses multiply-adds, so its last bit can differ by
 // host); dense sweeps print sums.
+// @options: {"hostMath": false, "fastMath": false}
 const scratch = new Float64Array(1);
 const halves = new Uint32Array(scratch.buffer);
 const hex = (v: number): string => {

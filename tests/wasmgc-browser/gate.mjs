@@ -249,9 +249,9 @@ const batch = noBatch ? undefined : names.map(fixtureFile);
 const acc = { compileMs: 0, runMs: 0 };
 // Exact process outcome: exit status, or the signal/timeout/spawn failure that replaced it.
 // Each fixture runs from its own directory.
-const run = (args, env, cwd) => {
+const run = (args, env, cwd, nodeArgs = []) => {
   const t = performance.now();
-  const r = spawnSync(process.execPath, [...wasmNodeArgs, "--import", prelude, ...args], { cwd, encoding: "utf8", timeout: 20000, ...(env ? { env: { ...process.env, ...env } } : {}) });
+  const r = spawnSync(process.execPath, [...wasmNodeArgs, ...nodeArgs, "--import", prelude, ...args], { cwd, encoding: "utf8", timeout: 20000, ...(env ? { env: { ...process.env, ...env } } : {}) });
   acc.runMs += performance.now() - t;
   const outcome = r.error ? (r.error.code === "ETIMEDOUT" ? "timeout" : `spawn:${r.error.code}`) : r.signal ? `signal:${r.signal}` : `exit:${r.status}`;
   // The first error line, normalized (paths and wasm offsets differ by build).
@@ -332,7 +332,11 @@ async function check(compile, name) {
   // The browser lanes' page is Node plus the prelude: a dom-only fixture's runs (the JavaScript oracle's and the build's)
   // get the browser behaviours Node lacks from the prelude (timers with number handles).
   const worldEnv = world === "dom-only" ? { SCRIPTC_GATE_WORLD: "dom-only" } : undefined;
-  const jsRun = refuse ? null : run([file], worldEnv, path.dirname(file));
+  // A fixture that imports a .tsx or .jsx file: Node's own type stripping cannot load JSX, so its JavaScript oracle runs
+  // through the tsx loader (esbuild's JSX transform, an independent compile of the same source) under the wasmgc
+  // condition, which resolves packages to the sources the compiled build reads.
+  const jsxOracle = /from\s+["'][^"']+\.(?:tsx|jsx)["']/.test(src) ? ["--import", "tsx", "--conditions", "wasmgc"] : [];
+  const jsRun = refuse ? null : run([file], worldEnv, path.dirname(file), jsxOracle);
   // A profile divergence is judged against its declared output, never silently.
   const nativeFence = nativeRefusal ? /^\/\/ @expect-native-fence: (.+)$/m.exec(src)?.[1]?.trim() : undefined;
   // @release-refuses: <diagnostic substring>: the dev build runs and matches; a strict release build (--strict-release / --production)

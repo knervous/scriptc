@@ -28,7 +28,7 @@
  * `this` to the returned instance. */
 import * as ts from "../ts7/adapter.js";
 import { varRef } from "../../ir/build.js";
-import { BOOL, DYN, type IrExpr, type IrGlobal, type IrStmt, type IrType, STRING, typeKey } from "../../ir/ir.js";
+import { BOOL, DYN, type IrExpr, type IrGlobal, type IrStmt, type IrType, STRING, UNDEFINED_T, typeKey } from "../../ir/ir.js";
 import { unsupportedDiag } from "../../diagnostics/diagnostic.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import type { ClassInfo } from "./lower-classes.js";
@@ -43,6 +43,9 @@ export interface ConstructorReturnPlan {
   /** The result slot (`C | undefined`), present when some return yields an
    * instance of the class itself. */
   slot: IrGlobal | null;
+  /** JavaScript: the slot for a returned object that is no instance of the class (dyn) and its set flag. Present
+   * when some return may yield one; every construction of the class then answers dyn (constructedValue). */
+  foreign: { value: IrGlobal; set: IrGlobal } | null;
 }
 
 const PRIMITIVE_FLAGS = ts.TypeFlags.Primitive | ts.TypeFlags.EnumLike | ts.TypeFlags.Void | ts.TypeFlags.Never;
@@ -171,7 +174,9 @@ export function constructorReturnPlan(lowerer: Lowerer, info: ClassInfo): Constr
       // `@return {C}` method result) is tested when it returns, whatever
       // the checker infers: it may be the instance itself.
       const runtimeTyped = mapped?.kind === "dyn" && isJsSourceFile(ctor.getSourceFile());
-      returns.set(stmt, instance ? "instance" : shape === "always" && !runtimeTyped ? "object" : "mixed");
+      // In JavaScript an object return of another type is tested at run time too: `new` can answer it (foreign).
+      const foreignOk = info.localClass === undefined && isJsSourceFile(ctor.getSourceFile()) && !insideFinallyTry(stmt, ctor);
+      returns.set(stmt, instance ? "instance" : shape === "always" && !runtimeTyped && !foreignOk ? "object" : "mixed");
     }
     if (returns.size > 0) {
       let slot: IrGlobal | null = null;
@@ -188,7 +193,15 @@ export function constructorReturnPlan(lowerer: Lowerer, info: ClassInfo): Constr
         };
         lowerer.globalsList.push(slot);
       }
-      plan = { returns, slot };
+      let foreign: ConstructorReturnPlan["foreign"] = null;
+      if (runtimeInstance) {
+        foreign = {
+          value: { id: `%g.${info.def.name}.%constructorForeign`, name: `${info.def.name}.%constructorForeign`, type: DYN, mutable: true },
+          set: { id: `%g.${info.def.name}.%constructorForeignSet`, name: `${info.def.name}.%constructorForeignSet`, type: BOOL, mutable: true },
+        };
+        lowerer.globalsList.push(foreign.value, foreign.set);
+      }
+      plan = { returns, slot, foreign };
     }
   }
   lowerer.constructorReturnPlans.set(info.def.name, plan);
@@ -231,10 +244,12 @@ export function lowerConstructorReturn(lowerer: Lowerer, stmt: ts.ReturnStatemen
   const typeIs = (name: string): IrExpr => ({
     kind: "strEq", negated: false, left: typeOf, right: { kind: "strLit", value: name, type: STRING, loc }, type: BOOL, loc,
   });
-  const diag = unsupportedDiag("SC1090", loc, feature);
-  lowerer.runtimeFences.push(diag);
-  const line = ts.getLineAndCharacterOfPosition(stmt.getSourceFile(), loc.start).line + 1;
   const slot = plan.slot;
+  // A foreign object (no instance of the class): `new` answers it (the foreign slot, which constructedValue reads).
+  const foreign = plan.foreign !== null && slot !== null && !insideFinallyTry(stmt, info.ctor) ? plan.foreign : null;
+  const diag = unsupportedDiag("SC1090", loc, feature);
+  if (foreign === null) lowerer.runtimeFences.push(diag);
+  const line = ts.getLineAndCharacterOfPosition(stmt.getSourceFile(), loc.start).line + 1;
   const adopt: IrStmt[] = slot !== null && !insideFinallyTry(stmt, info.ctor) ? [{
     kind: "if",
     cond: { kind: "libCall", fn: "dyn.typedRefIs", args: [read, { kind: "strLit", value: typeKey(instanceType(info)), type: STRING, loc }], type: BOOL, loc },
@@ -257,7 +272,11 @@ export function lowerConstructorReturn(lowerer: Lowerer, stmt: ts.ReturnStatemen
           right: { kind: "logical", op: "&&", left: typeIs("object"), right: lowerer.ensureBool(read, stmt.expression), type: BOOL, loc },
           type: BOOL, loc,
         },
-        then: [...adopt, { kind: "runtimeFence", code: diag.code, message: `${diag.message} [${diag.code} at ${loc.file}:${line}]`, loc }],
+        then: [...adopt, ...(foreign !== null ? [
+          { kind: "assign", localId: foreign.value.id, value: read, loc } as IrStmt,
+          { kind: "assign", localId: foreign.set.id, value: { kind: "boolLit", value: true, type: BOOL, loc }, loc } as IrStmt,
+          { kind: "return", value: null, loc } as IrStmt,
+        ] : [{ kind: "runtimeFence", code: diag.code, message: `${diag.message} [${diag.code} at ${loc.file}:${line}]`, loc } as IrStmt])],
         else_: null,
         loc,
       },
@@ -272,8 +291,46 @@ export function lowerConstructorReturn(lowerer: Lowerer, stmt: ts.ReturnStatemen
  * classes without a result slot. The slot is read and cleared by a
  * per-class helper, so every construction site shares one protocol. */
 export function constructedValue(lowerer: Lowerer, info: ClassInfo, constructed: IrExpr): IrExpr {
-  const slot = constructorReturnPlan(lowerer, info)?.slot;
+  const plan = constructorReturnPlan(lowerer, info);
+  const slot = plan?.slot;
   if (!slot) return constructed;
+  const foreign = plan!.foreign;
+  if (foreign === null) return constructedInstance(lowerer, info, slot, constructed);
+  // The constructor may have returned an object that is no instance of the class: `new` answers it, so every
+  // construction of the class is dyn.
+  const loc = constructed.loc;
+  const name = `%${info.def.name}.%constructedAny`;
+  if (!lowerer.liftedFns.some((fn) => fn.name === name)) {
+    const type = instanceType(info);
+    const instance = { id: "instance.0", name: "instance", type, mutable: false };
+    const returned = { id: "returned.0", name: "returned", type: DYN, mutable: false };
+    const undef: IrExpr = { kind: "dynFrom", value: { kind: "unitLit", unit: "undefined", type: UNDEFINED_T, loc }, type: DYN, loc };
+    lowerer.liftedFns.push({
+      name,
+      params: [{ localId: instance.id, name: instance.name, type }],
+      returnType: DYN,
+      locals: [instance, returned],
+      body: [
+        {
+          kind: "if", cond: varRef(foreign.set.id, BOOL, loc),
+          then: [
+            { kind: "varDecl", localId: returned.id, init: varRef(foreign.value.id, DYN, loc), loc },
+            { kind: "assign", localId: foreign.set.id, value: { kind: "boolLit", value: false, type: BOOL, loc }, loc },
+            { kind: "assign", localId: foreign.value.id, value: undef, loc },
+            { kind: "return", value: varRef(returned.id, DYN, loc), loc },
+          ],
+          else_: null, loc,
+        },
+        { kind: "return", value: lowerer.coerceToExpected(constructedInstance(lowerer, info, slot, varRef(instance.id, type, loc)), DYN), loc },
+      ],
+      loc,
+    });
+  }
+  return { kind: "call", callee: name, args: [constructed], type: DYN, loc };
+}
+
+/** The constructed instance, or the instance of the class its constructor returned (the result slot). */
+function constructedInstance(lowerer: Lowerer, info: ClassInfo, slot: IrGlobal, constructed: IrExpr): IrExpr {
   const loc = constructed.loc;
   const type = instanceType(info);
   const name = `%${info.def.name}.%constructed`;

@@ -49,6 +49,32 @@ test("a platform constructor that refuses resizable views constructs from a copy
   expect(isResizable(made.data.buffer)).toBe(false);
 });
 
+test("a platform constructor that refuses resizable views among its parts constructs from copies", () => {
+  // Blob and File take a sequence of BufferSources: the views sit one level down, in the parts array.
+  class Parts {
+    readonly bytes: number[] = [];
+    constructor(parts: unknown[], readonly options?: { type?: string }) {
+      for (const part of parts) {
+        if (typeof part === "string") { this.bytes.push(part.length); continue; }
+        const v = part as Uint8Array;
+        if (isResizable(v.buffer)) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be resizable.");
+        this.bytes.push(...Array.from(v));
+      }
+    }
+  }
+  const Bound = Parts.bind(null) as unknown as typeof Parts;
+  const v = view(512, 3), w = view(520, 2);
+  v.set([1, 2, 3]);
+  w.set([8, 9]);
+  const made = host["js.construct"]!(Bound, [[v, "ab", w], { type: "image/vnd.radiance" }]) as Parts;
+  expect(made.bytes).toEqual([1, 2, 3, 2, 8, 9]);
+  expect(made.options?.type).toBe("image/vnd.radiance");
+  // Learned: the next construction copies at once, and the compiled bytes are untouched.
+  v.set([4, 5, 6]);
+  expect((host["js.construct"]!(Bound, [[v]]) as Parts).bytes).toEqual([4, 5, 6]);
+  expect(Array.from(new Uint8Array(resizable, 512, 3))).toEqual([4, 5, 6]);
+});
+
 // Compiled storage's buffer, as untyped compiled code reads it (`x.buffer`, `x.byteOffset`), and the views a
 // typed-array or DataView constructor builds over it (`new U8(x.buffer, x.byteOffset, n)` through the page's
 // constructor): the pair addresses x's own bytes, and the views alias them.

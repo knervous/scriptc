@@ -45,10 +45,22 @@ export function integerArithmeticRange(op: string, left: IntegerRange, right: In
  * `inBounds`: the typed-array element reads already proved to have their
  * element (findBytesBounds), the only reads given their kind's range.
  * `entry`: ranges the caller proves for locals on entry (the WasmGC backend's
- * int32 call ABI parameters); empty by default. */
+ * int32 call ABI parameters); empty by default.
+ *
+ * Strided counters: a `for` counter stepping by a literal k (|k| from 2 to
+ * MAX_STRIDE) from one start value s0, under a condition comparing it with a
+ * literal L (`c < 16`, `c <= 12`, `c > -1`), holds s0 + n·k and nothing else.
+ * At the head it stays within s0 and L plus one step; in the body it is at
+ * most the last such value the condition admits, so `for (c = 0; c < 16;
+ * c += 4)` reads `c` as [0, 12], not [0, 15], and `out[o + c + 3]` spans
+ * o .. o + 15: a 16-element matrix at the end of its array is in range for
+ * the bounds versions (typed-array-bounds.ts) and the backend's int32 loop
+ * copies. SCRIPTC_WASMGC_NO_STRIDED_RANGES=1 turns it off. */
+const MAX_STRIDE = 4096;
 export function analyzeIntegerRanges(fn: IrFunction, inBounds: ReadonlySet<unknown> = new Set(), entry: ReadonlyMap<string, IntegerRange> = new Map()): IntegerRanges {
   const ranges = new Map<IrExpr, IntegerRange | null>();
   if (fn.async || fn.generator) return ranges;
+  const strided = typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_NO_STRIDED_RANGES"] !== "1";
   const captures = new Set([...(fn.captures ?? []), ...(fn.classCaptures ?? [])].map((c) => c.localId));
   const eligible = new Set(fn.locals.filter((l) => l.type.kind === "f64" && !l.boxed && !l.tdz && !captures.has(l.id)).map((l) => l.id));
 
@@ -208,7 +220,9 @@ export function analyzeIntegerRanges(fn: IrFunction, inBounds: ReadonlySet<unkno
     }
     return remember(e, range);
   }
-  function induction(s: IrStmt & { kind: "for" }, facts: Facts): { id: string; range: IntegerRange } | null {
+  /** The counter of a `for` loop and its range at the loop's head; a strided counter (see above) also gives its start
+   * and step, so the body's range can be cut to the values the stride reaches. */
+  function induction(s: IrStmt & { kind: "for" }, facts: Facts): { id: string; range: IntegerRange; stride?: { start: number; step: number } } | null {
     if (s.init?.kind !== "varDecl" || !eligible.has(s.init.localId)) return null;
     const id = s.init.localId, start = facts.get(id);
     if (!start) return null;
@@ -218,8 +232,27 @@ export function analyzeIntegerRanges(fn: IrFunction, inBounds: ReadonlySet<unkno
         update.value.left.kind === "varRef" && update.value.left.localId === id && update.value.right.kind === "numLit" && update.value.right.value === 1) {
       step = update.value.op === "+" ? 1 : update.value.op === "-" ? -1 : 0;
     } else if (update?.kind === "exprStmt" && update.expr.kind === "incDec" && update.expr.localId === id) step = update.expr.op === "+" ? 1 : -1;
-    if (!step || s.body.some((node) => writes(node).has(id)) || s.cond && writes(s.cond).has(id)) return null;
-    return { id, range: step > 0 ? { min: start.min, max: EXACT_LIMIT } : { min: -EXACT_LIMIT, max: start.max } };
+    if (s.body.some((node) => writes(node).has(id)) || s.cond && writes(s.cond).has(id)) return null;
+    if (step) return { id, range: step > 0 ? { min: start.min, max: EXACT_LIMIT } : { min: -EXACT_LIMIT, max: start.max } };
+    // A strided counter: `i = i + k` or `i = i - k` from one start value, compared with a literal in the direction it moves.
+    if (!strided || start.min !== start.max || update?.kind !== "assign" || update.localId !== id) return null;
+    const v = update.value, cond = s.cond;
+    if (v.kind !== "bin" || (v.op !== "+" && v.op !== "-") || v.left.kind !== "varRef" || v.left.localId !== id || v.right.kind !== "numLit") return null;
+    const k = v.op === "+" ? v.right.value : -v.right.value;
+    if (!Number.isInteger(k) || Math.abs(k) < 2 || Math.abs(k) > MAX_STRIDE) return null;
+    if (cond?.kind !== "bin" || cond.left.kind !== "varRef" || cond.left.localId !== id || cond.right.kind !== "numLit") return null;
+    const limit = cond.right.value, s0 = start.min;
+    if (!Number.isSafeInteger(limit) || Math.abs(limit) > 2 ** 52) return null;
+    // The last value the condition admits, then the head's range: the start, or up to one step past that value.
+    if (k > 0 && (cond.op === "<" || cond.op === "<=")) {
+      const last = cond.op === "<" ? limit - 1 : limit;
+      return { id, range: { min: s0, max: Math.max(s0, last + k) }, stride: { start: s0, step: k } };
+    }
+    if (k < 0 && (cond.op === ">" || cond.op === ">=")) {
+      const last = cond.op === ">" ? limit + 1 : limit;
+      return { id, range: { min: Math.min(s0, last + k), max: s0 }, stride: { start: s0, step: k } };
+    }
+    return null;
   }
   function body(stmts: IrStmt[], facts: Facts): void {
     for (const s of stmts) {
@@ -253,6 +286,13 @@ export function analyzeIntegerRanges(fn: IrFunction, inBounds: ReadonlySet<unkno
           if (s.cond) expr(s.cond, loop);
           const inside = new Map(loop);
           if (s.cond) refine(s.cond, true, inside);
+          // A strided counter in the body: only start + n·step, so the bound the condition gives moves to the last of those.
+          const r = counter?.stride ? inside.get(counter.id) : undefined;
+          if (r && counter?.stride) {
+            const { start, step } = counter.stride;
+            if (step > 0 && r.max >= start) inside.set(counter.id, { min: r.min, max: start + step * Math.floor((r.max - start) / step) });
+            else if (step < 0 && r.min <= start) inside.set(counter.id, { min: start + step * Math.floor((start - r.min) / -step), max: r.max });
+          }
           body(s.body, inside);
           // Continue can bypass any body assignment. The update therefore
           // starts from header invariants rather than the body's exit facts,

@@ -9,12 +9,12 @@ import { InternalCompilerError } from "../../errors.js";
 import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrMapIntrinsicMethod, type IrParam, type IrRecordShape, type IrSetIntrinsicMethod, type IrStmt, type IrType, JSVAL, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, funcOf, isPrimitiveCollectionKey, isRefCounted, isSupportedArrayElem, isSupportedIndexValue, isUnitType, typeEquals } from "../../ir/ir.js";
-import { ARRAY_METHODS, COLLECTION_ITERATOR_METHODS, MAP_METHODS, SET_COMBINE_METHODS, SET_METHODS } from "./surfaces.js";
+import { ARRAY_METHODS, COLLECTION_ITERATOR_METHODS, MAP_METHODS, SET_COMBINE_METHODS, SET_METHODS, stdlibGlobalNameOf } from "./surfaces.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 import { forOfVarTarget, lowerDestructuringAssign } from "./lower-stmts.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import { dynCallArgs, islandPrimitiveExit, lowerDynDispatchMethodCall } from "./lower-calls.js";
-import { pageIterableSpread } from "./lower-exprs.js";
+import { pageIterableSpread, primitiveCtorClosure } from "./lower-exprs.js";
 import { buildArraySortFn } from "./lower-array-sort.js";
 import { arrayIndexPresent, arrayValueRead, arrayValueStore, arrayValueType, currentArrayIndexPresent } from "./array-values.js";
 import { typeKey } from "../type-mapper.js";
@@ -578,7 +578,8 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
         }
         // An array whose element lifts into the receiver's (Child[] onto Base[]): reshaped first, as an array
         // literal's spread is.
-        if (src.type.kind === "array" && !typeEquals(src.type, receiverIr)) src = lowerer.widthCoerce(src, receiverIr) ?? src;
+        // (A tuple spread, `normals.push(...n)` of a `[number, number, number]`, rebuilds as the receiver's array.)
+        if ((src.type.kind === "array" || (src.type.kind === "record" && lowerer.shapes.get(src.type.shapeId)?.tuple === true)) && !typeEquals(src.type, receiverIr)) src = lowerer.widthCoerce(src, receiverIr) ?? src;
         if (!typeEquals(src.type, receiverIr)) {
           lowerer.unsupported(
             "SC1090",
@@ -923,6 +924,18 @@ function lowerArrayFlatCall(
   let remaining = Number.isNaN(depth) || depth <= 0 ? 0 : Math.trunc(depth);
   let result: IrExpr = lowerer.lowerExpr(access.expression);
   let currentType = receiverType;
+  // An array of fixed-length tuples of one element type (`rows.flat()` over `[number, number, number][]`, a UI renderer's
+  // invertRows): each tuple flattens as the array it is in JavaScript, so the rows rebuild as arrays first.
+  {
+    const elem = receiverType.elem;
+    const shape = elem.kind === "record" ? lowerer.shapes.get(elem.shapeId) : undefined;
+    const first = shape?.tuple && shape.fields.length > 0 ? shape.fields[0]!.type : undefined;
+    if (shape && first && remaining > 0 && shape.fields.every((f) => typeEquals(f.type, first))) {
+      const rows = arrayOf(arrayOf(first));
+      const converted = lowerer.widthCoerce(result, rows);
+      if (converted) { result = converted; currentType = rows as IrType & { kind: "array" }; }
+    }
+  }
   let flattened = false;
   while (remaining > 0) {
     const elem = currentType.elem;
@@ -1372,9 +1385,14 @@ function arraySearchHelper(
     if (expectedReturn && (ts.isArrowFunction(argNode) || ts.isFunctionExpression(argNode))) {
       lowerer.contextualFunctionReturns.set(argNode, expectedReturn);
     }
+    // `.some(Boolean)`, `.map(Number)`: the bare constructor in callback position is the coercion (the interned closure
+    // running exact ToBoolean/ToNumber/ToString), in typed code too, where its generic signature has no value form.
+    const primitiveCtor = ts.isIdentifier(argNode) ? stdlibGlobalNameOf(lowerer, argNode) : null;
     let fnArg: IrExpr;
     try {
-      fnArg = lowerer.lowerExpr(argNode);
+      fnArg = primitiveCtor === "String" || primitiveCtor === "Number" || primitiveCtor === "Boolean"
+        ? primitiveCtorClosure(lowerer, primitiveCtor, locOf(argNode), true)
+        : lowerer.lowerExpr(argNode);
     } finally {
       for (const n of overridden) lowerer.chainNarrowedType.delete(n);
       for (const { symbol, previous } of contextual) {
@@ -1384,6 +1402,14 @@ function arraySearchHelper(
       lowerer.implicitParamTypes = previousImplicit;
       if (previousReturn === undefined) lowerer.contextualFunctionReturns.delete(argNode);
       else lowerer.contextualFunctionReturns.set(argNode, previousReturn);
+    }
+    // `.map(Number)`, `.filter(Boolean)`: in browser JavaScript the bare
+    // constructor reads as the page's own (its identity), which is no
+    // compiled function. Called, it is the coercion: the interned closure
+    // running exact ToNumber/ToString/ToBoolean on whatever it is given.
+    if (fnArg.type.kind !== "func" && ts.isIdentifier(argNode)) {
+      const name = stdlibGlobalNameOf(lowerer, argNode);
+      if (name === "String" || name === "Number" || name === "Boolean") fnArg = primitiveCtorClosure(lowerer, name, locOf(argNode), true);
     }
     // A callback can accept a wider parameter type than the array supplies
     // (a reusable predicate over a union is common). Its closure still has
@@ -1399,6 +1425,21 @@ function arraySearchHelper(
       fnArg.type.params.every((param, i) => lowerer.coercibleValue(full[i]!, param))) {
       const callbackType = funcOf(full.slice(0, fnArg.type.params.length), fnArg.type.ret);
       if (!typeEquals(fnArg.type, callbackType)) fnArg = lowerer.coerceToExpected(fnArg, callbackType);
+    }
+    // A callback declared over a narrower record than the elements (`next.map(customOf)`: `next` holds
+    // `EnrolledLayer & { extent }`, `customOf(layer: EnrolledLayer)`): the helper never calls it on a hole (arrayHas
+    // guards each call), so it adapts in two steps: from the element type without its hole arm (the width copy), then
+    // from the slot's `T | undefined` to that arm.
+    if (fnArg.type.kind === "func" && fnArg.type.params.length >= 1 && fnArg.type.params.length <= full.length && full[0]!.kind === "union" &&
+        !fnArg.type.params.every((param, i) => typeEquals(param, full[i]!))) {
+      const element = lowerer.stripUndefinedArm(full[0]!);
+      const present = [element, ...full.slice(1)];
+      if (!typeEquals(element, full[0]!) && fnArg.type.params.every((param, i) => lowerer.coercibleValue(present[i]!, param))) {
+        const narrowed = lowerer.coerceToExpected(fnArg, funcOf(present.slice(0, fnArg.type.params.length), fnArg.type.ret));
+        if (narrowed.type.kind === "func" && lowerer.coercibleValue(full[0]!, element)) {
+          fnArg = lowerer.coerceToExpected(narrowed, funcOf(full.slice(0, narrowed.type.params.length), narrowed.type.ret));
+        }
+      }
     }
     // Array storage widens indexed reads with undefined so holes remain
     // observable. The HOF helper guards every callback behind arrayHas,
@@ -2571,7 +2612,12 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
     const checkerResult = bindUntyped ? valueT : lowerer.irTypeOf(call);
     const unchangedElement = checkerReceiver?.kind === "array" &&
       typeEquals(checkerResult, arrayValueType(lowerer, checkerReceiver.elem));
-    const resultT = bindUntyped ? valueT : checkerResult;
+    // Browser JavaScript types a non-scalar `T | undefined` as an untyped value (irTypeOf: objects and arrays are engine
+    // values there), so a typed receiver's result can be dyn (`waves.find(...)` over a `string[][]`, the value a later
+    // `[1]` reads): the find answers its element value union, which holds the miss, and converts to that dyn.
+    const untypedResult = !bindUntyped && checkerResult.kind === "dyn" && browserTarget() &&
+      isJsSourceFile(call.getSourceFile()) && valueT.kind === "union" && lowerer.armTag(valueT.unionId, UNDEFINED_T) >= 0;
+    const resultT = bindUntyped || untypedResult ? valueT : checkerResult;
     if (resultT.kind !== "union") lowerer.badType(call, lowerer.typeOf(call)); // defensive: T | undefined always maps to a union
     const undefTag = lowerer.armTag(resultT.unionId, UNDEFINED_T);
     if (undefTag < 0) lowerer.badType(call, lowerer.typeOf(call));
@@ -2591,7 +2637,8 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
       if (retag === null) lowerer.unsupported("SC1090", call, `'.${method}' narrowing to an incompatible result layout`);
     }
     const helper = findHelper(lowerer, elem, resultT, undefTag, fnRet, arity, last, loc, retag);
-    return { kind: "call", callee: helper, args: [receiver, fnArg], type: resultT, loc };
+    const found: IrExpr = { kind: "call", callee: helper, args: [receiver, fnArg], type: resultT, loc };
+    return untypedResult ? lowerer.coerceToExpected(found, DYN) : found;
   }
 
 /** ToBoolean of a predicate result inside a synthesized HOF helper — the
@@ -2816,7 +2863,12 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
     if (!argNode) lowerer.unsupported("SC1090", call, "this call form"); // tsc-guarded
     const { fnArg, arity } = hofCallbackArg(lowerer, argNode, [arrayValueType(lowerer, elem)], arrT);
     const fnRet = fnArg.type.ret;
-    if (fnRet.kind === "dyn" || fnRet.kind === "jsval" || (fnRet.kind === "record" && lowerer.shapes.get(fnRet.shapeId)?.tuple)) {
+    // A union whose every arm is an array (`(e) => keep(e) ? [[e, n]] : []`, a one-pair array or none) flattens
+    // every value: JavaScript's own flatMap over the boxed callback, as an untyped result does.
+    // (A tuple arm is an array too: `[[e, n]]` types as a one-element tuple.)
+    const allArrays = fnRet.kind === "union" && (lowerer.unions.get(fnRet.unionId)?.arms.every((a) =>
+      a.kind === "array" || (a.kind === "record" && lowerer.shapes.get(a.shapeId)?.tuple === true)) ?? false);
+    if (fnRet.kind === "dyn" || fnRet.kind === "jsval" || (fnRet.kind === "record" && lowerer.shapes.get(fnRet.shapeId)?.tuple) || allArrays) {
       return { kind: "dynInvoke", recv: { kind: "dynFrom", value: receiver, liveRef: true, type: DYN, loc }, method: "flatMap", calleeName: access.getText(), args: [{ kind: "dynFrom", value: fnArg, type: DYN, loc }], type: DYN, loc };
     }
     if (fnRet.kind === "union") {
@@ -3822,7 +3874,9 @@ export function lowerArrayFromValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
       }
       // Native dyn: any other iterable (a page iterator such as URLSearchParams.keys() or an Intl.Segmenter result, a generator object)
       // iterates through the checked iterator protocol; the elements check into the call's array type.
-      if (nativeDyn() && (src.type.kind === "jsval" || src.type.kind === "generator" || (src.type.kind === "dyn" && args.length === 2) || lowerer.isIterableObject(src.type)) && lowerer.dynConvertible(src.type)) {
+      // (A union source too: `Array.from(this.matrix(layer))` over a `number[] | undefined` the analysis widened a
+      // result to, where an undefined source throws JavaScript's TypeError.)
+      if (nativeDyn() && (src.type.kind === "jsval" || src.type.kind === "generator" || src.type.kind === "union" || (src.type.kind === "dyn" && args.length === 2) || lowerer.isIterableObject(src.type)) && lowerer.dynConvertible(src.type)) {
         const arrT = lowerer.mapTypeOf(lowerer.typeOf(call));
         {
           const fn = ensureArrayFromDirect(lowerer, loc);

@@ -19,7 +19,9 @@ import { unsupportedRuntimeMessage } from "../lib/runtime-check.mjs";
 
 const USAGE = `usage:
   scriptw build <entry.ts> [-o <out>] [--target wasmgc | native | native:<platform>] [--release]
-                [--browser] [--conditions <list>] [--compile-packages <list> [--no-native-any]] [--intrinsics <file>]
+                [--browser] [--no-fast-math] [--no-host-math] [--conditions <list>]
+                [--compile-packages <list> [--no-native-any]]
+                [--intrinsics <file>]
                 [--capabilities <list>] [--targets <list>]
                 [--explain-capabilities]
                 [--host auto|<set>|quickjs] [--host-features <list>] [--explain-host] [--host-lib <archive>]
@@ -50,6 +52,11 @@ const USAGE = `usage:
   ${Object.keys(NATIVE_PLATFORMS).join(", ")}; android-arm64 writes <out>/libmain.so.
 --browser: a page program (DOM, timers, host: modules) for a web page to load with scriptw/host; natively it
   links the host island and a host. run --browser runs one under Node, which has no DOM.
+--no-fast-math (wasmgc): keep Math.sin and Math.cos exact. By default they are the module's fast routines, within
+  2 ulp of the exact result, which also run two at a time in SIMD lanes inside number loops.
+--no-host-math (wasmgc, with --browser): compute Math.sin, Math.cos and Math.tan in the module (the same double on
+  every engine) instead of calling the page's own (the default: the page's bits, the same cost at any argument).
+  With fast math on, this applies to Math.tan alone.
 --host auto (the default): the host pack's smallest set holding the services the program reaches (window,
   gpu, audio, net, rtc; every service when it reads globals by a computed name). --host <set> names one: full
   (generic), ui, headless, offline. --host quickjs links the engine island instead.
@@ -89,7 +96,7 @@ if (unsupported !== null) {
 }
 
 let entry, out, release = false, browser = false, host, hostLib, hostFeatures, explainHost = false;
-let capabilities, targets, conditions, compilePackages, nativeAny, intrinsics, explainCapabilities = false;
+let capabilities, targets, conditions, compilePackages, nativeAny, hostMath, fastMath, intrinsics, explainCapabilities = false;
 let target = "wasmgc";
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -125,6 +132,8 @@ for (let i = 0; i < argv.length; i++) {
     if (list === undefined || !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+(,(@[a-z0-9._-]+\/)?[a-z0-9._-]+)*$/.test(list)) { console.error("scriptw: --compile-packages takes a comma-separated list of npm package names"); process.exit(2); }
     compilePackages = list.split(",");
   } else if (a === "--no-native-any") nativeAny = false;
+  else if (a === "--no-host-math") hostMath = false;
+  else if (a === "--no-fast-math") fastMath = false;
   else if (a === "--intrinsics") {
     const file = argv[++i];
     if (file === undefined || file.startsWith("--")) { console.error("scriptw: --intrinsics takes a manifest file"); process.exit(2); }
@@ -147,7 +156,7 @@ if (!fs.existsSync(entry)) { console.error(`scriptw: ${entry} does not exist`); 
 const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
 
 async function build(source, outPath) {
-  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
+  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
   if (!r.ok) {
     for (const d of r.diagnostics) console.error(formatDiagnostic(d));
     process.exit(1);

@@ -2,6 +2,7 @@
 // storage, integer offsets in bounds), and both must print the same digits. Covers f32 rounding at the store, edge
 // values, the destination aliasing either input at equal and different offsets, mixed storage and offsets the vector
 // path does not take (out of bounds, fractional), and the plain-array form.
+// @options: {"fastMath": false}
 import { mat4MulElements, mat4MulInto } from "../../../packages/intrinsics/math3d.ts";
 
 const edges = [0, -0, 1, -1.5, 0.1, 1e-310, 3.4028234663852886e38, 1e300, Infinity, -Infinity, NaN, 2 ** -100, 7];

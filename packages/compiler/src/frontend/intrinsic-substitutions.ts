@@ -15,7 +15,9 @@
  * - Equivalence check: before the build, both functions run under Node on generated inputs (edge values, f32/f64/plain
  *   storage, aliased arguments) and every output must match: the return value, each argument's final contents and any
  *   exception. `exact` compares numbers with Object.is (bit-identical, NaN payloads aside: JavaScript does not expose
- *   them); `relaxed-f32` within a stated number of f32 ulps. A kernel with a SIMD path is checked twice, the second
+ *   them); `relaxed-f32` within a stated number of f32 ulps; `fast-f32` (a fastMath kernel computing in f32 lanes) on
+ *   finite inputs, within a stated number of f32 ulps of the largest finite magnitude the call reads or writes, the
+ *   error bound of f32 sums of products. A kernel with a SIMD path is checked twice, the second
  *   time with the SIMD library's lane-exact fallback taking the vector path. A mismatch refuses the build. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -50,8 +52,9 @@ export interface SubstitutionEntry {
   member?: string;
   /** `<module specifier>#<export>`: relative to the manifest's directory, or a package specifier (`scriptw/math3d`). */
   with: string;
-  precision?: "exact" | "relaxed-f32";
-  /** relaxed-f32: the largest difference allowed, in f32 ulps of the larger magnitude. */
+  precision?: "exact" | "relaxed-f32" | "fast-f32";
+  /** relaxed-f32: the largest difference allowed, in f32 ulps of the larger magnitude; fast-f32: in f32 ulps of the
+   * largest finite magnitude among the call's arguments and result. */
   ulps?: number;
   /** `sha256:<hex>` of the original function's tokens. */
   body?: string;
@@ -72,7 +75,7 @@ export interface ActiveSubstitution {
   module: string;
   target: string;
   with: string;
-  precision: "exact" | "relaxed-f32";
+  precision: "exact" | "relaxed-f32" | "fast-f32";
   body: string;
   /** Rounds the equivalence check ran (each case and path). */
   checked: number;
@@ -340,9 +343,9 @@ export async function planSubstitutions(manifest: string | IntrinsicsManifest, e
       refuse("an entry needs package, version, module, with, and one of export or member"); continue;
     }
     const precision = e.precision ?? "exact";
-    if (precision !== "exact" && precision !== "relaxed-f32") { refuse(`precision must be "exact" or "relaxed-f32"`); continue; }
-    if (precision === "relaxed-f32" && options.strictMath) { refuse("a relaxed-f32 substitution is refused under math=strict"); continue; }
-    if (precision === "relaxed-f32" && !(typeof e.ulps === "number" && e.ulps >= 0)) { refuse("a relaxed-f32 substitution states its bound in ulps"); continue; }
+    if (precision !== "exact" && precision !== "relaxed-f32" && precision !== "fast-f32") { refuse(`precision must be "exact", "relaxed-f32" or "fast-f32"`); continue; }
+    if (precision !== "exact" && options.strictMath) { refuse(`a ${precision} substitution is refused under math=strict`); continue; }
+    if (precision !== "exact" && !(typeof e.ulps === "number" && e.ulps >= 0)) { refuse(`a ${precision} substitution states its bound in ulps`); continue; }
     if (!compiled.includes(e.package)) { disable(`${e.package} is not compiled into the module (--compile-packages)`); continue; }
     const pkgDir = packageDir(dirname(resolve(entryPath)), e.package);
     if (!pkgDir) { disable(`${e.package} is not installed`); continue; }
@@ -424,6 +427,9 @@ async function simdLibraries(replacementFile: string): Promise<{ v128: { availab
 
 const EDGES = [0, -0, 1, -1, 0.5, -2, 3, NaN, Infinity, -Infinity, 5e-324, -5e-324, 2.2250738585072014e-308, 1e-310,
   1.401298464324817e-45, 1.1754943508222875e-38, 3.4028234663852886e38, 2 ** 100, 2 ** -100, -(2 ** 100), 1e308, 0.1, 1 / 3];
+/** The edge values a fast-f32 kernel is checked on: finite, and whose products stay normal f32 numbers (a fast kernel
+ * computes in f32 lanes, so overflow, underflow and non-finite inputs are where it is allowed to differ). */
+const FINITE_EDGES = [0, -0, 1, -1, 0.5, -2, 3, 0.1, 1 / 3, 1024, -1 / 1024];
 
 /** A deterministic generator (xorshift32). */
 function rng(seed: number): () => number {
@@ -445,10 +451,11 @@ function recorder(): Recorder {
 }
 const isRecorder = (v: unknown): v is Recorder => typeof v === "function" && RECORDED in v;
 
-function generate(c: CheckCase, seed: number, edgeRate: number): Inputs {
+function generate(c: CheckCase, seed: number, edgeRate: number, finite = false): Inputs {
   const r = rng(seed);
+  const edges = finite ? FINITE_EDGES : EDGES;
   const num = (): number => {
-    if (r() < edgeRate) return EDGES[Math.floor(r() * EDGES.length)]!;
+    if (r() < edgeRate) return edges[Math.floor(r() * edges.length)]!;
     const k = r();
     if (k < 0.2) return Math.floor(r() * 9) - 4;
     return (r() < 0.5 ? -1 : 1) * r() * 2 ** (Math.floor(r() * 16) - 8);
@@ -489,9 +496,23 @@ const ULP_F32 = (x: number): number => {
 };
 
 /** Where two runs' observable states first differ, or null. Objects correspond by position in the inputs. */
-function difference(a: Inputs & { out: Outcome }, b: Inputs & { out: Outcome }, ulps: number | null): string | null {
+function difference(a: Inputs & { out: Outcome }, b: Inputs & { out: Outcome }, ulps: number | null, fast = false): string | null {
+  // fast-f32: every number against the largest finite magnitude either run's state holds (an f32 sum of products errs
+  // by ulps of its largest term, not of its result).
+  let scale = 0;
+  if (fast) {
+    const seen = new Set<unknown>();
+    const largest = (v: unknown): void => {
+      if (typeof v === "number") { if (Number.isFinite(v)) scale = Math.max(scale, Math.abs(v)); return; }
+      if (v === null || typeof v !== "object" || seen.has(v)) return;
+      seen.add(v);
+      if (ArrayBuffer.isView(v) && !(v instanceof DataView)) { for (const x of Array.from(v as unknown as ArrayLike<number>)) largest(x); return; }
+      for (const x of Object.values(v)) largest(x);
+    };
+    for (const st of [a, b]) { largest(st.self); st.args.forEach(largest); largest(st.out.value); }
+  }
   const same = (x: number, y: number): boolean => Object.is(x, y) || (ulps !== null && x === x && y === y && Number.isFinite(x) && Number.isFinite(y)
-    && Math.abs(x - y) <= ulps * ULP_F32(Math.max(Math.abs(x), Math.abs(y))));
+    && Math.abs(x - y) <= ulps * ULP_F32(Math.max(Math.abs(x), Math.abs(y), scale)));
   const seenA = new Map<unknown, unknown>();
   const walk = (x: unknown, y: unknown, path: string): string | null => {
     if (typeof x === "number" && typeof y === "number") return same(x, y) ? null : `${path}: original ${Object.is(x, -0) ? "-0" : x}, substitute ${Object.is(y, -0) ? "-0" : y}`;
@@ -541,7 +562,7 @@ async function checkEquivalence(s: ActiveSubstitution, e: SubstitutionEntry, kin
     if (typeof replacement !== "function") return `${s.with} is not a function`;
   } catch (err) { return `cannot load ${s.replacementFile} under Node for the check: ${(err as Error).message}`; }
   const libs = await simdLibraries(s.replacementFile);
-  const ulps = s.precision === "relaxed-f32" ? e.ulps! : null;
+  const ulps = s.precision !== "exact" ? e.ulps! : null, fast = s.precision === "fast-f32";
   const rounds = Math.max(1, e.check!.rounds ?? 64);
   let count = 0;
   const paths = libs.length ? [false, true] : [false];
@@ -554,10 +575,10 @@ async function checkEquivalence(s: ActiveSubstitution, e: SubstitutionEntry, kin
           const seed = (s.entry + 1) * 7919 + ci * 104729 + round * 31 + 1;
           const edgeRate = [0, 0.1, 0.3, 1][round % 4]!;
           let a: Inputs, b: Inputs;
-          try { a = generate(c, seed, edgeRate); b = generate(c, seed, edgeRate); } catch (err) { return (err as Error).message; }
+          try { a = generate(c, seed, edgeRate, fast); b = generate(c, seed, edgeRate, fast); } catch (err) { return (err as Error).message; }
           const outA = run(() => original.apply(a.self, a.args));
           const outB = run(() => (s.method ? replacement(b.self, ...b.args) : replacement(...b.args)));
-          const d = difference({ ...a, out: outA }, { ...b, out: outB }, ulps);
+          const d = difference({ ...a, out: outA }, { ...b, out: outB }, ulps, fast);
           if (d) return `the substitute differs from the original${vector ? " on its SIMD path" : ""} (case ${ci}, round ${round}): ${d}`;
           count++;
         }

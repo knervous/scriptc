@@ -9781,6 +9781,23 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
     }
   }
 
+  /** Promise.race entries converted to promises of the result's own type (coerceToExpected's promise adapters), or null
+   * when one does not convert (its diagnostics are dropped: the caller takes the dynamic call instead). */
+  function adaptRaceEntries(lowerer: Lowerer, nodes: readonly ts.Expression[], lowered: readonly IrExpr[], resultT: IrType): IrExpr[] | null {
+    const saved = lowerer.diagSink;
+    const captured: typeof lowerer.diags = [];
+    lowerer.diagSink = captured;
+    try {
+      const out = lowered.map((entry, i) => entry.type.kind === "promise" && typeEquals(entry.type, resultT) ? entry : lowerer.coerceInto(nodes[i]!, entry, resultT));
+      return captured.length === 0 && out.every((e) => e.type.kind === "promise") ? out : null;
+    } catch (error) {
+      if (error instanceof PoisonError) return null;
+      throw error;
+    } finally {
+      lowerer.diagSink = saved;
+    }
+  }
+
   /** `Promise.race([...])` on THE Promise global: the entries lower
    * individually (the array never materializes — promise-element arrays
    * have no representation) into a promise.race intrinsic; the result
@@ -9873,6 +9890,14 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
             );
           }
         });
+      }
+      // Typed code whose entries are not all the result's type or one of its arms (a Promise<unknown> timer beside a
+      // caught Promise<T | undefined>, a Promise<never> deadline beside the work): each entry is adapted into a promise
+      // of the result's inner type, as the slot conversion adapts any promise flowing into a wider promise slot, when
+      // every one converts. Otherwise, as in JavaScript, the dynamic call.
+      if (resultT?.kind === "promise" && !lowered.every(compatible) && !isJsSourceFile(call.getSourceFile())) {
+        const adapted = adaptRaceEntries(lowerer, argNode.elements, lowered, resultT);
+        if (adapted) return { kind: "intrinsic", name: "promise.race", args: adapted, type: resultT, loc };
       }
       if (resultT?.kind !== "promise" || !lowered.every(compatible)) {
         return lowerRaceDynamically(lowerer, call, argNode.elements.map((el, i) => [el, lowered[i]!] as const));
@@ -10049,7 +10074,12 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
           }
         }
       }
-      const resultT = lowerer.mapTypeOf(lowerer.typeOf(call));
+      let resultT = lowerer.mapTypeOf(lowerer.typeOf(call));
+      // JavaScript under native dyn: a promise of a module namespace (`Promise.resolve(ns)`, the showcase's eager
+      // entry) settles with the namespace object untyped code reads, so the value enters as that object.
+      if (resultT?.kind === "promise" && resultT.inner.kind === "moduleNs" && nativeDyn() && isJsSourceFile(call.getSourceFile())) {
+        resultT = { kind: "promise", inner: DYN };
+      }
       if (resultT?.kind !== "promise") {
         lowerer.noLowering(
           "Promise.resolve at this type",
@@ -10644,6 +10674,30 @@ function heterogeneousPromiseAll(lowerer: Lowerer, call: ts.CallExpression, elem
   // resolved, so the entry is a Promise<T | unit> settling with either.
   elems = elems.map((entry) => promiseOrUnitEntry(lowerer, entry, loc) ?? entry);
   if (!elems.every((e) => e.type.kind === "promise" && e.type.inner.kind !== "void")) return null;
+  // A namespace entry whose tuple slot is untyped (native dyn on the web: a namespace in a record or tuple slot is the
+  // namespace object; an app's boot destructures `await Promise.all([import('./ui'), import('./assets')])`)
+  // settles with that object, so it meets its slot.
+  const slotTuple = lowerer.mapTypeOf(lowerer.typeOf(call));
+  const slotShape = slotTuple?.kind === "promise" && slotTuple.inner.kind === "record" ? lowerer.shapes.get(slotTuple.inner.shapeId) : undefined;
+  if (slotShape?.tuple && slotShape.fields.length === elems.length) {
+    elems = elems.map((entry, i) => entry.type.kind === "promise" && entry.type.inner.kind === "moduleNs" &&
+      slotShape.fields.find((f) => f.name === String(i))?.type.kind === "dyn"
+      ? lowerer.coerceToExpected(entry, { kind: "promise", inner: DYN }) : entry);
+    // Every entry now the same promise (all namespaces): one array of them, read back as the tuple.
+    const first = elems[0]!.type;
+    if (first.kind === "promise" && elems.every((e) => typeEquals(e.type, first)) &&
+        slotShape.fields.every((f) => typeEquals(f.type, first.inner))) {
+      const tupleT = (slotTuple as IrType & { kind: "promise" }).inner;
+      const all: IrExpr = { kind: "intrinsic", name: "promise.all", args: [{ kind: "arrayLit", elems, type: arrayOf(first), loc }],
+        type: { kind: "promise", inner: arrayOf(first.inner) }, loc };
+      return liftedAwaitMap(lowerer, all, tupleT, (values) => ({
+        kind: "recordLit",
+        fields: elems.map((_, i) => ({ name: String(i), value: { kind: "arrayGet", arr: values, index: { kind: "numLit", value: i, type: F64, loc }, type: first.inner, loc } })),
+        type: tupleT,
+        loc,
+      }), loc, "alltuple");
+    }
+  }
   const inners = elems.map((e) => (e.type as IrType & { kind: "promise" }).inner);
   const armsOf = (t: IrType): IrType[] => (t.kind === "union" ? lowerer.unions.get(t.unionId)?.arms ?? [] : [t]);
   const arms = [...new Map(inners.flatMap(armsOf).map((arm) => [irTypeKey(arm), arm] as const)).entries()]
