@@ -13,7 +13,7 @@ export const GITHUB_URL = `https://github.com/${identity.repository}`;
 const promoFile = new URL("../../../../private/site/promo.json", import.meta.url);
 export const PROMO = fs.existsSync(promoFile) ? { ...JSON.parse(fs.readFileSync(promoFile, "utf8")), dir: new URL(".", promoFile) } : null;
 export const promoIconName = (promo) => `promo-icon${promo.icon.slice(promo.icon.lastIndexOf("."))}`;
-const promoLink = () => !PROMO ? "" : `<a class="promo" href="${esc(PROMO.url)}" target="_blank" rel="noopener">${PROMO.icon ? `<img src="/${promoIconName(PROMO)}" alt="" width="18" height="18">` : ""}<span>${esc(PROMO.label)}</span>${PROMO.note ? `<small>${esc(PROMO.note)}</small>` : ""}</a>`;
+const promoLink = () => !PROMO ? "" : `<a class="promo" href="${esc(PROMO.url)}" target="_blank" rel="noopener">${PROMO.icon ? `<img src="/${promoIconName(PROMO)}" alt="" width="26" height="26">` : ""}<span class="promo-text"><span>${esc(PROMO.label)}</span>${PROMO.note ? `<small>${esc(PROMO.note)}</small>` : ""}</span></a>`;
 
 const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const kb = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`);

@@ -42,10 +42,13 @@ a { color: inherit; }
 .top nav a { text-decoration: none; color: var(--muted); white-space: nowrap; }
 .top nav a:hover { color: var(--text); }
 .top nav { align-items: center; }
-.top nav .promo { display: inline-flex; align-items: center; gap: 7px; color: var(--faint); font-size: 13px; padding-left: 20px; border-left: 1px solid var(--line); }
-.top nav .promo img { border-radius: 4px; opacity: 0.85; }
-.top nav .promo small { font-size: 12px; color: var(--faint); }
-.top nav .promo:hover, .top nav .promo:hover small { color: var(--muted); }
+.top nav .promo { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; padding-left: 20px; border-left: 1px solid var(--line); }
+.top nav .promo img { width: 26px; height: 26px; border-radius: 6px; opacity: 0.9; }
+.top nav .promo .promo-text { display: flex; flex-direction: column; line-height: 1.25; }
+.top nav .promo .promo-text span { font-weight: 600; }
+.top nav .promo small { font-size: 11.5px; color: var(--faint); }
+.top nav .promo:hover { color: var(--text); }
+.top nav .promo:hover small { color: var(--muted); }
 .top nav .promo:hover img { opacity: 1; }
 
 /* type */
