@@ -366,8 +366,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const mem = state.memory as unknown as { buffer: ArrayBuffer; toResizableBuffer?: () => ArrayBuffer };
     // A shared memory's buffer never detaches; a newer one covers growth.
     if (isShared(mem.buffer)) return rbuf && rbuf.byteLength >= end ? rbuf : (rbuf = mem.buffer);
-    // A fixed memory never grows: its own buffer never detaches.
-    if (state.fixedMemory) return mem.buffer;
+    // A fixed memory never grows: its own buffer never detaches. It is module memory as a resizable one is: views the
+    // page builds over it alias compiled storage, and a page loop must not take them for page copies.
+    if (state.fixedMemory) { if (!rbuf) { rbuf = mem.buffer; moduleBuffers.add(rbuf); } return rbuf; }
     // Instantiation refused hosts without toResizableBuffer (see instantiateLinked).
     if (!rbuf) { rbuf = mem.toResizableBuffer!(); moduleBuffers.add(rbuf); }
     return rbuf;
@@ -1191,7 +1192,15 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       handler.has = (t, k) => ownIn(bagFor(t), k) || baseHas!(t, k);
       handler.ownKeys = (t) => { const keys = joined(baseKeys!(t)), b = bagFor(t); return b === null ? keys : joined(keys, Reflect.ownKeys(b).filter((k) => !keys.includes(k))); };
       handler.getOwnPropertyDescriptor = (t, k) => {
-        if (field(k) === undefined) { const b = bagFor(t); if (ownIn(b, k)) return Reflect.getOwnPropertyDescriptor(b, k); }
+        if (field(k) === undefined) {
+          const b = bagFor(t);
+          if (ownIn(b, k)) {
+            // Proxy invariant: a non-configurable property must exist so on the target (a definition from compiled code).
+            const d = Reflect.getOwnPropertyDescriptor(b, k);
+            if (d && d.configurable === false) Reflect.defineProperty(t, k, d);
+            return d;
+          }
+        }
         return baseDesc!(t, k);
       };
       // A key the page adds stays refused (the shape is fixed); only an existing bag entry takes a write.

@@ -1478,6 +1478,12 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         );
       }
       if (lowerer.islandGlobalFnOf(expr)) {
+        // A browser JavaScript source reads a stdlib global function as a value (lodash's `overSome([Boolean,
+        // isFinite])`): the page's own function, as the stdlib path below answers for the other globals.
+        if (isJsSourceFile(expr.getSourceFile()) && lowerer.isStdlibSymbol(lowerer.checker.getSymbolAtLocation(expr))) {
+          const page = pageIdentityGlobal(expr, stdlibGlobalNameOf(lowerer, expr) ?? expr.text, loc);
+          if (page) return page;
+        }
         // Island-backed functions have no closure representation (they
         // lower to engine ops at call sites only).
         lowerer.unsupported(
@@ -4187,6 +4193,12 @@ function lowerNullishPair(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcL
       const right = lowerer.jsvalIn(lowerSkippableOperand(lowerer, expr.right, left.type), expr.right);
       return { kind: "nullish", left, right, type: JSVAL, loc };
     }
+    // A left that is always nullish (`void 0 ?? ns`: esbuild's spelling of `ns.default ?? ns` for a namespace with no
+    // default export): the right operand is the value, after the left runs for its effects.
+    if (isUnitType(left.type)) {
+      const right = lowerer.lowerExpr(expr.right);
+      return left.kind === "unitLit" ? right : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: left, loc }], result: right, type: right.type, loc };
+    }
     if (left.type.kind !== "union") return left;
     const def = lowerer.unions.get(left.type.unionId);
     if (!def) lowerer.badType(expr.left, lowerer.typeOf(expr.left));
@@ -6304,6 +6316,12 @@ export function lowerOptionalNumber(
               return lowerOptionalStringIndex(lowerer, recv, index, resultType, locOf(expr));
             }
           }
+        }
+        // An untyped index (yaml's lexer: `n += yield* this.pushIndicators(); line[n]`, the delegate's result untyped):
+        // JavaScript's element read, as `s[k]` reads with any key (a code unit, length, a String.prototype member, or
+        // undefined).
+        if (index.type.kind === "dyn" && recv.type.kind === "string" && nativeDyn()) {
+          return { kind: "dynKeyGet", value: lowerer.coerceToExpected(recv, DYN), key: index, type: DYN, loc: locOf(expr) };
         }
         lowerer.unsupported(
           "SC1090",

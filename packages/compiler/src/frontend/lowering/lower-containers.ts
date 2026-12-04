@@ -1416,6 +1416,9 @@ function arraySearchHelper(
     // that wider ABI: adapt each actual argument before invoking it, just
     // as assignment to a narrower function slot does. Require a conversion
     // plan so this path never manufactures a stranded callback.
+    // A page function (`.filter(isFinite)` in browser JavaScript reads the page's own isFinite): a dyn value, which
+    // the adapter below calls like any dynamic callable.
+    if (fnArg.type.kind === "jsval" && nativeDyn()) fnArg = lowerer.coerceToExpected(fnArg, DYN);
     if (fnArg.type.kind === "dyn") {
       const signatures = lowerer.checker.getCallSignatures(lowerer.typeOf(argNode));
       const ret = expectedReturn ?? (signatures[0] ? lowerer.mapTypeOf(lowerer.checker.getReturnTypeOfSignature(signatures[0])) : null);

@@ -146,6 +146,51 @@ if (!result.ok) for (const d of result.diagnostics) console.error(formatDiagnost
 
 `compile` takes `capabilities`, `targets`, `conditions`, `compilePackages` and `nativeAny` as the CLI does, and `dynModel: "engine"` with `browser` for the smallest page module (dynamic values as engine values behind host calls; UI libraries need the default, `"native"`). It resolves to `{ ok: true, wasmPath, hostSidecarPath, capabilitiesPath, capabilities, variants, variantsPath?, explainCapabilities }` or `{ ok: false, diagnostics }`, where each diagnostic has a `message` and, when known, a `code`, `file`, `line` and `hint`. It runs under Node only; type declarations ship for both entry points.
 
+## Migrating code
+
+Some source shapes are refused by the compiler, or compile but run slowly; most have an equivalent shape that compiles well. `scriptw migrate` finds them in your program's own sources (not `node_modules`) and rewrites them:
+
+```console
+$ npx scriptw migrate src/main.ts                  # print each edit, change nothing
+$ npx scriptw migrate src/main.ts --write          # write the edits into the files
+$ npx scriptw build src/main.ts --migrate assume   # apply them to what the compiler reads only
+```
+
+Each edit has a level:
+
+- **exact**: the code means the same, observably. This is the default (`--level exact`).
+- **assume**: the code means the same under an assumption the edit names, and it may tighten static types. Use `--level assume` (or `--migrate assume`) to allow these.
+
+`--measure` (with `--browser` for a page program) also compiles the program before and after the edits and prints the compiler's own count of refusals and dynamic sites, the values the module handles dynamically; that count, not the type check, says whether an edit helped. Every edit is type-checked before it is applied. The program is checked once as written, then again with the edits. An edit that brings an error the program did not have is not applied; an assume edit falls back to its exact form when it has one. Edits keep every line at its number, so diagnostics and stack traces still point at your lines. The check is TypeScript's: an edit can still leave a shape the compiler refuses for its own reasons (for instance `arguments-rest` types the rest array `any[]`, as `arguments` was, which a build without `--browser` has no static representation for). With `--migrate`, the build lists what it applied in `<out>.wasm.migrate.json`; `compile(entry, { migrate: "assume" })` and `migrate(entry, options)` (from `"scriptw"`) do the same from code.
+
+The rules:
+
+- `arguments-rest`: `arguments` (refused in TypeScript) becomes a rest parameter, where the function only reads its arguments' values (`arguments.length`, `arguments[i]`, spreads, `Array.from`, `apply`). It is exact for a function with no declared parameters. With plain parameters it is an assume edit: they become bindings read from the rest array, which changes only the function's `length`.
+- `param-from-callers`: an untyped (or `any`) parameter of a function that is only ever called directly takes the types its callers pass, literals widened (`area(r)` called with `{ w: 2, h: 3 }` becomes `area(r: { w: number; h: number })`). It is exact when no caller passes `any`, an assume edit when one does: the module then converts that argument with a check. A parameter left untyped makes its whole function body dynamic in the module, so this is often the biggest win. Run `migrate` again after writing: typed functions make their own calls precise.
+- `drop-loose-annotation`: `const k: any = width / 40` becomes `const k = width / 40`, the declaration taking its initializer's type (an assume edit; the type check keeps the annotation where later code stores something else).
+- `evolving-declaration`: `let total;` and `const xs = [];` take the types the code stores into them (`let total: number;`, `const xs: number[] = [];`): for a variable, what its reads see; for an array, what is pushed or stored at an index. TypeScript lets these types change as the code runs, which the module cannot lay out, so it treats them as dynamic: a small stats function went from 106 dynamic sites to 1. Exact unless an `any` value is stored.
+- `record-literal-keys`: `const w: Record<string, number> = { hp: 1, mp: 0.5 }` becomes `const w = { hp: 1, mp: 0.5 }`, whose fields the module lays out as a typed record: a field read is a load where a string-keyed read is a lookup (about 20 ns against 246). An assume edit; the type check keeps the record type where code reads or adds a key it computes.
+- `object-literal-fields`: an object built by assigning fields after `const o = {}` becomes one literal, the same object made the same way. It is exact when the declared type stays. Dropping a declared `any` (or `{}`, `object`, `Record<string, any>`) so the object takes its literal's type is an assume edit, and it is the one that pays: an object typed `any` is a dynamic bag in the module, every field read a lookup. A three-field object built and read this way took 926 ns compiled before and 6.3 ns after (JavaScript: 1 ns).
+
+### Toward strict TypeScript: project-gen
+
+`scriptw project-gen` runs your page program and learns from what it does. It makes a build that records the kind of value at each untyped site, explores the page in an installed Chrome (clicks, typing, keys) until no new code is reached, and writes the types it saw to a directory (`--out`; by default `.scriptw/gen` beside the entry) that `build --profile <dir>` reads:
+
+```sh
+$ npx scriptw project-gen src/main.ts --report                  # explore, then open report.html
+$ npx scriptw project-gen src/main.ts --migrate assume --apply overlay
+$ npx scriptw build src/main.ts --browser --profile src/.scriptw/gen  # reads the typed copies
+$ npx scriptw project-gen src/main.ts --apply write             # or write the edits into your files
+```
+
+- `--report` writes `<out>/report.html`, a static page on what the run did, each module's state (static, dynamic or fenced), what still keeps the program dynamic, and what the edits gain, all measured. It opens in your default browser; `--report write` only writes it.
+- The edits are the migration rules above, plus a type for each parameter the run saw hold one kind of value on every call (`assume` level: a run shows what the program did, not every call it can make). Each is type-checked, and the program's dynamic sites are counted with and without them.
+- `--apply overlay` keeps your files as they are: typed copies go into `<out>/src/`, and `build --profile <out>` uses each copy only while its source is unchanged. `--apply write` edits your files and writes `<out>/applied.patch`; a file with uncommitted changes is left alone unless `--allow-dirty`.
+
+### Partial builds
+
+`scriptw build --partial` (`compile(entry, { partial: true })`) does not fail on code the compiler refuses. It fences the smallest function, method or top-level declaration holding each refusal (calling it throws an error naming the refusal), builds the rest, and lists the fences in `<out>.wasm.partial.json`. TypeScript errors still fail the build. project-gen's own builds are partial, so a package with one refused function is still explored, and an overlay keeps the fences.
+
 ## Capabilities
 
 Every module needs WasmGC and exception handling. What else it needs depends on the program and on the capability mode it was built under. The module records both in a `scriptc.capabilities` custom section, which the loader reads before instantiating; `app.wasm.capabilities.json` carries the same record. The mode's canonical key, such as `wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=off`, is the only form that names a build.

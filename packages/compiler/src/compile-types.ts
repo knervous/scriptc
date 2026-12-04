@@ -109,6 +109,12 @@ export interface CompileBaseOptions {
    * guards each hot site's usual classes with the unchanged call behind, "all" guards every eligible site with its
    * dispatcher's first two classes. Writes <outPath>.class-sites.json naming the mode and profile. */
   experimentalClassSites?: string;
+  /** Internal (scriptw project-gen): build the program with observation points (ir/profile-record.ts) and write its site
+   * table to <outPath>.profile-sites.json. */
+  profileRecord?: boolean;
+  /** A `scriptw project-gen` output directory (docs/profile-pipeline.md): what running the program showed, for the
+   * build to guard typed paths on. */
+  profile?: string;
   /** Number shadows for untyped locals and number sinks for untyped element writes (browser native WasmGC): "compact"
    * (a tree over local leaves tests them once) or "full" (every node tests its operands). Off by default; also on with
    * SCRIPTC_JS_SPECULATIVE_TYPES=1 (compact, or SCRIPTC_WASMGC_NUM_SHADOWS=full), off with SCRIPTC_WASMGC_NO_NUM_SHADOWS=1. */
@@ -201,6 +207,17 @@ export interface CompileBaseOptions {
    * host's with `hostMath`, else fdlibm); a math=strict build, or one importing `scriptw/math`, always does.
    * SCRIPTC_WASMGC_NO_FAST_MATH=1 turns it off for a test run. */
   fastMath?: boolean;
+  /** The migration rules as a build-time preprocessor (migrate/): the program's own sources reach the compiler with
+   * the rules' edits applied, the files on disk untouched, and `<outPath>.migrate.json` lists each edit applied and
+   * each one not. "exact" applies only the edits that keep the program's meaning; "assume" also those that keep it
+   * under a named assumption and may tighten static types. Every edit is type-checked before it is applied. Off by
+   * default. */
+  migrate?: "exact" | "assume";
+  /** A partial build (partial/partial.ts): when the compiler refuses code, the smallest function, method or top-level
+   * declaration holding each refusal is fenced (its body throws an error naming the refusal) and the build runs again,
+   * until it passes. The files on disk are untouched; the result's `partial` and `<outPath>.partial.json` list every
+   * fence. Internal compiler errors are never fenced. Off by default. */
+  partial?: boolean;
   /** @deprecated The former name of `hostMath` (which is now on by default): `true` is `hostMath: true`. */
   experimentalHostMath?: boolean;
   /** Experimental WasmGC option (off by default; RESULTS MAY DIFFER IN THE
@@ -381,7 +398,8 @@ export interface CompileBaseOptions {
    * entry's own declarations are reachability roots. Only `compileObject` and `compileProgramObjects` set it. */
   objectUnit?: ObjectUnit;
   /** With `outputKind: "ir"`: the lowered module is handed here instead of being written to `outPath`. A whole program's
-   * IR can exceed V8's longest string as JSON; compileProgramObjects partitions it in memory. */
+   * IR can exceed V8's longest string as JSON; compileProgramObjects partitions it in memory. With `outputKind:
+   * "wasmgc"`: the module as the WasmGC lane lowers it is handed here and nothing is emitted (migration measures). */
   objectIrSink?: (mod: IrModule) => void;
   /** LLVM is the production code generator. */
   backend?: "llvm";

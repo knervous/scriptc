@@ -23,10 +23,52 @@ const USAGE = `usage:
                 [--compile-packages <list> [--no-native-any]]
                 [--intrinsics <file>]
                 [--capabilities <list>] [--targets <list>]
-                [--explain-capabilities]
+                [--explain-capabilities] [--profile <project-gen out>] [--partial]
                 [--host auto|<set>|quickjs] [--host-features <list>] [--explain-host] [--host-lib <archive>]
   scriptw run <entry.ts | module.wasm> [--target wasmgc | native] [--release] [--browser] ...
+  scriptw migrate <entry.ts> [--level exact | assume] [--rules <list>] [--compile-packages <list>] [--write]
+                  [--measure [--browser]]
+  scriptw project-gen [<entry>] [--config <file>] [--out <dir>] [--deps separate | inline | exclude]
+                  [--include <paths>] [--exclude <paths>] [--page <html>] [--budget <ms>] [--seed <n>]
+                  [--compile-packages <list>] [--browser auto | pinned | <path>] [--force] [--headed]
+                  [--report [write]] [--migrate exact | assume] [--apply none | overlay | write] [--allow-dirty]
+                  [--no-partial]
+  scriptw install-browser [--shell] [--version <v>] [--dry-run]
 
+project-gen: run the program and write what it saw: a record build of it, explored in the installed Chrome (or
+  SCRIPTW_CHROME) until coverage stops growing, then per site the type it always saw. Writes <out>/profile.json (the
+  program), <out>/deps/<package>.json (each node_modules package, with --deps separate, the default; inline puts them
+  in profile.json, exclude drops them), report.json and the manifest project-gen.json. The config file (default
+  scriptw.project-gen.json in the working directory, when present) holds the same settings; flags override it. A run
+  whose config and inputs are unchanged does nothing (--force runs anyway). Build with it: build --profile <out>.
+  The browser: SCRIPTW_CHROME, else an installed Chrome, Chromium, Edge or Brave of version 137 or later, else one from
+  install-browser; --browser pinned uses only that one, so every machine explores in the same browser.
+
+project-gen as a migration assistant, toward strict TypeScript: --report writes <out>/report.html (what the run did
+  and found, the gaps left, and what typed edits gain and cost, each number measured) and opens it in the default
+  browser (--report write only writes it). --migrate exact|assume picks the level of the typed edits (exact by
+  default). --apply overlay writes typed copies of the changed modules into <out>/src/, which build --profile <out>
+  reads in place of each source while that source is unchanged; --apply write writes the edits into the sources
+  themselves and <out>/applied.patch, refusing files with uncommitted changes unless --allow-dirty. The record build is
+  a partial build: code the compiler refuses is fenced (it throws if reached) and the rest is explored and profiled;
+  the fences are in report.json, and an overlay keeps them. --no-partial fails the run on the first refusal instead.
+
+install-browser: download Chrome for Testing for this platform (Stable, or --version) into ~/.cache/scriptw/browsers
+  (SCRIPTW_BROWSER_CACHE) and pin it for project-gen. --shell: chrome-headless-shell (smaller and quicker to start; for
+  pages that need no GPU). --dry-run: print what it would download, and its size.
+
+migrate: run the migration rules over the program's own sources (not node_modules) and print each edit: source
+  shapes the compiler refuses or compiles slowly, rewritten into the shapes it compiles well. Every edit is
+  type-checked first, and one that brings a new error is not applied (an assume edit falls back to its exact form).
+  --level exact (the default) only edits that keep the program's meaning; --level assume also edits that keep it under
+  an assumption each one names, and may tighten static types. --write writes the kept edits into the files.
+  --measure also compiles the program before and after the edits and prints the compiler's refusals and dynamic
+  sites (values the module handles dynamically), which is what the edits are for; --browser measures a page program.
+--migrate exact|assume (build, run): apply the same edits to what the compiler reads, the files untouched;
+  <out.wasm>.migrate.json lists the edits applied and not.
+--partial (build, run): a partial build. Code the compiler refuses is fenced, not fatal: the smallest function,
+  method or top-level declaration holding each refusal throws an error naming it when reached, and the rest compiles.
+  Each fence is printed; <out.wasm>.partial.json lists them. The files are untouched.
 --target wasmgc (the default): build writes <out.wasm> and its host sidecar <out.wasm.host.json>.
 --conditions <list> (wasmgc): package export conditions to add to wasmgc, types, import and default,
   comma-separated (for example dom-stream).
@@ -83,6 +125,83 @@ if (command === "--version" || command === "-v") {
   console.log(`commit ${info?.commit ?? "unknown"}`);
   process.exit(0);
 }
+if (command === "migrate") {
+  const { migrate } = await import("../lib/compile.mjs");
+  let entry, level = "exact", rules, packages, write = false, measure = false, browserBuild = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--level") level = argv[++i];
+    else if (a === "--rules") rules = argv[++i].split(",").filter(Boolean);
+    else if (a === "--compile-packages") packages = argv[++i].split(",").filter(Boolean);
+    else if (a === "--write") write = true;
+    else if (a === "--measure") measure = true;
+    else if (a === "--browser") browserBuild = true;
+    else if (!a.startsWith("-") && entry === undefined) entry = a;
+    else { console.error(`scriptw: unknown migrate option ${a}\n${USAGE}`); process.exit(2); }
+  }
+  if (!entry || (level !== "exact" && level !== "assume")) { console.error(USAGE); process.exit(2); }
+  const r = await migrate(entry, { level, ...(rules ? { rules } : {}), ...(packages ? { compilePackages: packages } : {}), write, measure, browser: browserBuild });
+  console.log(r.report);
+  for (const f of r.written) console.error(`scriptw: wrote ${path.relative(process.cwd(), f)}`);
+  process.exit(0);
+}
+if (command === "project-gen") {
+  const { projectGen } = await import("../lib/compile.mjs");
+  const fs = await import("node:fs");
+  let configPath, force = false;
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--config") configPath = argv[++i];
+    else if (a === "--out") flags.out = argv[++i];
+    else if (a === "--deps") flags.deps = argv[++i];
+    else if (a === "--include") flags.include = argv[++i].split(",").filter(Boolean);
+    else if (a === "--exclude") flags.exclude = argv[++i].split(",").filter(Boolean);
+    else if (a === "--page") flags.page = argv[++i];
+    else if (a === "--budget") (flags.explore ??= {}).budgetMs = Number(argv[++i]);
+    else if (a === "--seed") (flags.explore ??= {}).seed = Number(argv[++i]);
+    else if (a === "--headed") (flags.explore ??= {}).headed = true;
+    else if (a === "--compile-packages") (flags.compile ??= {}).npmStatic = argv[++i].split(",").filter(Boolean);
+    else if (a === "--browser") flags.browser = argv[++i];
+    else if (a === "--force") force = true;
+    else if (a === "--no-partial") flags.partial = false;
+    else if (a === "--migrate") flags.migrate = argv[++i];
+    else if (a === "--report") flags.report = argv[i + 1] === "write" ? (i++, "write") : true;
+    else if (a === "--no-report") flags.report = false;
+    else if (a === "--apply") flags.apply = argv[++i];
+    else if (a === "--allow-dirty") flags.allowDirty = true;
+    else if (!a.startsWith("-") && flags.entry === undefined) flags.entry = a;
+    else { console.error(`scriptw: unknown project-gen option ${a}\n${USAGE}`); process.exit(2); }
+  }
+  if (flags.deps !== undefined && !["separate", "inline", "exclude"].includes(flags.deps)) { console.error(`scriptw: --deps takes separate, inline or exclude\n${USAGE}`); process.exit(2); }
+  if (flags.migrate !== undefined && !["exact", "assume"].includes(flags.migrate)) { console.error(`scriptw: --migrate takes exact or assume\n${USAGE}`); process.exit(2); }
+  if (flags.apply !== undefined && !["none", "overlay", "write"].includes(flags.apply)) { console.error(`scriptw: --apply takes none, overlay or write\n${USAGE}`); process.exit(2); }
+  const file = configPath ?? (fs.existsSync("scriptw.project-gen.json") ? "scriptw.project-gen.json" : undefined);
+  const fromFile = file ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  // Paths in a config file are relative to the file.
+  const base = file ? path.dirname(path.resolve(file)) : process.cwd();
+  for (const k of ["entry", "out", "page"]) if (typeof fromFile[k] === "string") fromFile[k] = path.resolve(base, fromFile[k]);
+  const config = { ...fromFile, ...flags, explore: { ...fromFile.explore, ...flags.explore }, compile: { ...fromFile.compile, ...flags.compile } };
+  if (!config.entry) { console.error(`scriptw: project-gen needs an entry (an argument, or "entry" in the config)\n${USAGE}`); process.exit(2); }
+  try { await projectGen(config, { force }); } catch (e) { console.error(`scriptw: ${e.message}`); process.exit(1); }
+  process.exit(0);
+}
+if (command === "install-browser") {
+  const { installBrowser } = await import("../lib/compile.mjs");
+  let shell = false, version, dryRun = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--shell") shell = true;
+    else if (a === "--version") version = argv[++i];
+    else if (a === "--dry-run") dryRun = true;
+    else { console.error(`scriptw: unknown install-browser option ${a}\n${USAGE}`); process.exit(2); }
+  }
+  try {
+    const r = await installBrowser({ shell, ...(version ? { version } : {}), dryRun });
+    if (dryRun) console.log(`would download ${r.plan.url}${r.plan.bytes ? ` (${(r.plan.bytes / 1048576).toFixed(0)} MB)` : ""}\ninto ${r.plan.dir}`);
+  } catch (e) { console.error(`scriptw: ${e.message}`); process.exit(1); }
+  process.exit(0);
+}
 if (command !== "build" && command !== "run") {
   console.error(USAGE);
   process.exit(command === undefined || command === "--help" || command === "-h" ? 0 : 2);
@@ -96,7 +215,7 @@ if (unsupported !== null) {
 }
 
 let entry, out, release = false, browser = false, host, hostLib, hostFeatures, explainHost = false;
-let capabilities, targets, conditions, compilePackages, nativeAny, hostMath, fastMath, intrinsics, explainCapabilities = false;
+let capabilities, targets, conditions, compilePackages, nativeAny, hostMath, fastMath, intrinsics, migrateLevel, profileDir, partial = false, explainCapabilities = false;
 let target = "wasmgc";
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -134,6 +253,9 @@ for (let i = 0; i < argv.length; i++) {
   } else if (a === "--no-native-any") nativeAny = false;
   else if (a === "--no-host-math") hostMath = false;
   else if (a === "--no-fast-math") fastMath = false;
+  else if (a === "--profile") profileDir = path.resolve(argv[++i]);
+  else if (a === "--partial") partial = true;
+  else if (a === "--migrate") { migrateLevel = argv[++i]; if (migrateLevel !== "exact" && migrateLevel !== "assume") { console.error(`scriptw: --migrate takes exact or assume\n${USAGE}`); process.exit(2); } }
   else if (a === "--intrinsics") {
     const file = argv[++i];
     if (file === undefined || file.startsWith("--")) { console.error("scriptw: --intrinsics takes a manifest file"); process.exit(2); }
@@ -156,11 +278,14 @@ if (!fs.existsSync(entry)) { console.error(`scriptw: ${entry} does not exist`); 
 const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
 
 async function build(source, outPath) {
-  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
+  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
   if (!r.ok) {
     for (const d of r.diagnostics) console.error(formatDiagnostic(d));
     process.exit(1);
   }
+  if (r.overlay?.used.length) console.error(`scriptw: ${r.overlay.used.length} typed module${r.overlay.used.length === 1 ? "" : "s"} read from ${profileDir}/src/`);
+  for (const f of r.overlay?.stale ?? []) console.error(`scriptw: warning: ${f} changed since project-gen; its typed copy is not used (run project-gen again)`);
+  for (const f of r.partial ?? []) console.error(`scriptw: fenced ${f.kind} ${f.name} (${f.file}:${f.line}): ${f.code}: ${f.message}`);
   for (const w of r.substitutionWarnings ?? []) console.error(`scriptw: warning: ${w}`);
   for (const k of r.kernels?.refused ?? []) console.error(`warning ${k.code}: ${k.message} (${k.file}:${k.line}:${k.column})`);
   if (explainCapabilities) for (const line of r.explainCapabilities) console.error(`scriptw: capabilities: ${line}`);
@@ -255,6 +380,7 @@ async function buildNative(source, outPath, platform) {
     outPath,
     outputKind: "exe",
     backend: "llvm",
+    ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }),
     // As for WasmGC: a package's `wasmgc` export is its source for compiled builds (scriptw/int and the other intrinsic
     // libraries ship their TypeScript there), whichever backend compiles it.
     conditions: ["wasmgc", ...(conditions ?? []).filter((c) => c !== "wasmgc")],

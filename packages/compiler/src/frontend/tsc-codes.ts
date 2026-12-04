@@ -93,6 +93,9 @@ export const JS_RELAXED_TSC_CODES: ReadonlySet<number> = new Set([
   2308, 2614,
   // 2740's sibling elaboration ("Property X is missing in type Y")
   2741,
+  // `new Promise((r) => setTimeout(r))` then `r()`: JavaScript resolves with undefined; tsc wants a JSDoc hint for a
+  // resolve called without arguments (2810), which JavaScript source has no reason to carry.
+  2810,
   // JavaScript subclasses may widen fields or add method parameters.
   // Class lowering checks native storage and override ABIs at each use.
   2415,

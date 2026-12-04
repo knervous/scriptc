@@ -6731,6 +6731,11 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
         return lowerTextCodecNew(lowerer, expr, codec.name);
       }
     }
+    // A page constructor held as a value, called with spread arguments (zod's `new F(...args, body)` over
+    // `const F = Function`): the packed construction builds the argument list at run time.
+    if (lowerer.isIslandExpr(expr.expression) && (expr.arguments ?? []).some(ts.isSpreadElement) && nativeDyn()) {
+      return lowerCheckedConstructor(lowerer, expr, lowerer.coerceToExpected(lowerer.lowerExpr(expr.expression), DYN));
+    }
     if (lowerer.isIslandExpr(expr.expression)) {
       const callee = lowerer.lowerExpr(expr.expression);
       const args = (expr.arguments ?? []).map((a) => lowerer.jsvalIn(lowerer.lowerExpr(a), a));
@@ -6966,7 +6971,9 @@ export function lowerNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr {
         }
         if (args.some(ts.isSpreadElement)) lowerer.noLowering("new RegExp with spread arguments", expr);
         const values = args.map((arg) => lowerer.lowerExpr(arg));
-        if (values.some((value) => value.type.kind === "dyn" || value.type.kind === "regex")) {
+        // Values untyped code holds, a RegExp, or anything not statically a string or undefined (a number pattern): the
+        // checked construction (a RegExp's source and flags, ToString of the rest).
+        if (values.some((value) => value.type.kind === "dyn" || value.type.kind === "regex" || (value.type.kind !== "string" && !isUnitType(value.type)))) {
           const checked = [0, 1].map((index): IrExpr => values[index]
             ? lowerer.coerceInto(args[index]!, values[index]!, DYN)
             : { kind: "dynFrom", value: { kind: "unitLit", unit: "undefined", type: UNDEFINED_T, loc }, type: DYN, loc });

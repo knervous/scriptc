@@ -72,6 +72,11 @@ export interface I32ClonePlan {
   narrowed: Map<string, IntegerRange>;
   /** The narrowed locals the loop writes (written back to their doubles after the copy). */
   written: Set<string>;
+  /** Written narrowed locals the loop reads only through ToInt32 (operands of bitwise operators, Math.imul and
+   * Math.clz32) and writes only with plain assignments: their entry value need not be an int32. The copy starts their
+   * slot at ToInt32 of it, which is all the loop ever reads, and writes the double back only if the loop wrote it (an
+   * FNV hash `h = Math.imul(h ^ b, p)` from `h = 0x811c9dc5`, which is above 2^31). */
+  wrapped: Set<string>;
   /** Ranges of the loop's expressions in the copy (each proven for every evaluation there). */
   ranges: Map<IrExpr, IntegerRange>;
   /** Accesses (bytesIntrinsic get, bytesSet) in bounds in the copy, and the length tests that prove them. */
@@ -280,7 +285,8 @@ export function planI32Clone(loop: IrStmt, ctx: I32CloneContext, insideTry: bool
       if (writtenNarrowed.size === 0 && result.inBounds.size === 0) return null;
       const entry = new Map<string, IntegerRange>();
       for (const id of narrowed) entry.set(id, !written.has(id) ? (nonNegative.has(id) ? NON_NEGATIVE_INVARIANT : I32_CLONE_INVARIANT) : nonNegative.has(id) ? NON_NEGATIVE : INT32);
-      return { narrowed: entry, written: writtenNarrowed, ranges: result.ranges, inBounds: result.inBounds, bounds: result.bounds, receivers: result.receivers,
+      const wrapped = new Set([...writtenNarrowed].filter((id) => entry.get(id) === INT32 && readsOnlyAsInt32(parts, id)));
+      return { narrowed: entry, written: writtenNarrowed, wrapped, ranges: result.ranges, inBounds: result.inBounds, bounds: result.bounds, receivers: result.receivers,
         stride: result.bounds.some((b) => b.sym.startsWith("last:")) ? result.stride : null };
     }
     for (const id of result.killed) { narrowed.delete(id); nonNegative.delete(id); }
@@ -629,4 +635,24 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
     tests.set(key, { receiver: need.receiver, sym: need.up.sym, k: Math.max(prior?.k ?? -Infinity, need.up.k) });
   }
   return { killed, widened, ranges, inBounds, bounds: [...tests.values()], stride, receivers };
+}
+
+/** Whether every read of `id` in `parts` is through ToInt32 (an operand of a bitwise operator, an argument of
+ * Math.imul or Math.clz32), and every write a plain assignment (no increment, no declaration). */
+function readsOnlyAsInt32(parts: unknown[], id: string): boolean {
+  let ok = true;
+  const visit = (node: unknown, int32: boolean): void => {
+    if (!ok || node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const x of node) visit(x, false); return; }
+    const v = node as Record<string, unknown> & { kind?: unknown };
+    if (typeof v.kind !== "string") return;
+    if (v.kind === "varRef") { if (v.localId === id && !int32) ok = false; return; }
+    if (v.localId === id && v.kind !== "assign" && v.kind !== "assignExpr") { ok = false; return; }
+    if (v.kind === "bin" && isBitwiseOp(v.op as string)) { visit(v.left, true); visit(v.right, true); return; }
+    if (v.kind === "unary" && v.op === "~") { visit(v.operand, true); return; }
+    if (v.kind === "libCall" && (v.fn === "math.imul" || v.fn === "math.clz32")) { for (const a of v.args as unknown[]) visit(a, true); return; }
+    for (const [k, c] of Object.entries(v)) if (k !== "type" && k !== "loc") visit(c, false);
+  };
+  for (const p of parts) visit(p, false);
+  return ok;
 }

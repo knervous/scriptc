@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Builds the scriptw demo site into dist/: the homepage, and one page per example with two builds of the same bundle.
 //
-//   node npm/wasmgc/site/build.mjs [--only react,vue]
+//   node npm/wasmgc/site/build.mjs [--only react,vue] [--profile] [--options '<json>'] [--dist <dir>]
+//
+// Variants for comparing builds (bench.mjs): --profile runs scriptw project-gen on each example first (its bundle,
+// explored in Chrome to saturation; output in .build/profiles/<id>/, unchanged runs skip) and builds with it.
+// --options merges compile options. --dist writes the site elsewhere.
 //
 // Each example is bundled once by esbuild (its framework included, production settings). The JS build is that bundle
 // minified; the WebAssembly build is the same bundle compiled by this repository's compiler, the one the scriptw package
@@ -15,7 +19,10 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
-const dist = path.join(here, "dist");
+const argv = process.argv.slice(2);
+const dist = argv.includes("--dist") ? path.resolve(argv[argv.indexOf("--dist") + 1]) : path.join(here, "dist");
+const profiled = argv.includes("--profile");
+const extraOptions = argv.includes("--options") ? JSON.parse(argv[argv.indexOf("--options") + 1]) : {};
 const work = path.join(here, ".build");
 const require = createRequire(path.join(here, "package.json"));
 const esbuild = require("esbuild");
@@ -76,6 +83,15 @@ const bundleOptions = (example, minify) => ({
   footer: { js: "export {};" }, minify, legalComments: minify ? "none" : "inline", logLevel: "error", absWorkingDir: here,
 });
 
+/** project-gen over an example (the program the WebAssembly build compiles), with the build's own options. */
+async function profileOf(example, entry) {
+  const { runProjectGen } = await import(compilerEntry);
+  const out = path.join(work, "profiles", example.id);
+  await runProjectGen({ entry, out, deps: "separate", compile: { conditions: ["wasmgc"], experimentalTsNativeAny: true, interfaceClassArms: true,
+    experimentalPageBuffersStayPage: true, ...(example.typed?.npmStatic?.length ? { npmStatic: example.typed.npmStatic } : {}) } }, { log: (l) => console.log(`  ${example.id}: ${l}`) });
+  return out;
+}
+
 async function buildExample(example) {
   const out = path.join(dist, "examples", example.id);
   const scratch = path.join(work, example.id);
@@ -93,6 +109,9 @@ async function buildExample(example) {
     browser: true, dynModel: "native", conditions: ["wasmgc"], capabilities: "auto",
     experimentalTsNativeAny: true, interfaceClassArms: true, experimentalPageBuffersStayPage: true, release: true, optimization: "release",
     ...(typed?.npmStatic?.length ? { npmStatic: typed.npmStatic } : {}),
+    // A profiled variant: what project-gen saw running the example.
+    ...(profiled ? { profile: await profileOf(example, typed ? path.join(here, "examples", example.entry) : bundle) } : {}),
+    ...extraOptions,
   });
   if (!result.ok) {
     for (const d of result.diagnostics ?? []) console.error(`  ${example.id}: ${String(d.message).slice(0, 400)}`);
@@ -115,6 +134,7 @@ async function buildExample(example) {
 }
 
 fs.mkdirSync(dist, { recursive: true });
+if (profiled) fs.mkdirSync(path.join(work, "profiles"), { recursive: true });
 const manifestPath = path.join(work, "manifest.json");
 const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
 const built = {};
@@ -140,7 +160,8 @@ fs.copyFileSync(path.join(here, "src/site.css"), path.join(dist, "site.css"));
 fs.copyFileSync(path.join(here, "src/favicon.svg"), path.join(dist, "favicon.svg"));
 fs.copyFileSync(path.join(here, "src/_headers"), path.join(dist, "_headers"));
 
-const { renderHome, renderExample } = await import(path.join(here, "src/pages.mjs"));
+const { renderHome, renderExample, PROMO, promoIconName } = await import(path.join(here, "src/pages.mjs"));
+if (PROMO?.icon) fs.copyFileSync(new URL(PROMO.icon, PROMO.dir), path.join(dist, promoIconName(PROMO)));
 const { highlightTs } = await import(path.join(here, "src/highlight.mjs"));
 /** An example's source for its page: the entry, then the files it imports by relative path (one level), each named as
  * a reader would find it (`examples/...`, or `scriptw/<name>` for the library's own modules), highlighted. */
@@ -157,6 +178,7 @@ const sourcesOf = (example) => {
 const list = EXAMPLES.map((e) => built[e.id]).filter(Boolean);
 const site = { scriptwVersion, examples: list };
 fs.writeFileSync(path.join(dist, "index.html"), renderHome(site));
-for (const example of list) fs.writeFileSync(path.join(dist, "examples", example.id, "index.html"), renderExample(site, example, sourcesOf(example)));
+// (A page for an example this run did not build still gets written: in another --dist, its directory may not exist yet.)
+for (const example of list) { fs.mkdirSync(path.join(dist, "examples", example.id), { recursive: true }); fs.writeFileSync(path.join(dist, "examples", example.id, "index.html"), renderExample(site, example, sourcesOf(example))); }
 fs.writeFileSync(path.join(dist, "404.html"), renderHome(site));
 console.log(`site: ${list.length} examples in ${path.relative(process.cwd(), dist)}`);

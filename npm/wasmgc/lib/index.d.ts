@@ -1,4 +1,17 @@
+/** One piece of code a partial build fenced: where, what, and the refusal that caused it. */
+export interface PartialFence { file: string; line: number; /** In a bundle: the module the code came from. */ module?: string; name: string; kind: "function" | "class" | "variable" | "statement"; code: string; message: string }
+
 export interface CompileOptions {
+  /** Run the migration rules as a build-time preprocessor (see `migrate`): "exact" or "assume". The files are not
+   * changed; `<outPath>.migrate.json` lists the edits applied. */
+  migrate?: "exact" | "assume";
+  /** A partial build: when the compiler refuses code, the smallest function, method or top-level declaration holding
+   * each refusal is fenced (calling it throws an error naming the refusal) and the build runs again until it passes.
+   * The files are not changed; the result's `partial` and `<outPath>.partial.json` list every fence. */
+  partial?: boolean;
+  /** A `project-gen` output directory. With an overlay there (project-gen --apply overlay), each typed copy is read in
+   * place of its source while the source is unchanged; the result's `overlay` says which. */
+  profile?: string;
   /** Where to write the module. Default: the entry with a `.wasm` extension. Its host sidecar, the list of host
    * imports it uses, is written beside it as `<outPath>.host.json`. */
   outPath?: string;
@@ -130,6 +143,11 @@ export type CompileResult =
       /** Manifest entries left out (a changed function, a version outside the range, a package not compiled in). */
       substitutionWarnings: string[];
       /** The kernel lane (scriptw/kernel): the WGSL sidecars written next to the module, the kernels they hold, and each kernel that stays on the CPU, with the reason (code SC3020). Present when the program imports the library. */
+      /** With `partial`: each fence the build placed (empty when nothing was refused). */
+      partial?: PartialFence[];
+      /** With `profile` (a project-gen output directory holding an overlay): the typed copies read in place of their
+       * sources, and the stale ones (sources edited since project-gen), which compiled as written. */
+      overlay?: { used: string[]; stale: string[] };
       kernels?: { wgsl: string; manifest: string; accepted: string[]; refused: { code: string; kernel: string; message: string; file: string; line: number; column: number }[] };
     }
   | { ok: false; diagnostics: Diagnostic[] };
@@ -139,6 +157,28 @@ export function compile(entry: string, options?: CompileOptions): Promise<Compil
 
 /** A diagnostic as text: `file:line: code: message`, with the parts it has, and its hint on a second line. */
 export function formatDiagnostic(diagnostic: Diagnostic): string;
+
+export interface MigrationEdit { rule: string; level: "exact" | "assume"; file: string; line: number; summary: string; assumption?: string; start: number; end: number; text: string }
+export interface MigrationPlan { kept: MigrationEdit[]; dropped: { edit: MigrationEdit; reason: string }[]; baseline: number; checks: number }
+export interface MigrateOptions {
+  /** "exact" (the default): only edits that keep the program's meaning. "assume": also edits that keep it under a named
+   * assumption and may tighten static types. */
+  level?: "exact" | "assume";
+  /** Only these rules (ids). */
+  rules?: string[];
+  /** As in CompileOptions: packages compiled into the module, so the type check sees them as the build does. */
+  compilePackages?: string[];
+  /** Write the kept edits into the source files. */
+  write?: boolean;
+  /** Also compile the program before and after the edits and report the compiler's refusals and dynamic sites. */
+  measure?: boolean;
+  /** For `measure`: compile as a page program, as `CompileOptions.browser` does. */
+  browser?: boolean;
+  conditions?: string[];
+}
+/** Plans the migration rules over a program's own sources: each proposed edit, type-checked, kept or not with why. */
+export interface MigrationMeasure { ok: boolean; refusals: number; dynamicSites: number }
+export function migrate(entry: string, options?: MigrateOptions): Promise<{ plan: MigrationPlan; report: string; written: string[]; measure?: { before: MigrationMeasure; after: MigrationMeasure } }>;
 
 /** The hard WebAssembly features this engine lacks to run scriptw's modules (WasmGC, exception handling), by name;
  * empty when it has them all. */

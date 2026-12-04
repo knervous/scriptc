@@ -9255,12 +9255,13 @@ export const NUMBER_CONSTANTS: Record<string, number | undefined> = {
       return { kind: "libCall", fn, args: [arg], type: BOOL, loc };
     }
     if (member === "parseFloat" || member === "parseInt") {
+      // parseInt's radix may be omitted (the page's own function then reads it as 0, as the global parseInt does).
       const want = member === "parseFloat" ? 1 : 2;
-      if (call.arguments.length !== want) {
+      if (call.arguments.length !== want && !(member === "parseInt" && call.arguments.length === 1)) {
         lowerer.noLowering(
           `Number.${member} with ${call.arguments.length} argument${call.arguments.length === 1 ? "" : "s"}`,
           call,
-          member === "parseInt" ? "pass an explicit radix: Number.parseInt(s, 10)" : undefined,
+          undefined,
         );
       }
       lowerer.requireDynamicApi(`'Number.${member}'`, call);

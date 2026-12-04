@@ -1246,6 +1246,13 @@ export function completeFuncValueArgs(
     const sig = lowerer.checker.getSignatureFromDeclaration(decl);
     if (!sig) lowerer.unsupported("SC1090", decl, "this function form");
     const retTsType = lowerer.checker.getReturnTypeOfSignature(sig);
+    // A generator whose return type the checker could not infer (`any`: generators that delegate to each other, yaml's
+    // `*step()` / `*pop()`, are circular in their own return types) is a generator over untyped values: it yields,
+    // returns and is sent dyn values. (Async generators keep their own path.)
+    if ((retTsType.flags & ts.TypeFlags.Any) !== 0 && "asteriskToken" in decl && decl.asteriskToken !== undefined &&
+        decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) !== true) {
+      return { kind: "generator", yieldT: DYN, retT: DYN, nextT: DYN };
+    }
     // An inferred null/undefined return in JS can read a mutable checked-value
     // field. Keep the actual value instead of restricting it to the initializer.
     if (isJsSourceFile(decl.getSourceFile()) && (retTsType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return DYN;
@@ -7609,11 +7616,15 @@ function programDeclaresMethod(lowerer: Lowerer, name: string): boolean {
     const found = new Set<string>();
     programMethodNamesCache.set(lowerer, names = found);
     const visit = (node: ts.Node): void => {
-      if ((ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)) && node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) found.add(node.name.text);
-      else if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
-        (ts.isFunctionExpression(node.initializer) || ts.isArrowFunction(node.initializer))) found.add(node.name.text);
-      else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) &&
-        (ts.isFunctionExpression(node.right) || ts.isArrowFunction(node.right))) found.add(node.left.name.text);
+      // Any property the program defines under the name, whatever it holds: `lodash.trim = trim` assigns a function
+      // through an identifier, and a value that is not a function still makes the call a TypeError the string
+      // intrinsic would not throw.
+      if ((ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isPropertyDeclaration(node)) && node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) found.add((node.name as ts.Identifier).text);
+      else if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) found.add(node.name.text);
+      else if (ts.isShorthandPropertyAssignment(node)) found.add(node.name.text ?? "");
+      else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left)) found.add(node.left.name.text);
+      else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(node.left) &&
+        ts.isStringLiteral(node.left.argumentExpression)) found.add(node.left.argumentExpression.text);
       node.forEachChild(visit);
     };
     for (const file of lowerer.program.getSourceFiles()) if (!file.isDeclarationFile && !lowerer.isStdlibFile(file)) file.forEachChild(visit);
@@ -10540,19 +10551,43 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
     loc: SrcLoc,
   ): IrExpr {
     const resultT = arrayOf(STRING);
-    // Browser target: the record may stand for a page object whose keys
-    // changed (deleted, added); the engine answers through the record's JS form.
     // Native host (hostHandles): the page cannot enumerate a compiled record; its keys come from the dyn key walk (which reads a
     // page-backed record's page object through the own-keys cursor).
     if (hostHandlesEnabled() && !shape.indexValue) {
       const dynKeys: IrExpr = { kind: "libCall", fn: "dyn.objKeys", args: [{ kind: "dynFrom", value: receiver, type: DYN, loc }], type: DYN, loc };
       return lowerer.coerceToExpected(dynKeys, resultT);
     }
+    // Browser target: a record that stands for a page object (whose keys may have changed: deleted, added) or keeps an
+    // untyped source's own keys answers through its JS form, as the page enumerates it. A record built here answers from
+    // the module (the walk below, the one every other target takes): its JS form lists the same keys, but each call
+    // would cross to the page and enumerate a facade.
     if (browserTarget() && !shape.indexValue) {
+      // A local read (or a narrow of one, the union helper's arm) is read again in place; anything else is held once. A
+      // lifted helper has no enclosing function to declare a hidden local in.
+      const rereadable = receiver.kind === "varRef" || (receiver.kind === "unionNarrow" && receiver.value.kind === "varRef");
+      const held = rereadable ? null : lowerer.declareHiddenLocal("%keys.rec", receiver.type);
+      const heldRef: IrExpr = held ? { kind: "varRef", localId: held.id, type: receiver.type, loc } : receiver;
       const keys: IrExpr = { kind: "jsOp", op: "callMethod", name: "keys",
-        args: [{ kind: "jsOp", op: "globalGet", name: "Object", args: [], type: JSVAL, loc }, { kind: "jsMarshal", value: receiver, type: JSVAL, loc }], type: JSVAL, loc };
-      return { kind: "jsExit", value: keys, type: resultT, loc };
+        args: [{ kind: "jsOp", op: "globalGet", name: "Object", args: [], type: JSVAL, loc }, { kind: "jsMarshal", value: heldRef, type: JSVAL, loc }], type: JSVAL, loc };
+      const viaPage: IrExpr = { kind: "jsExit", value: keys, type: resultT, loc };
+      const pageForm: IrExpr = { kind: "logical", op: "||",
+        left: { kind: "libCall", fn: "record.isPage", args: [heldRef], type: BOOL, loc },
+        right: { kind: "libCall", fn: "record.hasSrc", args: [heldRef], type: BOOL, loc }, type: BOOL, loc };
+      const pick: IrExpr = { kind: "ternary", cond: pageForm, then: viaPage, else_: recordKeysHelperCall(lowerer, heldRef, argIr, shape, loc), type: resultT, loc };
+      return held ? { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: held.id, init: receiver, loc }], result: pick, type: resultT, loc } : pick;
     }
+    return recordKeysHelperCall(lowerer, receiver, argIr, shape, loc);
+  }
+
+  /** The interned `%obj.keys` helper call over a fixed record shape (recordKeysArrayCall's module walk). */
+  function recordKeysHelperCall(
+    lowerer: Lowerer,
+    receiver: IrExpr,
+    argIr: IrType & { kind: "record" },
+    shape: import("../../ir/ir.js").IrRecordShape,
+    loc: SrcLoc,
+  ): IrExpr {
+    const resultT = arrayOf(STRING);
     const key = `obj.keys:${argIr.shapeId}:${typeKey(resultT)}`;
     let helper = lowerer.arrHofHelpers.get(key);
     if (!helper) {

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   appendCustomSection, BASELINE_MODE, CAPABILITY_SECTION, capabilitiesOfBytes, capabilityKey, decodeCapabilitySection, detectCapabilities,
   encodeCapabilitySection, mergeCapabilityRecords, missingRequirements, modeOfKey, parseCapabilities, parseTargets, planVariants,
-  preferredMode, PROBES, readCustomSections, refusalText, requirementsOf, resolvedRecord, targetsLacking, type CapabilityUses,
+  pageViewsMode, preferredMode, PROBES, readCustomSections, refusalText, requirementsOf, resolvedRecord, targetsLacking, type CapabilityUses,
 } from "./capabilities.js";
 
 const WebAssembly = (globalThis as unknown as { WebAssembly: { validate(b: Uint8Array): boolean; Module: { new (b: Uint8Array): object; customSections(m: object, n: string): ArrayBuffer[] } } }).WebAssembly;
@@ -117,4 +117,15 @@ test("a module on a shared link memory is built threads=shared and records it", 
   expect(resolvedRecord({ ...BASELINE_MODE, threads: "auto" }, uses, "preferred").mode.threads).toBe("auto");
   // An unshared memory stays threads=off.
   expect(resolvedRecord(BASELINE_MODE, { ...uses, sharedMemory: false }, "preferred").mode.threads).toBe("off");
+});
+
+test("pageViewsMode: a browser module crossing byte views gets fixed memory unless the build chose its views", () => {
+  const views = { byteViews: true, memory: true, jspi: false, relaxedSimd: false, simd: false, sharedMemory: false };
+  expect(pageViewsMode({ preset: "auto" }, BASELINE_MODE, views, true)?.views).toBe("fixed:256");
+  expect(pageViewsMode({ preset: "baseline" }, BASELINE_MODE, views, true)?.views).toBe("fixed:256");
+  expect(pageViewsMode({ preset: "auto", views: "resizable" }, BASELINE_MODE, views, true)).toBeNull();
+  expect(pageViewsMode({ preset: "auto", views: "fixed:64" }, { ...BASELINE_MODE, views: "fixed:64" }, views, true)).toBeNull();
+  expect(pageViewsMode({ preset: "auto" }, BASELINE_MODE, { ...views, byteViews: false }, true)).toBeNull();
+  expect(pageViewsMode({ preset: "auto" }, BASELINE_MODE, { ...views, sharedMemory: true }, true)).toBeNull();
+  expect(pageViewsMode({ preset: "auto" }, BASELINE_MODE, views, false)).toBeNull();
 });

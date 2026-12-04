@@ -7,6 +7,14 @@ import fs from "node:fs";
 const identity = JSON.parse(fs.readFileSync(new URL("../../identity.json", import.meta.url), "utf8"));
 export const GITHUB_URL = `https://github.com/${identity.repository}`;
 
+/** An optional header link the deployer adds (a project built with scriptw), from private/site/promo.json beside the
+ * deploy config when it exists: { url, label, note, icon }, icon a file in that directory that build.mjs copies to
+ * dist/promo-icon.<ext>. The public site has none. */
+const promoFile = new URL("../../../../private/site/promo.json", import.meta.url);
+export const PROMO = fs.existsSync(promoFile) ? { ...JSON.parse(fs.readFileSync(promoFile, "utf8")), dir: new URL(".", promoFile) } : null;
+export const promoIconName = (promo) => `promo-icon${promo.icon.slice(promo.icon.lastIndexOf("."))}`;
+const promoLink = () => !PROMO ? "" : `<a class="promo" href="${esc(PROMO.url)}" target="_blank" rel="noopener">${PROMO.icon ? `<img src="/${promoIconName(PROMO)}" alt="" width="18" height="18">` : ""}<span>${esc(PROMO.label)}</span>${PROMO.note ? `<small>${esc(PROMO.note)}</small>` : ""}</a>`;
+
 const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const kb = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`);
 const pad = (n) => String(n).padStart(2, "0");
@@ -51,6 +59,7 @@ const header = (site) => `<header class="top">
     <a href="/#examples">Examples</a>
     <a href="${NPM_URL}" target="_blank" rel="noopener">npm ↗</a>
     <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub ↗</a>
+    ${promoLink()}
   </nav>
 </header>`;
 

@@ -46,7 +46,7 @@ import { lowerEnumDeclaration } from "./lower-enums.js";
 import { abstractPropertyDeclOf, aliasTypeofNarrows, isMatchSliceType, lowerAbsenceProbe, lowerCompoundValueToTarget, lowerElementCompound, lowerIncDec, lowerGroupsProjection, lowerMatchProp, matchResultNamedGroupsOf, refuseMatchResultWrite, runtimeOptionalGuardIds, runtimeOptionalTrueIds, symbolFieldInfo, withRuntimeOptionalNarrowed } from "./lower-exprs.js";
 import { globalSymbolKey } from "./expressions/global-symbols.js";
 import { lowerShortCircuitAssignment } from "./expressions/nullish-assignment.js";
-import { lowerBrandedPrivateWrite } from "./lower-exprs.js";
+import { lowerBrandedPrivateWrite, pageIdentityGlobal } from "./lower-exprs.js";
 import { incDecOperand, jsIncDecOfDyn, lowerOptionalNumber, optionalNumberSlot } from "./lower-exprs.js";
 import { lowerEnvironmentKey, lowerNativeFunctionAssignment, pageErrorHookOf, unionMemberRead } from "./lower-exprs.js";
 import { isNativeProxyInitializer } from "./expressions/native-proxy.js";
@@ -2758,6 +2758,9 @@ export function isParseArgsDynCheckerType(lowerer: Lowerer, type: ts.Type): bool
     if (decl.initializer === undefined || !isJsSourceFile(decl.getSourceFile())) return null;
     const globalName = stdlibGlobalNameOf(lowerer, decl.initializer);
     if (globalName === null) return null;
+    // Browser native dyn: a page-identity global (`var { is, defineProperty } = Object`, lit's prologue) is the page's
+    // own value, and the generic destructure reads its members like any object's.
+    if (ts.isObjectBindingPattern(decl.name) && pageIdentityGlobal(decl.initializer, globalName, locOf(decl)) !== null && nativeDyn()) return null;
     if (!ts.isObjectBindingPattern(decl.name)) {
       lowerer.unsupported(
         "SC1031",

@@ -47,6 +47,14 @@ export async function compile(entry, options = {}) {
     // needs one and the program uses the feature that differs.
     // An intrinsics manifest (a path, or the object): substitutions in the compiled-in packages, checked at build time.
     ...(options.intrinsics === undefined ? {} : { intrinsics: typeof options.intrinsics === "string" ? path.resolve(options.intrinsics) : options.intrinsics }),
+    // The migration rules as a build-time preprocessor: the sources compile with the rules' verified edits applied,
+    // the files untouched, and <out>.migrate.json lists them. "exact" or "assume" (see `migrate` below).
+    ...(options.migrate === undefined ? {} : { migrate: options.migrate }),
+    // A partial build: refused code is fenced (it throws when reached) instead of failing the build; <out>.partial.json
+    // lists the fences.
+    ...(options.partial === true ? { partial: true } : {}),
+    // A project-gen output directory: its overlay's typed copies are read in place of unchanged sources.
+    ...(options.profile === undefined ? {} : { profile: path.resolve(options.profile) }),
     capabilities: options.capabilities ?? "auto",
     ...(options.targets === undefined ? {} : { targets: options.targets }),
   });
@@ -80,6 +88,8 @@ export async function compile(entry, options = {}) {
     substitutionWarnings: a.substitutions?.warnings ?? [],
     // The kernel lane (scriptw/kernel): the WGSL sidecars, and each kernel that stays on the CPU with its reason.
     ...(a.kernels ? { kernels: a.kernels } : {}),
+    ...(r.partial ? { partial: r.partial } : {}),
+    ...(r.overlay ? { overlay: r.overlay } : {}),
   };
 }
 
@@ -99,4 +109,47 @@ function lineOf(sourceTexts, file, offset) {
 export function formatDiagnostic(d) {
   const where = d.file === undefined ? "" : `${d.file}${d.line === undefined ? "" : `:${d.line}`}: `;
   return `${where}${d.code === undefined ? "" : `${d.code}: `}${d.message}${d.hint === undefined ? "" : `\n  hint: ${d.hint}`}`;
+}
+
+/** Plans the migration rules over `entry`'s program (its own sources): each edit the rules propose, type-checked,
+ * kept or not with why. `level` "exact" (the default) keeps the program's meaning; "assume" also allows edits that keep
+ * it under a named assumption and may tighten static types. With `write: true` the kept edits are written into the
+ * source files. Answers the plan, its text report, and the files written. */
+export async function migrate(entry, options = {}) {
+  const { planMigration, formatMigration, writeMigration, measureMigration } = await import(new URL("index.js", compilerDist));
+  const plan = planMigration(path.resolve(entry), {
+    level: options.level ?? "exact",
+    ...(options.rules?.length ? { rules: [...options.rules] } : {}),
+    ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}),
+  });
+  // The compiler's own measure, before and after: refusals and dynamic sites in the lowered program (the type check
+  // cannot see whether an edit made code less dynamic). Compiles twice, so it is asked for.
+  const measure = options.measure === true
+    ? await measureMigration(path.resolve(entry), plan, { ...(options.browser === true ? { browser: true, dynModel: options.dynModel ?? "native" } : {}), conditions: ["wasmgc", ...(options.conditions ?? []).filter((c) => c !== "wasmgc")],
+        ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}) })
+    : undefined;
+  const written = options.write === true ? writeMigration(plan) : [];
+  const report = formatMigration(plan, process.cwd()) + (measure
+    ? `\ncompiler: refusals ${measure.before.refusals} -> ${measure.after.refusals}, dynamic sites ${measure.before.dynamicSites} -> ${measure.after.dynamicSites}`
+    : "");
+  return { plan, report, written, ...(measure ? { measure } : {}) };
+}
+
+/** scriptw project-gen: runs the program (a record build of it, explored in the installed Chrome until coverage stops
+ * growing) and writes what it saw into the target directory, as the build's `profile` reads it. `config` is the
+ * project-gen config (entry, out, deps, include, exclude, page, explore, compile); a run whose config and inputs are
+ * unchanged does nothing unless `force`. Answers the result: whether it was up to date, the files written, the report. */
+export async function projectGen(config, options = {}) {
+  const { runProjectGen } = await import(new URL("index.js", compilerDist));
+  return runProjectGen(config, { ...(options.force ? { force: true } : {}), log: options.log ?? ((line) => console.error(line)) });
+}
+
+/** scriptw install-browser: Chrome for Testing (or with `shell`, chrome-headless-shell) for this platform, downloaded
+ * into the scriptw browser cache and pinned for project-gen. `version` names one (a prefix such as "143" takes that
+ * major's last); otherwise the Stable channel's. With `dryRun`, answers what it would fetch and downloads nothing. */
+export async function installBrowser(options = {}) {
+  const { planInstall, install } = await import(new URL("profile/browser.js", compilerDist));
+  const plan = await planInstall({ ...(options.shell ? { shell: true } : {}), ...(options.version ? { version: options.version } : {}) });
+  if (options.dryRun) return { plan };
+  return { plan, browser: await install(plan, options.log ?? ((line) => console.error(line))) };
 }

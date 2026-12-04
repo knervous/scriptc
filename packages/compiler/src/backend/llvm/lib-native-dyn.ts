@@ -53,6 +53,11 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       host.emitExpr(e.args[0]!);
       return { name: "false", type: e.type };
     }
+    // No record here stands for a page object.
+    case "record.isPage": {
+      host.emitExpr(e.args[0]!);
+      return { name: "false", type: e.type };
+    }
     // The literal, carrying the spread sources' own keys when a source carries any: none does here (record.hasSrc),
     // so it is the literal. The sources are not evaluated again (WasmGC reads them only for that test).
     case "record.carry": return host.emitExpr(e.args[0]!);

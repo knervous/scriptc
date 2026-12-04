@@ -39,8 +39,14 @@ a { color: inherit; }
 .mark path { fill: none; stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .pill { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; letter-spacing: 0.06em; }
 .top nav { margin-left: auto; display: flex; gap: 26px; font-size: 15px; }
-.top nav a { text-decoration: none; color: var(--muted); }
+.top nav a { text-decoration: none; color: var(--muted); white-space: nowrap; }
 .top nav a:hover { color: var(--text); }
+.top nav { align-items: center; }
+.top nav .promo { display: inline-flex; align-items: center; gap: 7px; color: var(--faint); font-size: 13px; padding-left: 20px; border-left: 1px solid var(--line); }
+.top nav .promo img { border-radius: 4px; opacity: 0.85; }
+.top nav .promo small { font-size: 12px; color: var(--faint); }
+.top nav .promo:hover, .top nav .promo:hover small { color: var(--muted); }
+.top nav .promo:hover img { opacity: 1; }
 
 /* type */
 .eyebrow { display: flex; align-items: center; gap: 12px; font-size: 12px; letter-spacing: 0.22em; color: var(--muted); margin: 34px 0 6px; }
@@ -220,4 +226,11 @@ body.example:has(.modes a[data-mode="js"][aria-current]) .stats .run { backgroun
   .modes { margin-left: 0; width: 100%; }
   .modes a { flex: 1; }
   .top nav { gap: 16px; font-size: 14px; }
+  .top nav .promo { padding-left: 14px; }
+  .top nav .promo small { display: none; }
+}
+@media (max-width: 600px) {
+  .top { flex-wrap: wrap; row-gap: 10px; }
+  .top nav { margin-left: 0; width: 100%; }
+  .top nav .promo { margin-left: auto; }
 }

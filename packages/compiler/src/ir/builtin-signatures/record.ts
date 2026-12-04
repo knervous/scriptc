@@ -79,6 +79,9 @@ export const recordSignatures = defineLibFnSignatures({
    * The first is a record type, the second dyn (borrowed). Never throws. */
   "record.sourceNote": { argTypes: [null, DYN], result: VOID },
 "record.hasSrc": { argTypes: [null], result: BOOL },
+  /** `record.isPage(r)`: whether the record stands for a page object (a page-backed record: a page value checked into the
+   * record type, or a facade the page adopted), as opposed to one built in the module. Never throws. */
+"record.isPage": { argTypes: [null], result: BOOL },
 "record.carry": { argTypes: [null], result: DYN },
 "record.inherit": { argTypes: [null, null], result: DYN },
 });

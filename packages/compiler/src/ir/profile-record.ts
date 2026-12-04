@@ -1,0 +1,75 @@
+/* The record build of scriptw project-gen (docs/profile-pipeline.md §1): observation points in the program's own
+ * functions, each a site of the profile's site table.
+ *
+ * - entry: a function was entered (coverage; the explorer steers by it).
+ * - param: the value of an untyped parameter at entry.
+ * - return: the value an untyped return answers.
+ * - operand: each untyped operand of a dynamic operator (`+`, arithmetic, bitwise, comparison).
+ *
+ * A site is `prof.enter(k)` (a statement) or `prof.note(k, v)`, which records the kind of v and answers v unchanged, so
+ * a wrapped operand is evaluated once, in its place. Only authored functions get sites (a source name or an own
+ * prototype, with a location): the compiler's own helpers are not the program's types. Closures are functions here
+ * too: a callback's parameters are observed where it runs, whoever made it. */
+import { DYN, VOID, type IrExpr, type IrFunction, type IrModule, type IrStmt, type SrcLoc } from "./ir.js";
+import { transformStmtList } from "./traverse.js";
+
+export type ProfileSiteKind = "entry" | "param" | "return" | "operand";
+export interface ProfileSiteInfo {
+  kind: ProfileSiteKind;
+  /** The function's IR name and its source name. */
+  fn: string;
+  name?: string;
+  file: string;
+  start: number;
+  end: number;
+  /** param: its index and name; operand: the operator and side. */
+  index?: number;
+  param?: string;
+  op?: string;
+  side?: 0 | 1;
+}
+
+const OPERATORS = new Set(["dyn.add", "dyn.arithmetic", "dyn.bitwise", "dyn.compare"]);
+const num = (value: number, loc: SrcLoc): IrExpr => ({ kind: "numLit", value, type: { kind: "f64" }, loc } as IrExpr);
+
+/** Whether a function is the program's own (not a compiler helper). */
+export function authored(f: IrFunction): boolean {
+  return !!f.loc?.file && (f.sourceName !== undefined || f.ownsPrototype === true);
+}
+
+export function profileRecordPass(mod: IrModule): { module: IrModule; sites: ProfileSiteInfo[] } {
+  const sites: ProfileSiteInfo[] = [];
+  const site = (info: ProfileSiteInfo): number => { sites.push(info); return sites.length - 1; };
+  const functions = mod.functions.map((f) => {
+    if (!authored(f)) return f;
+    const base = { fn: f.name, ...(f.sourceName ? { name: f.sourceName } : {}) };
+    const at = (loc: SrcLoc | undefined) => ({ file: (loc ?? f.loc!).file, start: (loc ?? f.loc!).start, end: (loc ?? f.loc!).end });
+    const note = (k: number, value: IrExpr): IrExpr => ({ kind: "libCall", fn: "prof.note", args: [num(k, value.loc ?? f.loc!), value], type: value.type, loc: value.loc ?? f.loc! } as IrExpr);
+    const prologue: IrStmt[] = [{ kind: "exprStmt", expr: { kind: "libCall", fn: "prof.enter", args: [num(site({ kind: "entry", ...base, ...at(f.loc) }), f.loc!)], type: VOID, loc: f.loc! } as IrExpr, loc: f.loc! }];
+    f.params.forEach((p, index) => {
+      if (p.type.kind !== "dyn" || p.name === "this") return;
+      const k = site({ kind: "param", ...base, ...at(f.loc), index, param: p.name });
+      prologue.push({ kind: "exprStmt", expr: note(k, { kind: "varRef", localId: p.localId, type: DYN, loc: f.loc! } as IrExpr), loc: f.loc! });
+    });
+    const body = transformStmtList(f.body, {
+      expr: (e) => {
+        if (e.kind !== "libCall" || !OPERATORS.has(e.fn) || e.args.length < 2) return e;
+        const op = e.args[2]?.kind === "strLit" ? (e.args[2] as IrExpr & { value: string }).value : e.fn === "dyn.add" ? "+" : "?";
+        const args = e.args.map((a, side) => side < 2 && a.type.kind === "dyn" && !(a.kind === "libCall" && a.fn === "prof.note")
+          ? note(site({ kind: "operand", ...base, ...at(a.loc ?? e.loc), op, side: side as 0 | 1 }), a) : a);
+        return { ...e, args };
+      },
+      stmt: (s) => {
+        if (s.kind !== "return" || !s.value || s.value.type.kind !== "dyn" || (s.value.kind === "libCall" && s.value.fn === "prof.note")) return s;
+        return { ...s, value: note(site({ kind: "return", ...base, ...at(s.loc) }), s.value) };
+      },
+    });
+    return { ...f, body: [...prologue, ...body] };
+  });
+  return { module: { ...mod, functions }, sites };
+}
+
+/** Kinds a value site records, in the order of its counters. */
+export const VALUE_KINDS = ["undefined", "null", "int32", "number", "string", "boolean", "array", "function", "object", "instance", "other"] as const;
+/** Counters per site: the total, then one per kind. */
+export const SITE_SLOTS = 1 + VALUE_KINDS.length;

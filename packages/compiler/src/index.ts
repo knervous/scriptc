@@ -1,4 +1,8 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { migrationManifest, planMigration, sourceRewriteFor, type MigrationLevel } from "./migrate/engine.js";
+import { getSourceRewrite, setSourceRewrite } from "./frontend/program.js";
+import type { PartialFence } from "./partial/partial.js";
+import { writeFileSync as writeMigrationManifest } from "node:fs";
 import { staticPlainSiteProfile } from "./backend/wasmgc/static-plain-sites.js";
 import { bindKernelHostCalls } from "./backend/wasmgc/kernel-dispatch.js";
 import { analyzeKernels } from "./backend/wgsl/analysis.js";
@@ -67,8 +71,9 @@ import { moduleFetchesNatively, moduleRuntimeFeatures } from "./ir/runtime-featu
 import { hostReach } from "./backend/host-features.js";
 import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
+import { profileRecordPass, VALUE_KINDS } from "./ir/profile-record.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
-import { DEFAULT_TARGETS, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
+import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
 import { intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
 import { FAST_ALIASES, FAST_ALIAS_PACKAGES } from "./frontend/fast-aliases.js";
 import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
@@ -107,6 +112,10 @@ export type { WindowsSubsystem } from "./backend/targets.js";
 
 export * as capabilities from "./backend/wasmgc/capabilities.js";
 export { InternalCompilerError } from "./errors.js";
+export type { ProjectGenConfig, ProjectGenResult } from "./profile/project-gen.js";
+export { formatMigration, measureMigration, migrationManifest, planMigration, writeMigration, type MigrationLevel, type MigrationMeasure, type MigrationOptions, type MigrationPlan } from "./migrate/engine.js";
+export { TYPED_RULES as MIGRATION_TYPED_RULES } from "./migrate/typed-rules.js";
+export { RULES as MIGRATION_RULES, type MigrationEdit } from "./migrate/rules.js";
 export {
   compileExternalC as compileC,
   compileExternalC,
@@ -337,6 +346,68 @@ async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions)
   return compile(entryPath, { ...opts, threadInstances: true, workerPieces: pieces });
 }
 
+/** scriptw project-gen (profile/project-gen.ts) with the record build compiled here: the config's compile options, a
+ * dev build (exploring needs no optimizer), and the observation points. */
+export async function runProjectGen(config: import("./profile/project-gen.js").ProjectGenConfig, opts: { force?: boolean; log?: (line: string) => void } = {}) {
+  const { projectGen } = await import("./profile/project-gen.js");
+  return projectGen(config, async (entry, outPath, options) => {
+    const r = await compile(entry, { outputKind: "wasmgc", browser: true, dynModel: "native", conditions: ["wasmgc"], ...options,
+      profileRecord: true, release: false, optimization: "dev", outPath, outDir: join(dirname(outPath), "gen") } as CompileRequestOptions);
+    return { ok: r.ok, ...(r.ok ? {} : { message: r.diagnostics.slice(0, 3).map((d) => d.message).join("; ") }), ...((r as { partial?: PartialFence[] }).partial ? { fences: (r as { partial?: PartialFence[] }).partial } : {}) };
+  }, opts);
+}
+
+/** compile() with a project-gen output directory (CompileOptions.profile): its overlay's typed copies (profile/overlay.ts)
+ * read in place of the sources they were made from while those are unchanged. The result's `overlay` names the copies
+ * read and the stale ones (sources edited since). */
+async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions, profileDir: string): Promise<CompileRequestResult> {
+  const { readOverlay } = await import("./profile/overlay.js");
+  const { profile: _profile, ...rest } = opts as CompileRequestOptions & { profile?: string };
+  const overlay = readOverlay(profileDir);
+  if (overlay === null) return compile(entryPath, rest as CompileRequestOptions);
+  const outer = getSourceRewrite();
+  setSourceRewrite(outer ? (path, text) => { const t = outer(path, text) ?? text; return overlay.rewrite(path, t) ?? (t === text ? undefined : t); } : overlay.rewrite);
+  try {
+    const result = await compile(entryPath, rest as CompileRequestOptions);
+    return Object.assign(result, { overlay: { used: [...overlay.used].sort(), stale: [...overlay.stale].sort() } });
+  } finally { setSourceRewrite(outer); }
+}
+
+/** compile() as a partial build (CompileOptions.partial, partial/partial.ts): a refusal fences the smallest function or
+ * declaration that holds it, and the build runs again until it passes. The fences are the result's `partial` and, beside
+ * the output, `<out>.partial.json`. */
+async function compilePartial(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
+  const { buildPartial } = await import("./partial/partial.js");
+  const { partial: _partial, ...rest } = opts as CompileRequestOptions & { partial?: boolean };
+  const outer = getSourceRewrite();
+  const read = (path: string): string => { const raw = readFileSync(path, "utf8"); return outer?.(path, raw) ?? raw; };
+  try {
+    const { result, fences, rounds, texts } = await buildPartial(async (rewrite) => {
+      setSourceRewrite(rewrite ? (path, text) => rewrite(path, text) ?? outer?.(path, text) : outer);
+      return compile(entryPath, rest as CompileRequestOptions) as Promise<CompileRequestResult & { ok: boolean; diagnostics?: ScrDiagnostic[] }>;
+    }, read);
+    const outPath = (opts as { outPath?: string }).outPath;
+    if (outPath !== undefined && result.ok) writeMigrationManifest(`${outPath}.partial.json`, JSON.stringify({ rounds, fences }, null, 1) + "\n");
+    // partialSources: each fenced file's text as compiled (internal; project-gen's overlay copies them).
+    return Object.assign(result, { partial: fences, partialSources: texts });
+  } finally { setSourceRewrite(outer); }
+}
+
+/** compile() with the migration rules as a preprocessor (CompileOptions.migrate): plan and verify the edits, compile with
+ * them applied through the checker's file shadow, and record them beside the output. */
+async function compileMigrated(entryPath: string, opts: CompileRequestOptions, level: MigrationLevel): Promise<CompileRequestResult> {
+  const npmStatic = (opts as { npmStatic?: readonly string[] | "auto" }).npmStatic;
+  const plan = planMigration(entryPath, { level, ...(Array.isArray(npmStatic) ? { npmStatic } : {}) });
+  setSourceRewrite(plan.kept.length ? sourceRewriteFor(plan.kept) : null);
+  try {
+    const { migrate: _level, ...rest } = opts as CompileRequestOptions & { migrate?: MigrationLevel };
+    const result = await compile(entryPath, rest as CompileRequestOptions);
+    const outPath = (opts as { outPath?: string }).outPath;
+    if (outPath !== undefined && result.ok) writeMigrationManifest(`${outPath}.migrate.json`, JSON.stringify(migrationManifest(plan, level), null, 1) + "\n");
+    return result;
+  } finally { setSourceRewrite(null); }
+}
+
 export function compile(
   entryPath: string,
   opts: CompileSourceOptions,
@@ -347,6 +418,15 @@ export function compile(
 ): Promise<CompileExecutableResult>;
 export function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult>;
 export async function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
+  {
+    const profileDir = (opts as { profile?: string }).profile;
+    if (profileDir !== undefined) return compileWithOverlay(entryPath, opts, profileDir);
+  }
+  {
+    const migrate = (opts as { migrate?: MigrationLevel }).migrate;
+    if (migrate !== undefined) return compileMigrated(entryPath, opts, migrate);
+  }
+  if ((opts as { partial?: boolean }).partial === true) return compilePartial(entryPath, opts);
   {
     const pieced = await buildWorkerPieces(entryPath, opts);
     if (pieced !== null) return pieced;
@@ -775,6 +855,9 @@ async function prepareExecutableInput(
     ? { debugSources: sourceTexts }
     : {};
 
+  // An IR sink on a WasmGC build takes the module as that lane lowered it (its defaults and option checks) and nothing
+  // is emitted: what migration measures count is what the real build compiles.
+  if (outputKind === "wasmgc" && opts.objectIrSink) { opts.objectIrSink(mod); return { ok: true, artifact: { kind: "ir", path: opts.outPath } }; }
   if (outputKind === "ir") {
     if (opts.objectIrSink) { opts.objectIrSink(mod); return { ok: true, artifact: { kind: "ir", path: opts.outPath } }; }
     await mkdir(dirname(opts.outPath), { recursive: true });
@@ -1941,6 +2024,14 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     mod = twins.module;
     await writeFile(twinsPath, JSON.stringify({ loops: twins.notes }, null, 2) + "\n");
   } else await rm(twinsPath, { force: true });
+  // A profile record build (scriptw project-gen's first step): observation points in the program's own functions, and the
+  // site table beside the module.
+  if (opts.profileRecord === true) {
+    const rec = profileRecordPass(mod);
+    mod = rec.module;
+    recordSiteCounts.set(mod, rec.sites.length);
+    await writeFile(`${opts.outPath}.profile-sites.json`, JSON.stringify({ schema: "scriptw-profile-sites/1", kinds: VALUE_KINDS, sites: rec.sites }) + "\n");
+  }
   const parsedCaps = typeof opts.capabilities === "object" ? { request: opts.capabilities, errors: [] as string[] } : parseCapabilities(opts.capabilities);
   const parsedTargets = parseTargets(opts.targets ?? DEFAULT_TARGETS);
   const optionErrors = [...parsedCaps.errors, ...parsedTargets.errors];
@@ -1948,9 +2039,17 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
   // Without capabilities or targets the compiler builds the baseline only (no variant set); the npm package asks for auto.
   const explicitCaps = opts.capabilities !== undefined || opts.targets !== undefined;
   const request: CapabilityRequest = { ...parsedCaps.request, ...(explicitCaps ? {} : { preset: "baseline" as const }), ...(parsedCaps.request.relaxedSimd === undefined && opts.experimentalRelaxedSimd === true ? { relaxedSimd: true } : {}) };
-  const preferred = preferredMode(request);
-  const first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred");
+  let preferred = preferredMode(request);
+  let first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred");
   if (!first.ok || first.artifact.kind !== "wasmgc") return first;
+  // A browser module that hands byte views to the page gets fixed memory unless the build asked for resizable views
+  // (pageViewsMode): whether it does is known once the module is emitted, so the preferred artifact is emitted again.
+  const fixedViews = pageViewsMode(request, preferred, first.artifact.capabilityUses!, opts.browser === true);
+  if (fixedViews) {
+    preferred = fixedViews;
+    first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred");
+    if (!first.ok || first.artifact.kind !== "wasmgc") return first;
+  }
   const uses = first.artifact.capabilityUses!;
   const plan = planVariants(request, preferred, uses, parsedTargets.targets);
   if (plan.errors.length) return { ok: false, diagnostics: plan.errors.map(m => nativeCodegenDiag("SC3002", m, entryPath)), sourceTexts };
@@ -2029,7 +2128,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(recordSiteCounts.has(mod) ? { profileRecordSites: recordSiteCounts.get(mod)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -2123,6 +2222,8 @@ export async function emitLinkedWasmGc(mod: IrModule, opts: CompileRequestOption
   return emitWasmGcArtifacts(mod, { ...opts, outputKind: "wasmgc" }, mod.sourceFile, new Map(), undefined);
 }
 
+/** Profile record builds: the number of sites the record pass named, per module. */
+const recordSiteCounts = new WeakMap<IrModule, number>();
 /** experimentalClassSites with its paths absolute (a profile path is relative to the entry's directory). */
 function classSitesOption(opts: CompileRequestOptions, entryPath: string): string | undefined {
   const v = opts.experimentalClassSites;

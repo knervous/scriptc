@@ -73,6 +73,7 @@ import { punycodeSignatures } from "./builtin-signatures/punycode.js";
 import { qsSignatures } from "./builtin-signatures/qs.js";
 import { readableSignatures } from "./builtin-signatures/readable.js";
 import { recordSignatures } from "./builtin-signatures/record.js";
+import { profileSignatures } from "./builtin-signatures/profile.js";
 import { regexSignatures } from "./builtin-signatures/regex.js";
 import { regexpSignatures } from "./builtin-signatures/regexp.js";
 import { rlSignatures } from "./builtin-signatures/rl.js";
@@ -196,6 +197,7 @@ function buildLibFnSignatures() {
     ...qsSignatures,
     ...readableSignatures,
     ...recordSignatures,
+    ...profileSignatures,
     ...regexSignatures,
     ...regexpSignatures,
     ...rlSignatures,

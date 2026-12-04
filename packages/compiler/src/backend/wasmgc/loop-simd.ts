@@ -10,6 +10,12 @@
  * - reductions are only those whose lanes are independent: `(s + x) | 0`, `s ^ x`, `s | x`, `s & x`, and float
  *   Math.min/Math.max (associative and commutative, NaN and -0 included). A float sum keeps its order and the loop
  *   stays scalar.
+ * The body may also declare number locals (`const d = a[i] - b[i]`), held in lanes and read by later statements, and
+ * select with a ternary on a comparison (`d < 0 ? -d : d`): both arms are computed in lanes and a lane mask picks one,
+ * as the arms are pure (arithmetic and in-range reads). A float comparison per lane answers what the scalar one does
+ * (NaN compares false, -0 equals 0); an integer one needs both operands exact int32 values (or both exact uint32), as
+ * wrapping does not preserve order. Only a `let`/`const` the loop body scopes is held in lanes: it is dead after the
+ * loop (a `var` reaches the body as an assignment and keeps the loop scalar).
  * The vector loop runs only when a guard hoisted before it holds: the counter is an integer in the int32 range, every
  * accessed array is at least `n` long (so no read is out of range, where the scalar code would read undefined), at
  * least one vector step remains, an integer sum starts from an int32, and every written array either is the same
@@ -32,6 +38,10 @@ export interface LoopSimdContext {
   memory(): void;
   /** ToInt32 of an f64 value (JavaScript's bitwise operand conversion). */
   toInt32(value: number): number;
+  /** A number local the body may hold in lanes: a plain local (no box, no cell). */
+  laneLocal?(id: string): boolean;
+  /** The local's scope is the loop body (a `let`/`const` declared in it): nothing reads it after the loop. */
+  bodyScoped?(id: string): boolean;
 }
 
 type ForStmt = IrStmt & { kind: "for" };
@@ -53,14 +63,19 @@ interface Plan {
   bound: IrExpr;
   stores: { arr: string; value: IrExpr }[];
   reductions: { acc: string; op: "add" | "xor" | "or" | "and" | "min" | "max"; value: IrExpr }[];
-  order: ("store" | "reduce")[];
+  /** Body locals in declaration order; `exact` is an integer local's exact value kind (signed, unsigned) or null. */
+  locals: { id: string; value: IrExpr; exact: "s" | "u" | null }[];
+  order: ("store" | "reduce" | "local")[];
+  /** Each integer comparison's signedness. */
+  signs: Map<IrExpr, "s" | "u">;
 }
+const CMP = new Set(["<", "<=", ">", ">=", "===", "!=="]);
 
 const isRef = (e: IrExpr, id?: string): e is IrExpr & { kind: "varRef" } => e.kind === "varRef" && (id === undefined || e.localId === id);
 const isNum = (e: IrExpr, v?: number): e is IrExpr & { kind: "numLit" } => e.kind === "numLit" && (v === undefined || Object.is(e.value, v));
 
-/** The plan of a loop this module vectorizes, or null. */
-function planLoop(s: ForStmt): Plan | null {
+/** The plan of a loop this module vectorizes in `mode` lanes, or null. */
+function planLoop(s: ForStmt, mode: Mode, ctx: LoopSimdContext): Plan | null {
   const cond = s.cond, update = s.update;
   if (!cond || cond.kind !== "bin" || cond.op !== "<" || !isRef(cond.left) || cond.left.type.kind !== "f64") return null;
   const counter = cond.left.localId;
@@ -68,13 +83,19 @@ function planLoop(s: ForStmt): Plan | null {
   const step = update.value;
   if (step.kind !== "bin" || step.op !== "+" || !isRef(step.left, counter) || !isNum(step.right, 1)) return null;
   if (s.init && !(s.init.kind === "varDecl" && s.init.localId === counter) && !(s.init.kind === "assign" && s.init.localId === counter)) return null;
-  const plan: Plan = { mode: "f64", counter, arrays: new Map(), written: new Set(), invariants: new Map(), bound: cond.right, stores: [], reductions: [], order: [] };
-  const assigned = new Set<string>([counter]);
+  const plan: Plan = { mode, counter, arrays: new Map(), written: new Set(), invariants: new Map(), bound: cond.right, stores: [], reductions: [], locals: [], order: [], signs: new Map() };
+  const assigned = new Set<string>([counter]), declared = new Set<string>();
   for (const st of s.body) {
     if (st.kind === "assign") assigned.add(st.localId);
-    else if (st.kind !== "bytesSet") return null;
+    else if (st.kind === "varDecl") {
+      if (!st.init || declared.has(st.localId) || !ctx.laneLocal?.(st.localId) || !ctx.bodyScoped?.(st.localId)) return null;
+      declared.add(st.localId);
+      assigned.add(st.localId);
+    } else if (st.kind !== "bytesSet") return null;
   }
-  const modes = new Set<Mode>();
+  // Body locals already declared (a read before the declaration is not a lane value).
+  const ready = new Map<string, Plan["locals"][number]>();
+  const laneRef = (e: IrExpr) => isRef(e) && e.type.kind === "f64" && ready.has(e.localId);
   // Leaves: element reads at [counter], numeric literals, and locals the body does not assign.
   const array = (e: IrExpr): string | null => {
     if (!isRef(e) || e.type.kind !== "bytes" || assigned.has(e.localId)) return null;
@@ -95,8 +116,10 @@ function planLoop(s: ForStmt): Plan | null {
     plan.invariants.set(e.localId, e.type);
     return true;
   };
+  const f64Cmp = (c: IrExpr): boolean => c.kind === "bin" && CMP.has(c.op) && c.left.type.kind === "f64" && c.right.type.kind === "f64" && f64Tree(c.left) && f64Tree(c.right);
   const f64Tree = (e: IrExpr): boolean => {
-    if (isNum(e)) return true;
+    if (isNum(e) || laneRef(e)) return true;
+    if (e.kind === "ternary") return e.type.kind === "f64" && f64Cmp(e.cond) && f64Tree(e.then) && f64Tree(e.else_);
     const elem = read(e);
     if (elem !== null) return F64_READ.has(elem);
     if (invariant(e)) return true;
@@ -110,8 +133,31 @@ function planLoop(s: ForStmt): Plan | null {
   };
   const intLit = (e: IrExpr) => isNum(e) && Number.isInteger(e.value) && Math.abs(e.value) < 2 ** 31;
   // A tree whose value reaches a ToInt32: +, - of int32 leaves wrap exactly there (the double sums are exact).
+  // An integer tree's exact value where it is known: "s" an int32, "u" a uint32 (lanes hold the bits), null otherwise.
+  const exact = (e: IrExpr): "s" | "u" | null => {
+    if (intLit(e)) return "s";
+    if (laneRef(e)) return ready.get((e as IrExpr & { localId: string }).localId)!.exact;
+    const elem = read(e);
+    if (elem !== null) return elem === "i32" ? "s" : elem === "u32" ? "u" : null;
+    if (e.kind === "bin") return e.op === ">>>" ? "u" : ["&", "|", "^", "<<", ">>"].includes(e.op) ? "s" : null;
+    if (e.kind === "unary") return e.op === "~" ? "s" : null;
+    if (e.kind === "libCall") return e.fn === "math.imul" ? "s" : null;
+    if (e.kind === "ternary") { const a = exact(e.then); return a !== null && a === exact(e.else_) ? a : null; }
+    return null;
+  };
+  // A comparison of two exact values of one signedness (a non-negative literal reads as either).
+  const cmpSign = (c: IrExpr): "s" | "u" | null => {
+    if (c.kind !== "bin" || !CMP.has(c.op) || c.left.type.kind !== "f64" || c.right.type.kind !== "f64" || !i32Tree(c.left) || !i32Tree(c.right)) return null;
+    const sign = (x: IrExpr) => (intLit(x) && (x as IrExpr & { value: number }).value >= 0 ? "*" : exact(x));
+    const a = sign(c.left), b = sign(c.right);
+    if (a === null || b === null) return null;
+    const signed = a === "*" ? (b === "*" ? "s" : b) : b === "*" || b === a ? a : null;
+    if (signed !== null) plan.signs.set(c, signed);
+    return signed;
+  };
   const i32Tree = (e: IrExpr): boolean => {
-    if (intLit(e)) return true;
+    if (intLit(e) || laneRef(e)) return true;
+    if (e.kind === "ternary") return e.type.kind === "f64" && cmpSign(e.cond) !== null && i32Tree(e.then) && i32Tree(e.else_);
     const elem = read(e);
     if (elem !== null) return I32_READ.has(elem);
     if (e.kind === "bin") {
@@ -130,28 +176,35 @@ function planLoop(s: ForStmt): Plan | null {
       if (id === null) return null;
       const elem = plan.arrays.get(id)!;
       plan.written.add(id);
-      if ((elem === "f64" || elem === "f32") && f64Tree(st.value)) modes.add("f64");
-      else if ((elem === "i32" || elem === "u32") && i32Tree(st.value)) modes.add("i32");
-      else return null;
+      if (mode === "f64" ? !((elem === "f64" || elem === "f32") && f64Tree(st.value)) : !((elem === "i32" || elem === "u32") && i32Tree(st.value))) return null;
       plan.stores.push({ arr: id, value: st.value });
       plan.order.push("store");
       continue;
     }
+    if (st.kind === "varDecl") {
+      const value = st.init!;
+      if (mode === "f64" ? !f64Tree(value) : !i32Tree(value)) return null;
+      const local = { id: st.localId, value, exact: mode === "i32" ? exact(value) : null };
+      ready.set(st.localId, local);
+      plan.locals.push(local);
+      plan.order.push("local");
+      continue;
+    }
     if (st.kind !== "assign") return null;
     const acc = st.localId, v = st.value;
-    if (acc === counter || plan.reductions.some((r) => r.acc === acc)) return null;
+    if (acc === counter || declared.has(acc) || plan.reductions.some((r) => r.acc === acc)) return null;
     const other = (e: IrExpr & { left: IrExpr; right: IrExpr }) => (isRef(e.left, acc) ? e.right : isRef(e.right, acc) ? e.left : null);
     const uses = (e: IrExpr): boolean => JSON.stringify(e).includes(`"localId":${JSON.stringify(acc)}`);
     let found: Plan["reductions"][number] | null = null;
     if (v.kind === "bin" && v.op === "|" && isNum(v.right, 0) && v.left.kind === "bin" && v.left.op === "+") {
       const x = other(v.left);
-      if (x && !uses(x) && i32Tree(x)) { found = { acc, op: "add", value: x }; modes.add("i32"); }
+      if (mode === "i32" && x && !uses(x) && i32Tree(x)) found = { acc, op: "add", value: x };
     } else if (v.kind === "bin" && (v.op === "^" || v.op === "|" || v.op === "&")) {
       const x = other(v);
-      if (x && !uses(x) && i32Tree(x)) { found = { acc, op: v.op === "^" ? "xor" : v.op === "|" ? "or" : "and", value: x }; modes.add("i32"); }
+      if (mode === "i32" && x && !uses(x) && i32Tree(x)) found = { acc, op: v.op === "^" ? "xor" : v.op === "|" ? "or" : "and", value: x };
     } else if (v.kind === "libCall" && (v.fn === "math.min" || v.fn === "math.max") && v.args.length === 2) {
       const x = isRef(v.args[0]!, acc) ? v.args[1]! : isRef(v.args[1]!, acc) ? v.args[0]! : null;
-      if (x && !uses(x) && f64Tree(x)) { found = { acc, op: v.fn === "math.min" ? "min" : "max", value: x }; modes.add("f64"); }
+      if (mode === "f64" && x && !uses(x) && f64Tree(x)) found = { acc, op: v.fn === "math.min" ? "min" : "max", value: x };
     }
     if (!found || plan.invariants.has(acc)) return null;
     plan.reductions.push(found);
@@ -159,8 +212,7 @@ function planLoop(s: ForStmt): Plan | null {
   }
   // An accumulator is read only by its own reduction; locals the body assigns are accumulators.
   for (const r of plan.reductions) if (plan.invariants.has(r.acc) || plan.arrays.has(r.acc)) return null;
-  if (modes.size !== 1 || plan.order.length === 0) return null;
-  plan.mode = [...modes][0]!;
+  if (plan.stores.length + plan.reductions.length === 0) return null;
   const b = plan.bound;
   if (!(isNum(b) || invariant(b) || (b.kind === "bytesIntrinsic" && b.method === "length" && b.args.length === 0 && array(b.receiver) !== null))) return null;
   return plan;
@@ -168,7 +220,7 @@ function planLoop(s: ForStmt): Plan | null {
 
 /** The vector prologue of `s` (to run after its initializer, before the loop), or null when the loop does not qualify. */
 export function vectorizeLoop(s: ForStmt, ctx: LoopSimdContext): number | null {
-  const plan = planLoop(s);
+  const plan = planLoop(s, "f64", ctx) ?? planLoop(s, "i32", ctx);
   if (!plan) return null;
   ctx.memory();
   const { m } = ctx;
@@ -225,9 +277,25 @@ export function vectorizeLoop(s: ForStmt, ctx: LoopSimdContext): number | null {
   // The vector body.
   const at = (id: string) => m.i32.add(get(base.get(id)!), m.i32.shl(get(ii), m.i32.const(Math.log2(SIZE[plan.arrays.get(id)!]!))));
   const recv = (e: IrExpr) => ((e as IrExpr & { receiver: IrExpr & { localId: string } }).receiver.localId);
+  const laneTemp = new Map<string, number>();
+  for (const l of plan.locals) laneTemp.set(l.id, ctx.temp(v128));
+  const f64Mask = (c: IrExpr & { kind: "bin" }) => {
+    const a = f64v(c.left), b = f64v(c.right), x = m.f64x2;
+    return c.op === "<" ? x.lt(a, b) : c.op === "<=" ? x.le(a, b) : c.op === ">" ? x.gt(a, b) : c.op === ">=" ? x.ge(a, b) : c.op === "===" ? x.eq(a, b) : x.ne(a, b);
+  };
+  const i32Mask = (c: IrExpr & { kind: "bin" }) => {
+    const a = i32v(c.left), b = i32v(c.right), x = m.i32x4;
+    const u = plan.signs.get(c) === "u";
+    if (c.op === "===") return x.eq(a, b);
+    if (c.op === "!==") return x.ne(a, b);
+    return c.op === "<" ? (u ? x.lt_u(a, b) : x.lt_s(a, b)) : c.op === "<=" ? (u ? x.le_u(a, b) : x.le_s(a, b))
+      : c.op === ">" ? (u ? x.gt_u(a, b) : x.gt_s(a, b)) : (u ? x.ge_u(a, b) : x.ge_s(a, b));
+  };
   const f64v = (e: IrExpr): number => {
     if (isNum(e)) return m.f64x2.splat(m.f64.const(e.value));
+    if (isRef(e) && laneTemp.has(e.localId)) return get(laneTemp.get(e.localId)!, v128);
     if (isRef(e)) return get(splats.get(e.localId)!, v128);
+    if (e.kind === "ternary") return m.v128.bitselect(f64v(e.then), f64v(e.else_), f64Mask(e.cond as IrExpr & { kind: "bin" }));
     if (e.kind === "bytesIntrinsic") {
       const id = recv(e), elem = plan.arrays.get(id)!;
       if (elem === "f64") return m.v128.load(0, 8, at(id));
@@ -245,6 +313,8 @@ export function vectorizeLoop(s: ForStmt, ctx: LoopSimdContext): number | null {
   };
   const i32v = (e: IrExpr): number => {
     if (isNum(e)) return m.i32x4.splat(m.i32.const(e.value | 0));
+    if (isRef(e)) return get(laneTemp.get(e.localId)!, v128);
+    if (e.kind === "ternary") return m.v128.bitselect(i32v(e.then), i32v(e.else_), i32Mask(e.cond as IrExpr & { kind: "bin" }));
     if (e.kind === "bytesIntrinsic") return m.v128.load(0, 4, at(recv(e)));
     if (e.kind === "bin") {
       if (e.op === "<<" || e.op === ">>" || e.op === ">>>") {
@@ -266,9 +336,12 @@ export function vectorizeLoop(s: ForStmt, ctx: LoopSimdContext): number | null {
     set(t, r.op === "and" ? m.i32x4.splat(m.i32.const(-1)) : r.op === "min" || r.op === "max" ? m.f64x2.splat(get(accIn.get(r.acc)!, f64)) : m.i32x4.splat(m.i32.const(0)));
   }
   const body: number[] = [];
-  let si = 0, ri = 0;
+  let si = 0, ri = 0, li = 0;
   for (const kind of plan.order) {
-    if (kind === "store") {
+    if (kind === "local") {
+      const l = plan.locals[li++]!;
+      body.push(m.local.set(laneTemp.get(l.id)!, plan.mode === "f64" ? f64v(l.value) : i32v(l.value)));
+    } else if (kind === "store") {
       const st = plan.stores[si++]!, elem = plan.arrays.get(st.arr)!;
       if (elem === "f64") body.push(m.v128.store(0, 8, at(st.arr), f64v(st.value)));
       else if (elem === "f32") body.push(m.v128.store64_lane(0, 4, 0, at(st.arr), m.f32x4.demote_f64x2_zero(f64v(st.value))));
@@ -292,6 +365,7 @@ export function vectorizeLoop(s: ForStmt, ctx: LoopSimdContext): number | null {
     ], binaryen.none))]),
     ctx.localSet(plan.counter, m.f64.convert_s.i32(get(ii))),
   ];
+
   for (const r of plan.reductions) {
     const a = get(accV.get(r.acc)!, v128), entry = get(accIn.get(r.acc)!, f64);
     let v: number;

@@ -33,6 +33,8 @@ const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: dir, encoding: 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 // Serves the install directory: the page, its module and node_modules/scriptw.
 const server = http.createServer((req, res) => {
+  // A browser asks every page for its icon (installed Chrome does; Playwright's Chromium does not): no icon, no error.
+  if (req.url === "/favicon.ico") { res.statusCode = 204; res.end(); return; }
   const file = path.join(dir, decodeURIComponent(new URL(req.url, "http://x").pathname));
   if (!file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.statusCode = 404; res.end(); return; }
   res.setHeader("content-type", TYPES[path.extname(file)] ?? "application/octet-stream");
@@ -71,7 +73,8 @@ try {
   if (install.status !== 0) { console.error(install.stdout, install.stderr); process.exit(1); }
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch();
+  // SCRIPTW_BROWSER_CHANNEL=chrome runs on an installed Chrome instead of Playwright's own Chromium download.
+  browser = await chromium.launch(process.env.SCRIPTW_BROWSER_CHANNEL ? { channel: process.env.SCRIPTW_BROWSER_CHANNEL } : {});
   console.log(`chromium ${browser.version()}`);
   const cli = path.join(dir, "node_modules/scriptw/bin/cli.mjs");
 

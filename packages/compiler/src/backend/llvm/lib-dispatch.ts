@@ -1971,6 +1971,9 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
       return emitTlsLibCall(host, e);
     case "http2":
       return emitHttp2LibCall(host, e);
+    case "prof":
+      // Profile record builds are WasmGC only (project-gen explores a page).
+      throw new InternalCompilerError(`${e.fn}: profile record builds are WasmGC only`);
     default: {
       const _exhaustive: never = prefix;
       void _exhaustive;

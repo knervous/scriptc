@@ -352,7 +352,7 @@ The findings shape the design. Most capabilities are universal in every engine t
 | WasmGC, typed references, SIMD128, bulk memory, sign-ext, non-trapping float-to-int, atomic instructions on unshared memory | always on | — (baseline) | none needed | — |
 | Exception handling encoding | `exnref` (default), `legacy` | build | a legacy-EH artifact (skip `translate-to-exnref`) | yes: same semantics, different encoding |
 | String builtins and constants | `engine`, `constants`, `polyfill` | **load** | host supplies module `'` and/or `wasm:js-string` from JS | yes: same strings, same traps |
-| Byte views (`bytes.toJs`) | `resizable` (default), `fixed:<MiB>` | build (memory limits) and load (check) | fixed memory that never grows | yes, except `memory.grow` past the limit fails as out-of-memory |
+| Byte views (`bytes.toJs`) | `resizable` (default), `fixed:<MiB>` (the default of a browser module that crosses byte views) | build (memory limits) and load (check) | fixed memory that never grows | yes, except `memory.grow` past the limit fails as out-of-memory |
 | Relaxed SIMD | `off` (default), `on` | build | the non-relaxed lowering | results can differ in the low bits; deterministic per engine |
 | JSPI suspending imports | `off` (default), `on` (manifest) | build, checked at load | none for synchronous source | — |
 | Threads (shared memory, workers) | `off` (default), `shared`, `auto` | build (link) and load (isolation) | the single-threaded consumer (§4.3) | yes for results and order; not for timing |
@@ -384,7 +384,7 @@ Keep variants to two at most: the preferred one and one `compat`. Each variant d
 
 **Build time:**
 - *EH:* `exnref`, unless a target predates it (Chrome < 137, Firefox < 131, Safari < 18.4, Node < 24.15). Then add a `legacy` variant.
-- *Byte views:* `resizable`. If a target lacks `toResizableBuffer` (Chrome < 144, Firefox < 145, Safari < 26.2, Node < 26) **and the program crosses byte views** (the module imports `bytes.toJs`; the emitter knows), also build a `fixed` variant. Otherwise warn that those targets will refuse.
+- *Byte views:* `resizable`, except a browser module that crosses byte views and whose build names no view mode: `fixed:256` (`pageViewsMode`). Page APIs whose WebIDL buffer source parameters lack `[AllowResizable]` (`GPUQueue.writeBuffer` among them) refuse a view over a resizable buffer, so resizable views fail at the first such call; `views=resizable` asks for them anyway. If a target lacks `toResizableBuffer` (Chrome < 144, Firefox < 145, Safari < 26.2, Node < 26) **and the program crosses byte views** (the module imports `bytes.toJs`; the emitter knows), also build a `fixed` variant. Otherwise warn that those targets will refuse.
 - *Relaxed SIMD:* only on request. If it is requested and a target lacks it (Safari today), add a non-relaxed variant.
 - *JSPI:* only by manifest. If a target lacks it, the build fails, naming the target, because no variant can help.
 - *Threads:* only by link configuration (§4.3).

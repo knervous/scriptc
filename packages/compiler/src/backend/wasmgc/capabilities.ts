@@ -103,6 +103,16 @@ export function fixedMiB(views: ViewsMode): number | null {
   return views === "resizable" ? null : Number(views.slice("fixed:".length));
 }
 
+/** A browser module that hands typed arrays to the page as views over its memory, built with its view mode left open:
+ * the preferred mode with fixed memory instead of resizable, or null to keep the mode. Page APIs whose WebIDL buffer
+ * source parameters lack [AllowResizable] (GPUQueue.writeBuffer among them) refuse a view over a resizable buffer, so
+ * a resizable default fails at the first such call. A build that asks for `views=resizable` keeps it; a shared memory
+ * (threads) is never resizable. */
+export function pageViewsMode(request: CapabilityRequest, preferred: CapabilityMode, uses: CapabilityUses, browser: boolean): CapabilityMode | null {
+  if (!browser || request.views !== undefined || preferred.views !== "resizable" || !uses.byteViews || uses.sharedMemory) return null;
+  return { ...preferred, views: `fixed:${DEFAULT_FIXED_MIB}` };
+}
+
 /** The engine capabilities a module built under `mode` with `uses` requires. */
 export function requirementsOf(mode: CapabilityMode, uses: CapabilityUses): Requirement[] {
   const out: Requirement[] = ["wasm-gc", mode.eh === "exnref" ? "exnref" : "legacy-eh", "js-string-builtins", "imported-string-constants"];

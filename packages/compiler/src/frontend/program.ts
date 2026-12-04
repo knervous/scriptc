@@ -916,8 +916,9 @@ export function loadProgram(
   // resolve.ts answers the same sibling for scriptc's own edges).
   const npmShadow = npmStaticFsShadow(services);
   const fsShadow = {
-    // A .tsx/.jsx file with JSX reaches the checker rewritten into calls of its JSX runtime (jsx-rewrite.ts).
-    readFile: (path: string) => npmShadow?.readFile(path) ?? jsxShadow(path),
+    // A source file reaches the checker through the active source rewrite (setSourceRewrite: the migration rules),
+    // then, a .tsx/.jsx file with JSX, rewritten into calls of its JSX runtime (jsx-rewrite.ts).
+    readFile: (path: string) => npmShadow?.readFile(path) ?? shadowSource(path),
     hideFile: (path: string) =>
       (npmShadow?.hideFile(path) ?? false) || projectDtsRuntimeSibling(path) !== null,
   };
@@ -926,7 +927,7 @@ export function loadProgram(
   // ambient world parse once instead of per fixture. Only without npm-static
   // shadowing (whose per-compile file view a shared server cannot honour);
   // a changed source file retires the server and its programs (sharedHostCurrent).
-  const shareKey = process.env.SCRIPTC_SHARE_TS7_HOST === "1" && npmShadow === null ? `${dirname(entryPath)}|${browserTarget()}` : null;
+  const shareKey = process.env.SCRIPTC_SHARE_TS7_HOST === "1" && npmShadow === null && activeSourceRewrite === null ? `${dirname(entryPath)}|${browserTarget()}` : null;
   let shared = shareKey !== null ? sharedHosts.get(shareKey) : undefined;
   // A source revision boundary: the host and its batch programs hold the text they read, so a changed file retires them.
   if (shared && !sharedHostCurrent(shared)) { retireSharedHost(shareKey!, shared); shared = undefined; }
@@ -3920,16 +3921,33 @@ export function isCjsExportTableLiteral(obj: ts.ObjectLiteralExpression): boolea
   return false;
 }
 
-/** A .tsx or .jsx file's text with its JSX rewritten into runtime calls (jsx-rewrite.ts), or undefined to read it as
- * it is. One rewrite per file text. */
+/** A source rewrite every program load applies until it is cleared: the migration engine's edits (migrate/engine.ts),
+ * for its verification checks and for a build that runs them as a preprocessor. It answers a file's new text, or
+ * undefined to leave the file as it is. A load with one active never shares a checker host. */
+let activeSourceRewrite: ((path: string, text: string) => string | undefined) | null = null;
+export function setSourceRewrite(rewrite: ((path: string, text: string) => string | undefined) | null): void {
+  activeSourceRewrite = rewrite;
+}
+
+/** The source rewrite in force (a caller composing its own with it: a partial build inside a migrated one). */
+export function getSourceRewrite(): ((path: string, text: string) => string | undefined) | null {
+  return activeSourceRewrite;
+}
+
+/** A source file as the checker reads it: the active source rewrite, then a .tsx or .jsx file's JSX rewritten into
+ * runtime calls (jsx-rewrite.ts); undefined when neither changes it. One JSX rewrite per file text. */
 const jsxRewrites = new Map<string, { text: string; out: string | null }>();
-function jsxShadow(path: string): string | undefined {
-  if (!/\.(tsx|jsx)$/.test(path)) return undefined;
+function shadowSource(path: string): string | undefined {
+  const jsx = /\.(tsx|jsx)$/.test(path);
+  if (!jsx && activeSourceRewrite === null) return undefined;
+  if (!/\.(tsx|jsx|ts|mts|cts|js|mjs|cjs)$/.test(path)) return undefined;
   let text: string;
   try { text = browserRead(path, "utf8"); } catch { return undefined; }
+  const migrated = activeSourceRewrite?.(path, text) ?? text;
+  if (!jsx) return migrated === text ? undefined : migrated;
   const known = jsxRewrites.get(path);
-  if (known && known.text === text) return known.out ?? undefined;
-  const out = rewriteJsx(path, text, parseSourceFile);
-  jsxRewrites.set(path, { text, out });
-  return out ?? undefined;
+  const out = known && known.text === migrated ? known.out : rewriteJsx(path, migrated, parseSourceFile);
+  if (!known || known.text !== migrated) jsxRewrites.set(path, { text: migrated, out });
+  const result = out ?? migrated;
+  return result === text ? undefined : result;
 }
