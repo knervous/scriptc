@@ -1140,7 +1140,7 @@ async function compileTracked(
   let ffiProfileBytes: Uint8Array | null = null;
   if (opts.ffiProfilePath !== undefined) {
     const ffiProfilePath = resolve(opts.ffiProfilePath);
-    const loaded = loadFfiProfile(ffiProfilePath);
+    const loaded = loadFfiProfile(ffiProfilePath, { linkLibraries: outputKind !== "wasmgc" });
     if (!loaded.ok) {
       return { ok: false, diagnostics: loaded.diagnostics, sourceTexts: new Map() };
     }

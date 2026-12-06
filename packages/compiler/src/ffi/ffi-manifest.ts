@@ -67,7 +67,7 @@
  * exact Uint8Array view for the call; native code cannot retain or free it.
  * retained-bytes (wasm link only) is the one exception: a writable span the
  * callee MAY keep. The caller pins the array's storage, so it is never freed
- * (a long-lived shared payload; see tests/wasmgc-link/CONTRACT.md).
+ * (a long-lived shared payload; see docs/linking.md).
  *
  * Format 7 adds bigint-backed i64/u64 and opaque pointer values, including
  * same-thread callbacks. Integer inputs use modulo 2^64; pointer inputs use
@@ -356,9 +356,12 @@ function callbackParam(
   };
 }
 
-/** Parse and strictly validate one outbound native-FFI manifest. */
+/** Parse and strictly validate one outbound native-FFI manifest. `linkLibraries: false` (the WasmGC lane, which links
+ * no native code: its bindings are imports from the link's `ffiModule`) leaves `libraries` unread, so one manifest
+ * serves a wasm build and the native builds whose archives it lists. */
 export function loadFfiProfile(
   profilePath: string,
+  options: { linkLibraries?: boolean } = {},
 ): FfiProfileLoadResult {
   const fail = (detail: string): { ok: false; diagnostics: ScrDiagnostic[] } => ({
     ok: false,
@@ -688,7 +691,7 @@ export function loadFfiProfile(
     if (new Set(libraries).size !== libraries.length) {
       throw new FfiProfileError("'libraries' contains a duplicate path");
     }
-    for (const [i, path] of libraries.entries()) {
+    for (const [i, path] of options.linkLibraries === false ? [] : libraries.entries()) {
       try {
         if (!statSync(path).isFile()) {
           throw new FfiProfileError(

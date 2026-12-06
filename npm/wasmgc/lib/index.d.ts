@@ -1,6 +1,28 @@
 /** One piece of code a partial build fenced: where, what, and the refusal that caused it. */
 export interface PartialFence { file: string; line: number; /** In a bundle: the module the code came from. */ module?: string; name: string; kind: "function" | "class" | "variable" | "statement"; code: string; message: string }
 
+/** How a module links with other wasm modules (docs/linking.md). */
+export interface WasmGcLink {
+  /** Prefixes every export (`app.main`) and names the module's host imports `<namespace>:host`, so several compiled
+   * modules can share one binary or one page. Default: none. */
+  namespace?: string;
+  /** The import module FFI-manifest functions come from (each imported under its manifest `symbol`). */
+  ffiModule?: string;
+  /** Per-function overrides: an FFI function's import module, or module and name, such as another compiled module's
+   * prefixed export: `{ uiAdd: { module: "ui", name: "ui.uiAdd" } }`. */
+  imports?: Record<string, string | { module: string; name: string }>;
+  /** Import the linear memory instead of defining one. `shared: true` for a shared memory (worker threads, or a page's
+   * memory shared with other modules; a page then needs cross-origin isolation). */
+  memory?: { module: string; name: string; shared?: boolean };
+  /** The allocator that owns the memory: `alloc(size) -> pointer` (16-byte aligned) and `free(pointer)`. The module
+   * takes every typed array's storage from it. Link one whenever another module allocates in the same memory. */
+  allocator?: { module: string; alloc: string; free: string };
+  /** Entry-module functions to export for other modules and the host to call (`<namespace>.<name>`). */
+  exports?: string[];
+  /** Of `exports`, the ones the host wraps with `WebAssembly.promising` (JSPI), for programs that await host calls. */
+  promising?: string[];
+}
+
 export interface CompileOptions {
   /** Run the migration rules as a build-time preprocessor (see `migrate`): "exact" or "assume". The files are not
    * changed; `<outPath>.migrate.json` lists the edits applied. */
@@ -12,6 +34,13 @@ export interface CompileOptions {
   /** A `project-gen` output directory. With an overlay there (project-gen --apply overlay), each typed copy is read in
    * place of its source while the source is unchanged; the result's `overlay` says which. */
   profile?: string;
+  /** An FFI manifest (a JSON file): binds functions the program declares (`declare function f(...)`) to functions
+   * another wasm module supplies. Each call is a wasm import from the link's `ffiModule`. The manifest's `libraries`
+   * are for native builds and are not read here, so one manifest serves both. See docs/linking.md. */
+  ffi?: string;
+  /** Link the module with another wasm module (a C, Rust or compiled TypeScript module) in one memory: the object, or
+   * the path of a JSON file holding it. Instantiate the result with `instantiateLinked` (`scriptw/host`). */
+  link?: string | WasmGcLink;
   /** Where to write the module. Default: the entry with a `.wasm` extension. Its host sidecar, the list of host
    * imports it uses, is written beside it as `<outPath>.host.json`. */
   outPath?: string;

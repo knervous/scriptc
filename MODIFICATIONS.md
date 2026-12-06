@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 5290 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1151 files are modified from that upstream commit and 5297 files are new; 23240 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -1644,6 +1644,7 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `benchmarks/typed-loops/run.mjs`
 - `docs/capabilities.md`
 - `docs/intrinsics.md`
+- `docs/linking.md`
 - `docs/profile-pipeline.md`
 - `docs/public/Geist-Regular.ttf`
 - `docs/public/GeistPixel-Square.ttf`
@@ -3762,6 +3763,7 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/harness/island-shim.mjs`
 - `tests/harness/island-surface.test.ts`
 - `tests/harness/island.test.ts`
+- `tests/harness/link.test.ts`
 - `tests/harness/npm-typescript.test.ts`
 - `tests/harness/page-workers.test.ts`
 - `tests/harness/prettier-e2e.test.ts`
@@ -3780,6 +3782,11 @@ As section 4(b) of the license requires, the files below carry changes. 1151 fil
 - `tests/library-mode/thread-views/lib.ts`
 - `tests/library-mode/thread-views/probe.c`
 - `tests/library-mode/thread-views/profile_t.json`
+- `tests/link/alloc.c`
+- `tests/link/ffi.json`
+- `tests/link/lib.c`
+- `tests/link/link.json`
+- `tests/link/main.ts`
 - `tests/page-workers/counter/counter.worker.ts`
 - `tests/page-workers/counter/main.ts`
 - `tests/page-workers/counter/worker-imports.d.ts`

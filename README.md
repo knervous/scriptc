@@ -39,6 +39,10 @@ On the WasmGC target a parameter can also be a callback whose parameters are num
 
 A module whose types the ABI cannot express falls back to the untyped page-module path. The `strictHostModules` option makes that a compile-time error instead.
 
+## Linking with C and other wasm modules
+
+A program calls a C library through an FFI manifest on both lanes. Natively the manifest's archives are linked into the executable. On the WasmGC target the library is a wasm module instantiated beside the compiled one: the link contract (`wasmLink`, `--link`) makes the compiled module import the library's functions, the shared memory and the library's allocator. [docs/linking.md](docs/linking.md) walks through one program and one manifest built both ways (`tests/link`), and sets out who owns the memory, the allocator and each argument.
+
 ## Native host island
 
 On the native (LLVM) lane, a program's page operations can be answered by the application that embeds it, with no JavaScript engine linked. Page operations include the document, timers, the console, fetch and the GPU.

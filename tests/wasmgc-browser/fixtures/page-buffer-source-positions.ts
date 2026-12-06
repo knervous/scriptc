@@ -1,6 +1,6 @@
 // Compiled typed arrays at WebIDL BufferSource positions (Blob parts, a DecompressionStream's input, TextDecoder):
 // the page reads the bytes it was handed, a subarray's own window included (over a shared module memory the host
-// hands such positions a copy: tests/wasmgc-link/unshared-views).
+// hands such positions a copy).
 async function main(): Promise<void> {
   const bytes = new Uint8Array([104, 105, 33, 0, 7]);
   const blob = new Blob([bytes.subarray(0, 3) as BlobPart]);

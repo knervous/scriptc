@@ -9,8 +9,30 @@ const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
 // silently where a native build exists, so the package asks for it; a caller's own setting wins.
 process.env.SCRIPTC_WASMOPT_TOOL ??= "js";
 
+/** The link contract's fields (docs/linking.md). */
+const LINK_KEYS = ["namespace", "ffiModule", "imports", "memory", "allocator", "exports", "promising"];
+
+/** The link contract `compile` takes (`link`, `--link`): the object, or the path of a JSON file holding it. Answers the
+ * contract, or the reason it cannot be used. */
+export function readLink(link) {
+  let value = link;
+  if (typeof link === "string") {
+    try {
+      value = JSON.parse(fs.readFileSync(path.resolve(link), "utf8"));
+    } catch (e) {
+      return { error: `link: cannot read ${link}: ${e.message}` };
+    }
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return { error: "link: must be an object, or the path of a JSON file holding one" };
+  const unknown = Object.keys(value).filter((k) => !LINK_KEYS.includes(k));
+  if (unknown.length) return { error: `link: unknown ${unknown.length === 1 ? "field" : "fields"} ${unknown.join(", ")} (the fields are ${LINK_KEYS.join(", ")})` };
+  return { link: value };
+}
+
 /** Compiles `entry` to a WasmGC module at `options.outPath` (default: the entry with a `.wasm` extension). */
 export async function compile(entry, options = {}) {
+  const linked = options.link === undefined ? null : readLink(options.link);
+  if (linked?.error) return { ok: false, diagnostics: [{ message: linked.error }] };
   const { compile: compileModule } = await import(new URL("index.js", compilerDist));
   const entryPath = path.resolve(entry);
   const outPath = path.resolve(options.outPath ?? entryPath.replace(/\.(m|c)?[jt]sx?$/, "") + ".wasm");
@@ -55,6 +77,11 @@ export async function compile(entry, options = {}) {
     ...(options.partial === true ? { partial: true } : {}),
     // A project-gen output directory: its overlay's typed copies are read in place of unchanged sources.
     ...(options.profile === undefined ? {} : { profile: path.resolve(options.profile) }),
+    // An FFI manifest: the functions the program declares (`declare function f(...)`) that another module supplies.
+    // Each call is a wasm import from the link's `ffiModule`; the manifest's native `libraries` are not read here.
+    ...(options.ffi === undefined ? {} : { ffiProfilePath: path.resolve(options.ffi) }),
+    // Linking with another wasm module (docs/linking.md): where the FFI imports, the memory and the allocator come from.
+    ...(linked === null ? {} : { wasmLink: linked.link }),
     capabilities: options.capabilities ?? "auto",
     ...(options.targets === undefined ? {} : { targets: options.targets }),
   });

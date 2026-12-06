@@ -94,6 +94,26 @@ export interface WasmGcInstance {
  * `main()` on the result to run it. */
 export function instantiateWasmGc(binary: Uint8Array | object, opts?: WasmGcHostOptions): Promise<WasmGcInstance>;
 
+/** What {@link instantiateLinked} answers. */
+export interface WasmGcLinkedInstance {
+  /** The WebAssembly instance. */
+  instance: { exports: Record<string, unknown> };
+  /** What the binary needed, what the engine offered, and the fallbacks taken. */
+  capabilities: InstanceCapabilities;
+  /** Each compiled module in the binary, by its link namespace ("" for a link with none): its exports with the
+   * namespace prefix removed, and `main()`, which runs its top level. */
+  modules: Record<string, Omit<WasmGcInstance, "instance" | "capabilities"> & { exports: Record<string, unknown> }>;
+}
+
+/** Instantiates a module built with a link (`link` in compile, `--link`), or a binary merging several. `namespaces`
+ * gives each compiled module its host options, keyed by its link namespace ("" for a link with none). `imports` supplies
+ * every other import module: the linked modules' exports under their module names, and the memory when the link
+ * imports one (`{ env: { memory }, lib: lib.instance.exports }`). Instantiate the modules it imports from first, run
+ * any initializer they need, then call each compiled module's `main()` once, before calling its exports. See
+ * docs/linking.md. */
+export function instantiateLinked(binary: Uint8Array | object, namespaces: Record<string, WasmGcHostOptions>,
+  imports?: Record<string, Record<string, unknown>>): Promise<WasmGcLinkedInstance>;
+
 export interface WasmGcThreadsOptions extends Omit<WasmGcHostOptions, "threads"> {
   /** How many worker threads, each with its own instance on the shared memory. */
   workers: number;

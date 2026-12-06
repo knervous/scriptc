@@ -24,6 +24,7 @@ const USAGE = `usage:
                 [--intrinsics <file>]
                 [--capabilities <list>] [--targets <list>]
                 [--explain-capabilities] [--profile <project-gen out>] [--partial]
+                [--ffi <manifest.json>] [--link <link.json>]
                 [--host auto|<set>|quickjs] [--host-features <list>] [--explain-host] [--host-lib <archive>]
   scriptw run <entry.ts | module.wasm> [--target wasmgc | native] [--release] [--browser] ...
   scriptw migrate <entry.ts> [--level exact | assume] [--rules <list>] [--compile-packages <list>] [--write]
@@ -70,6 +71,13 @@ migrate: run the migration rules over the program's own sources (not node_module
   method or top-level declaration holding each refusal throws an error naming it when reached, and the rest compiles.
   Each fence is printed; <out.wasm>.partial.json lists them. The files are untouched.
 --target wasmgc (the default): build writes <out.wasm> and its host sidecar <out.wasm.host.json>.
+--ffi <manifest.json>: an FFI manifest binding functions the program declares (declare function f(...)) to C
+  functions. Natively they are direct calls into the archives the manifest lists. On wasmgc they are imports from
+  the module --link names (its ffiModule), and the manifest's libraries are not read, so one manifest serves both.
+--link <link.json> (wasmgc): link the module with another wasm module (C, Rust, or compiled TypeScript) in one
+  memory: where FFI imports come from (ffiModule, imports), the memory to import (memory) and the allocator that
+  owns it (allocator), plus namespace, exports and promising. Load the result with instantiateLinked
+  (scriptw/host); run does not load linked modules. See docs/linking.md for the contract and who owns what.
 --conditions <list> (wasmgc): package export conditions to add to wasmgc, types, import and default,
   comma-separated (for example dom-stream).
 --compile-packages <list> (wasmgc): npm packages to compile into the module, comma-separated: their JavaScript
@@ -216,6 +224,7 @@ if (unsupported !== null) {
 
 let entry, out, release = false, browser = false, host, hostLib, hostFeatures, explainHost = false;
 let capabilities, targets, conditions, compilePackages, nativeAny, hostMath, fastMath, intrinsics, migrateLevel, profileDir, partial = false, explainCapabilities = false;
+let ffi, link;
 let target = "wasmgc";
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -267,6 +276,12 @@ for (let i = 0; i < argv.length; i++) {
     if (a === "--capabilities") capabilities = list; else targets = list;
   } else if (a === "--explain-capabilities") explainCapabilities = true;
   else if (a === "--host-lib") hostLib = path.resolve(argv[++i]);
+  else if (a === "--ffi" || a === "--link") {
+    const file = argv[++i];
+    if (file === undefined || file.startsWith("--")) { console.error(`scriptw: ${a} takes a JSON file`); process.exit(2); }
+    if (!fs.existsSync(file)) { console.error(`scriptw: ${a}: ${file} does not exist`); process.exit(2); }
+    if (a === "--ffi") ffi = path.resolve(file); else link = path.resolve(file);
+  }
   else if (a.startsWith("-")) { console.error(`scriptw: unknown option ${a}\n${USAGE}`); process.exit(2); }
   else if (entry === undefined) entry = a;
   else { console.error(`scriptw: unexpected argument ${a}`); process.exit(2); }
@@ -278,7 +293,7 @@ if (!fs.existsSync(entry)) { console.error(`scriptw: ${entry} does not exist`); 
 const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
 
 async function build(source, outPath) {
-  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
+  const r = await compile(source, { outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(ffi === undefined ? {} : { ffi }), ...(link === undefined ? {} : { link }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
   if (!r.ok) {
     for (const d of r.diagnostics) console.error(formatDiagnostic(d));
     process.exit(1);
@@ -390,6 +405,7 @@ async function buildNative(source, outPath, platform) {
     ...(hostFeatures === undefined ? {} : { hostFeatures }),
     ...(explainHost ? { explainHost: true } : {}),
     ...(hostLib === undefined ? {} : { hostLib }),
+    ...(ffi === undefined ? {} : { ffiProfilePath: ffi }),
     ...(platform === "android-arm64" ? { nativeOutput: "android-main" } : {}),
   });
   if (!r.ok) {
@@ -423,6 +439,14 @@ if (nativeTarget !== null && (capabilities !== undefined || targets !== undefine
 }
 if (nativeTarget === null && (host !== undefined || hostLib !== undefined || hostFeatures !== undefined || explainHost)) {
   console.error("scriptw: --host, --host-features, --explain-host and --host-lib apply to --target native");
+  process.exit(2);
+}
+if (nativeTarget !== null && link !== undefined) {
+  console.error("scriptw: --link applies to --target wasmgc (a native build links the archives its --ffi manifest lists)");
+  process.exit(2);
+}
+if (nativeTarget === null && command !== "build" && (link !== undefined || ffi !== undefined)) {
+  console.error("scriptw: run does not load a linked module: build it, then instantiate it beside the modules it links with (instantiateLinked in scriptw/host; see docs/linking.md)");
   process.exit(2);
 }
 

@@ -2888,7 +2888,7 @@ export function requireDeploymentCapabilities(required: (keyof DeploymentCapabil
   if (missing.length) {
     const hint = !caps.crossOriginIsolated
       ? " The page is not cross-origin isolated: serve the document (and every frame/worker in the embedding) with \"Cross-Origin-Opener-Policy: same-origin\" and \"Cross-Origin-Embedder-Policy: require-corp\" (subresources need CORP/CORS), over HTTPS or localhost."
-      : " This browser lacks a required shared-memory feature; see docs/WASMGC_RELEASE_CONTRACT.md for the supported runtime floor.";
+      : " This browser lacks a required shared-memory feature (SharedArrayBuffer, Atomics.waitAsync or a shared WebAssembly.Memory); scriptw's README lists the browsers it supports under Requirements.";
     throw new Error(`this application requires ${missing.join(", ")}.${hint}`);
   }
   return caps;

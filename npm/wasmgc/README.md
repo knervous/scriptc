@@ -135,6 +135,14 @@ The program's own code is compiled; each call into the package, and each value i
 
 With packages compiled in, a page program's `any` values are compiled values, as the packages' own are, rather than page values: a program usually types a compiled-in package's values `any` (the package's declarations are not what its JavaScript is compiled from), and as page values each use of them would cross to the page and back. `--no-native-any` (`nativeAny: false` in `compile`) keeps `any` a page value.
 
+## Linking with C and other wasm modules
+
+```console
+$ npx scriptw build main.ts --ffi ffi.json --link link.json
+```
+
+`--ffi` binds functions the program declares, such as `declare function libSum(bytes: Uint8Array): number;`, to functions another wasm module exports, through an FFI manifest. `--link` names that module and makes the compiled module import its memory and allocator, so the two work in one memory. Load the result beside the other module with `instantiateLinked` from `scriptw/host` (`ffi` and `link` in `compile` do the same as the flags). The same program and manifest also build natively against a C archive, with `--target native --ffi ffi.json`. [docs/linking.md]({{repository}}/blob/main/docs/linking.md) has a worked C example and the contract, and says who owns the memory, the allocator and each argument.
+
 ## The compiler as a function
 
 ```js

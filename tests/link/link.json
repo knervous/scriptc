@@ -1,0 +1,5 @@
+{
+  "ffiModule": "lib",
+  "memory": { "module": "env", "name": "memory", "shared": true },
+  "allocator": { "module": "lib", "alloc": "lib_alloc", "free": "lib_free" }
+}

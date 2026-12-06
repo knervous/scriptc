@@ -1,4 +1,4 @@
-// The release contract (docs/WASMGC_RELEASE_CONTRACT.md in the main repo):
+// The release contract:
 //   1. a supported program builds with { release: true } and gets a manifest;
 //   2. a program with a reachable compiler fence fails, one diagnostic per site;
 //   3. a dev-optimized release build is refused;

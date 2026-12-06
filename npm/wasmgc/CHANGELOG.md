@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-06)
+
+- Linking with C and other wasm modules: `--ffi <manifest.json>` and `--link <link.json>` (`ffi` and `link` in `compile`), and `instantiateLinked` in `scriptw/host`. Functions the program declares and an FFI manifest binds become imports from another wasm module, which shares the compiled module's memory and, through the link's `allocator`, owns every typed array's storage. The same program and manifest build natively against a C archive with `--target native --ffi`. [docs/linking.md]({{repository}}/blob/main/docs/linking.md) walks through a C library built both ways (`tests/link`, checked by `tests/harness/link.test.ts`) and says who owns the memory, the allocator and each argument.
+- A WasmGC build does not read an FFI manifest's native `libraries` (it links none), so one manifest serves the wasm build and the native ones.
+- `scriptw run` refuses `--ffi` and `--link` for the WasmGC target, since it cannot supply the linked module; build the module and load it with `instantiateLinked`.
+- The error a page without a shared-memory feature gets names the features and points to the README's Requirements, instead of a document the repository does not have.
+
 ## 0.4.0 (2026-12-04)
 
 - `scriptw migrate`: rules that rewrite source shapes the compiler refuses or compiles slowly into the shapes it compiles well, over the program's own sources (`migrate/rules.ts`, `migrate/engine.ts`). Each edit is exact (the same meaning) or assume (the same meaning under an assumption it names, possibly tighter types), and every edit is type-checked against the program as written: one that brings a new error is not applied, and an assume edit falls back to its exact form. `scriptw migrate <entry>` prints the edits, `--write` writes them, and `build --migrate exact|assume` (or `compile(entry, { migrate })`) applies them to what the compiler reads only, through the checker's file shadow (`setSourceRewrite`), listing them in `<out>.wasm.migrate.json`. Edits keep every line at its number. The first rules: `arguments-rest` (`arguments`, refused in TypeScript with SC1090, becomes a rest parameter) and `object-literal-fields` (an object built field by field after `{}` becomes one literal; with assume, typed by it instead of `any`: 926 ns to 6.3 ns an object compiled).

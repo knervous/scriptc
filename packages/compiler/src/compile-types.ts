@@ -368,7 +368,7 @@ export interface CompileBaseOptions {
    * and __pgo_count(i), entries at 2k and fallbacks at 2k + 1 for the site
    * whose report entry has counter k). */
   experimentalJsSpecializeCounters?: boolean;
-  /** wasmgc RELEASE build (docs: WASMGC_RELEASE_CONTRACT.md): an optimized
+  /** wasmgc RELEASE build (tests/wasmgc-browser/release-contract.mjs checks it): an optimized
    * artifact or an actionable failure. Any reachable compiler-generated
    * unsupported-operation fence fails the build (one diagnostic per site),
    * and a capability manifest (`<out>.manifest.json`) is written beside the
@@ -378,7 +378,9 @@ export interface CompileBaseOptions {
    * a TypeError naming the construct when that code runs; TypeScript sources
    * stay compile errors. `<out>.fences.json` lists every fence of the build. */
   release?: boolean;
-  /** wasmgc: the module's link contract for merging into one binary (see WasmGcLink). */
+  /** wasmgc: how the module links with other wasm modules (C, Rust or compiled TypeScript) in one memory, instantiated
+   * side by side or merged into one binary: where its FFI imports, memory and allocator come from (docs/linking.md;
+   * see WasmGcLink). */
   wasmLink?: {
     namespace?: string;
     ffiModule?: string;
