@@ -1,0 +1,7 @@
+true 6 n 0,5,6,Text,Method,Field,Alias Yes,No {"Kind":{"0":"Text","5":"Alias","6":"Field","Text":0,"Method":5,"Field":6,"Alias":5},"Word":{"Yes":"y","No":"n"}}
+5 Alias Field Text undefined true
+Text 0 2
+Method 5 2
+Field 6 2
+Alias 5 2
+true true false

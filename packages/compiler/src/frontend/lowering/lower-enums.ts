@@ -24,13 +24,17 @@
  *     `declare const __VERSION__` stance exactly.
  * What fences: computed members (their initializers are runtime
  * expressions Node evaluates when the declaration executes), reverse
- * lookups through runtime indices, and the enum object as a value.
+ * lookups through runtime indices, and the enum object as a value (untyped
+ * under experimentalTsUntyped: enumObject).
  * The TYPE side lives in type-mapper.ts (enum types map to their underlying
  * primitives) — see mapType's EnumLike branch. */
 import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { locOf } from "../program.js";
-import { F64, type IrExpr, STRING } from "../../ir/ir.js";
+import { tsUntyped } from "../browser-target.js";
+import { keyedHelperName, opaqueModuleId } from "./stable-names.js";
+import { varRef } from "../../ir/build.js";
+import { BOOL, DYN, F64, type IrExpr, STRING } from "../../ir/ir.js";
 
 /** The member's source-name text (identifiers and string-literal names —
  * the only name forms tsc allows on enum members). */
@@ -255,12 +259,48 @@ export function lowerEnumDeclaration(lowerer: Lowerer, stmt: ts.EnumDeclaration)
   return null;
 }
 
-/** The identifier chokepoint's enum arm: the enum OBJECT used as a VALUE
+/** The enum's object in untyped code (experimentalTsUntyped), built on its first use and kept: each member, and the names
+ * of the numeric members by their values. */
+function enumObject(lowerer: Lowerer, expr: ts.Identifier, sym: ts.Symbol): IrExpr | null {
+  const loc = locOf(expr), decls = lowerer.checker.declarationsOf(sym).filter((d): d is ts.EnumDeclaration => ts.isEnumDeclaration(d));
+  const fields = new Map<string, IrExpr>(), text = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
+  for (const decl of decls) {
+    if (isAmbientEnumDecl(decl)) return null;
+    for (const member of decl.members) {
+      const value = lowerer.checker.getConstantValue(member), name = memberNameText(member);
+      if (value === undefined) return null;
+      fields.set(name, typeof value === "string" ? text(value) : { kind: "numLit", value, type: F64, loc });
+      if (typeof value === "number") fields.set(String(value), text(name));
+    }
+  }
+  const key = `enumObject:${opaqueModuleId(decls[0]!.getSourceFile().fileName)}:${decls[0]!.pos}`;
+  let name = lowerer.unionCallHelpers.get(key);
+  if (name === undefined) {
+    name = keyedHelperName(lowerer, "%enum.object", key);
+    lowerer.unionCallHelpers.set(key, name);
+    const value = `${name.replace(/^%/, "%g.")}.value`, ready = `${name.replace(/^%/, "%g.")}.ready`;
+    lowerer.globalsList.push({ id: value, name: "%enum.object", type: DYN, mutable: true }, { id: ready, name: "%enum.object.ready", type: BOOL, mutable: true });
+    const object: IrExpr = { kind: "dynObjLit", fields: [...fields].map(([k, v]) => ({ key: text(k), value: { kind: "dynFrom", value: v, type: DYN, loc } })), type: DYN, loc };
+    lowerer.liftedFns.push({ name, params: [], returnType: DYN, locals: [], loc, body: [
+      { kind: "if", cond: varRef(ready, BOOL, loc), then: [], else_: [
+        { kind: "assign", localId: value, value: object, loc },
+        { kind: "assign", localId: ready, value: { kind: "boolLit", value: true, type: BOOL, loc }, loc },
+      ], loc },
+      { kind: "return", value: varRef(value, DYN, loc), loc },
+    ] });
+  }
+  lowerer.noteEdge(name);
+  return { kind: "call", callee: name, args: [], type: DYN, loc };
+}
+
+/** The identifier chokepoint's enum arm: the enum OBJECT used as a VALUE (its untyped object under experimentalTsUntyped)
  * (passed around, iterated, stored). Member reads never reach here (the
  * access hook claims them); everything else is the object itself, which
- * has no lowering. Returns false when the symbol is not an enum. */
-export function fenceEnumObjectValue(lowerer: Lowerer, expr: ts.Identifier, sym: ts.Symbol): void {
-  if (!(sym.flags & ts.SymbolFlags.Enum)) return;
+ * has no lowering. Null when the symbol is not an enum. */
+export function lowerEnumObjectValue(lowerer: Lowerer, expr: ts.Identifier, sym: ts.Symbol): IrExpr | null {
+  if (!(sym.flags & ts.SymbolFlags.Enum)) return null;
+  const object = tsUntyped() ? enumObject(lowerer, expr, sym) : null;
+  if (object) return object;
   lowerer.unsupported(
     "SC1090",
     expr,

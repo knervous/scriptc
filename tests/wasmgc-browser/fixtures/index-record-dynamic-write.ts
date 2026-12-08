@@ -1,5 +1,5 @@
-// @known-defect(engine): the engine lane writes through the record's page view (adopting it), and the static Object.keys misses the page object's keys (as reflect-set-index-record)
-// @known-defect-expect: stdout: eventPhase 1 2
+// @known-defect(engine): the engine lane writes through the record's page view (adopting it), and the page object it adopts lacks the record's earlier own entries: keyed reads and Object.keys (which list the page object's keys) miss eventPhase
+// @known-defect-expect: stdout: bubbles,cancelable 1 2
 // Writing a run-time key into an index-signature record through an `object` view (React's writeProperty, filling
 // an event Interface): the key lands in the record's own entries, readable and enumerable from the typed side.
 // Same output as Node.

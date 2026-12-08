@@ -24,6 +24,7 @@ import { isDeferredDiagnosticFence } from "./deferred-fence.js";
 import { eachNodeOfKinds, type IrNodeIndex } from "./node-index.js";
 import { JsIcSites, hasJsIcSite } from "./js-ic.js";
 import { TEXT_DECODER_STREAM_CLASS } from "./webstream-classes.js";
+import { nativeDyn } from "../frontend/browser-target.js";
 
 const DYN_BUFFER_NUM_METHODS: ReadonlySet<string> = new Set(
   ["read", "write"].flatMap((rw) => [
@@ -113,6 +114,9 @@ const DYN_ASYNC_LIB_FNS: ReadonlySet<IrLibFn> = new Set([
   "dyn.promiseAll",
   "dyn.promiseAllSettled",
   "dyn.promiseAny",
+  "dyn.promiseConstruct",
+  "dyn.promiseRace",
+  "dyn.setThenReader",
   "dyn.promiseResolve",
   // A promise boxed as a weak collection's key (scr_dyn_new_promise).
   "weakMap.promiseKey",
@@ -584,6 +588,16 @@ export const INHERITED_MEMBER_NAMES: ReadonlySet<string> = new Set([
   "toString",
   "valueOf",
 ]);
+
+/** String.prototype's and Number.prototype's method names that dyn-invoke calls. In a page program an untyped read of one
+ * (`typeof value.toFixed`, `text.trim?.()`) answers the method on a string or number. */
+const PRIMITIVE_PROTOTYPE_MEMBER_NAMES: ReadonlySet<string> = new Set([
+  "at", "charAt", "charCodeAt", "codePointAt", "concat", "endsWith", "includes", "indexOf", "lastIndexOf", "localeCompare",
+  "match", "matchAll", "normalize", "padEnd", "padStart", "repeat", "replace", "replaceAll", "search", "slice", "split",
+  "startsWith", "substr", "substring", "toExponential", "toFixed", "toLocaleLowerCase", "toLocaleString",
+  "toLocaleUpperCase", "toLowerCase", "toPrecision", "toUpperCase", "trim", "trimEnd", "trimStart",
+]);
+export const primitiveMethodRead = (name: string): boolean => nativeDyn() && PRIMITIVE_PROTOTYPE_MEMBER_NAMES.has(name);
 
 /** Array.prototype's method names. A constant-key dynamic read of one on an array answers the method the array's implicit prototype installs, so the read links the dyn-invoke unit. Mirrors the method table in scr_dyn_invoke.c (runtime-registries.test.ts checks the two agree). */
 export const ARRAY_PROTOTYPE_MEMBER_NAMES: ReadonlySet<string> = new Set([
@@ -1674,8 +1688,10 @@ function functionReadsInheritedMember(fn: IrFunction): boolean {
   let found = false;
   everyStmtList(fn.body, {
     expr: (node) => {
-      if (!found && node.kind === "dynKeyGet") {
-        const name = spelledReadKey(node.key);
+      // (A program with classes reads members of untyped values through `dyn.bagGet`.)
+      const key = node.kind === "dynKeyGet" ? node.key : node.kind === "libCall" && node.fn === "dyn.bagGet" ? node.args[1] : undefined;
+      if (!found && key !== undefined) {
+        const name = spelledReadKey(key);
         if (name !== undefined && FN_INHERITED_VALUE_NAMES.has(name)) found = true;
       }
       return !found;
@@ -1921,6 +1937,8 @@ const RUNTIME_FEATURE_RULES = {
     fns: ["text.codecIs"],
     expr: (node, tables) =>
       (node.kind === "dynFrom" && mentionsTextCodec(node.value.type, tables())) ||
+      // A codec crossing to the host island, by reference.
+      (node.kind === "jsMarshal" && node.value.type.kind === "record" && mentionsTextCodec(node.value.type, tables())) ||
       (node.kind === "dynCheck" && mentionsTextCodec(node.type, tables())),
   }),
   /** node:dns/promises: scr_dns_promises.c over the dgram unit. */
@@ -2092,6 +2110,7 @@ const RUNTIME_FEATURE_RULES = {
       (node.kind === "dynKeyGet" &&
         node.key.kind === "strLit" &&
         (INHERITED_MEMBER_NAMES.has(node.key.value) ||
+          primitiveMethodRead(node.key.value) ||
           ARRAY_PROTOTYPE_MEMBER_NAMES.has(node.key.value))),
   }),
   /** The program has dynamic-tier jsword operations (js.* builtins, the
@@ -2119,7 +2138,7 @@ const RUNTIME_FEATURE_RULES = {
    * slot that shares its source. */
   declAdopt: rule({
     fns: ["dyn.declAdopt", "dyn.adoptShared", "dyn.adoptable"],
-    initial: (mod) => mod.declBoundary === true,
+    initial: (mod) => mod.declBoundary === true || mod.sharedChecks === true,
     expr: (node) => node.kind === "dynCheck" && node.shared === true,
   }),
   // Checked conversions into package-declared types name the declaration
@@ -2500,6 +2519,7 @@ const RUNTIME_FEATURE_RULES = {
       node.args[0].value === TEXT_DECODER_STREAM_CLASS,
     expr: (node, tables) =>
       (node.kind === "dynFrom" && mentionsTextDecoder(node.value.type, tables())) ||
+      (node.kind === "jsMarshal" && node.value.type.kind === "record" && mentionsTextDecoder(node.value.type, tables())) ||
       (node.kind === "dynCheck" && mentionsTextDecoder(node.type, tables())),
   }),
   /** The program calls mock.timers members: its timer calls go through
@@ -2684,7 +2704,7 @@ const RUNTIME_FEATURE_RULES = {
    * the unit makes (scr_sym_well_known_make_hook). */
   symbol: rule({
     initial: (mod) => (mod.records ?? []).some(isDirentShape),
-    fns: [...SYMBOL_LIB_FNS, "dir.readCb", "dyn.proxyNew", "readable.iterator"],
+    fns: [...SYMBOL_LIB_FNS, "dir.readCb", "dyn.proxyNew", "dyn.reflectValue", "dyn.namespaceValue", "readable.iterator"],
     // %Iterator.prototype% (scr_js_iterator.c) defines its Symbol.iterator,
     // Symbol.toStringTag and Symbol.dispose members with the well-known
     // symbols scr_sym_well_known makes. An island symbol the program
@@ -2733,7 +2753,9 @@ const RUNTIME_FEATURE_RULES = {
    * lowered with an Error-taking reject (the typed `util.promisify` family,
    * even for an unknown settled value; any typed `withResolvers`) keeps the
    * default object. Every other program links the default object, byte for
-   * byte. */
+   * byte. An untyped executor (JavaScript's `(resolve, reject) => ...`, a
+   * dyn reject parameter) counts: the emitter views it as one whose reject
+   * takes the dyn reason (expr-async.ts newPromise). */
   promiseRejectDyn: rule({
     expr: (node, tables) => {
       if (node.kind === "newPromise")
@@ -2743,9 +2765,10 @@ const RUNTIME_FEATURE_RULES = {
           node.executor.type.kind === "func" &&
           node.executor.type.params.length === 2 &&
           node.executor.type.params[1] !== undefined &&
-          node.executor.type.params[1].kind === "func" &&
-          node.executor.type.params[1].params[0] !== undefined &&
-          node.executor.type.params[1].params[0].kind === "dyn"
+          (node.executor.type.params[1].kind === "dyn" ||
+            (node.executor.type.params[1].kind === "func" &&
+              node.executor.type.params[1].params[0] !== undefined &&
+              node.executor.type.params[1].params[0].kind === "dyn"))
         );
       if (node.kind !== "promiseWithResolvers" || node.type.kind !== "record") return false;
       const shape = tables().records.get(node.type.shapeId);

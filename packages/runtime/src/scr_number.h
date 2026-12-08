@@ -255,6 +255,9 @@ ScrJsval *scr_jsval_get_prop(ScrJsval *o, const ScrStr *name);
 ScrJsval *scr_jsval_global_get(const ScrStr *name);
 /* A compiled value into the island by reference (host island: SCR_HV_PROGRAM). Borrows. */
 ScrJsval *scr_jsval_from_program(ScrDyn *d);
+/* A postMessage argument: an array, object or instance by reference, for the host to read the message itself; anything else
+ * as scr_jsval_from_dyn. Borrows. */
+ScrJsval *scr_jsval_from_posted(const ScrDyn *d);
 int scr_jsval_set_prop(ScrJsval *o, const ScrStr *name, ScrJsval *v);
 ScrJsval *scr_jsval_get_idx(ScrJsval *o, ScrJsval *key);
 /* Destructuring guards over island values: RequireObjectCoercible with
@@ -277,9 +280,18 @@ ScrJsval *scr_jsval_call(ScrJsval *f, int argc, ScrJsval **argv);
  * spread expression's source spelling (the nullish text spells it).
  * Borrows everything; +1 out, or NULL with the exception bridged. */
 ScrJsval *scr_jsval_call_spread(ScrJsval *f, ScrJsval *pre, ScrJsval *spread, const ScrStr *what);
+/* The method form, `o.name(...pre, ...spread)` (jsOp callMethodSpread): the
+ * same guards and iteration, with `o` as the method's receiver. Borrows
+ * everything; +1 out, or NULL with the exception bridged. */
+ScrJsval *scr_jsval_call_method_spread(ScrJsval *o, const ScrStr *name, ScrJsval *pre, ScrJsval *spread,
+                                       const ScrStr *what);
 /* `new X(...)` on an island callee (jsOp construct) — JS_CallConstructor.
  * Borrows everything; +1 out, or NULL with the exception bridged. */
 ScrJsval *scr_jsval_construct(ScrJsval *f, int argc, ScrJsval **argv);
+/* The same, and the call above, with the callee as the source spells it: a page without it answers
+ * "Worker is not a constructor". An engine island has texts of its own. */
+ScrJsval *scr_jsval_construct_named(ScrJsval *f, int argc, ScrJsval **argv, const ScrStr *what);
+ScrJsval *scr_jsval_call_named(ScrJsval *f, int argc, ScrJsval **argv, const ScrStr *what);
 
 /* A scriptc closure entering the island as an engine function (the
  * package-callback pattern: `.action((a, b) => ...)`). `adapt` is the
@@ -400,6 +412,13 @@ ScrBytes *scr_jsval_exit_bytes(ScrJsval *v);
  * engine cells (identity crosses, the spine is a snapshot copy). +1;
  * NULL = thrown. */
 ScrArr *scr_jsval_exit_jsval_arr(ScrJsval *v);
+/* A bigint crossing in (borrowed; the cell retains it), and a bigint
+ * exit: +1, NULL = thrown (any other value is a TypeError). The host
+ * island carries BigInts (SCR_HV_BIGINT); the engine island has neither,
+ * and the frontend fences bigint at its boundary. */
+typedef struct ScrBigInt ScrBigInt;
+ScrJsval *scr_jsval_from_bigint(ScrBigInt *b);
+ScrBigInt *scr_jsval_exit_bigint(ScrJsval *v);
 ScrStr *scr_jsval_to_json(ScrJsval *v);
 
 /* The import boundary (libCall island.import): loads an embedded module —

@@ -12,7 +12,7 @@ const TEXT_DECODER_SINGLE_BYTE_NAMES = [
   "windows-1258", "x-mac-cyrillic",
 ] as const;
 
-const TEXT_DECODER_UTF8_LABELS = new Set([
+export const TEXT_DECODER_UTF8_LABELS = new Set([
   "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8",
 ]);
 

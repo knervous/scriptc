@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* node:path — BOTH of Node's lib/path.js implementations, ported
  * function-by-function (normalizeString and friends), so every edge case
  * (trailing slashes, "..", empty segments, dot-files, drive letters, UNC
@@ -10,8 +11,8 @@
  * namespaces to their family on every platform.
  *
  * All inputs are BORROWED; all string results are fresh (+1). Nothing here
- * throws: these are pure string algorithms (resolve consults getcwd like
- * Node's — a getcwd failure aborts, same as process.cwd()).
+ * throws, except that resolve and relative consult getcwd like Node's: in
+ * a removed working directory they throw process.cwd()'s error.
  *
  * join and resolve receive their variadic arguments packed into ONE
  * borrowed string[] (the compiler builds the array literal at the call
@@ -19,6 +20,7 @@
  */
 #include "scr_runtime.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,7 +226,8 @@ ScrStr *scr_path_join(ScrArr *parts) {
 static void scr_path_cwd(PathBuf *out) {
   char buf[4096];
   if (!getcwd(buf, sizeof buf)) {
-    scr_trap("scriptc: path.resolve: getcwd failed\n");
+    scr_cwd_throw(errno);
+    strcpy(buf, "/"); /* the pending throw hides the result */
   }
   pb_append(out, buf, strlen(buf));
 }

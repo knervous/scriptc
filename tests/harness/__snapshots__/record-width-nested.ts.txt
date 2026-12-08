@@ -1,0 +1,8 @@
+record-width-nested.ts:5:20 - error SC2002: record shapes must match exactly or width-coerce: expected '{ steps: { step: { name: string; seen: Map<string, number | string> } }[] }', got '{ more: boolean; steps: { step: { extra: number; name: string; seen: Map<string, number> } }[] }' — field 'steps[].step.seen': 'Map<string, number>' does not lift into 'Map<string, number | string>'
+
+  4 | const built = { steps: [{ step: { name: "one", seen: new Map<string, number>(), extra: 1 } }], more: true };
+  5 | const plan: Plan = built;
+    |                    ^~~~~
+  6 | console.log(String(plan.steps.length));
+
+  hint: width subtyping compiles as a copy (each expected field copied off the source; extra fields drop) — this pair is outside the copy's rules; build a literal with exactly the expected fields instead

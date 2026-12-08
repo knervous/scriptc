@@ -62,9 +62,9 @@ export async function compile(entry, options = {}) {
     ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}),
     // A compiled-in package's values are compiled objects, and the program usually types them `any` (a package's
     // declarations are not what its compiled JavaScript is typed from): with packages compiled in, the program's `any`
-    // values are compiled values too, not page values, unless `nativeAny: false` asks for page values.
-    ...(options.compilePackages?.length && options.browser === true && (options.dynModel ?? "native") === "native" && options.nativeAny !== false
-      ? { experimentalTsNativeAny: true } : {}),
+    // values are compiled values too, not page values, unless `nativeAny: false` asks for page values. `nativeAny: true`
+    // asks for compiled values without packages: a program in plain JavaScript, whose JSDoc types are then not checked.
+    ...(options.browser === true && nativeAnyOf(options, options.compilePackages) ? { experimentalTsNativeAny: true } : {}),
     // The package builds auto capabilities against the default (or given) targets: a compat variant only when a target
     // needs one and the program uses the feature that differs.
     // An intrinsics manifest (a path, or the object): substitutions in the compiled-in packages, checked at build time.
@@ -82,12 +82,15 @@ export async function compile(entry, options = {}) {
     ...(options.ffi === undefined ? {} : { ffiProfilePath: path.resolve(options.ffi) }),
     // Linking with another wasm module (docs/linking.md): where the FFI imports, the memory and the allocator come from.
     ...(linked === null ? {} : { wasmLink: linked.link }),
+    // The command line's project-gen check (projectGenCheck below), between lowering and code generation.
+    ...(options.check ? { onLowered: options.check.lowered } : {}),
     capabilities: options.capabilities ?? "auto",
     ...(options.targets === undefined ? {} : { targets: options.targets }),
   });
   if (!r.ok) {
     return {
       ok: false,
+      ...(options.check ? { checkRefused: () => options.check.refused(r.diagnostics) } : {}),
       diagnostics: r.diagnostics.map((d) => {
         const file = d.loc?.file || undefined;
         const line = file === undefined ? undefined : lineOf(r.sourceTexts, file, d.loc.start);
@@ -138,22 +141,37 @@ export function formatDiagnostic(d) {
   return `${where}${d.code === undefined ? "" : `${d.code}: `}${d.message}${d.hint === undefined ? "" : `\n  hint: ${d.hint}`}`;
 }
 
+/** Whether a page build's `any` values are compiled values (`build`'s rule, which migrate and project-gen share). */
+function nativeAnyOf(options, packages) {
+  return (options.dynModel ?? "native") === "native" && (options.nativeAny ?? (packages?.length ?? 0) > 0);
+}
+
 /** Plans the migration rules over `entry`'s program (its own sources): each edit the rules propose, type-checked,
  * kept or not with why. `level` "exact" (the default) keeps the program's meaning; "assume" also allows edits that keep
- * it under a named assumption and may tighten static types. With `write: true` the kept edits are written into the
- * source files. Answers the plan, its text report, and the files written. */
+ * it under a named assumption and may tighten static types. The program is checked as a build with the same options
+ * checks it; without `browser`, one that uses the DOM is read as a page program. With `write: true` the kept edits are
+ * written into the source files. Answers the plan, its text report, and the files written. */
 export async function migrate(entry, options = {}) {
-  const { planMigration, formatMigration, writeMigration, measureMigration } = await import(new URL("index.js", compilerDist));
-  const plan = planMigration(path.resolve(entry), {
+  const { planBuildMigration, formatMigration, writeMigration, measureMigration } = await import(new URL("index.js", compilerDist));
+  // A package: its exports as a page program.
+  const asPackage = await packageProject(entry, undefined, false);
+  if (asPackage) {
+    entry = asPackage.entry;
+    options = { browser: true, nativeAny: true, ...options, compilePackages: [...new Set([...asPackage.packages, ...(options.compilePackages ?? [])])] };
+  }
+  const build = {
+    conditions: ["wasmgc", ...(options.conditions ?? []).filter((c) => c !== "wasmgc")],
+    ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}),
+    ...(nativeAnyOf(options, options.compilePackages) ? { experimentalTsNativeAny: true } : {}),
+  };
+  const plan = await planBuildMigration(path.resolve(entry), {
     level: options.level ?? "exact",
     ...(options.rules?.length ? { rules: [...options.rules] } : {}),
-    ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}),
-  });
+  }, { ...build, ...(options.browser === undefined ? {} : { browser: options.browser }), ...(options.dynModel === undefined ? {} : { dynModel: options.dynModel }) });
   // The compiler's own measure, before and after: refusals and dynamic sites in the lowered program (the type check
   // cannot see whether an edit made code less dynamic). Compiles twice, so it is asked for.
   const measure = options.measure === true
-    ? await measureMigration(path.resolve(entry), plan, { ...(options.browser === true ? { browser: true, dynModel: options.dynModel ?? "native" } : {}), conditions: ["wasmgc", ...(options.conditions ?? []).filter((c) => c !== "wasmgc")],
-        ...(options.compilePackages?.length ? { npmStatic: [...options.compilePackages] } : {}) })
+    ? await measureMigration(path.resolve(entry), plan, { ...build, ...(plan.browser ? { browser: true, dynModel: options.dynModel ?? "native", projectLib: true } : { experimentalTsNativeAny: false }) })
     : undefined;
   const written = options.write === true ? writeMigration(plan) : [];
   const report = formatMigration(plan, process.cwd()) + (measure
@@ -162,13 +180,72 @@ export async function migrate(entry, options = {}) {
   return { plan, report, written, ...(measure ? { measure } : {}) };
 }
 
+/** A package given where a program's entry goes, as a generated program; null for a source file. */
+async function packageProject(entry, out, examples) {
+  return (await import(new URL("profile/package-program.js", compilerDist))).packageProject(entry, out, examples);
+}
+
+/** The config with the program built as `build` builds it: with packages compiled in, `any` values are compiled values. */
+async function projectGenConfig(config, log = () => {}) {
+  const asPackage = await packageProject(config.entry, config.out, true);
+  if (asPackage) {
+    const { packages, examples, ...program } = asPackage;
+    log(`project-gen: the package ${program.package}, ${examples} examples${packages.length ? `, compiled in: ${packages.join(", ")}` : ""}`);
+    config = { ...config, ...program, compile: { nativeAny: true, ...config.compile, npmStatic: [...new Set([...packages, ...(config.compile?.npmStatic ?? [])])] } };
+  }
+  const { nativeAny, ...compileOptions } = config.compile ?? {};
+  const native = nativeAnyOf({ ...compileOptions, nativeAny }, compileOptions.npmStatic);
+  return { ...config, compile: { ...(native ? { experimentalTsNativeAny: true } : nativeAny === false ? { experimentalTsNativeAny: false } : {}), ...compileOptions } };
+}
+
 /** scriptw project-gen: runs the program (a record build of it, explored in the installed Chrome until coverage stops
  * growing) and writes what it saw into the target directory, as the build's `profile` reads it. `config` is the
  * project-gen config (entry, out, deps, include, exclude, page, explore, compile); a run whose config and inputs are
  * unchanged does nothing unless `force`. Answers the result: whether it was up to date, the files written, the report. */
 export async function projectGen(config, options = {}) {
   const { runProjectGen } = await import(new URL("index.js", compilerDist));
-  return runProjectGen(config, { ...(options.force ? { force: true } : {}), log: options.log ?? ((line) => console.error(line)) });
+  const log = options.log ?? ((line) => console.error(line));
+  return runProjectGen(await projectGenConfig(config, log), { ...(options.force ? { force: true } : {}), log });
+}
+
+/** The project-gen check a command-line build runs when it was not given project-gen's results: between lowering and code
+ * generation it warns about a mostly untyped program, or after a refused build about many refused places, with the
+ * command to run. `skip` stops it for this program (kept in the build cache), `check` brings it back. Answers null when
+ * skipped, else the two hooks. */
+export async function projectGenCheck(entry, options) {
+  const { projectGenCheck: start } = await import(new URL("profile/check.js", compilerDist));
+  return start(path.resolve(entry), options);
+}
+
+/** scriptw project-gen --dry-run: what project-gen would work on, from one lowering of the program: no browser, nothing
+ * written. Answers the findings as lines, and whether a build would recommend project-gen. */
+export async function projectGenDryRun(config) {
+  const { dryRunProjectGen } = await import(new URL("profile/check.js", compilerDist));
+  return dryRunProjectGen(await projectGenConfig(config));
+}
+
+/** scriptw project-gen --electron: an Electron app whose own code ships compiled. Every layer (the main process, its
+ * utility processes and worker threads, each window's preload and each page's scripts) is compiled to a WasmGC module,
+ * and `config.out` (default <app>/.scriptw/electron) is the app to package: generic loaders where the app expects each
+ * layer's script, the modules, the host runtime, the pages and a package.json; scriptw-electron.json lists what is left
+ * as JavaScript. `config` is { app, main?, out?, layers?, electron?, compile?, partial?, hostModules? }. */
+export async function electronGen(config, options = {}) {
+  const { runElectronGen } = await import(new URL("index.js", compilerDist));
+  const compileOptions = { ...config.compile };
+  if (compileOptions.compilePackages?.length) { compileOptions.npmStatic = [...compileOptions.compilePackages]; delete compileOptions.compilePackages; }
+  return runElectronGen({ ...config, compile: compileOptions }, { log: options.log ?? ((line) => console.error(line)) });
+}
+
+/** scriptw project-gen --electron --native: the whole Electron app compiled into one native executable on scriptw's own
+ * host (the LLVM backend linked with the native Electron host, scriptc-electron-host): no Electron, Chromium or Node at
+ * run time, each window's page on the host's Blitz document. `config.out` (default <app>/.scriptw/electron-native) holds
+ * the executable, the pages and scriptw-electron.json. `config` is electronGen's, plus { hostLib?, hostLinkArgs?, name?,
+ * wasmJit? }. */
+export async function electronNativeGen(config, options = {}) {
+  const { runElectronNativeGen } = await import(new URL("index.js", compilerDist));
+  const compileOptions = { ...config.compile };
+  if (compileOptions.compilePackages?.length) { compileOptions.npmStatic = [...compileOptions.compilePackages]; delete compileOptions.compilePackages; }
+  return runElectronNativeGen({ ...config, compile: compileOptions }, { log: options.log ?? ((line) => console.error(line)) });
 }
 
 /** scriptw install-browser: Chrome for Testing (or with `shell`, chrome-headless-shell) for this platform, downloaded

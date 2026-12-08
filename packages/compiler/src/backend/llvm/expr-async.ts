@@ -1,8 +1,11 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { numberedClass } from "./class-capsules.js";
+import { emitDynNumberCheck } from "./dyn-numbers.js";
 import { emitBorrowedInput } from "./borrowed-inputs.js";
 /* Focused LLVM expression emission extracted from emitter.ts. */
 import { InternalCompilerError } from "../../errors.js";
 import {
+  DYN,
   F64,
   STRING,
   type IrExpr,
@@ -230,6 +233,21 @@ export function emitIntrinsicExpr(host: LlvmEmitterContext, e: ExprOf<"intrinsic
       }
       if (e.name !== "console.log" && e.name !== "console.error" && e.name !== "console.trace") {
         throw new LlvmUnsupportedError(`intrinsic:${e.name}`, e.loc);
+      }
+      // One statically-typed string argument prints as that string and a
+      // newline. Taking that path directly keeps the value renderer and the
+      // number formatting it reaches out of programs that only log strings.
+      if (
+        e.name !== "console.trace" &&
+        e.args.length === 1 &&
+        e.args[0]!.kind !== "strConcat" &&
+        e.args[0]!.type.kind === "string"
+      ) {
+        const s = host.emitExpr(e.args[0]!);
+        const fn = e.name === "console.log" ? "scr_console_log_str" : "scr_console_error_str";
+        host.declare(`declare void @${fn}(ptr)`);
+        B.line(`call void @${fn}(ptr ${s.name})`);
+        return { name: "", type: e.type };
       }
       // The ScrLogArg protocol: one entry-block array (sized to the
       // function's max arity), tag + 8-byte union slot per argument.
@@ -464,6 +482,10 @@ export function emitSerializationExpr(
         );
         return host.own({ name: retained, type: e.type });
       }
+      if (e.type.kind === "f64" && e.inferredSite === undefined && e.pathIndex === undefined) {
+        const number = emitDynNumberCheck(host, e.value, () => host.dyn.dynCheckHelper(F64), note);
+        if (number !== null) return number;
+      }
       const sourceBorrowed = e.shared === true && host.canBorrowCallArgument(e.value);
       const dynV = emitBorrowedInput(host, e.value);
       const helper = host.dyn.dynCheckHelper(e.type, e.preserveRefs);
@@ -538,6 +560,14 @@ function emitClassCheck(
   note?: () => void,
 ): LlValue {
   const B = host.B;
+  if (numberedClass(host, type) !== null) {
+    // The helper's first test is the class's number: nothing to repeat here.
+    const object = B.tmp();
+    B.line(`${object} = call ptr @${helper}(ptr ${value}, ptr null)`);
+    const checked = host.own({ name: object, type });
+    host.emitPendingCheck(undefined, false, undefined, note);
+    return checked;
+  }
   const slot = B.slot();
   B.entryAllocas.push(`${slot} = alloca ptr`);
   const present = B.tmp(),
@@ -1237,6 +1267,22 @@ export function emitAsyncExpr(
       if (e.type.kind !== "promise")
         throw new InternalCompilerError("llvm emitter bug: newPromise type");
       const inner = e.type.inner;
+      // An untyped executor (`new Promise((resolve, reject) => ...)` in JavaScript) takes dyn parameters, but the
+      // runtime calls an executor with its resolve and reject closures. WasmGC boxes each closure into a dyn function
+      // (promiseSettler); here the executor is viewed as a typed one whose settlers take the promise's dyn value, the
+      // closures scr_make_resolve_dyn and scr_make_reject_dyn make (the conversion's adapter boxes each closure it is
+      // called with and calls the untyped executor), and whose result is dropped. Its resolve runs JavaScript's
+      // resolution procedure (`resolves`): a promise or a thenable it is given is adopted.
+      if (inner.kind === "dyn" && e.executor.type.kind === "func" && e.executor.type.params.some((p) => p.kind === "dyn")) {
+        const settler: IrType = { kind: "func", params: [DYN], ret: { kind: "void" } };
+        const typed: IrType = {
+          kind: "func",
+          params: e.executor.type.params.map((p) => (p.kind === "dyn" ? settler : p)),
+          ret: { kind: "void" },
+        };
+        const boxed = { kind: "dynFrom", value: e.executor, type: DYN, loc: e.loc } as IrExpr;
+        return host.emitExpr({ ...e, resolves: true, executor: { kind: "dynCheck", value: boxed, type: typed, loc: e.loc } as IrExpr });
+      }
       host.declare(`declare ptr @scr_promise_new()`);
       const p = B.tmp();
       B.line(`${p} = call ptr @scr_promise_new()`);

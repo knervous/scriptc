@@ -54,6 +54,10 @@ export function canStackObject(host: LlvmEmitterContext, e: IrExpr): e is StackO
   // values released when it is freed: it lives on the heap.
   if (e.type.kind === "object" && host.classMeta.get(e.type.className)?.threadSlot === true)
     return false;
+  // So does an object a weak table finds (weak-ids.ts), which it tells when
+  // it is freed.
+  if (e.type.kind === "object" && host.classMeta.get(e.type.className)?.weakIds === true)
+    return false;
   if (e.type.kind === "record" && host.publishedTypes?.recordGuarded(e.type.shapeId) === true)
     return false;
   if (e.type.kind === "record" && (host.recordsById.get(e.type.shapeId)?.freezable === true || host.freezableShapes.has(e.type.shapeId)))
@@ -99,6 +103,7 @@ export function frameClass(host: LlvmEmitterContext, className: string): boolean
     meta.hierarchy ||
     meta.compact ||
     meta.threadSlot === true ||
+    meta.weakIds ||
     host.programLifetime.has(className) ||
     host.publishedTypes?.classGuarded(className) === true ||
     cls.runtime ||

@@ -123,6 +123,10 @@ static bool ProfileLayout = false;
 
 void setProfileLayout(bool Enabled) { ProfileLayout = Enabled; }
 
+static bool AddressSignificance = false;
+
+void setAddressSignificance(bool Enabled) { AddressSignificance = Enabled; }
+
 TargetOptions targetOptions(const Triple &TargetTriple) {
   TargetOptions Options;
   // The Android API 26 runtime pack uses the NDK's emulated TLS ABI.
@@ -131,6 +135,7 @@ TargetOptions targetOptions(const Triple &TargetTriple) {
   // Program constructors go in .init_array, which the C runtime's startup
   // files run on ELF, as runtime units' constructors do (runtime-unit.cpp).
   Options.UseInitArray = TargetTriple.isOSBinFormatELF();
+  Options.EmitAddrsig = AddressSignificance;
   if (ProfileLayout && TargetTriple.isOSBinFormatELF()) {
     Options.FunctionSections = true;
     Options.EnableMachineFunctionSplitter = true;

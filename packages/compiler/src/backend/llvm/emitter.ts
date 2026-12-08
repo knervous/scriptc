@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { THREAD_EXC_FLAG, THREAD_STACK_GUARD, threadStateLine } from "./thread-state.js";
 import { prepareNativeSimd } from "./simd.js";
 import { arraysMayFreeze, emitFrozenRecordGuard, freezableRecordShapes } from "./frozen-records.js";
 import type { TargetCpu } from "../target-cpu.js";
@@ -10,6 +11,7 @@ import { relieveHeapPressure } from "../../heap-pressure.js";
 import { analyzeFrameEscapes, type FrameEscapes } from "./frame-escapes.js";
 import { wasmBoundsChecks } from "./wasm-modules.js";
 import { jsImmediates, jsTruthy } from "./jsword.js";
+import { emitKeyRun, type KeyRunAccess } from "./key-runs.js";
 import { JsIcSites } from "../../ir/js-ic.js";
 import type { JsGroup, JsGroupPlan } from "../../ir/js-groups.js";
 import { type ArraySearchKind } from "./array-search.js";
@@ -29,7 +31,7 @@ import {
 import { youngNurseryRequested } from "../young-nursery.js";
 import { llvmBytes as llBytes, wtf8Bytes } from "../literals.js";
 import { InternalCompilerError } from "../../errors.js";
-import { sourceSitePath, stripSourceSites } from "../../frontend/browser-target.js";
+import { nativeDyn, sourceTextPath, stripSourceSites } from "../../frontend/browser-target.js";
 /** Lower typed IR to LLVM, using the runtime's C ABI.
  *
  * Reference-counted temporaries own one reference. Declarations, assignments,
@@ -73,8 +75,11 @@ import type {
   IrUnionDef,
   SrcLoc,
 } from "../../ir/ir.js";
+import { reportViewCopies } from "../../ir/view-copies.js";
 import {
   isDynTypedRefType,
+  canConvertToDyn,
+  DYN,
   isRefCounted,
   isUnitType,
   POINTER_KINDS,
@@ -278,7 +283,7 @@ import { emitBorrowedFieldSequence, guardedValue } from "./borrowed-receivers.js
 import { emitBorrowedInputs } from "./borrowed-inputs.js";
 import { findWalkBorrows, type WalkBorrowHost } from "./walk-borrows.js";
 import { eachNodeOfKinds, IrNodeIndex, type IrNodeKind } from "../../ir/node-index.js";
-import { lastUseRead } from "./local-extents.js";
+import { lastUseRead, returnMoveReads } from "./local-extents.js";
 import { findReboundParameters } from "./rebound-parameters.js";
 import { ReferenceEffects } from "./reference-effects.js";
 import { ReferenceWrites, type Writes } from "./reference-writes.js";
@@ -314,6 +319,8 @@ import {
 } from "./expr-primitives.js";
 import { emitControlExpr } from "./expr-control.js";
 import { emitCallExpr, registerExprCallsReplays } from "./expr-calls.js";
+import { classCapsuleBoxer, numberedClassOfKey, registerClassCapsuleReplays } from "./class-capsules.js";
+import { registerFieldTableReplays } from "./field-tables.js";
 import { emitDynamicExpr } from "./expr-dynamic.js";
 import { emitIntrinsicExpr, emitSerializationExpr, emitAsyncExpr } from "./expr-async.js";
 import { PublishWalkers } from "./publish.js";
@@ -438,6 +445,7 @@ import {
   assignCompactLayouts,
   buildClassGraph,
   classFieldTypes,
+  classHolderNames,
   classMembershipIntervals,
   classFieldIndex,
   compactRefBaseOf,
@@ -569,6 +577,7 @@ import {
   isStackUnionSource,
 } from "./receivers.js";
 import { emitClassMembership } from "./narrow-guards.js";
+import { guardMissingKeys } from "./missing-keys.js";
 import { findLoopCallees, type LoopInlining } from "./loop-callees.js";
 
 export { LlvmUnsupportedError } from "./unsupported.js";
@@ -641,6 +650,10 @@ export interface ForkPrimitives {
 }
 
 export interface LlvmTargetOptions {
+  /** A counted build (profile/functions.ts): the program's name and its functions, one counter each. */
+  countedFunctions?: { program: string; functions: readonly unknown[] };
+  /** The functions to compile for size, by IR name (profile/functions.ts). */
+  coldFunctions?: ReadonlySet<string>;
   /** C ABI target; omitted direct emission uses the host ABI. */
   targetTriple?: string;
   /** Linux (glibc and musl) executables: functions reached only by direct
@@ -772,6 +785,9 @@ export interface LlvmTargetOptions {
   /** The executable links the host island (host-island.ts): its page `fetch` is the host's, so only a static fetch
    * installs the runtime's fetch unit (moduleFetchesNatively). */
   hostIsland?: boolean;
+  /** The program's `any` is a compiled value (experimentalTsNativeAny): the host hands it messages as compiled arrays and
+   * objects (scr_host_untyped_program). */
+  untypedProgram?: boolean;
   /** The build records a profile: a dispatching build emits one body per
    * function and keeps the functions a copy takes out of line, so the
    * profile names the functions a `--profile-use` build copies. */
@@ -904,7 +920,7 @@ function prepareModule(input: IrModule, options: LlvmTargetOptions): PreparedMod
   // lowered in memory or read back from its serialized form.
   // Large literals build their rows in loops first: every later pass and
   // the emitter then see the loop, not thousands of row expressions.
-  const rolled = rollLiteralTables(prepareNativeSimd(unshareNodes(input)));
+  const rolled = rollLiteralTables(prepareNativeSimd(unshareNodes(guardMissingKeys(input))));
   // Each proof selectInt32Arrays asks for analyzes a marked module; the
   // emitter of the module it returns reuses the last one. A proof that
   // revised functions analyzed the module of the functions it ended with.
@@ -1105,6 +1121,7 @@ function verifyInt32Selection(
  * function's address in text the emitter generates. Each emission that
  * ends this way marks `llvm-emit-unwind-retry`. */
 function emitModuleText(input: IrModule, options: LlvmTargetOptions): string[] {
+  if (process.env["SCRIPTC_VIEW_COPIES"]) reportViewCopies(input, process.env["SCRIPTC_VIEW_COPIES"] === "all");
   const prepared = prepareModule(input, options);
   const given = options.unwindExcluded ?? new Set<string>();
   for (let excluded = given, retry = 1; ; retry++) {
@@ -1778,6 +1795,12 @@ export class LlEmitter {
   readonly threadInstanced: boolean;
   /** An explicit threadInstances build: module state is thread-local. */
   readonly threadLocalState: boolean;
+  /** An Apple target: the functions get frame pointers and synchronous unwind tables (emit-module.ts functionAttributes). */
+  readonly compactUnwind: boolean;
+  /** A thread-instanced executable whose hot per-thread state compiled code reads directly (thread-state.ts). */
+  readonly threadSlot: boolean;
+  /** Such a build's inline caches are in a block per thread, not in thread-local variables (thread-caches.ts). */
+  readonly threadCaches: boolean;
   readonly workerPieces: readonly { name: string; entry: string }[];
   readonly nativeExports: readonly { name: string; symbol: string; params: readonly string[]; returns: string }[];
   readonly detachedExit: boolean;
@@ -1887,6 +1910,8 @@ export class LlEmitter {
   /** Declared functions referenced as values: each needs an env-signature
    * wrapper + an interned immortal closure (so `f === f` holds). */
   readonly fnValues = new Set<string>();
+  /** The access a run of key compares emits once for all its arms (key-runs.ts). */
+  keyRunAccess: KeyRunAccess | null = null;
   needsOom = false;
   needsBadTag = false;
   needsBadKey = false;
@@ -2017,6 +2042,9 @@ export class LlEmitter {
   readonly unwindAbi: Set<string>;
   /** Whether the function being emitted is one of unwindAbi. */
   currentUnwindAbi = false;
+  /** The call a `return` statement being emitted returns as it is, where the statement's own releases and `ret` also
+   * serve as the unwind: outside every try, finally, coroutine and generator. */
+  returnedCall: IrExpr | null = null;
   readonly indirectMayThrow: boolean;
   /** Worker programs: the functions that poll for termination on entry
    * (workerTerminationPolls); null outside worker programs. */
@@ -2221,11 +2249,29 @@ export class LlEmitter {
   /** Scope slots dominate every throw site. Share their exceptional cleanup
    * for identical live bindings and handlers; statement temporaries stay at
    * their own throw sites because their SSA values are path-dependent,
-   * unless a site holds many of them (unwindReleases). */
+   * unless a site holds many of them (unwindReleases). A live list longer
+   * than UNWIND_CHAIN_MIN_VALUES bindings releases from a shared chain
+   * instead (unwindChainBlocks): a throw site adds only a block for the bindings
+   * declared since the previous site rather than one full release sequence
+   * per site. */
   readonly unwindCleanups = new Map<
     string,
     { label: string; entries: LlScopeEntry[]; terminator: string }
   >();
+  /** The blocks of the many-binding cleanup chain (emitUnwind), in creation
+   * order: each releases its bindings in order and branches to `next`. */
+  readonly unwindChainBlocks: { label: string; entries: LlScopeEntry[]; next: string }[] = [];
+  /** A scope's chain blocks by the block they continue to: each entry
+   * releases the scope's first `count` bindings and then continues. A throw
+   * site whose scope has grown since releases only the new bindings and
+   * continues into the previous chain. */
+  readonly unwindScopeChains = new Map<
+    LlScopeEntry[],
+    Map<string, { count: number; label: string }[]>
+  >();
+  /** The block ending a chain (the handler branch or the dummy return), by
+   * its terminator text. */
+  readonly unwindTerminators = new Map<string, string>();
   /** The shared release blocks of throw sites that hold more than
    * UNWIND_CHAIN_MIN_VALUES statement values (emitUnwind), in creation
    * order: each releases one value and branches to `next`. */
@@ -2297,6 +2343,12 @@ export class LlEmitter {
    * dynamic tier of the compiler's own build (as Lowerer.bindingScope
    * explains for the frontend). The ranges are the current function's:
    * nothing the clone emitter calls replaces them. */
+  /** Whether scr_stack_guard is thread-local: wherever the runtime defines it so (SCR_TL), in worker threads and
+   * thread-instanced builds. Every declaration of it in a module says the same (integer-clones.ts too). */
+  stackGuardThreadLocal(): boolean {
+    return this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState;
+  }
+
   integerCloneHost(): IntegerCloneHost {
     return {
       integerClones: this.integerClones,
@@ -2307,6 +2359,7 @@ export class LlEmitter {
       pendingTestLines: (dest: string) => this.pendingTestLines(dest),
       cloneReferences: this.cloneReferences,
       executableTls: this.executableTls,
+      stackGuardThreadLocal: this.stackGuardThreadLocal(),
     };
   }
   /** Immutable module constants (contract types) whose graphs become
@@ -2718,6 +2771,7 @@ export class LlEmitter {
       !this.wasi &&
       !/apple|darwin|windows|mingw|cygwin|win32/.test(options.targetTriple || process.platform);
     const host = options.targetTriple || `${process.arch}-${process.platform}`;
+    this.compactUnwind = !this.wasi && /apple|darwin/.test(host);
     this.stackGuardTsd =
       mod.workers === true && mod.lib === undefined && !this.wasi && /apple|darwin/.test(host)
         ? /^(arm64|aarch64)/.test(host)
@@ -2731,6 +2785,9 @@ export class LlEmitter {
     this.nativeEntry = options.nativeEntry ?? null;
     this.threadLocalState = options.threadInstances === true;
     this.threadInstanced = this.nativeEntry !== null || this.threadLocalState;
+    this.threadSlot = this.threadInstanced && mod.workers !== true && mod.lib === undefined &&
+      /^(?:arm64|aarch64)-(?:apple-|darwin)/.test(host);
+    this.threadCaches = this.threadLocalState && mod.workers !== true && mod.lib === undefined && !this.wasi && options.pointerBits !== 32;
     this.workerPieces = options.workerPieces ?? [];
     this.nativeExports = options.nativeExports ?? [];
     this.detachedExit = options.detachedExit === true;
@@ -3083,19 +3140,23 @@ export class LlEmitter {
       mapOps: (operands) => this.mapOps(operands),
       unitInstanceRef: (unionId, tag) => this.unitInstanceRef(unionId, tag),
       retypeGuardRef: (unionId) => this.retypeGuardRef(unionId),
-      fieldAbsentTestIn: (B, value, unionId) => this.fieldAbsentTestIn(B, value, unionId),
+      fieldAbsentTestIn: (B, value, unionId, untypedKey) => this.fieldAbsentTestIn(B, value, unionId, untypedKey),
       absentInstanceRef: (unionId) => this.absentInstanceRef(unionId),
       keepLoopLive: () => {
         this.usesTimers = true;
       },
       dynAbsentRef: () => this.dynAbsentRef(),
       liveDynRefAdapter: (type) => this.liveDynRefAdapter(type),
+      classCapsuleBoxer: (type) => classCapsuleBoxer(this, type),
+      classMeta: () => this.classMeta,
       usesDynBuiltinStream: () => this.usesDynBuiltinStream,
       nodeIslands: () => this.nodeIslands,
+      hostIsland: () => this.hostIsland,
       jsObjectModel: () => jsObjectModelFact(this.runtimeFeatures),
       checkedCollectionNew: (type) => checkedCollectionNewCall(this, type),
       liveDynUnionRefAdapter: (type) => this.liveDynUnionRefAdapter(type),
       declBoundary: () => this.mod.declBoundary === true,
+      sharedChecks: () => this.mod.sharedChecks === true,
       // A library's archive carries a fixed runtime selection without the
       // adoption unit (libraryArchiveFeatures): its conversions keep the copy.
       declAdopt: () => this.runtimeFeatures.declAdopt && this.mod.lib === undefined,
@@ -3438,6 +3499,7 @@ export class LlEmitter {
             !meta.compact &&
             !meta.tree &&
             !meta.threadSlot &&
+            !meta.weakIds &&
             // An Array subclass's instance is an array (the runtime's header).
             def.arrayElem === undefined &&
             meta.root.def.arrayElem === undefined &&
@@ -4263,7 +4325,7 @@ export class LlEmitter {
     };
     const fn = this.currentFrameName === undefined ? "null" : this.cstr(this.currentFrameName);
     this.B.line(`store ptr ${fn}, ptr ${slot(2)}`);
-    this.B.line(`store ptr ${this.cstr(position.file)}, ptr ${slot(3)}`);
+    this.B.line(`store ptr ${this.cstr(sourceTextPath(position.file))}, ptr ${slot(3)}`);
     this.B.line(`store i32 ${position.line}, ptr ${slot(4)}`);
     this.B.line(`store i32 ${position.column}, ptr ${slot(5)}`);
   }
@@ -4275,10 +4337,10 @@ export class LlEmitter {
     const pos = debug.position(loc);
     const text =
       pos !== null
-        ? positionedFrameText(name, pos)
+        ? positionedFrameText(name, { ...pos, file: sourceTextPath(pos.file) })
         : name === undefined
-          ? `    at ${loc.file}`
-          : frameText(name, loc.file);
+          ? `    at ${sourceTextPath(loc.file)}`
+          : frameText(name, sourceTextPath(loc.file));
     return () => {
       this.declare("declare void @scr_conversion_trace(ptr)");
       this.B.line(`call void @scr_conversion_trace(ptr ${this.cstr(text)})`);
@@ -4302,7 +4364,10 @@ export class LlEmitter {
     if (name === undefined && !fn.name.startsWith("%init.")) return null;
     return new FramePositions(
       name,
-      (loc) => debug.position(loc),
+      (loc) => {
+        const pos = debug.position(loc);
+        return pos === null ? null : { ...pos, file: sourceTextPath(pos.file) };
+      },
       (text) => {
         // The slot's address is computed at each store: unoptimized code
         // folds it into the store, and would keep a shared one on the stack.
@@ -4850,6 +4915,8 @@ export class LlEmitter {
       this.cstrs.set(text, c);
     }
     this.journal?.entry("cstr", text, c);
+    // A numbered class's key follows its numbers in the constant.
+    if (numberedClassOfKey(this, text)) return `getelementptr inbounds (i8, ptr @${c.sym}, i64 8)`;
     return `@${c.sym}`;
   }
 
@@ -4946,6 +5013,32 @@ export class LlEmitter {
     return name;
   }
 
+  /** The immortal untyped value of a literal, which needs no call, count or allocation: the runtime's own undefined, null,
+   * true or false, or a box of the module's for a number or string. Null for any other expression, and on 32-bit targets. */
+  dynLiteral(e: IrExpr): string | null {
+    if (this.sizeType !== "i64") return null;
+    const shared = (name: string): string => {
+      this.declare(`@${name} = external global i8`);
+      return `@${name}`;
+    };
+    // ScrDynLeaf (scr_dyn.h): the count, the kind, four flags and the payload.
+    const own = (sym: string, kind: number, payload: string): string => {
+      this.declare(`@${sym} = internal global { i64, i32, i32, ${payload.split(" ")[0]} } { i64 -1, i32 ${kind}, i32 0, ${payload} }, align 8`);
+      return `@${sym}`;
+    };
+    let name: string;
+    if (e.kind === "unitLit") name = shared(e.unit === "undefined" ? "scr_dyn_undefined_box" : "scr_dyn_null_box");
+    else if (e.kind === "boolLit") name = shared(e.value ? "scr_dyn_true_box" : "scr_dyn_false_box");
+    // A number only: `process.stdout` and `process.stderr` are numLit fds of type procStream, which box as streams.
+    else if (e.kind === "numLit" && e.type.kind === "f64") name = own(`sc_dnum_${f64Lit(e.value).slice(2)}`, 2, `double ${f64Lit(e.value)}`);
+    else if (e.kind === "strLit") {
+      const text = this.internLiteral(e.value);
+      name = own(`sc_dstr_${text.slice("@sc_lit_".length)}`, 3, `ptr ${text}`);
+    } else return null;
+    this.immortalValues.add(name);
+    return name;
+  }
+
   /** The ABSENT marker of an optional checked-dynamic record field slot
    * (IR fieldAbsent without a union). Address-compared, never dereferenced
    * by compiled code: reads select it to scr_dyn_undefined, presence tests
@@ -4964,12 +5057,29 @@ export class LlEmitter {
 
   /** fieldAbsentTest in another block builder (helper generators). A
    * nullable union's ABSENT state is the module's immortal sentinel. */
-  fieldAbsentTestIn(B: BlockBuilder, value: string, unionId: string): string {
+  fieldAbsentTestIn(B: BlockBuilder, value: string, unionId: string, untypedKey = false): string {
+    // A page program's frontend never writes the ABSENT state: an omitted field holds undefined, which its typed key
+    // reads and the WasmGC backend take for a missing key. Untyped views of the record say the same.
+    const anyUndefined = untypedKey && nativeDyn();
     if (this.nullableUnions.has(unionId)) {
       this.needsNullableAbsent = true;
       const t = B.tmp();
       B.line(`${t} = icmp eq ptr ${value}, ${NULLABLE_ABSENT}`);
-      return t;
+      if (!anyUndefined) return t;
+      const unset = B.tmp();
+      const either = B.tmp();
+      B.line(`${unset} = icmp eq ptr ${value}, null`);
+      B.line(`${either} = or i1 ${t}, ${unset}`);
+      return either;
+    }
+    if (anyUndefined) {
+      const tagPtr = B.tmp();
+      const tag = B.tmp();
+      const unset = B.tmp();
+      B.line(`${tagPtr} = getelementptr inbounds %ScrUnion, ptr ${value}, i64 0, i32 1`);
+      B.line(`${tag} = load i32, ptr ${tagPtr}`);
+      B.line(`${unset} = icmp eq i32 ${tag}, ${undefinedArmTag({ kind: "union", unionId }, this.unionsById)}`);
+      return unset;
     }
     return emitFieldAbsentTest(
       B,
@@ -5065,6 +5175,11 @@ export class LlEmitter {
       if (!found)
         throw new InternalCompilerError(`llvm emitter bug: disowned slot ${ptr} not in a frame`);
     }
+  }
+
+  /** Whether the innermost statement frame owns this temp: its one consumer can then take the reference over. */
+  ownsTemp(v: LlValue): boolean {
+    return isRefCounted(v.type) && !this.isImmortal(v.name) && this.currentFrame().some((e) => e.name === v.name && e.slot !== true);
   }
 
   /** Strike a refcounted temp from its frame. */
@@ -5175,6 +5290,7 @@ export class LlEmitter {
     for (const v of frame) {
       if (v.arena !== undefined) continue;
       if (v.slot) {
+        if (this.movedSlotBlock.get(v.name) === this.B.currentLabel()) continue;
         const t = this.B.tmp();
         this.B.line(`${t} = load ptr, ptr ${v.name}`);
         if (v.boxed) {
@@ -5210,6 +5326,8 @@ export class LlEmitter {
   releaseScope(scope: LlScopeEntry[]): void {
     for (const e of scope) {
       if (e.arena === true) continue;
+      // A last-use move in this very block left the slot NULL.
+      if (this.movedSlotBlock.get(e.slot) === this.B.currentLabel()) continue;
       const t = this.B.tmp();
       this.B.line(`${t} = load ptr, ptr ${e.slot}`);
       if (e.boxed && e.lazy) {
@@ -5355,15 +5473,16 @@ export class LlEmitter {
                     ? "ret ptr null"
                     : `ret ${t} zeroinitializer`;
     }
-    // Copy the entries now: later declarations extend these lexical scopes.
-    // Release order and the handler are part of the shared block's identity.
+    // Copy the scopes now: later declarations extend these lexical scopes.
+    // Their bindings release in releaseScope's order: each scope's bindings
+    // in declaration order, its arena list after them.
+    const liveScopes: LlScopeEntry[][] = [];
     const entries: LlScopeEntry[] = [];
-    let key = terminator;
     for (let i = this.scopes.length - 1; i >= scopeDepth; i--) {
-      for (const entry of this.scopes[i]!) {
-        entries.push(entry);
-        key += `\0${entry.slot}\0${entry.boxed ? "@scr_box_release" : releaseSym(this.shapeHost, entry.type)}`;
-      }
+      const scope = this.scopes[i]!;
+      liveScopes.push(scope);
+      for (const entry of scope) if (entry.arena !== true) entries.push(entry);
+      for (const entry of scope) if (entry.arena === true) entries.push(entry);
     }
     if (entries.length === 0 && !chained) {
       if (
@@ -5379,14 +5498,88 @@ export class LlEmitter {
       this.B.terminate(terminator);
       return;
     }
-    let cleanup = this.unwindCleanups.get(key);
-    if (!cleanup) {
-      cleanup = { label: this.B.newLabel("exc.cleanup"), entries, terminator };
-      this.unwindCleanups.set(key, cleanup);
+    let cleanup: string;
+    const chainedScopes =
+      entries.length > UNWIND_CHAIN_MIN_VALUES && !entries.some((entry) => entry.arena === true);
+    if (!chainedScopes) {
+      // Few live bindings: one block releases them all and ends in the
+      // handler (or the dummy return). Release order and the handler are
+      // part of the block's identity.
+      let key = terminator;
+      for (const entry of entries)
+        key += `\0${entry.slot}\0${entry.boxed ? "@scr_box_release" : releaseSym(this.shapeHost, entry.type)}`;
+      let shared = this.unwindCleanups.get(key);
+      if (!shared) {
+        shared = { label: this.B.newLabel("exc.cleanup"), entries, terminator };
+        this.unwindCleanups.set(key, shared);
+      }
+      cleanup = shared.label;
+    } else {
+      // Many live bindings: release from the shared chain, so a site adds
+      // only the bindings declared since the previous site rather than one
+      // full release sequence per site.
+      cleanup = this.unwindScopeChain(liveScopes, 0, terminator);
     }
-    // The shared blocks end in the cleanup, which is then the scope's
-    // releases (none for a function without bindings) and the terminator.
-    this.B.br(chained ? this.unwindReleaseChain(frameDepth, cleanup.label) : cleanup.label);
+    this.B.br(chained ? this.unwindReleaseChain(frameDepth, cleanup) : cleanup);
+  }
+
+  /** The head of the shared blocks that release the live scopes from
+   * `depth` outward, innermost first, and then end with `terminator`.
+   *
+   * A scope's bindings live in its scope array, which only ever gains
+   * entries at the end, so the release of an earlier throw site is a prefix
+   * of a later site's. Each block releases the bindings a site added since
+   * the last block at that scope and continues into the previous chain; a
+   * function that declares a binding between every two throw sites emits
+   * one block per site instead of one full release sequence per site.
+   * Scopes with arena lists keep the single-block cleanup (emitUnwind):
+   * their lists drop after all the scope's bindings, which a prefix chain
+   * cannot order across sites. */
+  private unwindScopeChain(
+    scopes: readonly LlScopeEntry[][],
+    depth: number,
+    terminator: string,
+  ): string {
+    const next =
+      depth + 1 < scopes.length
+        ? this.unwindScopeChain(scopes, depth + 1, terminator)
+        : this.unwindTerminator(terminator);
+    const scope = scopes[depth]!;
+    if (scope.length === 0) return next;
+    let byNext = this.unwindScopeChains.get(scope);
+    if (byNext === undefined) {
+      byNext = new Map();
+      this.unwindScopeChains.set(scope, byNext);
+    }
+    let chains = byNext.get(next);
+    if (chains === undefined) {
+      chains = [];
+      byNext.set(next, chains);
+    }
+    let previous: { count: number; label: string } | undefined;
+    for (const chain of chains)
+      if (chain.count <= scope.length && (previous === undefined || chain.count > previous.count))
+        previous = chain;
+    if (previous !== undefined && previous.count === scope.length) return previous.label;
+    const label = this.B.newLabel("exc.release");
+    this.unwindChainBlocks.push({
+      label,
+      entries: scope.slice(previous?.count ?? 0),
+      next: previous?.label ?? next,
+    });
+    chains.push({ count: scope.length, label });
+    return label;
+  }
+
+  /** The label of the block that only ends the chain: the handler branch or
+   * the dummy return, shared by every chain with the same terminator. */
+  private unwindTerminator(terminator: string): string {
+    let label = this.unwindTerminators.get(terminator);
+    if (label === undefined) {
+      label = this.B.newLabel("exc.cleanup");
+      this.unwindTerminators.set(terminator, label);
+    }
+    return label;
   }
 
   /** The label of the shared blocks that release the statement frames from
@@ -5478,6 +5671,23 @@ export class LlEmitter {
     return [`  call void ${releaseSym(this.shapeHost, type)}(ptr ${value})`];
   }
 
+  /** The running thread's ScrThreadState, read once per function (threadSlot). */
+  private threadState(): string {
+    const B = this.B;
+    if (B.threadState === null) {
+      B.threadState = "%thread.state";
+      B.entryAllocas.push(threadStateLine(B.threadState));
+    }
+    return B.threadState;
+  }
+
+  private loadThreadState(type: string, offset: number): string {
+    const B = this.B, at = B.tmp(), value = B.tmp();
+    B.line(`${at} = getelementptr inbounds i8, ptr ${this.threadState()}, i64 ${offset}`);
+    B.line(`${value} = load ${type}, ptr ${at}`);
+    return value;
+  }
+
   /** The emitter contract for exceptions: after EVERY call that can throw
    * (per the may-throw analysis), test the pending flag and unwind. The
    * call's result temp must join its frame BEFORE this runs so the unwind
@@ -5543,7 +5753,8 @@ export class LlEmitter {
     // This fork's pieces of a multi-program process (nativeEntry) link a thread-instanced runtime: their active
     // cell is thread-local (a TLS lookup per test, and NULL until the thread's scr_init), so they test the
     // process-wide alert word as worker programs do, and answer for the thread out of line when it is set.
-    const alerted = this.mod.workers === true || this.threadInstanced;
+    // On arm64 macOS the thread's exact pending word is one load from its state block instead.
+    const alerted = this.mod.workers === true || (this.threadInstanced && !this.threadSlot);
     const exact = !alerted || this.executableTls;
     if (this.executableTls) {
       // Termination stays observable where the polls were dropped for it:
@@ -5556,6 +5767,8 @@ export class LlEmitter {
       // stay forwardable after inlining. Same-thread changes only happen in
       // runtime calls, which clobber memory.
       word = this.loadExcFlag(!poll && through === undefined && this.loopDepth === 0);
+    } else if (this.threadSlot) {
+      word = this.loadThreadState("i32", THREAD_EXC_FLAG);
     } else if (alerted) {
       // dso_local: executables link the runtime statically, so the word is
       // addressed directly instead of through the GOT.
@@ -5711,7 +5924,9 @@ export class LlEmitter {
       B.line(`${cold} = call i1 @llvm.expect.i1(i1 ${low}, i1 false)`);
       B.condBr(cold, over, ok);
     };
-    if (this.stackGuardTsd !== null) {
+    if (this.threadSlot) {
+      test(this.loadThreadState("ptr", THREAD_STACK_GUARD));
+    } else if (this.stackGuardTsd !== null) {
       // A Darwin thread-local access is a call to its TLV thunk: read the
       // guard from its thread-specific-data slot at the runtime-validated
       // offset instead, and call out only when the runtime found no slot.
@@ -5753,9 +5968,7 @@ export class LlEmitter {
       B.line(`${fallback} = inttoptr i64 ${raw} to ptr`);
       test(fallback);
     } else {
-      // Thread-local wherever the runtime defines it so (SCR_TL): worker threads and thread-instanced builds.
-      const tl = this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState ? "thread_local " : "";
-      this.declare(`@scr_stack_guard = external ${tl}global ptr`);
+      this.declare(`@scr_stack_guard = external ${this.stackGuardThreadLocal() ? "thread_local " : ""}global ptr`);
       const guard = B.tmp();
       B.line(`${guard} = load ptr, ptr @scr_stack_guard`);
       test(guard);
@@ -5990,6 +6203,8 @@ export class LlEmitter {
     } else if (t.kind === "dyn") {
       this.declare(`declare void @scr_dyn_throw(ptr)`);
       B.line(`call void @scr_dyn_throw(ptr ${v.name})`);
+    } else if (t.kind === "union") {
+      this.emitThrowUnion(v.name, t);
     } else if (t.kind === "jsval") {
       const rc = vAdapters(this.shapeHost, t);
       const test = "scr_jsval_is_object";
@@ -6007,6 +6222,36 @@ export class LlEmitter {
         `call void @scr_throw_ref(ptr ${v.name}, ptr ${rc.retain}, ptr ${rc.release}, ptr ${traceArg(this.shapeHost, t)})`,
       );
     }
+  }
+
+  /** Throws the value a union holds: `catch` sees a text, a number, undefined or the class instance, never the union's own
+   * box. A record, an array or another type with a checked-dynamic form crosses as that. The union is consumed. */
+  private emitThrowUnion(name: string, t: IrType & { kind: "union" }): void {
+    const B = this.B;
+    const def = this.unionsById.get(t.unionId);
+    if (!def)
+      throw new InternalCompilerError(`llvm emitter bug: throw of unknown union ${t.unionId}`);
+    const direct = new Set<IrType["kind"]>(["f64", "bool", "string", "object", "func", "classval", "dyn", "jsval"]);
+    const join = B.newLabel("throw.j");
+    this.unionTagSwitch(name, def, (arm) => {
+      if (isUnitType(arm)) {
+        const unit = B.tmp(), make = arm.kind === "nullT" ? "scr_dyn_new_null" : "scr_dyn_undefined";
+        this.declare(`declare ptr @${make}()`);
+        B.line(`${unit} = call ptr @${make}()`);
+        this.emitThrowValue({ name: unit, type: DYN });
+      } else {
+        const payload = { name: this.unionExtract(name, def.id, arm), type: arm };
+        if (direct.has(arm.kind) || !canConvertToDyn(arm, (id) => this.recordsById.get(id), (id) => this.unionsById.get(id))) {
+          this.emitThrowValue(payload);
+        } else {
+          this.emitThrowValue({ name: this.dyn.liveReadToDyn(B, arm, payload.name), type: DYN });
+          if (isRefCounted(arm)) this.releaseFrame(payload.name, arm);
+        }
+      }
+      B.br(join);
+    });
+    B.startBlock(join);
+    this.releaseFrame(name, t);
   }
 
   /** JS truthiness of a value (falsy: false, 0, -0, NaN, "", nullish
@@ -6321,33 +6566,13 @@ export class LlEmitter {
       .map((meta) => meta.def.name);
   }
 
-  private readonly classHoldersByName = new Map<string, readonly string[]>();
-
-  /** The classes a value that is a `name` can be statically typed as
-   * without being typed as `name` or one of its subtypes: every class
-   * outside `name`'s membership whose own membership shares a class with
-   * it (the ancestors, and the families along them), nearest first. A
-   * capsule boxed at one of them may hold an instance of `name`
-   * (dyn.ts typedRefBranch). Classes rooted at Error are left out: their
-   * instances become dynamic values as errors, never as capsules. */
+  /** The classes a value that is a `name` can have been boxed as without
+   * being a `name` or one of its subtypes, nearest first (classHolderNames).
+   * Computed per call: the emitted test that consumes it keeps the names it
+   * needs, and retaining one list per class would be quadratic in
+   * hierarchy depth. */
   private classHolders(name: string): readonly string[] {
-    const known = this.classHoldersByName.get(name);
-    if (known !== undefined) return known;
-    const own = classMembershipIntervals(this.classMeta, this.classMetaOf(name).def.name);
-    const holders = [...this.classMeta.values()]
-      .filter(
-        (meta) =>
-          meta.root.def.name !== "%Error" &&
-          isDynTypedRefType({ kind: "object", className: meta.def.name }) &&
-          !own.some((range) => range.pre <= meta.pre && meta.pre <= range.post) &&
-          classMembershipIntervals(this.classMeta, meta.def.name).some((held) =>
-            own.some((range) => held.pre <= range.post && range.pre <= held.post),
-          ),
-      )
-      .sort((a, b) => b.pre - a.pre)
-      .map((meta) => meta.def.name);
-    this.classHoldersByName.set(name, holders);
-    return holders;
+    return classHolderNames(this.classMeta, name);
   }
 
   classMetaOf(className: string): LlClassMeta {
@@ -6617,6 +6842,11 @@ export class LlEmitter {
       this.B.line(
         `${p} = getelementptr inbounds %${mangleRecordStruct(shapeId)}, ptr ${objName}, i64 0, i32 ${idx + base}`,
       );
+      // A closed shape's slots are fixed, so tag the slot as class fields
+      // are (classFieldPtr): a load of one field need not be ordered
+      // against a store to another. A view target takes the branch above,
+      // its fields living in the record it views.
+      this.markFieldPointer(p, field);
     }
     const type = shape.fields[idx]!.type;
     return { ptr: p, type, inline: this.inlineUnions.record(type) };
@@ -8289,6 +8519,9 @@ export class LlEmitter {
   /** Owned-binding reads that take over the binding's reference, by read
    * node (the binding's slot). */
   readonly lastUseMoves = new Map<IrExpr, string>();
+  /** Slots a last-use move cleared in this block: a release in the same
+   * block has nothing to do. */
+  readonly movedSlotBlock = new Map<string, string>();
   /** How often each varRef node object occurs in the current function:
    * lowering may share one node between several reads, and a move keyed by
    * node identity must fire for exactly one of them. */
@@ -8389,6 +8622,9 @@ export class LlEmitter {
       return;
     const read = lastUseRead(fn.body, -1, localId, true);
     if (read !== null && this.varRefCount(read) === 1) this.lastUseMoves.set(read, slot);
+    for (const returned of returnMoveReads(fn.body, localId))
+      if (this.varRefCount(returned) === 1 && this.lastUseMoves.get(returned) !== slot)
+        this.lastUseMoves.set(returned, slot);
   }
 
   /** Emits the move of a noted last read: the slot is cleared, so scope
@@ -8402,11 +8638,13 @@ export class LlEmitter {
       // which retainCall refuses.
       if (this.treeMoves?.delete(e) !== true) return false;
       this.B.line(`store ptr null, ptr ${slot}`);
+      this.movedSlotBlock.set(slot, this.B.currentLabel());
       return true;
     }
     if (this.lastUseMoves.get(e) !== slot || !typeEquals(type, e.type)) return false;
     this.lastUseMoves.delete(e);
     this.B.line(`store ptr null, ptr ${slot}`);
+    this.movedSlotBlock.set(slot, this.B.currentLabel());
     return true;
   }
 
@@ -8571,6 +8809,11 @@ export class LlEmitter {
           this.deferredPromiseAllEntries.set((stmts[i] as { localId: string }).localId, deferred);
           continue;
         }
+        const run = emitKeyRun(this, stmts, i);
+        if (run > 0) {
+          i += run - 1;
+          continue;
+        }
         this.emitStmt(stmts[i]!);
       }
     } finally {
@@ -8635,6 +8878,7 @@ export class LlEmitter {
     if (loop) {
       this.loopDepth++;
       builder.loopDepth++;
+      builder.hasLoop = true;
     }
     // An int32 kind loop's fast-copy write leaves for its resume point.
     const kindResume = this.int32KindResume;
@@ -8906,7 +9150,15 @@ export class LlEmitter {
     // The +1 result moves straight into the (now empty) field.
     if (owned) this.storeField(ptr, fieldType, raw, false);
     else this.replaceField(ptr, fieldType, false, this.own({ name: raw, type: fieldType }));
+    if (s.kind === "recordSet") this.pageRecordWritten(obj.name, s.shapeId, s.field);
     return true;
+  }
+
+  /** A record's member was written: a page object behind the record gets the new value too (dyn.ts, page records). */
+  pageRecordWritten(record: string, shapeId: string, field: string): void {
+    if (!this.hostIsland) return;
+    const helper = this.dyn.pageWriteHelper(shapeId, field);
+    if (helper !== null) this.B.line(`call void @${helper}(ptr ${record})`);
   }
 
   /** A snapshot the current statement frames own (+1), or an immortal
@@ -10707,6 +10959,8 @@ function registerJournalReplays(): void {
   if (journalReplaysRegistered) return;
   journalReplaysRegistered = true;
   registerExprCallsReplays();
+  registerClassCapsuleReplays();
+  registerFieldTableReplays();
   registerExprContainersReplays();
   registerLibDispatchReplays();
   registerReplay("jsIcSite", (emitter) => emitter.jsIcSite());

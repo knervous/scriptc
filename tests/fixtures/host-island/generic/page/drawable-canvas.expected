@@ -1,0 +1,9 @@
+methods function function function function function
+in true
+content drawable drawable
+layoutSubtree false true
+child 40x30 at 10,20 offset 40x30
+size 40 30
+transform matrix(1, 0, 0, 1, 5, 6) true
+clear undefined
+paint paint true 1 trusted true

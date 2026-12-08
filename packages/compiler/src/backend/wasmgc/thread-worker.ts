@@ -4,10 +4,12 @@
  *
  * No static Node imports: a page loads it as is. */
 
+import { hostRealm } from "./capabilities.js";
 import { instantiateWasmGc } from "./host.js";
 
 type Post = (message: unknown) => void;
-const isNode = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
+// A Web Worker with nodeIntegrationInWorker has `process` too; it is still a web worker (capabilities.ts).
+const isNode = hostRealm() === "node";
 const NODE_WORKER_THREADS = "node:worker_threads";
 
 let exports: Record<string, unknown> | null = null;

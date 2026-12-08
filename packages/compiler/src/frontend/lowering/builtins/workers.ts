@@ -9,7 +9,7 @@
 import { resolve } from "node:path";
 import * as ts from "../../ts7/adapter.js";
 import { locOf } from "../../program.js";
-import { wasmGcLaneTarget } from "../../browser-target.js";
+import { nodeHost, wasmGcLaneTarget } from "../../browser-target.js";
 import { tsgoPath } from "../../dts-paths.js";
 import { isWorkerConstructor, workerModulePath, workerSourcePath } from "../../worker-target.js";
 import { isWorkerHandleSymbol } from "../../type-mapper.js";
@@ -98,6 +98,8 @@ export function lowerWorkerMetadata(lowerer: Lowerer, member: string, loc: SrcLo
  * root the build compiled for the entry, as `worker.new(root, filename,
  * options)`. Null for every other constructor. */
 export function lowerWorkerNew(lowerer: Lowerer, expression: ts.NewExpression): IrExpr | null {
+  // The Node host realm's worker_threads is the host's module: its Worker is a host class like any other.
+  if (nodeHost()) return null;
   if (!isWorkerConstructor(lowerer.program, expression.expression)) return null;
   const args = expression.arguments ?? [];
   if (args.length < 1 || args.length > 2 || args.some(ts.isSpreadElement)) {

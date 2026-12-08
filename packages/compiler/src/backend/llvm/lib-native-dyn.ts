@@ -3,21 +3,27 @@
  * these against its dyn structs ($typedrec, dyn:arr, $classbase); here typed class instances cross into dyn as
  * TYPED_REF capsules, records as ordinary dyn object copies, and host values as JSVAL nodes. The runtime half is
  * scr_dyn_native.c (and scr_dyn_native_symbol.c). */
+import { classRefTest, numberedClassOfKey } from "./class-capsules.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import type { LibCallExpr, LlValue, LlvmEmitterContext } from "./expr-context.js";
 import { InternalCompilerError } from "../../errors.js";
-import { STRING } from "../../ir/ir.js";
+import { DYN, STRING, type IrExpr } from "../../ir/ir.js";
 import { DYN_KIND } from "./dyn.js";
 import { emitDateTimeArg } from "./lib-dispatch.js";
 import { LlvmUnsupportedError } from "./unsupported.js";
 
 /** The constructor-value libCalls: built once (the runtime keeps each value by id), their operands evaluated only
- * by the build. `id` names the value; the builder takes the first `arity` operands, borrowed. */
-const CTOR_VALUES: Record<string, { builder: string; arity: number; id?: string }> = {
+ * by the build. `id` names the value (`idAt`: the operand that does, or the name itself, also passed to the builder); the
+ * builder takes the first `arity` operands, borrowed. */
+interface CtorValue { builder: string; arity: number; id?: string; idAt?: number | string }
+const CTOR_VALUES: Record<string, CtorValue> = {
   "dyn.arrayConstructorValue": { builder: "scr_dyn_native_array_ctor_value", arity: 3, id: "Array" },
   "dyn.objectConstructorValue": { builder: "scr_dyn_native_object_ctor_value", arity: 2, id: "Object" },
   "dyn.symbolConstructorValue": { builder: "scr_dyn_native_symbol_ctor_value", arity: 3, id: "Symbol" },
-  "dyn.constructorStatics": { builder: "scr_dyn_native_ctor_statics", arity: 3 },
+  "dyn.constructorStatics": { builder: "scr_dyn_native_ctor_statics", arity: 3, idAt: 3 },
+  // `Reflect` and `JSON` read as values: the object holding the frontend's members, once, tagged with its name.
+  "dyn.reflectValue": { builder: "scr_dyn_native_namespace_value", arity: 1, idAt: "Reflect" },
+  "dyn.namespaceValue": { builder: "scr_dyn_native_namespace_value", arity: 1, idAt: 1 },
 };
 
 /** The numeric-key fast tests (scr_dyn_native.c's test numbers). */
@@ -26,6 +32,7 @@ const INDEX_TESTS: Record<string, number> = {
   "dyn.isArrayStoreIndex": 1,
   "dyn.isTypedArrayIndex": 2,
   "dyn.isStringIndex": 3,
+  "dyn.isArrayReadIndex": 4,
 };
 
 /** The lowering of a native-dyn form, or null when `e` is none (the caller's dispatch continues). */
@@ -61,34 +68,79 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     // The literal, carrying the spread sources' own keys when a source carries any: none does here (record.hasSrc),
     // so it is the literal. The sources are not evaluated again (WasmGC reads them only for that test).
     case "record.carry": return host.emitExpr(e.args[0]!);
-    // Whether a dyn value is a compiled class instance at all: the class chains' early exit (`%dyn.class.properties`).
-    // Every arm of those chains tests dyn.typedRefIs, which only a TYPED_REF capsule passes, so testing for a capsule
-    // (generators included: they miss every arm and answer the value) keeps each chain's answer.
-    // Whether a dyn value is a class value: the guard of `%dyn.class.staticProperties`. Answering true keeps the chain,
-    // whose every arm tests the value's class itself.
-    case "dyn.isClassValue": return { name: "true", type: e.type };
-    // A checked cast's fast path (`%dyn.class.cast:C`): answering false keeps the cast's arms, which test the class themselves.
-    case "dyn.classInstanceOf": return { name: "false", type: e.type };
-    case "dyn.isClassInstance": {
+    // A checked cast's fast path (`%dyn.class.cast:C`), by class number (class-capsules.ts). A class without one answers
+    // false, which keeps the cast's arms: they test the class themselves.
+    case "dyn.classInstanceOf": {
+      const numbered = e.args[1]!.kind === "strLit" ? numberedClassOfKey(host, e.args[1]!.value) : null;
+      if (numbered === null) return { name: "false", type: e.type };
+      return { name: classRefTest(host, host.B, host.emitReadReceiver(e.args[0]!).name, numbered, false), type: e.type };
+    }
+    // Whether a dyn value is a compiled class instance, or a class value. Every other value is its own property bag, and
+    // the class property dispatch reads it directly, so both tests are exact: a live view of a compiled array is a
+    // capsule too (its type key is not an `object:` one), and reading it or a string as a bag would answer undefined.
+    case "dyn.isClassInstance":
+    case "dyn.isClassValue": {
       const B = host.B;
+      const instance = e.fn === "dyn.isClassInstance";
       const value = host.emitReadReceiver(e.args[0]!);
       const slot = B.slot();
       B.entryAllocas.push(`${slot} = alloca i1`);
       B.line(`store i1 false, ptr ${slot}`);
-      const present = B.tmp();
-      const inspect = B.newLabel("class.inspect");
-      const done = B.newLabel("class.done");
+      const present = B.tmp(), kind = B.tmp(), at = B.tmp(), field = B.tmp(), is = B.tmp();
+      const inspect = B.newLabel("class.inspect"), detail = B.newLabel("class.detail"), done = B.newLabel("class.done");
       B.line(`${present} = icmp ne ptr ${value.name}, null`);
       B.condBr(present, inspect, done);
       B.startBlock(inspect);
-      const capsule = B.tmp();
-      B.line(`${capsule} = icmp eq i32 ${host.dynKind(value.name)}, ${DYN_KIND.TYPED_REF}`);
-      B.line(`store i1 ${capsule}, ptr ${slot}`);
+      B.line(`${kind} = icmp eq i32 ${host.dynKind(value.name)}, ${instance ? DYN_KIND.TYPED_REF : DYN_KIND.FUNC}`);
+      B.condBr(kind, detail, done);
+      B.startBlock(detail);
+      // v.typed_ref.type_key; v.fn.class_obj.
+      B.line(`${at} = getelementptr inbounds i8, ptr ${value.name}, i64 ${instance ? host.abiOffset(40, 28) : host.abiOffset(56, 36)} ; ->v.${instance ? "typed_ref.type_key" : "fn.class_obj"}`);
+      B.line(`${field} = load ptr, ptr ${at}`);
+      if (instance) {
+        // `object:` is the one type key starting with an o (ir.ts typeKey).
+        const keyed = B.newLabel("class.key"), named = B.tmp(), first = B.tmp();
+        B.line(`${named} = icmp ne ptr ${field}, null`);
+        B.condBr(named, keyed, done);
+        B.startBlock(keyed);
+        B.line(`${first} = load i8, ptr ${field}`);
+        B.line(`${is} = icmp eq i8 ${first}, ${"o".charCodeAt(0)}`);
+      } else B.line(`${is} = icmp ne ptr ${field}, null`);
+      B.line(`store i1 ${is}, ptr ${slot}`);
       B.br(done);
       B.startBlock(done);
       const result = B.tmp();
       B.line(`${result} = load i1, ptr ${slot}`);
       return { name: result, type: e.type };
+    }
+    // `new Array(x)` / `Array(x)` with one untyped argument (WasmGC's $dyn.arr.ctor): the runtime's Array constructor
+    // answers it (scr_json.c scr_array_ctor_call): a valid length makes that many holes, an invalid one throws
+    // V8's RangeError, any other value is the one element. The constructor value's call is the IR an untyped JS
+    // source's `Array(...)` already lowers to (lowerArrayConstructor), so the array is the same native dyn array.
+    case "dyn.arrayCtor": {
+      const callee: IrExpr = { kind: "libCall", fn: "dyn.arrayConstructor", args: [], type: DYN, loc: e.loc };
+      return host.emitExpr({ kind: "dynCall", callee, calleeName: "Array", args: [e.args[0]!], type: e.type, loc: e.loc });
+    }
+    // A builtin constructor read as a value in browser JavaScript (`AggregateError(...)`, `x instanceof Map`, a record
+    // of constructors; lower-exprs.ts pageIdentityGlobal): Map, Set, WeakMap, WeakSet, Promise and the Error
+    // constructors. WasmGC interns compiled values; the native runtime interns the same constructors by name
+    // (scr_dyn_global_constructor, which answers each of these names), the value `dyn.globalConstructor` reads.
+    case "dyn.collectionCtor": return host.emitExpr({ ...e, fn: "dyn.globalConstructor" });
+    // Set once a property has left some class instance's property bag (scr_json_delete_member): until then the fields a
+    // construction defines are all there (rootDefinedField).
+    case "dyn.bagDeleted": {
+      const B = host.B, flag = B.tmp(), set = B.tmp(), cold = B.tmp();
+      host.declare("@scr_dyn_bag_deleted = external dso_local global i8");
+      host.declare("declare i1 @llvm.expect.i1(i1, i1)");
+      B.line(`${flag} = load i8, ptr @scr_dyn_bag_deleted`);
+      B.line(`${set} = icmp ne i8 ${flag}, 0`);
+      B.line(`${cold} = call i1 @llvm.expect.i1(i1 ${set}, i1 false)`);
+      return { name: cold, type: e.type };
+    }
+    // WasmGC's flag for a redefined configurable property: true keeps the bag read on every path.
+    case "dyn.definedChanged": {
+      for (const a of e.args) host.emitExpr(a);
+      return { name: "true", type: e.type };
     }
     // `value instanceof G` for a builtin constructor global G (a literal name): by the value's runtime kind.
     case "dyn.instanceOfGlobal": {
@@ -176,7 +228,7 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       host.B.line(`${element} = call ptr @scr_dyn_native_array_index_get(ptr ${array.name}, double ${position.name})`);
       return host.own({ name: element, type: e.type });
     }
-    // arr[i] = v: the ToString(i) key write (growth, holes, frozen and sealed arrays throw as there).
+    // arr[i] = v that passed its test (growth, holes, frozen and sealed arrays throw as in the key write).
     case "dyn.arrayIndexSet": {
       const [array, position, stored] = e.args.map((arg) => host.emitExpr(arg));
       host.declare(`declare void @scr_dyn_native_array_index_set(ptr, double, ptr)`);
@@ -184,13 +236,23 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       host.emitPendingCheck();
       return { name: "", type: e.type };
     }
-    // A typed array's or a string's element: the ToString(i) key read and write themselves (the tests only pick the
-    // dispatcher's fast lane).
+    // A typed array's or a string's element that passed its test.
     case "dyn.typedArrayIndexGet":
-    case "dyn.stringIndexGet":
-      return host.emitExpr({ kind: "dynKeyGet", value: e.args[0]!, key: { kind: "toString", operand: e.args[1]!, type: STRING, loc: e.loc }, type: e.type, loc: e.loc });
-    case "dyn.typedArrayIndexSet":
-      return host.emitExpr({ kind: "libCall", fn: "dyn.keySet", args: [e.args[0]!, { kind: "toString", operand: e.args[1]!, type: STRING, loc: e.loc }, e.args[2]!], type: e.type, loc: e.loc });
+    case "dyn.stringIndexGet": {
+      const value = host.emitExpr(e.args[0]!);
+      const position = host.emitExpr(e.args[1]!);
+      host.declare(`declare ptr @scr_dyn_native_element_get(ptr, double)`);
+      const element = host.B.tmp();
+      host.B.line(`${element} = call ptr @scr_dyn_native_element_get(ptr ${value.name}, double ${position.name})`);
+      return host.own({ name: element, type: e.type });
+    }
+    case "dyn.typedArrayIndexSet": {
+      const [array, position, stored] = e.args.map((arg) => host.emitExpr(arg));
+      host.declare(`declare void @scr_dyn_native_typed_index_set(ptr, double, ptr)`);
+      host.B.line(`call void @scr_dyn_native_typed_index_set(ptr ${array!.name}, double ${position!.name}, ptr ${stored!.name})`);
+      host.emitPendingCheck();
+      return { name: "", type: e.type };
+    }
     // new Map(iterable) / new Set(iterable) on an untyped source: a compiled native collection (scr_dyn_native.c).
     case "dyn.newCollection": {
       const kind = e.args[0];
@@ -264,11 +326,11 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
 
 /** A builtin constructor value (Array, Object, Symbol, or a constructor carrying statics): the runtime's cached
  * value, or the build from the operands on the first read. */
-function emitCtorValue(host: LlvmEmitterContext, e: LibCallExpr, ctor: { builder: string; arity: number; id?: string }): LlValue {
+function emitCtorValue(host: LlvmEmitterContext, e: LibCallExpr, ctor: CtorValue): LlValue {
   const B = host.B;
   const S = host.sizeType;
-  const idArg = e.args[3];
-  const id = ctor.id ?? (idArg?.kind === "strLit" ? idArg.value : null);
+  const idArg = typeof ctor.idAt === "number" ? e.args[ctor.idAt] : undefined;
+  const id = ctor.id ?? (typeof ctor.idAt === "string" ? ctor.idAt : idArg?.kind === "strLit" ? idArg.value : null);
   if (id === null) throw new InternalCompilerError(`llvm emitter bug: ${e.fn} without a literal id`);
   const idPtr = host.cstr(id);
   const idLen = Buffer.byteLength(id, "utf8");

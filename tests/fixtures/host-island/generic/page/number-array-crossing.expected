@@ -1,0 +1,7 @@
+literal NaN,-0,0,1,Infinity,-Infinity
+bound NaN,-0,0,1,Infinity,-Infinity
+computed NaN,-0,0,1,Infinity,-Infinity
+mixed NaN,-0,0,1,Infinity,-Infinity
+sixteen NaN,-0,0,1,Infinity,-Infinity m44 1
+object NaN,-0,0,1,Infinity,-Infinity
+point -0 NaN

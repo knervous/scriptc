@@ -29,6 +29,9 @@ export function wasmFallbacks() {
 export function unsupportedRuntimeMessage() {
   const missing = missingWasmFeatures();
   if (missing.length === 0) return null;
-  const where = typeof process !== "undefined" && process.versions?.node ? `Node.js ${process.version}` : "this JavaScript engine";
-  return `scriptw needs Node.js 24.15 or later (or a Node.js 22 release with exnref on by default): its modules use WasmGC and exception handling, and ${where} lacks ${missing.join(" and ")}.`;
+  const v = typeof process !== "undefined" ? process.versions : undefined;
+  // Electron's Node runs on Chromium's V8, so its wasm support follows the Chromium release, not the Node one.
+  const where = v?.electron ? `Electron ${v.electron} (Chromium ${v.chrome}, V8 ${v.v8})` : v?.node ? `Node.js ${process.version}` : "this JavaScript engine";
+  const need = v?.electron ? "Electron 37 or later (Chromium 138, V8 13.8)" : "Node.js 24.15 or later (or a Node.js 22 release with exnref on by default)";
+  return `scriptw needs ${need}: its modules use WasmGC and exception handling, and ${where} lacks ${missing.join(" and ")}.`;
 }

@@ -17,7 +17,7 @@ use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
-use crate::text::DrawTextContext;
+use crate::text::{DrawTextContext, VisibleText};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{PaintScene, Scene};
 use blitz_dom::node::{
@@ -127,6 +127,12 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// [fork] The embedder's compositor layers ([`set_layer_paint`]) as this paint takes them: a document paint
+    /// (`paint_scene`, `paint_scene_region`) leaves out or marks the elements they name. None in an element image.
+    pub(crate) layer_marks: Option<std::rc::Rc<HashMap<NodeId, LayerPaint>>>,
+    /// [fork] A layer's own paint ([`crate::paint_layer`]): its root, drawn under this transform at opacity 1 (the
+    /// embedder applies the root's opacity and transform when it composites the texture).
+    pub(crate) layer_root: Option<(NodeId, Affine)>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -168,8 +174,63 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            layer_marks: None,
+            layer_root: None,
             custom_widget_scenes,
         }
+    }
+
+    /// [fork] A document paint: the compositor layers the embedder set on this thread ([`set_layer_paint`]) apply.
+    pub(crate) fn with_layer_marks(mut self) -> Self {
+        self.layer_marks = LAYER_PAINT.with(|l| l.borrow().clone());
+        self
+    }
+
+    /// [fork] One compositor layer's texture ([`crate::paint_layer`]): the element's subtree as the document paints it,
+    /// the element under `transform` (device px of the target) in place of its own offset and transform, and at
+    /// opacity 1. Clipped to the target. Layers marked inside it ([`set_layer_paint`]) apply.
+    pub(crate) fn paint_layer(mut self, scene: &mut impl PaintScene, node_id: NodeId, transform: Affine) {
+        self.layer_marks = LAYER_PAINT.with(|l| l.borrow().clone());
+        self.layer_root = Some((node_id, transform));
+        let clip = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        self.render_node(scene, node_id, Affine::IDENTITY, clip);
+    }
+
+    /// [fork] [`Self::paint_layer`] into a slot of a shared scene ([`crate::paint_layer_at`]): `transform` places the
+    /// root in the scene (the slot's origin included), and what it paints is clipped to the `width` x `height` slot at
+    /// `at`, as a texture of its own clips it. Several layers' textures are painted as one scene this way (an atlas).
+    pub(crate) fn paint_layer_at(mut self, scene: &mut impl PaintScene, node_id: NodeId, transform: Affine, at: Vec2) {
+        self.layer_marks = LAYER_PAINT.with(|l| l.borrow().clone());
+        self.layer_root = Some((node_id, transform));
+        let slot = Rect::new(at.x, at.y, at.x + self.width as f64, at.y + self.height as f64);
+        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &slot);
+        self.render_node(scene, node_id, Affine::IDENTITY, slot);
+        scene.pop_layer();
+    }
+
+    /// [fork] One element's subtree alone, its border box at the target's origin: no ancestor's transform, clip,
+    /// opacity or neighbour, and no document background (HTML-in-Canvas's element image, [`crate::paint_element`]).
+    /// The element's own transform and effects apply as in the document.
+    pub(crate) fn paint_element(&self, scene: &mut impl PaintScene, node_id: NodeId) {
+        let Some(node) = self.dom.as_ref().get_node(node_id) else { return };
+        let location = node.final_layout().location;
+        let origin = Vec2::new(location.x as f64, location.y as f64) * self.scale;
+        let clip = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        self.render_node(scene, node_id, Affine::translate(-origin), clip);
+    }
+
+    /// [fork] [`Self::paint_element`] with the element's border box at `at` instead of the origin, and everything it
+    /// paints clipped to the `width` x `height` box there ([`crate::paint_element_at`]): several elements share one
+    /// scene, each in its own slot, and none paints into another's (a shadow or an overflowing child stops at its slot's
+    /// edge, as it stops at the edge of a texture of its own).
+    pub(crate) fn paint_element_at(&self, scene: &mut impl PaintScene, node_id: NodeId, at: Vec2) {
+        let Some(node) = self.dom.as_ref().get_node(node_id) else { return };
+        let location = node.final_layout().location;
+        let origin = Vec2::new(location.x as f64, location.y as f64) * self.scale;
+        let slot = Rect::new(at.x, at.y, at.x + self.width as f64, at.y + self.height as f64);
+        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &slot);
+        self.render_node(scene, node_id, Affine::translate(at - origin), slot);
+        scene.pop_layer();
     }
 
     /// Draw the current tree to current render surface
@@ -229,6 +290,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 (self.initial_x, self.initial_y),
                 (bg_width as f64, bg_height as f64),
             );
+            // [fork] The canvas's background covers the whole painted area. A region's paint (`paint_scene_region`) is
+            // as large as the region but offset to it, so a root shorter or narrower than the region (an html and body
+            // of no height, every element positioned) left part of the region unpainted, transparent over the
+            // window's own clear colour. Union with the painted area itself; a full paint's is the viewport, which the
+            // rect already covers.
+            let rect = rect.union(Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height)));
             scene.fill(Fill::NonZero, Affine::IDENTITY, bg_color, None, &rect);
         }
 
@@ -299,6 +366,26 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
+        // [fork] A compositor layer's own paint draws its root under the layer's transform at opacity 1; a document
+        // paint leaves out the layers the embedder composites, or marks where each would paint ([`LayerPaint`]).
+        let layer_root = self.layer_root.filter(|(id, _)| *id == node_id).map(|(_, t)| t);
+        if layer_root.is_none()
+            && let Some(mark) = self.layer_marks.as_ref().and_then(|m| m.get(&node_id))
+        {
+            match mark {
+                LayerPaint::Skip => return,
+                LayerPaint::Mark { sentinel, bounds } => {
+                    let location = node.final_layout().location;
+                    let at = parent_style_transform
+                        * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
+                        * node.transform().as_deref().copied().unwrap_or_default();
+                    let brush = peniko::ImageBrush { image: sentinel.clone(), sampler: peniko::ImageSampler::default() };
+                    scene.fill(Fill::NonZero, at, brush.as_ref(), Some(parent_style_transform), bounds);
+                    return;
+                }
+            }
+        }
+
         // Early return if the element is hidden
         if matches!(node.taffy_display(), taffy::Display::None) {
             return;
@@ -321,7 +408,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         }
 
         let effects = styles.get_effects();
-        let opacity = effects.opacity;
+        // [fork] A layer's root at opacity 1: the embedder applies its opacity to the texture.
+        let opacity = if layer_root.is_some() { 1.0 } else { effects.opacity };
         if opacity == 0.0 {
             return;
         }
@@ -386,9 +474,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         // Don't render things that are out of view
         let overflow = *node.scrollable_overflow();
-        let transform = parent_style_transform
-            * Affine::translate(box_position)
-            * node.transform().as_deref().copied().unwrap_or_default();
+        // [fork] A layer's root: the layer's transform in place of its offset and its own transform.
+        let transform = layer_root.unwrap_or_else(|| {
+            parent_style_transform
+                * Affine::translate(box_position)
+                * node.transform().as_deref().copied().unwrap_or_default()
+        });
 
         let screen_transform = Affine::translate(Vec2 {
             x: -self.initial_x,
@@ -404,10 +495,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
         // also culls elements scrolled out of view inside a clipping/scrolling container.
-        if screen_bbox.x1 < clip_rect.x0
-            || screen_bbox.x0 > clip_rect.x1
-            || screen_bbox.y1 < clip_rect.y0
-            || screen_bbox.y0 > clip_rect.y1
+        // [fork] Not a box a lifted box is painted past (blitz-dom `Node::paints_lifted`): its extent leaves that box out.
+        if !node.paints_lifted()
+            && (screen_bbox.x1 < clip_rect.x0
+                || screen_bbox.x0 > clip_rect.x1
+                || screen_bbox.y1 < clip_rect.y0
+                || screen_bbox.y0 > clip_rect.y1)
         {
             return;
         }
@@ -486,7 +579,35 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        cx.draw_outline(scene);
+        // [fork] Where the element's subtree paints, when it does not clip its overflow: the border box, the scrollable
+        // overflow, and the ink around them of its descendants (`own`: and its own).
+        let subtree_extent = |cx: &ElementCx, own: bool| {
+            let reach = subtree_ink(node, own) * self.scale;
+            // With its own inline content past its box (blitz-dom `painted_box`).
+            let mut extent = overflow.union(cx.frame.border_box).union(blitz_dom::painted_box(node, self.scale));
+            // [fork] And the boxes its stacking context paints though they are placed from a containing block outside it
+            // (an absolute or fixed descendant: blitz-dom `attach_hoisted_past_parent`), which its overflow leaves out.
+            if let Some(context) = node.stacking_context.as_ref().filter(|c| !c.children.is_empty()) {
+                let b = context.hoisted_content_bbox(node.tree(), node_id, self.scale);
+                let s = self.scale;
+                extent = extent.union(Rect::new(b.left as f64 * s, b.top as f64 * s, b.right as f64 * s, b.bottom as f64 * s));
+            }
+            extent.inflate(reach, reach)
+        };
+
+        // [fork] An opacity group (an opacity under 1, no filter, no blend) holds the element's
+        // whole rendering, as CSS has it: its outer box shadow and outline as well, and what its descendants paint past
+        // its border box. Its clip is the subtree's extent: the border box and the scrollable overflow, grown by the
+        // largest ink (shadows, outlines, a filter's spread) in the subtree. Was: the shadow and the outline drawn before
+        // the group at full strength, and the group clipped to the border box (a browser clips neither). A filtered or
+        // blended element keeps its effect layer as before.
+        let opacity_group = has_opacity
+            && effects.filter.0.is_empty()
+            && to_peniko_mix(effects.mix_blend_mode) == peniko::Mix::Normal;
+        if opacity_group {
+            let extent = subtree_extent(&cx, true);
+            scene.push_layer(Fill::NonZero, peniko::Mix::Normal, opacity, cx.transform, &extent, None, None);
+        }
         cx.draw_outset_box_shadow(scene);
 
         // clip-path clip ayer
@@ -507,7 +628,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let unscrolled_transform = cx.transform;
 
                 let filter = convert_filters(&effects.filter.0, self.scale).map(Arc::new);
-                let backdrop_filter = convert_filters(&effects.backdrop_filter.0, self.scale).map(Arc::new);
 
                 // Adjust effect layer clip by filter expansion area
                 //
@@ -522,27 +642,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .map(|f| f.expansion_rect())
                     .unwrap_or(Rect::ZERO);
 
+                let mix = to_peniko_mix(effects.mix_blend_mode);
+                let effect_layer = (has_opacity && !opacity_group) || filter.is_some() || mix != peniko::Mix::Normal;
+
+                // [fork] The whole subtree is filtered or blended: a menu that hangs out of the box as well. Was: the
+                // border box alone, which cut it off.
                 let mut effect_layer_clip = cx.frame.border_box_path().bounding_box();
+                if effect_layer && !should_clip {
+                    effect_layer_clip = effect_layer_clip.union(subtree_extent(&cx, false));
+                }
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
                 // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
-                // [fork] It also carries the element's `mix-blend-mode`. The layer is clipped
-                // to the border box as before, so a blended element's overflowing descendants
-                // are clipped with it (they are rarely blended).
-                let mix = to_peniko_mix(effects.mix_blend_mode);
+                // [fork] It also carries the element's `mix-blend-mode`. None for a `backdrop-filter`: no painter here
+                // draws one, so its layer only cut off the element's overflow. One that does draws it under the
+                // element's background, in a layer of its own.
                 let effect_layer_pushed = self.layer_manager.maybe_push_layer_mix(
                     scene,
-                    has_opacity || filter.is_some() || backdrop_filter.is_some() || mix != peniko::Mix::Normal,
+                    // [fork] An opacity group's opacity is the outer layer's (above).
+                    effect_layer,
                     mix,
-                    opacity,
+                    if opacity_group { 1.0 } else { opacity },
                     cx.transform,
                     &effect_layer_clip,
                     filter,
-                    backdrop_filter,
+                    None,
                 );
                 {
                     let scene = &mut *scene;
@@ -573,17 +700,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             None,
                             None,
                             |scene| {
-                                // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
-                                let content_position = Point {
-                                    x: content_position.x - node.scroll_offset().x,
-                                    y: content_position.y - node.scroll_offset().y,
-                                };
-
-                                cx.transform = cx.transform.then_translate(Vec2 {
+                                // Now that background has been drawn, offset cx in order to draw our contents scrolled
+                                // [fork] Once, along the element's own axes. Was: the text's position moved as well, so text
+                                // that is the scroller's own child went twice as far, and the move was the screen's, which
+                                // put a rotated scroller's content beside it.
+                                cx.transform *= Affine::translate(Vec2 {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
                                 cx.draw_native_surface(scene);
+                                cx.draw_canvas_image(scene);
                                 // [fork] Negative z-index descendants paint below the element's
                                 // own content (CSS 2 Appendix E: step 3, before in-flow content and
                                 // inline text): a button's z-index:-1 ::before plate went over its label.
@@ -595,9 +721,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_custom_widget(scene);
                                 cx.draw_sub_document(scene);
                                 cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
+                                cx.draw_select(scene);
+                                // The clip rectangle in the coordinates that `cx.transform` maps to.
+                                let shown = child_clip_rect + Vec2::new(self.initial_x, self.initial_y);
+                                cx.draw_text_input_text(scene, content_position, shown);
+                                cx.draw_inline_layout(scene, content_position, shown);
+                                cx.draw_marker(scene, content_position, shown);
                                 cx.draw_children(scene, cx.transform, child_clip_rect);
                             },
                         );
@@ -617,6 +746,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 cx.maybe_pop_css_mask_layer(scene, mask_layer_pushed);
             },
         );
+
+        // [fork] An outline paints over the element's content (CSS 2 Appendix E, step 10), where a
+        // negative `outline-offset` puts it.
+        cx.draw_outline(scene);
+        if opacity_group {
+            scene.pop_layer();
+        }
 
         self.layer_manager
             .maybe_pop_layer(scene, css_clip_layer_pushed);
@@ -690,6 +826,26 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             custom_widget_scene,
         }
     }
+}
+
+/// [fork] How far (CSS px) anything in `node`'s subtree paints past its box: the largest ink outset (shadows, outline,
+/// a pixel for antialiasing) and filter spread of the node and its descendants (an opacity group's clip reaches that far
+/// past the subtree's boxes).
+/// Without `own`, its descendants' alone.
+fn subtree_ink(node: &Node, own: bool) -> f64 {
+    let mut reach = if own { blitz_dom::ink_outset(node) + blitz_dom::filter_reach(node) } else { 0.0 };
+    let tree = node.tree();
+    let mut stack: Vec<NodeId> = node.children.to_vec();
+    stack.extend(node.before().into_iter().chain(node.after()));
+    while let Some(id) = stack.pop() {
+        let Some(child) = tree.get(id) else { continue };
+        if child.is_element() {
+            reach = reach.max(blitz_dom::ink_outset(child) + blitz_dom::filter_reach(child));
+        }
+        stack.extend(child.children.iter().copied());
+        stack.extend(child.before().into_iter().chain(child.after()));
+    }
+    reach
 }
 
 /// [fork] The left and top of an element's content box in its border box (CSS px).
@@ -912,7 +1068,11 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point, shown: Rect) {
+        // [fork] A drawable canvas's inline content is its descendants' too: the page draws it.
+        if self.node.is_drawable_canvas() {
+            return;
+        }
         // [fork] An empty editing host holding the caret whose only content is generated (a placeholder
         // `::before`, which then forms its own box, so the host is no inline root): the caret at the content box's
         // start, the box's height (one line).
@@ -946,6 +1106,8 @@ impl ElementCx<'_, '_> {
             let transform =
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
+            let visible = VisibleText::new(shown, transform);
+
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
             crate::text::draw_inline_backgrounds(
@@ -954,6 +1116,7 @@ impl ElementCx<'_, '_> {
                 self.context.dom,
                 transform,
                 self.node.id,
+                visible,
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -964,6 +1127,7 @@ impl ElementCx<'_, '_> {
                     transform,
                     sel_start,
                     sel_end,
+                    visible,
                 );
             }
 
@@ -986,6 +1150,7 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
                 ellipsis_at,
+                visible,
             );
             drop(draw_text_context);
 
@@ -1008,7 +1173,7 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point, shown: Rect) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
             // For single-line inputs, add an offset to vertically center the text input layout
@@ -1033,9 +1198,14 @@ impl ElementCx<'_, '_> {
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
+            let visible = VisibleText::new(shown, transform);
+
             if self.node.is_focussed() {
                 // Render selection/caret
                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
+                    if !visible.rect(&convert_rect(rect)) {
+                        continue;
+                    }
                     scene.fill(
                         Fill::NonZero,
                         transform,
@@ -1102,11 +1272,12 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
                 None,
+                visible,
             );
         }
     }
 
-    fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point, shown: Rect) {
         if let Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Outside(layout),
@@ -1158,6 +1329,7 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
                 None,
+                VisibleText::new(shown, transform),
             );
         }
     }
@@ -1169,6 +1341,10 @@ impl ElementCx<'_, '_> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
+        // [fork] A drawable canvas paints none of its descendants (`Node::is_drawable_canvas`): the page draws them.
+        if self.node.is_drawable_canvas() {
+            return;
+        }
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
@@ -1194,6 +1370,10 @@ impl ElementCx<'_, '_> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
+        // [fork] A drawable canvas paints none of its descendants (`Node::is_drawable_canvas`): the page draws them.
+        if self.node.is_drawable_canvas() {
+            return;
+        }
         // Regular children
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
@@ -1322,6 +1502,22 @@ impl ElementCx<'_, '_> {
             None,
             paint,
         );
+    }
+
+    /// [fork] A canvas an embedder draws ([`set_canvas_image`]): its image fills the content box, in the canvas's own
+    /// place in paint order (the drawing buffer stretched to the box, as a canvas's is).
+    fn draw_canvas_image(&self, scene: &mut impl PaintScene) {
+        let Some(image) = CANVAS_IMAGES.with(|c| c.borrow().get(&self.node.id).cloned()) else { return };
+        if image.width == 0 || image.height == 0 {
+            return;
+        }
+        let rect = self.frame.content_box;
+        let transform = self
+            .transform
+            .pre_translate(Vec2 { x: rect.x0, y: rect.y0 })
+            .pre_scale_non_uniform(rect.width() / f64::from(image.width), rect.height() / f64::from(image.height));
+        let brush = peniko::ImageBrush { image, sampler: peniko::ImageSampler::default() };
+        scene.draw_image(brush.as_ref(), transform);
     }
 
     /// [fork] An embedder's surface canvas (`BaseDocument::native_surfaces`): its content box cleared to
@@ -1507,4 +1703,49 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
     };
 
     CssBox::new(border_box, border, padding, outline_width, border_radii)
+}
+
+/// [fork] How a document paint treats an element an embedder composites as a layer of its own ([`set_layer_paint`]).
+#[derive(Clone, Debug)]
+pub enum LayerPaint {
+    /// Left out: the embedder draws its subtree from a texture ([`crate::paint_layer`]) over the document.
+    Skip,
+    /// In its place, one fill of `bounds` (device px, in the element's border-box space) with `sentinel` as the brush,
+    /// under the element's transform to the target, with the brush transform the transform its parent paints it under
+    /// (before its own offset and transform): where in paint order it would paint, and under which layers and clips,
+    /// for an embedder deciding whether compositing it changes any pixel. Its subtree is not painted.
+    Mark { sentinel: ImageData, bounds: Rect },
+}
+
+thread_local! {
+    /// [fork] The compositor layers of this thread's document paints ([`set_layer_paint`]), by node.
+    static LAYER_PAINT: std::cell::RefCell<Option<std::rc::Rc<HashMap<blitz_dom::NodeId, LayerPaint>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [fork] Compositor layers: the document paints on this thread (`paint_scene`, `paint_scene_region`) treat each
+/// element named here as its [`LayerPaint`] says (none: as before). Element images (`paint_element`) are unaffected; a
+/// layer's own paint ([`crate::paint_layer`]) applies them to the layers inside it.
+pub fn set_layer_paint(layers: Option<HashMap<blitz_dom::NodeId, LayerPaint>>) {
+    LAYER_PAINT.with(|l| *l.borrow_mut() = layers.filter(|m| !m.is_empty()).map(std::rc::Rc::new));
+}
+
+thread_local! {
+    /// [fork] The images embedders draw canvases with ([`set_canvas_image`]), by node.
+    static CANVAS_IMAGES: std::cell::RefCell<std::collections::HashMap<blitz_dom::NodeId, peniko::ImageData>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// [fork] Draws the `<canvas>` `node` with `image` (None: as before, nothing), on this thread's paints: an embedder's
+/// texture (a renderer's registered texture, Vello `register_texture`) composited in the canvas's place in paint
+/// order, under what paints after it and over what paints before. The document repaints the canvas when its content
+/// changes (blitz-dom `repaint_node`).
+pub fn set_canvas_image(node: blitz_dom::NodeId, image: Option<peniko::ImageData>) {
+    CANVAS_IMAGES.with(|c| {
+        let mut c = c.borrow_mut();
+        match image {
+            Some(image) => c.insert(node, image),
+            None => c.remove(&node),
+        }
+    });
 }

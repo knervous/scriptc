@@ -24,6 +24,33 @@ use super::resolve_calc_value;
 use crate::layout::LayoutPassState;
 use crate::stylo_to_parley;
 
+/// [fork] A plain inline element's margin, border and padding at its inline start or end: an empty box in the line,
+/// whose id is the element's with one of these bits (a node's version never reaches them). Upstream drew none.
+pub(crate) const INLINE_SPACER_START: u64 = 1 << 63;
+pub(crate) const INLINE_SPACER_END: u64 = 1 << 62;
+
+pub(crate) fn is_inline_spacer(id: u64) -> bool {
+    id & (INLINE_SPACER_START | INLINE_SPACER_END) != 0
+}
+
+/// In CSS pixels; percentages are of `basis`.
+pub(crate) fn inline_spacer_width(span: &crate::node::Node, start: bool, basis: f32) -> f32 {
+    let Some(style) = span.primary_styles() else { return 0.0 };
+    let rtl = style.writing_mode.is_bidi_ltr() != start;
+    let (margin, padding, border) = (style.get_margin(), style.get_padding(), style.get_border());
+    let (margin, padding, width, line) = match rtl {
+        false => (&margin.margin_left, &padding.padding_left, &border.border_left_width, border.border_left_style),
+        true => (&margin.margin_right, &padding.padding_right, &border.border_right_width, border.border_right_style),
+    };
+    let border = if line.none_or_hidden() { 0.0 } else { width.0.to_f32_px() };
+    let basis = CSSPixelLength::new(basis);
+    let margin = match margin {
+        style::values::computed::Margin::LengthPercentage(m) => m.resolve(basis).px(),
+        _ => 0.0,
+    };
+    margin + padding.0.resolve(basis).px() + border
+}
+
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
 /// Taffy's convention is that the parent subtracts a child's margins from the available space
 /// before passing it to the child, and that the child does not subtract them again.
@@ -397,6 +424,11 @@ impl LayoutPassState<'_> {
 
         // Update inline boxes
         for ibox in inline_layout.layout.inline_boxes_mut() {
+            if is_inline_spacer(ibox.id) {
+                let span = &self.nodes[NodeId::from_u64(ibox.id & !(INLINE_SPACER_START | INLINE_SPACER_END))];
+                ibox.width = inline_spacer_width(span, ibox.id & INLINE_SPACER_START != 0, child_inputs.parent_size.width.unwrap_or(0.0)) * scale;
+                continue;
+            }
             let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
             let margin = style
                 .margin()
@@ -507,95 +539,79 @@ impl LayoutPassState<'_> {
                 let min_content_width = content_sizes.min;
                 let max_content_width = content_sizes.max;
 
+                // [fork] The floats' own widths, narrowest and widest: upstream counted none when the
+                // container is fitted to a definite width.
+                //
+                // At its narrowest each float has a line of its own. At its widest the available width
+                // is effectively infinite, so floats never wrap onto a new "band" due to a lack of
+                // horizontal space. They only move below preceding floats when the `clear` property
+                // forces them to: floats that share a band sit side-by-side and so their widths sum,
+                // whereas floats pushed onto a new band stack vertically, and the widest band counts.
                 #[cfg(feature = "floats")]
-                let float_width = match available_space.width {
-                    AvailableSpace::Definite(_) => 0.0,
-                    AvailableSpace::MinContent => {
-                        let mut width: f32 = 0.0;
-                        for ibox in inline_layout.layout.inline_boxes_mut() {
-                            let (is_floated, margin) = {
-                                let style =
-                                    self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
-                                (
-                                    style.float().is_floated(),
-                                    style
-                                        .margin()
-                                        .resolve_or_zero(inputs.parent_size, resolve_calc_value),
-                                )
-                            };
-
-                            if is_floated {
-                                let output = self.compute_child_layout(
-                                    taffy::NodeId::from(ibox.id),
-                                    subtract_margins(child_inputs, margin),
-                                );
-                                width = width.max(output.size.width + margin.left + margin.right);
-                            }
+                let (float_min, float_max) = {
+                    let mut left_band: f32 = 0.0;
+                    let mut right_band: f32 = 0.0;
+                    let mut widest: f32 = 0.0;
+                    let mut bands: f32 = 0.0;
+                    for ibox in inline_layout.layout.inline_boxes_mut() {
+                        if is_inline_spacer(ibox.id) {
+                            continue;
                         }
-
-                        width * scale
-                    }
-                    AvailableSpace::MaxContent => {
-                        // When computing a max-content size the available width is effectively
-                        // infinite, so floats never wrap onto a new "band" due to a lack of
-                        // horizontal space. They only move below preceding floats when the `clear`
-                        // property forces them to.
-                        //
-                        // Floats that share a band sit side-by-side and so their widths sum, whereas
-                        // floats pushed onto a new band (via `clear`) stack vertically and so we
-                        // take the maximum extent across bands rather than summing.
-                        let mut left_band: f32 = 0.0;
-                        let mut right_band: f32 = 0.0;
-                        let mut width: f32 = 0.0;
-                        for ibox in inline_layout.layout.inline_boxes_mut() {
-                            let (float, clear, margin) = {
-                                let style =
-                                    self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
-                                (
-                                    style.float(),
-                                    style.clear(),
-                                    style
-                                        .margin()
-                                        .resolve_or_zero(inputs.parent_size, resolve_calc_value),
-                                )
-                            };
-
-                            if float.is_floated() {
-                                if matches!(clear, Clear::Left | Clear::Both) {
-                                    left_band = 0.0;
-                                }
-                                if matches!(clear, Clear::Right | Clear::Both) {
-                                    right_band = 0.0;
-                                }
-
-                                let output = self.compute_child_layout(
-                                    taffy::NodeId::from(ibox.id),
-                                    subtract_margins(child_inputs, margin),
-                                );
-                                let box_width = output.size.width + margin.left + margin.right;
-
-                                match float {
-                                    Float::Left => left_band += box_width,
-                                    Float::Right => right_band += box_width,
-                                    Float::None => {}
-                                }
-                                width = width.max(left_band + right_band);
-                            }
+                        let (float, clear, margin) = {
+                            let style =
+                                self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+                            (
+                                style.float(),
+                                style.clear(),
+                                style
+                                    .margin()
+                                    .resolve_or_zero(inputs.parent_size, resolve_calc_value),
+                            )
+                        };
+                        if !float.is_floated() {
+                            continue;
                         }
-
-                        width * scale
+                        let mut width_for = |width: AvailableSpace| {
+                            let mut asked = child_inputs;
+                            asked.available_space.width = width;
+                            let output = self.compute_child_layout(
+                                taffy::NodeId::from(ibox.id),
+                                subtract_margins(asked, margin),
+                            );
+                            output.size.width + margin.left + margin.right
+                        };
+                        if available_space.width != AvailableSpace::MaxContent {
+                            widest = widest.max(width_for(AvailableSpace::MinContent));
+                        }
+                        if available_space.width != AvailableSpace::MinContent {
+                            let box_width = width_for(AvailableSpace::MaxContent);
+                            if matches!(clear, Clear::Left | Clear::Both) {
+                                left_band = 0.0;
+                            }
+                            if matches!(clear, Clear::Right | Clear::Both) {
+                                right_band = 0.0;
+                            }
+                            match float {
+                                Float::Left => left_band += box_width,
+                                Float::Right => right_band += box_width,
+                                Float::None => {}
+                            }
+                            bands = bands.max(left_band + right_band);
+                        }
                     }
+                    (widest * scale, bands * scale)
                 };
 
                 #[cfg(not(feature = "floats"))]
-                let float_width = 0.0;
+                let (float_min, float_max) = (0.0, 0.0);
 
                 let computed_width = match available_space.width {
-                    AvailableSpace::MinContent => min_content_width.max(float_width),
-                    AvailableSpace::MaxContent => max_content_width + float_width,
+                    AvailableSpace::MinContent => min_content_width.max(float_min),
+                    AvailableSpace::MaxContent => max_content_width + float_max,
                     AvailableSpace::Definite(limit) => (limit * scale)
-                        .min(max_content_width + float_width)
-                        .max(min_content_width),
+                        .min(max_content_width + float_max)
+                        .max(min_content_width)
+                        .max(float_min),
                 }
                 .ceil();
 
@@ -662,6 +678,8 @@ impl LayoutPassState<'_> {
         inline_layout
             .layout
             .set_text_indent(resolved_text_indent * scale, indent_options);
+        // [fork] The lines are broken again below: their ink is measured afresh once laid out.
+        inline_layout.ink = None;
 
         #[cfg(not(feature = "floats"))]
         {
@@ -923,6 +941,9 @@ impl LayoutPassState<'_> {
         for line in inline_layout.layout.lines() {
             for item in line.items() {
                 if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
+                    if is_inline_spacer(ibox.id) {
+                        continue;
+                    }
                     let order = ibox_order;
                     ibox_order += 1;
                     if inputs.run_mode == RunMode::PerformLayout {
@@ -1116,6 +1137,8 @@ impl LayoutPassState<'_> {
 
         if inputs.run_mode == RunMode::PerformLayout {
             inline_layout.span_cb_flags = span_cb_flags;
+            // [fork] The glyphs' ink, measured once per layout (`painted_box` reads it every damage pass).
+            inline_layout.ink = crate::layout::paint_damage::text_ink(&self.nodes[node_id], &inline_layout.layout, scale as f64);
         }
 
         // Put layout back

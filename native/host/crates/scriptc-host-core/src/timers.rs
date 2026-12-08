@@ -20,6 +20,24 @@ struct Timer {
     frame: bool,
 }
 
+/// The host's timers count from here and the program's own from 1 (scr_async.h SCR_HOST_TIMER_BASE), so a number names
+/// one timer whichever side's clearTimeout gets it.
+const FIRST_ID: u64 = 1 << 30;
+
+unsafe extern "C" {
+    fn scr_host_clear_program_timer(handle: f64);
+}
+
+/// The page's `clearTimeout`, `clearInterval` and `cancelAnimationFrame`.
+pub fn clear(id: u64) {
+    if id < FIRST_ID {
+        // SAFETY: the runtime's own clear, on the program's thread; a number it never handed out is ignored.
+        unsafe { scr_host_clear_program_timer(id as f64) }
+    } else {
+        cancel(id);
+    }
+}
+
 #[derive(Default)]
 struct Timers {
     /// (deadline ms, id) -> timer: ordered by deadline, then by arming order (ids increase).
@@ -96,7 +114,7 @@ fn arm(closure: u64, after_ms: f64, interval: Option<f64>, args: Vec<Value>, fra
     TIMERS.with(|t| {
         let mut t = t.borrow_mut();
         t.next_id += 1;
-        let id = t.next_id;
+        let id = FIRST_ID + t.next_id;
         let at = key_us(now_ms() + after_ms);
         if after_ms >= LONG_MS && trace() {
             eprintln!("scriptc-host timers: #{id} armed for {after_ms} ms at {:.0} ms", now_ms());
@@ -120,7 +138,7 @@ pub fn add_frame(closure: u64) -> u64 {
         return TIMERS.with(|t| {
             let mut t = t.borrow_mut();
             t.next_id += 1;
-            let id = t.next_id;
+            let id = FIRST_ID + t.next_id;
             t.frames.push((id, Timer { closure, interval: None, args: Vec::new(), frame: true }));
             id
         });
@@ -178,7 +196,7 @@ pub fn sleep(ms: f64) {
 
 /// Whether frame callbacks wait for the next refresh.
 pub fn frames_waiting() -> bool {
-    TIMERS.with(|t| !t.borrow().frames.is_empty())
+    TIMERS.with(|t| !t.borrow().frames.is_empty()) || (crate::render_thread::is_main_thread() && crate::drawable::paint_pending())
 }
 
 /// The window's refresh at `ts` (performance.now() ms): every frame callback requested before it, in order (one
@@ -200,6 +218,13 @@ pub fn run_frames(ts: f64) {
         if threw {
             crate::dom::report_exception("a requestAnimationFrame callback");
         }
+    }
+    // The rendering update's paint events at drawable canvases (drawable.rs), after the frame's callbacks and, as a
+    // browser orders them, after the mutation observers (a microtask after each callback) and the resize observers
+    // (after layout): a paint listener sees what the observers reacted to (observers.rs `deliver_before_paint`).
+    if crate::render_thread::is_main_thread() {
+        crate::observers::deliver_before_paint();
+        crate::drawable::deliver();
     }
 }
 
@@ -442,6 +467,10 @@ pub fn run_due() -> bool {
         });
         let threw = abi::call_closure(timer.closure, &args).is_err();
         drop(callback);
+        // A window-less page's frame (its frame callbacks run as timers): its paint events follow the callback.
+        if timer.frame && crate::render_thread::is_main_thread() {
+            crate::drawable::deliver();
+        }
         if let Some(t) = traced {
             render_frame_trace(at, t);
         }

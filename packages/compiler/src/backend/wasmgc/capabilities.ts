@@ -127,7 +127,15 @@ export function requirementsOf(mode: CapabilityMode, uses: CapabilityUses): Requ
 /* ── targets ───────────────────────────────────────────────────────────── */
 
 export type Engine = "chrome" | "firefox" | "safari" | "node";
-export interface Target { engine: Engine; version: number[] }
+/** `via`: the target as written when it named another engine (`electron>=44`, which is `chrome>=152`). */
+export interface Target { engine: Engine; version: number[]; via?: string }
+
+/** Electron's Chromium major: from Electron 15 on, each major takes every other Chromium (15 → 94, 37 → 138,
+ * 44 → 152). Electron's main and utility processes run its Node on that Chromium's V8, so a Chrome floor covers every
+ * process of the app, and the Node column does not apply (docs/capabilities.md §2.1). */
+export const chromiumOfElectron = (major: number): number => 2 * major + 64;
+/** The first Electron major whose Chromium is at least `chromeMajor`; null below Chromium 94 (Electron 15). */
+export const electronOfChromium = (chromeMajor: number): number | null => (chromeMajor >= 94 ? Math.ceil((chromeMajor - 64) / 2) : null);
 
 /** The default targets when none are declared: the baseline's floor (docs/capabilities.md §2). */
 export const DEFAULT_TARGETS = "chrome>=137,firefox>=134,safari>=26.2,node>=24.15";
@@ -152,18 +160,25 @@ const cmp = (a: readonly number[], b: readonly number[]): number => {
   return 0;
 };
 
-/** `chrome>=137,safari>=26.2,node>=24` (also `chrome137`, `node 24`): each engine's oldest version to support. */
+/** `chrome>=137,safari>=26.2,node>=24` (also `chrome137`, `node 24`): each engine's oldest version to support.
+ * `electron>=44` is the Chrome target of that Electron's Chromium (chromiumOfElectron), for every process of the app. */
 export function parseTargets(spec: string | readonly string[]): { targets: Target[]; errors: string[] } {
   const items = (typeof spec === "string" ? spec.split(",") : spec).map(s => s.trim()).filter(Boolean);
   const targets: Target[] = [], errors: string[] = [];
   for (const item of items) {
     const m = /^([a-z]+)\s*(?:>=)?\s*(\d+(?:\.\d+){0,2})$/.exec(item.toLowerCase());
-    if (!m || !ENGINES.includes(m[1] as Engine)) { errors.push(`target "${item}": expected <engine>>=<version>, engine one of ${ENGINES.join(", ")}`); continue; }
+    if (m?.[1] === "electron") {
+      const major = parseVersion(m[2]!)[0]!;
+      if (major < 15) { errors.push(`target "${item}": electron targets start at electron>=15 (Chromium 94); scriptw's modules need Electron ${electronOfChromium(Number(SUPPORT.exnref!.chrome))} or later`); continue; }
+      targets.push({ engine: "chrome", version: [chromiumOfElectron(major)], via: `electron>=${m[2]}` });
+      continue;
+    }
+    if (!m || !ENGINES.includes(m[1] as Engine)) { errors.push(`target "${item}": expected <engine>>=<version>, engine one of ${ENGINES.join(", ")}, electron`); continue; }
     targets.push({ engine: m[1] as Engine, version: parseVersion(m[2]!) });
   }
   return { targets, errors };
 }
-export const formatTarget = (t: Target): string => `${t.engine}>=${t.version.join(".")}`;
+export const formatTarget = (t: Target): string => `${t.via ? `${t.via} (` : ""}${t.engine}>=${t.version.join(".")}${t.via ? ")" : ""}`;
 
 /** The targets among `targets` that lack `req` (a soft requirement is never lacking). */
 export function targetsLacking(req: Requirement, targets: readonly Target[]): Target[] {
@@ -172,12 +187,14 @@ export function targetsLacking(req: Requirement, targets: readonly Target[]): Ta
   return targets.filter(t => { const first = row[t.engine]; return first === null || cmp(t.version, parseVersion(first)) < 0; });
 }
 
-/** "Chrome 144, Firefox 145, Safari 26.2, Node 26": the first releases with `req`, for refusal messages. */
+/** "Chrome 144, Firefox 145, Safari 26.2, Node 26, Electron 40": the first releases with `req`, for refusal
+ * messages. Electron is named when its Chrome floor falls on an Electron of Chromium 94 or later. */
 export function supportText(req: Requirement): string {
   const row = SUPPORT[req];
   if (!row) return "";
   const name: Record<Engine, string> = { chrome: "Chrome", firefox: "Firefox", safari: "Safari", node: "Node" };
-  return ENGINES.map(e => row[e] === null ? `not in ${name[e]}` : `${name[e]} ${row[e]}`).join(", ");
+  const electron = row.chrome === null ? null : electronOfChromium(Number(row.chrome));
+  return [...ENGINES.map(e => row[e] === null ? `not in ${name[e]}` : `${name[e]} ${row[e]}`), ...(electron === null ? [] : [`Electron ${electron}`])].join(", ");
 }
 
 /* ── requests ──────────────────────────────────────────────────────────── */
@@ -311,6 +328,7 @@ export const INTRINSIC_EXPLAIN: Readonly<Record<string, string>> = {
   atomics: "atomics: wasm atomic instructions on module memory; wait/notify need threads=shared; fallback: the single-threaded task ring (threads=off), same results",
   simd: "simd: wasm SIMD128 instructions; fallback: the module's lane-exact scalar JavaScript",
   math3d: "math3d: exact 4x4 matrix kernels; the typed products as straight-line f64x2 code (one bounds check per operand), the rest from the module's bodies; fallback: the kernels' scalar JavaScript",
+  weak: "weak: objects by number through the host's WeakRef and FinalizationRegistry; deaths are reported when the program asks; fallback: the same in JavaScript",
 };
 export function intrinsicsExplain(mode: CapabilityMode, uses: CapabilityUses): string[] {
   const out: string[] = [];
@@ -455,6 +473,18 @@ interface WasmApi {
   Suspending?: unknown; promising?: unknown;
 }
 
+/** The kind of realm this code runs in. "node": Node, and the Node-flavoured Electron processes (the main process,
+ * process.type "browser"; a utility process, "utility"; their worker_threads and ELECTRON_RUN_AS_NODE, which have no
+ * process.type): they share memory without COOP/COEP and run threads as worker_threads. "web": a page or a worker,
+ * Electron renderers and their Web Workers included even when nodeIntegration gives them `process` (process.type
+ * "renderer" or "worker"): the web's cross-origin isolation rules govern their shared memory, they run threads as
+ * module Workers, and their module loader cannot import `node:` builtins (docs/capabilities.md §2.1). */
+export function hostRealm(): "node" | "web" {
+  const proc = (globalThis as { process?: { versions?: { node?: unknown }; type?: unknown } }).process;
+  if (typeof proc?.versions?.node !== "string") return "web";
+  return proc.type === undefined || proc.type === "browser" || proc.type === "utility" ? "node" : "web";
+}
+
 let detected: EngineCapabilities | undefined;
 /** Probes once per realm; `fresh` probes again (a test that deleted an entry point). */
 export function detectCapabilities(fresh = false): EngineCapabilities {
@@ -472,7 +502,7 @@ export function detectCapabilities(fresh = false): EngineCapabilities {
   }
   let sharedMemory = false;
   try { sharedMemory = W !== undefined && typeof SharedArrayBuffer !== "undefined" && new W.Memory({ initial: 1, maximum: 1, shared: true }).buffer instanceof SharedArrayBuffer; } catch { /* absent */ }
-  const isNode = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
+  const isNode = hostRealm() === "node";
   detected = {
     "wasm-gc": W !== undefined && valid(PROBES["wasm-gc"]),
     "exnref": W !== undefined && valid(PROBES["exnref"]),
@@ -484,7 +514,7 @@ export function detectCapabilities(fresh = false): EngineCapabilities {
     "resizable-memory-buffer": W !== undefined && typeof (W.Memory.prototype as { toResizableBuffer?: unknown }).toResizableBuffer === "function",
     "jspi": W !== undefined && typeof W.Suspending === "function" && typeof W.promising === "function",
     "shared-memory": sharedMemory,
-    // Node agents share memory without COOP/COEP; a page must be isolated.
+    // Node agents share memory without COOP/COEP; a page or worker (an Electron renderer's too) must be isolated.
     "cross-origin-isolation": isNode || g.crossOriginIsolated === true,
     sharedArrayBuffer: typeof g.SharedArrayBuffer === "function",
     atomicsWaitAsync: typeof g.Atomics?.waitAsync === "function",

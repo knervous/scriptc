@@ -1,0 +1,20 @@
+refused-class-instance.ts:2:13 - error SC1090: extending computed expressions are not supported yet
+
+  1 | // An instance of a class the compiler refuses: spreading it is refused too (it crashed the compiler).
+  2 | class Point extends Intl.PluralRules { y = 2; }
+    |             ^~~~~~~~~~~~~~~~~~~~~~~~
+  3 | function copy(q: Point): { y: number } { return { ...q }; }
+
+refused-class-instance.ts:3:51 - error SC1090: spreading an instance of 'Point', whose class declaration was refused (see its own diagnostic) is not supported yet
+
+  2 | class Point extends Intl.PluralRules { y = 2; }
+  3 | function copy(q: Point): { y: number } { return { ...q }; }
+    |                                                   ^~~~
+  4 | console.log(copy(new Point()).y);
+
+refused-class-instance.ts:4:18 - error SC1090: constructing through a class value whose class has no lowering (the class declaration itself was rejected — see its own diagnostic) is not supported yet
+
+  3 | function copy(q: Point): { y: number } { return { ...q }; }
+  4 | console.log(copy(new Point()).y);
+    |                  ^~~~~~~~~~~
+  5 | 

@@ -45,15 +45,28 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    /// [fork] Whether any element was ever given a shadow root (shadow.rs).
+    shadow_roots: bool,
 }
 
 impl NodeTree {
+    /// [fork] See the `shadow_roots` field.
+    #[inline(always)]
+    pub fn has_shadow_roots(&self) -> bool {
+        self.shadow_roots
+    }
+
+    pub(crate) fn note_shadow_root(&mut self) {
+        self.shadow_roots = true;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             map: SlotMap::with_key(),
             geometry_generation: AtomicU64::new(1),
             dirty_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
+            shadow_roots: false,
         }
     }
 

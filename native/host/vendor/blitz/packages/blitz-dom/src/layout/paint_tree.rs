@@ -39,9 +39,12 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
     // positioned against the viewport and does not scroll with it: cancel the
     // scroll the walk below (or the stacking-context root itself) applies.
     // A fixed box contained by a transformed ancestor scrolls with it.
+    // [fork] The root element by `Node::is_root_element`. Was: a containing block with none of its own, which the root
+    // element is not (its layout parent is the document node), so a z-indexed fixed box scrolled with the page (the
+    // pin fixed-scrolled).
     if child.taffy_position() == taffy::Position::Fixed
         && let Some(cb) = current.and_then(|id| tree.get(id))
-        && cb.containing_block().is_none()
+        && cb.is_root_element()
     {
         let scroll_offset = *cb.scroll_offset();
         let viewport_scroll = tree.viewport_scroll();
@@ -49,8 +52,10 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
         position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
     }
 
+    let mut reached = false;
     while let Some(id) = current {
         if id == sc_root_id {
+            reached = true;
             break;
         }
         let Some(node) = tree.get(id) else {
@@ -61,6 +66,24 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
         position.x += location.x - scroll_offset.x as f32;
         position.y += location.y - scroll_offset.y as f32;
         current = node.containing_block();
+    }
+    // [fork] A box placed from outside the stacking context it paints in (an absolute or fixed box lifted into an
+    // opacity group between it and its containing block: `attach_hoisted_past_parent`): the chain never reached the
+    // root, so `position` is from the top; the root's own content origin from the top is taken off.
+    if !reached {
+        // The root's content origin (its scroll applied, as it paints its lifted boxes) from the top.
+        let mut origin = Point::ZERO;
+        let mut at = Some(sc_root_id);
+        while let Some(id) = at {
+            let Some(node) = tree.get(id) else { break };
+            let location = node.final_layout().location;
+            let scroll_offset = *node.scroll_offset();
+            origin.x += location.x - scroll_offset.x as f32;
+            origin.y += location.y - scroll_offset.y as f32;
+            at = node.containing_block();
+        }
+        position.x -= origin.x;
+        position.y -= origin.y;
     }
     position
 }
@@ -256,6 +279,8 @@ impl BaseDocument {
             }
         }
 
+        // [fork] Marked again below if a box lifted past it is still painted in a stacking context inside it.
+        self.nodes[node_id].paints_lifted.set(false);
         let Some(display) = self.nodes[node_id].display_style() else {
             return;
         };
@@ -413,12 +438,68 @@ impl BaseDocument {
             },
         );
 
+        // [fork] A box whose nearest stacking-context ancestor lies between it and its containing block paints in that
+        // context (CSS 2.1 Appendix E: a positioned box belongs to its nearest stacking-context ancestor), placed from
+        // its containing block all the same (`hoisted_child_position` takes the context's own origin off): an absolute or
+        // fixed child of an opacity group fades with it, as browsers paint it. Was: painted from its containing block,
+        // outside the group, unfaded (the pin opacity-positioned-descendants). Not when the context, or a box between it
+        // and the containing block, clips its overflow: painted inside the context the box would be clipped by it, which
+        // it is not (its containing block lies outside), so it stays with its containing block, unfaded, as before. The
+        // boxes between are marked (`Node::paints_lifted`) for the hit test to look inside them, as it reads the same
+        // lists.
+        let z_index = self.nodes[child_id].z_index();
+        let mut current = self.nodes[child_id].layout_parent.get();
+        let mut context = None;
+        let mut clipped = false;
+        let mut contexts: Vec<NodeId> = Vec::new();
+        while let Some(id) = current {
+            if id == containing_block {
+                break;
+            }
+            let node = &self.nodes[id];
+            if node.stacking_context.is_some() {
+                contexts.push(id);
+                if context.is_none() && !clipped {
+                    context = Some(id);
+                }
+            }
+            if context.is_some() && node.clips_overflow() {
+                context = None;
+                clipped = true;
+            }
+            current = node.layout_parent.get();
+        }
+        // A context whose subtree was not rebuilt this pass keeps the box from an earlier one (a box between that has
+        // since begun to clip, say): only the context chosen now lists it.
+        for &id in contexts.iter().filter(|&&id| Some(id) != context) {
+            if let Some(sc) = self.nodes[id].stacking_context.as_mut()
+                && sc.children.iter().any(|c| c.node_id == child_id)
+            {
+                sc.children.retain(|c| c.node_id != child_id);
+                sc.sort();
+            }
+        }
+        if let Some(context) = context
+            && let Some(sc) = self.nodes[context].stacking_context.as_mut()
+        {
+            if !sc.children.iter().any(|c| c.node_id == child_id) {
+                sc.children.push(HoistedPaintChild::new(child_id, z_index));
+                sc.sort();
+            }
+            let mut current = Some(context);
+            while let Some(id) = current
+                && id != containing_block
+            {
+                self.nodes[id].paints_lifted.set(true);
+                current = self.nodes[id].layout_parent.get();
+            }
+            return;
+        }
         // [fork] A box lifted past a stacking context on its way to its containing block still stacks inside
         // that context (CSS 2.1 Appendix E: z-index orders a box within its nearest stacking-context ancestor, not
         // its containing block's): it takes the z-index of its outermost such ancestor in this list and, pushed after
         // it, sorts directly above it. Ordered by its own z-index instead, a fixed overlay (z 20 and 60) under a z-100
         // layer went beneath that layer's full-screen root, which took every tap (native, 2026-10-25).
-        let z_index = self.nodes[child_id].z_index();
         let mut enclosing = None;
         let mut current = self.nodes[child_id].layout_parent.get();
         while let Some(id) = current {

@@ -116,7 +116,11 @@ _Static_assert(sizeof(void *) != 8 || offsetof(ScrExcCell, stack) == 56,
 ScrExcCell *scr_exc_swap_cell(ScrExcCell *cell); /* NULL = main's cell */
 /* The active cell, read inline by generated exception polls (thread-local
  * builds use NULL for the main cell until scr_init installs it). */
+#ifdef SCR_THREAD_SLOT
+#define scr_exc_active (scr_thread_state()->exc_active)
+#else
 extern SCR_TL ScrExcCell *scr_exc_active;
+#endif
 ScrExcCell *scr_exc_current_cell(void);          /* the ACTIVE cell */
 /* Runtime code that moved a payload into or out of the active cell (or a
  * cell that may be active) without the throw/take/clear entry points. */
@@ -124,7 +128,14 @@ void scr_exc_cell_changed(void);
 
 bool scr_exc_pending(void);
 
-#if !(defined(SCR_THREAD_INSTANCES) || defined(SCR_WORKERS))
+#ifdef SCR_THREAD_SLOT
+/* No active cell yet: nothing has thrown on this thread. */
+static inline bool scr_exc_pending_inline(void) {
+  const ScrExcCell *cell = scr_exc_active;
+  return cell && cell->kind != SCR_EXC_NONE;
+}
+#define scr_exc_pending() scr_exc_pending_inline()
+#elif !(defined(SCR_THREAD_INSTANCES) || defined(SCR_WORKERS))
 /* Runtime units test the active cell's kind inline, as emitted exception
  * polls do (scr_exc_active is never NULL outside thread-instanced libraries
  * and worker executables, which also poll cross-thread termination in
@@ -213,6 +224,9 @@ void scr_exc_keep_first(ScrCaught *first);
 bool scr_exc_suppressed_values(const void *error_object, const ScrCaught **error,
                                const ScrCaught **suppressed);
 void scr_exc_suppressed_forget(const void *error_object);
+/* The collector's detach: removes the entry WITHOUT releasing the two
+ * snapshots, which its trace visits as edges. */
+void scr_exc_suppressed_detach(const void *error_object);
 /* Borrows the box; re-raises the saved exception exactly (payload RETAINED
  * — the binding stays live until its scope exits). */
 void scr_rethrow(const ScrCaught *c);

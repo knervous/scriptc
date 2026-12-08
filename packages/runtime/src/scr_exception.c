@@ -51,8 +51,13 @@ static SCR_TL ScrExcCell scr_main_exc; /* fiber zero (the main stack) */
  * switch this pointer as fibers enter and leave their own exception cells,
  * and scr_init points it at the context's main cell before program code
  * runs, so generated inline polls never read NULL. */
+#ifdef SCR_THREAD_SLOT
+static __attribute__((noinline)) ScrExcCell *scr_exc_main_claim(void) { return scr_exc_active = &scr_main_exc; }
+#define SCR_EXC_CUR() (scr_exc_active ? scr_exc_active : scr_exc_main_claim())
+#else
 SCR_TL ScrExcCell *scr_exc_active;
 #define SCR_EXC_CUR() (scr_exc_active ? scr_exc_active : &scr_main_exc)
+#endif
 #else
 ScrExcCell *scr_exc_active = &scr_main_exc;
 /* What scr_exc_swap_cell(NULL) selects; the inline swap reads it. */
@@ -113,6 +118,12 @@ void scr_exc_cell_changed(void) {
 
 void scr_exc_alert_thread_exit(void) {}
 #define SCR_EXC_RAISED() scr_exc_flag_pending(true)
+#elif defined(SCR_THREAD_SLOT)
+/* The thread's exact pending word (ScrThreadState.exc_flag), tested inline by
+ * every emitted pending check: it mirrors `active cell kind != NONE`, as the
+ * workers' does above, and a thread instance has no context to stop. */
+void scr_exc_cell_changed(void) { scr_thread_state()->exc_flag = SCR_EXC_CUR()->kind != SCR_EXC_NONE; }
+#define SCR_EXC_RAISED() ((void)(scr_thread_state()->exc_flag = 1))
 #elif (defined(SCR_WORKERS) || defined(SCR_THREAD_INSTANCES)) && !defined(SCR_LIB)
 /* The process-wide exception alert, tested inline by every emitted pending
  * check in worker executables: one ordinary load, where reading the active
@@ -552,6 +563,8 @@ bool(scr_exc_pending)(void) {
 #if defined(SCR_WORKERS) && !defined(SCR_LIB) && defined(SCR_EXC_FLAG)
   /* The pending bit is exact; settling it here is only a safety net. */
   scr_exc_flag_pending(pending);
+#elif defined(SCR_THREAD_SLOT)
+  scr_thread_state()->exc_flag = pending;
 #elif (defined(SCR_WORKERS) || defined(SCR_THREAD_INSTANCES)) && !defined(SCR_LIB)
   /* The slow path of the alert test: settle this thread's share. */
   if (pending != scr_exc_alerted) scr_exc_cell_changed();
@@ -700,6 +713,19 @@ void scr_exc_suppressed_forget(const void *error_object) {
     scr_suppressed_entries[i] = scr_suppressed_entries[--scr_suppressed_len];
     scr_caught_release(entry.error);
     scr_caught_release(entry.suppressed);
+    return;
+  }
+}
+
+/* The collector's teardown: the snapshots are traced edges of the
+ * SuppressedError (scr_error.c's scr_suppressed_trace), so the entry leaves
+ * the table without releasing them — the collector releases exactly the
+ * ones that are dead with the error, and a snapshot an outside reference
+ * still holds survives. */
+void scr_exc_suppressed_detach(const void *error_object) {
+  for (size_t i = 0; i < scr_suppressed_len; i++) {
+    if (scr_suppressed_entries[i].error_object != error_object) continue;
+    scr_suppressed_entries[i] = scr_suppressed_entries[--scr_suppressed_len];
     return;
   }
 }

@@ -1,5 +1,5 @@
 import { keyedHelperName } from "./stable-names.js";
-import { browserTarget, hostHandlesEnabled, isDomLibFile, nativeDyn, undefinedSlots, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, hostHandlesEnabled, isDomLibFile, llvmLaneTarget, nativeDyn, undefinedSlots, wasmGcLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Container-surface call lowering: array methods (including the HOF family
@@ -7,14 +7,15 @@ import { InternalCompilerError } from "../../errors.js";
  * methods with Node-exact forEach desugaring, iterator helpers, and indexed
  * record operations. */
 import * as ts from "../ts7/adapter.js";
+import { arrayLikeNumbers, searchesNumbers } from "./array-like-values.js";
 import type { Lowerer } from "./lowerer.js";
-import { BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrMapIntrinsicMethod, type IrParam, type IrRecordShape, type IrSetIntrinsicMethod, type IrStmt, type IrType, JSVAL, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, funcOf, isPrimitiveCollectionKey, isRefCounted, isSupportedArrayElem, isSupportedIndexValue, isUnitType, typeEquals } from "../../ir/ir.js";
+import { BOOL, CAUGHT, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrMapIntrinsicMethod, type IrParam, type IrRecordShape, type IrSetIntrinsicMethod, type IrStmt, type IrType, JSVAL, NULL_T, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, funcOf, isPrimitiveCollectionKey, isRefCounted, isSupportedArrayElem, isSupportedIndexValue, isUnitType, typeEquals } from "../../ir/ir.js";
 import { ARRAY_METHODS, COLLECTION_ITERATOR_METHODS, MAP_METHODS, SET_COMBINE_METHODS, SET_METHODS, stdlibGlobalNameOf } from "./surfaces.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 import { forOfVarTarget, lowerDestructuringAssign } from "./lower-stmts.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import { dynCallArgs, islandPrimitiveExit, lowerDynDispatchMethodCall } from "./lower-calls.js";
-import { pageIterableSpread, primitiveCtorClosure } from "./lower-exprs.js";
+import { arrayLikeArms, pageIterableSpread, primitiveCtorClosure } from "./lower-exprs.js";
 import { buildArraySortFn } from "./lower-array-sort.js";
 import { arrayIndexPresent, arrayValueRead, arrayValueStore, arrayValueType, currentArrayIndexPresent } from "./array-values.js";
 import { typeKey } from "../type-mapper.js";
@@ -259,6 +260,13 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
     if (receiverIr?.kind === "union") {
       const unionHof = lowerArrayUnionHofCall(lowerer, call, access, receiverIr);
       if (unionHof) return unionHof;
+      if (searchesNumbers(call, access.name.text) && arrayLikeArms(lowerer, receiverIr.unionId) && lowerer.isStdlibMember(access)) {
+        const numbers = arrayLikeNumbers(lowerer, lowerer.coerceInto(access.expression, lowerer.lowerExpr(access.expression), receiverIr), locOf(access));
+        if (numbers) {
+          lowerer.exprSubstitutions.set(access.expression, () => numbers);
+          try { return lowerArrayFindLikeCall(lowerer, call, access, access.name.text as "every", F64); } finally { lowerer.exprSubstitutions.delete(access.expression); }
+        }
+      }
     }
     if (receiverIr?.kind !== "array") return null;
     if (!probedUntyped && !lowerer.isStdlibMember(access)) return null;
@@ -809,7 +817,19 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
       // The browser (WasmGC) target joins any other element through its page
       // value, which applies JS's own recursive Array#toString.
       const joinViaPage = browserTarget() && (elem.kind === "array" || elem.kind === "record" || elem.kind === "jsval" || elem.kind === "union");
-      if (elem.kind !== "f64" && elem.kind !== "string" && elem.kind !== "bool" && !joinableUnion && !joinViaPage) {
+      // Its LLVM lane (a native page or Electron program) has no page engine: the elements join through the
+      // checked-dynamic array instead, whose join applies the same ToString to each element (the runtime's typed join
+      // has no ToString for reference elements).
+      if (joinViaPage && llvmLaneTarget() && !joinableUnion) {
+        const lowered = lowerer.lowerExpr(access.expression);
+        if (lowerer.dynConvertible(lowered.type)) {
+          const receiver = lowerer.coerceToExpected(lowered, DYN);
+          const args = call.arguments.length ? [lowerer.lowerExprExpecting(call.arguments[0]!, DYN)] : [];
+          return lowerer.coerceToExpected({ kind: "dynInvoke", recv: receiver, method: "join",
+            calleeName: access.getText(), args, type: DYN, loc }, STRING);
+        }
+      }
+      if (elem.kind !== "f64" && elem.kind !== "string" && elem.kind !== "bool" && !joinableUnion && (!joinViaPage || llvmLaneTarget())) {
         lowerer.unsupported(
           "SC1090",
           call,
@@ -1419,9 +1439,12 @@ function arraySearchHelper(
     // A page function (`.filter(isFinite)` in browser JavaScript reads the page's own isFinite): a dyn value, which
     // the adapter below calls like any dynamic callable.
     if (fnArg.type.kind === "jsval" && nativeDyn()) fnArg = lowerer.coerceToExpected(fnArg, DYN);
+    // A callback that takes untyped rest arguments (`(...args: any[]) => ...`) sees all three: called as a dynamic value too.
+    const variadic = fnArg.type.kind === "func" && fnArg.type.rest === true && fnArg.type.restAbi === undefined && lowerer.dynConvertible(fnArg.type) ? fnArg.type : null;
+    if (variadic) fnArg = { kind: "dynFrom", value: fnArg, type: DYN, loc: locOf(argNode) };
     if (fnArg.type.kind === "dyn") {
       const signatures = lowerer.checker.getCallSignatures(lowerer.typeOf(argNode));
-      const ret = expectedReturn ?? (signatures[0] ? lowerer.mapTypeOf(lowerer.checker.getReturnTypeOfSignature(signatures[0])) : null);
+      const ret = expectedReturn ?? (variadic?.ret.kind === "void" ? DYN : variadic?.ret) ?? (signatures[0] ? lowerer.mapTypeOf(lowerer.checker.getReturnTypeOfSignature(signatures[0])) : null);
       if (ret && ret.kind !== "void") fnArg = lowerer.coerceToExpected(fnArg, funcOf(full, ret));
     }
     if (fnArg.type.kind === "func" && fnArg.type.params.length <= full.length &&
@@ -1506,12 +1529,11 @@ function arraySearchHelper(
     const callback = booleanFilter
       ? { fnArg: truthyFilterCallback(lowerer, valueT, loc), arity: 1 }
       : hofCallbackArg(lowerer, argNode, [valueT], arrayOf(elem));
-    const { fnArg, arity } = callback;
+    const { arity } = callback;
+    const fnArg = method === "filter" ? throwingPredicate(lowerer, argNode, callback.fnArg) : callback.fnArg;
     const fnRet = fnArg.type.ret;
-    if (method === "map" && (fnRet.kind === "void" || fnRet.kind === "func")) {
-      // The result array U[] is unrepresentable here (no void elements;
-      // the map helper's closure-returning form has no fixture-backed
-      // story yet).
+    if (method === "map" && fnRet.kind === "void") {
+      // The result array U[] is unrepresentable here (no void elements).
       lowerer.badType(call, lowerer.typeOf(call));
     }
     if (method === "map") fenceProducedArrayElem(lowerer, call, "'.map()'", fnRet);
@@ -1551,11 +1573,13 @@ function callbackArrayElem(lowerer: Lowerer, call: ts.CallExpression, fnRet: IrT
 }
 
 /** Whether a narrowing filter's predicate is unverified (a written type
- * predicate, or a callback value) and its kept elements need the checked
- * extraction. */
+ * predicate, a callback value, or an inferred predicate that calls what may
+ * be one) and its kept elements need the checked extraction. */
 function filterNarrowChecked(argNode: ts.Expression, booleanFilter: boolean): boolean {
   if (booleanFilter) return false;
-  return !(ts.isArrowFunction(argNode) || ts.isFunctionExpression(argNode)) || argNode.type !== undefined;
+  if (!(ts.isArrowFunction(argNode) || ts.isFunctionExpression(argNode)) || argNode.type !== undefined) return true;
+  const calls = (node: ts.Node): boolean => ts.isCallExpression(node) || (ts.forEachChild(node, (child) => calls(child) || undefined) ?? false);
+  return calls(argNode.body);
 }
 
 /** The checker-selected element of a filter result, with the same trust
@@ -1592,6 +1616,7 @@ function filterResultElem(
   }
   if (typeEquals(outElem, elem)) return elem;
 
+  const loc = locOf(call);
   const annotateEscape =
     "keep the receiver's element type instead — annotate the callback's return ': boolean' " +
     "(the checker then skips the predicate) or annotate the result with the receiver's own " +
@@ -1600,6 +1625,16 @@ function filterResultElem(
   // assertion the checker cannot verify: such filters keep each element
   // through a CHECKED extraction (filterNarrowChecked), so a predicate that
   // lies throws the catchable TypeError instead of mistyping an element.
+  if (valueT.kind === "union" && outElem.kind === "union" && filterKeptArms(lowerer, valueT.unionId, outElem.unionId, loc) !== null) {
+    if (booleanFilter) {
+      const kept = lowerer.unions.get(outElem.unionId)!.arms;
+      if (lowerer.unions.get(valueT.unionId)!.arms.some((arm) => !isUnitType(arm) && !kept.some((k) => typeEquals(k, arm)))) {
+        lowerer.unsupported("SC1090", call, `'.filter(Boolean)' narrowing '${lowerer.fmt(elem)}' to '${lowerer.fmt(outElem)}' when another truthy arm could survive`);
+      }
+    }
+    return outElem;
+  }
+  if (outElem.kind === "object" && lowerer.narrowedDowncast(varRef("v.0", valueT, locOf(call)), outElem)) return outElem;
   if (valueT.kind !== "union" || lowerer.armTag(valueT.unionId, outElem) < 0) {
     const multiArm = outElem.kind === "union";
     lowerer.unsupported(
@@ -1622,6 +1657,17 @@ function filterResultElem(
     }
   }
   return outElem;
+}
+
+/** The re-tag of a narrowing filter that keeps several arms: each kept arm is
+ * one of the source's own, so the element itself goes into the result, and
+ * an element of a discarded arm (a written predicate that lies) throws. */
+function filterKeptArms(lowerer: Lowerer, fromId: string, toId: string, loc: SrcLoc): string | null {
+  const from = lowerer.unions.get(fromId)?.arms;
+  const to = lowerer.unions.get(toId)?.arms;
+  if (!from || !to || !to.every((arm) => from.some((source) => typeEquals(source, arm)))) return null;
+  const discarded = new Set(from.flatMap((arm, tag) => to.some((kept) => typeEquals(kept, arm)) ? [] : [tag]));
+  return lowerer.unionRetagHelper(fromId, toId, loc, discarded);
 }
 
 /** A native closure for the ambient Boolean callback. Reifying the
@@ -1649,6 +1695,16 @@ function truthyFilterCallback(
     });
   }
   return { kind: "closure", fnName: name, captures: [], type: fnT, loc };
+}
+
+/** A predicate whose body always throws (`(item) => { throw … }`, TypeScript's `never`) has no answer to test: it is
+ * called as one that answers a boolean, and the call never comes back. */
+function throwingPredicate(lowerer: Lowerer, argNode: ts.Expression, fn: IrExpr & { type: IrType & { kind: "func" } }): IrExpr & { type: IrType & { kind: "func" } } {
+  if (fn.type.ret.kind !== "void" || fn.type.rest === true) return fn;
+  const signatures = lowerer.checker.getCallSignatures(lowerer.typeOf(argNode));
+  if (signatures.length !== 1 || (lowerer.checker.getReturnTypeOfSignature(signatures[0]!).flags & ts.TypeFlags.Never) === 0) return fn;
+  const adapted = lowerer.coerceToExpected(fn, funcOf(fn.type.params, BOOL));
+  return adapted.type.kind === "func" ? adapted as IrExpr & { type: IrType & { kind: "func" } } : fn;
 }
 
 /** The predicate result kinds `.filter()` accepts. JS applies ToBoolean to
@@ -2495,8 +2551,12 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
         { id: "v.0", name: "v", type: valueT, mutable: false },
       );
       returnType = outT;
-      const retained = typeEquals(outElem, elem)
+      // `.filter((t) => t instanceof Crate)`: the element's class is an ancestor, so each kept element takes the class test.
+      const subclass = outElem.kind === "object" && !typeEquals(outElem, elem) ? lowerer.narrowedDowncast(varRef("v.0", valueT, loc), outElem) : null;
+      const retained = subclass ? subclass : typeEquals(outElem, elem)
         ? varRef("v.0", valueT, loc)
+        : valueT.kind === "union" && outElem.kind === "union"
+          ? keptArmsElement(lowerer, valueT.unionId, outElem, varRef("v.0", valueT, loc), loc)
         : valueT.kind === "union" && checkedNarrow
           ? checkedFilterNarrow(lowerer, valueT.unionId, outElem, varRef("v.0", valueT, loc), loc)
         : valueT.kind === "union"
@@ -2573,7 +2633,8 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
     const arrT = arrayOf(elem);
     const argNode = call.arguments[0];
     if (!argNode) lowerer.unsupported("SC1090", call, "this call form"); // tsc-guarded
-    const { fnArg, arity } = hofCallbackArg(lowerer, argNode, [arrayValueType(lowerer, elem)], arrT, bindUntyped);
+    const { fnArg: predicate, arity } = hofCallbackArg(lowerer, argNode, [arrayValueType(lowerer, elem)], arrT, bindUntyped);
+    const fnArg = throwingPredicate(lowerer, argNode, predicate);
     // JS takes the ToBoolean of the predicate's result — allowed wherever
     // that ToBoolean has a static answer (bool passes through; f64/string
     // by value; a truthy-answerable union by its arm — the
@@ -3489,6 +3550,12 @@ export function lowerArrayConstructor(lowerer: Lowerer,
       (result === null || result.kind === "dyn" || (result.kind === "array" && (result.elem.kind === "dyn" || result.elem.kind === "jsval")))) {
     const contextual = lowerer.checker.getContextualType(expr);
     if ((contextual ? lowerer.mapTypeOf(contextual) : null)?.kind !== "array") {
+      // (dyn.arrayCtor is the WasmGC lane's; a native page program, the LLVM lane, calls the LLVM lane's Array
+      // constructor value, which takes a number as the length and anything else as the one element, as dyn.arrayCtor does.)
+      if (args.length === 1 && llvmLaneTarget()) {
+        return { kind: "dynCall", callee: { kind: "libCall", fn: "dyn.arrayConstructor", args: [], type: DYN, loc },
+          calleeName: "Array", args: [lowerer.lowerExprExpecting(args[0]!, DYN)], type: DYN, loc };
+      }
       if (args.length === 1) return { kind: "libCall", fn: "dyn.arrayCtor", args: [lowerer.lowerExprExpecting(args[0]!, DYN)], type: DYN, loc };
       return { kind: "dynArrLit", elems: args.map((arg) => lowerer.lowerExprExpecting(arg, DYN)), type: DYN, loc };
     }
@@ -3755,7 +3822,9 @@ export function lowerArrayFromValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
     const args = call.arguments;
     // Native dyn: the counted-generation idiom on an object literal whose one
     // property is `length` builds a native dyn array directly (no iterator).
-    if (nativeDyn() && isJsSourceFile(call.getSourceFile()) && args.length >= 1 && args.length <= 3 && !args.some(ts.isSpreadElement) &&
+    // (dyn.arrayFromLength is the WasmGC lane's: a native page program, the
+    // LLVM lane, takes the general form below, as the LLVM lane's other targets do.)
+    if (nativeDyn() && !llvmLaneTarget() && isJsSourceFile(call.getSourceFile()) && args.length >= 1 && args.length <= 3 && !args.some(ts.isSpreadElement) &&
         ts.isObjectLiteralExpression(args[0]!) && args[0]!.properties.length === 1) {
       const prop = args[0]!.properties[0]!;
       const length = ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === "length"
@@ -3851,7 +3920,7 @@ export function lowerArrayFromValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
         const { fnArg, arity } = callback;
         if (arity > 2) lowerer.noLowering("Array.from mapper with an array parameter", args[1]!);
         const fnRet = fnArg.type.ret;
-        if (fnRet.kind === "void" || fnRet.kind === "func") lowerer.badType(call, lowerer.typeOf(call));
+        if (fnRet.kind === "void") lowerer.badType(call, lowerer.typeOf(call));
         fenceProducedArrayElem(lowerer, call, "'Array.from(array, mapper)'", fnRet);
         const outElem = callbackArrayElem(lowerer, call, fnRet);
         const key = `fromArray:${typeKey(arrT.elem)}:${typeKey(outElem)}:${typeKey(fnRet)}:${arity}`;
@@ -3927,18 +3996,31 @@ export function lowerArrayFromValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
     }
     const fnT = fnArg.type as IrType & { kind: "func" };
     const fnRet = fnT.ret;
-    if (fnRet.kind === "void" || fnRet.kind === "func") lowerer.badType(call, lowerer.typeOf(call));
-    fenceProducedArrayElem(lowerer, call, "'Array.from({ length }, mapper)'", fnRet);
+    const empty = emptySlot(lowerer, call, fnRet, loc);
+    if (!empty && fnRet.kind === "void") lowerer.badType(call, lowerer.typeOf(call));
+    const elem = empty?.type ?? fnRet;
+    fenceProducedArrayElem(lowerer, call, "'Array.from({ length }, mapper)'", elem);
     const arity = fnT.params.length;
-    const key = `fromLen:${typeKey(fnRet)}:${arity}`;
+    const key = `fromLen:${typeKey(fnRet)}:${arity}${empty ? `:${typeKey(elem)}` : ""}`;
     let helper = lowerer.arrHofHelpers.get(key);
     if (!helper) {
       helper = keyedHelperName(lowerer, "%arr.fromLen", key);
       lowerer.arrHofHelpers.set(key, helper);
-      lowerer.liftedFns.push(buildArrayFromLenFn(helper, fnRet, arity, loc));
+      lowerer.liftedFns.push(buildArrayFromLenFn(helper, fnRet, arity, loc, empty));
     }
-    return { kind: "call", callee: helper, args: [n, fnArg], type: arrayOf(fnRet), loc };
+    return { kind: "call", callee: helper, args: [n, fnArg], type: arrayOf(elem), loc };
   }
+
+/** `const slots: (T | undefined)[] = Array.from({ length }, () => undefined)`, or with null: the checker types the call `undefined[]`, so the
+ * element type is the context's. The value each slot starts with, in that type. */
+function emptySlot(lowerer: Lowerer, call: ts.CallExpression, fnRet: IrType, loc: SrcLoc): IrExpr | null {
+  const made = lowerer.checker.getTypeArguments(lowerer.typeOf(call) as ts.TypeReference)[0];
+  const unit = made && made.flags & ts.TypeFlags.Undefined ? UNDEFINED_T : made && made.flags & ts.TypeFlags.Null ? NULL_T : null;
+  if (!unit || (fnRet.kind !== "void" && !typeEquals(fnRet, unit))) return null;
+  const contextual = lowerer.checker.getContextualType(call), slots = contextual && lowerer.mapTypeOf(contextual);
+  if (slots?.kind !== "array" || slots.elem.kind !== "union" || lowerer.armTag(slots.elem.unionId, unit) < 0) return null;
+  return lowerer.coerceToExpected({ kind: "unitLit", unit: unit === NULL_T ? "null" : "undefined", type: unit, loc }, slots.elem);
+}
 
 /** Map an array iterator to a fresh dense array. The source length remains
  * live so mapper mutations affect which later indexes are visited. */
@@ -4066,8 +4148,8 @@ function buildArrayFromArrayFn(lowerer: Lowerer, name: string, elem: IrType,
    *   for (i = 0; i <= n - 1; i++) out.push(f(undefined, i));
    *   return out;
    */
-  function buildArrayFromLenFn(name: string, fnRet: IrType, arity: number, loc: SrcLoc): IrFunction {
-    const outT = arrayOf(fnRet);
+  function buildArrayFromLenFn(name: string, fnRet: IrType, arity: number, loc: SrcLoc, empty: IrExpr | null): IrFunction {
+    const outT = arrayOf(empty?.type ?? fnRet);
     const fnT = funcOf([DYN, F64].slice(0, arity), fnRet);
 
     const undef: IrExpr = {
@@ -4076,30 +4158,17 @@ function buildArrayFromArrayFn(lowerer: Lowerer, name: string, elem: IrType,
       type: DYN,
       loc,
     };
+    const made: IrExpr = { kind: "callValue", callee: varRef("f.0", fnT, loc), args: [undef, varRef("i.0", F64, loc)].slice(0, arity), type: fnRet, loc };
     const body: IrStmt[] = [
       { kind: "varDecl", localId: "out.0", init: { kind: "arrayLit", elems: [], type: outT, loc }, loc },
       countedFor(
         loc,
         { kind: "libCall", fn: "math.floor", args: [varRef("n.0", F64, loc)], type: F64, loc },
         () => [
+          ...(empty ? [{ kind: "exprStmt" as const, expr: made, loc }] : []),
           {
             kind: "exprStmt",
-            expr: {
-              kind: "arrIntrinsic",
-              method: "push",
-              receiver: varRef("out.0", outT, loc),
-              args: [
-                {
-                  kind: "callValue",
-                  callee: varRef("f.0", fnT, loc),
-                  args: [undef, varRef("i.0", F64, loc)].slice(0, arity),
-                  type: fnRet,
-                  loc,
-                },
-              ],
-              type: F64,
-              loc,
-            },
+            expr: { kind: "arrIntrinsic", method: "push", receiver: varRef("out.0", outT, loc), args: [empty ?? made], type: F64, loc },
             loc,
           },
         ],
@@ -8682,12 +8751,178 @@ export function lowerBytesPredicateCall(lowerer: Lowerer, call: ts.CallExpressio
   return { kind: "call", callee: name, args: [receiver, fnArg], type: method === "filter" ? bytesT : BOOL, loc };
 }
 
+/** The typed-array methods a callback or a needle drives, on a TypedArray-declared receiver (Buffer's own indexOf and
+ * includes keep their byte-search semantics in containers/bytes.ts): the length is read once, each index is present
+ * (typed arrays are dense), and a write the callback makes to a later element is seen when that element is read.
+ *
+ * - `forEach(f)`: f(value, index, array), whatever prefix it declares; undefined.
+ * - `map(f)`: a fresh typed array of the receiver's kind, each result converted as storing it there converts it.
+ * - `find(f)` / `findLast(f)`: the first (last) value f's result takes as true, or undefined.
+ * - `findIndex(f)` / `findLastIndex(f)`: its index, or -1.
+ * - `indexOf(v)` / `lastIndexOf(v)`: the first (last) index of an element === v (so NaN is never found), or -1;
+ *   `includes(v)`: whether an element is v by SameValueZero (NaN is found). The fromIndex forms are not lowered. */
+export type BytesCallbackMethod = "forEach" | "map" | "find" | "findLast" | "findIndex" | "findLastIndex" | "indexOf" | "lastIndexOf" | "includes";
+export function lowerBytesCallbackCall(lowerer: Lowerer, call: ts.CallExpression,
+  access: ts.PropertyAccessExpression, bytesT: IrType & { kind: "bytes" }, method: BytesCallbackMethod): IrExpr {
+  const loc = locOf(call);
+  const receiver = lowerer.lowerExprExpecting(access.expression, bytesT);
+  const argNode = call.arguments[0]!;
+  const search = method === "indexOf" || method === "lastIndexOf" || method === "includes";
+  const backward = method === "findLast" || method === "findLastIndex" || method === "lastIndexOf";
+  const resultT: IrType = method === "forEach" ? VOID : method === "map" ? bytesT : method === "includes" ? BOOL
+    : method === "find" || method === "findLast" ? lowerer.withUndefinedArm(F64) : F64;
+  let fnArg: IrExpr | null = null, arity = 0;
+  let fnRet: IrType = VOID;
+  if (!search) {
+    ({ fnArg, arity } = hofCallbackArg(lowerer, argNode, [F64], bytesT));
+    fnRet = fnArg.type.kind === "func" ? fnArg.type.ret : VOID;
+    if (method === "map" && fnRet.kind !== "f64") lowerer.badType(argNode, lowerer.typeOf(argNode));
+    if ((method === "find" || method === "findLast" || method === "findIndex" || method === "findLastIndex") && !filterPredicateOk(lowerer, fnRet)) {
+      lowerer.badType(argNode, lowerer.typeOf(argNode));
+    }
+  }
+  const key = `bytes.${method}:${bytesT.elem}:${search ? "needle" : `${typeKey(fnRet)}:${arity}`}`;
+  let name = lowerer.arrHofHelpers.get(key);
+  if (!name) {
+    name = keyedHelperName(lowerer, `%bytes.${method}`, key);
+    lowerer.arrHofHelpers.set(key, name);
+    const fnT = funcOf([F64, F64, bytesT].slice(0, arity), fnRet);
+    const a = varRef("a.0", bytesT, loc), i = varRef("i.0", F64, loc), n = varRef("n.0", F64, loc), v = varRef("v.0", F64, loc);
+    const at: IrExpr = { kind: "bytesIntrinsic", method: "get", receiver: a, args: [i], type: F64, loc };
+    const invoke = (): IrExpr => ({ kind: "callValue", callee: varRef("f.0", fnT, loc), args: [v, i, a].slice(0, arity), type: fnRet, loc });
+    const locals: IrLocal[] = [
+      { id: "a.0", name: "a", type: bytesT, mutable: true },
+      ...(search ? [{ id: "x.0", name: "x", type: F64, mutable: true } as IrLocal] : [{ id: "f.0", name: "f", type: fnT, mutable: true } as IrLocal]),
+      { id: "n.0", name: "n", type: F64, mutable: false },
+      { id: "i.0", name: "i", type: F64, mutable: true },
+      { id: "v.0", name: "v", type: F64, mutable: true },
+    ];
+    const outT = arrayOf(F64);
+    if (method === "map") locals.push({ id: "o.0", name: "o", type: outT, mutable: false });
+    const x = varRef("x.0", F64, loc);
+    const found = (): IrExpr => method === "includes"
+      ? { kind: "logical", op: "||", left: { kind: "bin", op: "===", left: v, right: x, type: BOOL, loc },
+          right: { kind: "logical", op: "&&", left: { kind: "bin", op: "!==", left: v, right: v, type: BOOL, loc },
+            right: { kind: "bin", op: "!==", left: x, right: x, type: BOOL, loc }, type: BOOL, loc }, type: BOOL, loc }
+      : search ? { kind: "bin", op: "===", left: v, right: x, type: BOOL, loc } : predToBool(invoke());
+    const hit: IrExpr = method === "includes" ? boolLit(true, loc)
+      : method === "find" || method === "findLast" ? lowerer.coerceToExpected(v, resultT) : i;
+    const miss: IrExpr | null = method === "forEach" ? null : method === "map" ? null : method === "includes" ? boolLit(false, loc)
+      : method === "find" || method === "findLast" ? lowerer.wrappedUndefined(resultT, loc) : numLit(-1, loc);
+    if ((method === "find" || method === "findLast") && miss === null) throw new InternalCompilerError("lowerer bug: no undefined arm for a typed array's find");
+    const each: IrStmt[] = [{ kind: "assign", localId: "v.0", value: at, loc }];
+    if (method === "forEach") each.push({ kind: "exprStmt", expr: invoke(), loc });
+    else if (method === "map") {
+      each.push({ kind: "exprStmt", expr: { kind: "arrIntrinsic", method: "push", receiver: varRef("o.0", outT, loc), args: [lowerer.coerceToExpected(invoke(), F64)], type: F64, loc }, loc });
+    } else each.push({ kind: "if", cond: found(), then: [{ kind: "return", value: hit, loc }], else_: null, loc });
+    const step: IrStmt = { kind: "assign", localId: "i.0", value: { kind: "bin", op: backward ? "-" : "+", left: i, right: numLit(1, loc), type: F64, loc }, loc };
+    const body: IrStmt[] = [
+      { kind: "varDecl", localId: "n.0", init: { kind: "bytesIntrinsic", method: "length", receiver: a, args: [], type: F64, loc }, loc },
+      ...(method === "map" ? [{ kind: "varDecl", localId: "o.0", init: { kind: "arrayLit", elems: [], type: outT, loc }, loc } satisfies IrStmt] : []),
+      { kind: "varDecl", localId: "i.0", init: backward ? { kind: "bin", op: "-", left: n, right: numLit(1, loc), type: F64, loc } : numLit(0, loc), loc },
+      { kind: "varDecl", localId: "v.0", init: numLit(0, loc), loc },
+      {
+        kind: "for", init: null, update: step, body: each, loc,
+        cond: backward ? { kind: "bin", op: ">=", left: i, right: numLit(0, loc), type: BOOL, loc } : { kind: "bin", op: "<", left: i, right: n, type: BOOL, loc },
+      },
+      ...(method === "map" ? [{ kind: "return", value: { kind: "bytesNew", source: varRef("o.0", outT, loc), type: bytesT, loc }, loc } satisfies IrStmt]
+        : miss !== null ? [{ kind: "return", value: miss, loc } satisfies IrStmt] : []),
+    ];
+    lowerer.liftedFns.push({
+      name,
+      params: [{ localId: "a.0", name: "a", type: bytesT }, search ? { localId: "x.0", name: "x", type: F64 } : { localId: "f.0", name: "f", type: fnT }],
+      returnType: resultT,
+      locals,
+      body,
+      loc,
+    });
+  }
+  const second: IrExpr = search ? lowerer.lowerExprExpecting(argNode, F64) : fnArg!;
+  return { kind: "call", callee: name, args: [receiver, second], type: resultT, loc };
+}
+
+/** `t.reduce(f, z?)` / `t.reduceRight(f, z?)` on a typed array: the length is read once, each index is present (typed
+ * arrays are dense), f receives whatever prefix of (acc, value, index, array) it declares, and acc takes its result.
+ * Without an initial value the seed is the first visited element and an empty array throws Node's TypeError ("Reduce
+ * of empty array with no initial value"), as reduceHelper does for arrays. A write the callback makes to a later
+ * element is seen when that element is read. */
+export function lowerBytesReduceCall(lowerer: Lowerer, call: ts.CallExpression,
+  access: ts.PropertyAccessExpression, bytesT: IrType & { kind: "bytes" }, method: "reduce" | "reduceRight"): IrExpr {
+  const loc = locOf(call);
+  const receiver = lowerer.lowerExprExpecting(access.expression, bytesT);
+  const argNode = call.arguments[0]!;
+  const hasInit = call.arguments.length === 2;
+  const accT = hasInit ? lowerer.irTypeOf(call) : F64;
+  if (accT.kind === "void" || accT.kind === "func") lowerer.badType(call, lowerer.typeOf(call));
+  const { fnArg, arity } = hofCallbackArg(lowerer, argNode, [accT, F64], bytesT, false, accT);
+  const fnRet = fnArg.type.ret;
+  const key = `bytes.${method}:${bytesT.elem}:${typeKey(accT)}:${typeKey(fnRet)}:${arity}:${hasInit ? "init" : "seed"}`;
+  let name = lowerer.arrHofHelpers.get(key);
+  if (!name) {
+    name = keyedHelperName(lowerer, `%bytes.${method}`, key);
+    lowerer.arrHofHelpers.set(key, name);
+    const right = method === "reduceRight";
+    const fnT = funcOf([accT, F64, F64, bytesT].slice(0, arity), fnRet);
+    const a = varRef("a.0", bytesT, loc), i = varRef("i.0", F64, loc), n = varRef("n.0", F64, loc), acc = varRef("acc.0", accT, loc);
+    const at = (index: IrExpr): IrExpr => ({ kind: "bytesIntrinsic", method: "get", receiver: a, args: [index], type: F64, loc });
+    const step = (op: "+" | "-"): IrStmt => ({ kind: "assign", localId: "i.0", value: { kind: "bin", op, left: i, right: numLit(1, loc), type: F64, loc }, loc });
+    const inRange: IrExpr = right
+      ? { kind: "bin", op: ">=", left: i, right: numLit(0, loc), type: BOOL, loc }
+      : { kind: "bin", op: "<", left: i, right: n, type: BOOL, loc };
+    const locals: IrLocal[] = [
+      { id: "a.0", name: "a", type: bytesT, mutable: true },
+      { id: "f.0", name: "f", type: fnT, mutable: true },
+      ...(hasInit ? [{ id: "z.0", name: "z", type: accT, mutable: true } as IrLocal] : []),
+      { id: "acc.0", name: "acc", type: accT, mutable: true },
+      { id: "n.0", name: "n", type: F64, mutable: false },
+      { id: "i.0", name: "i", type: F64, mutable: true },
+    ];
+    const body: IrStmt[] = [
+      { kind: "varDecl", localId: "n.0", init: { kind: "bytesIntrinsic", method: "length", receiver: a, args: [], type: F64, loc }, loc },
+      { kind: "varDecl", localId: "i.0", init: right ? { kind: "bin", op: "-", left: n, right: numLit(1, loc), type: F64, loc } : numLit(0, loc), loc },
+      ...(hasInit
+        ? [{ kind: "varDecl", localId: "acc.0", init: varRef("z.0", accT, loc), loc } satisfies IrStmt]
+        : [
+            { kind: "if", cond: { kind: "unary", op: "!", operand: inRange, type: BOOL, loc }, then: [{ kind: "throw", value: { kind: "libCall", fn: "error.new", args: [{ kind: "strLit", value: "Reduce of empty array with no initial value", type: STRING, loc }], type: { kind: "object", className: "%TypeError" }, loc }, loc }], else_: null, loc },
+            { kind: "varDecl", localId: "acc.0", init: at(i), loc },
+            step(right ? "-" : "+"),
+          ] satisfies IrStmt[]),
+      {
+        kind: "for", init: null, cond: inRange, update: step(right ? "-" : "+"),
+        body: [{ kind: "assign", localId: "acc.0", value: lowerer.coerceToExpected({
+          kind: "callValue", callee: varRef("f.0", fnT, loc), args: [acc, at(i), i, a].slice(0, arity), type: fnRet, loc,
+        }, accT), loc }],
+        loc,
+      },
+      { kind: "return", value: acc, loc },
+    ];
+    lowerer.liftedFns.push({
+      name,
+      params: [{ localId: "a.0", name: "a", type: bytesT }, { localId: "f.0", name: "f", type: fnT }, ...(hasInit ? [{ localId: "z.0", name: "z", type: accT }] : [])],
+      returnType: accT,
+      locals,
+      body,
+      loc,
+    });
+  }
+  const args: IrExpr[] = [receiver, fnArg];
+  if (hasInit) args.push(lowerer.lowerExprExpecting(call.arguments[1]!, accT));
+  return { kind: "call", callee: name, args, type: accT, loc };
+}
+
 /** A kept element of an unverified narrowing filter: the checked arm
  * extraction (any other arm throws the catchable TypeError). */
 function checkedFilterNarrow(lowerer: Lowerer, unionId: string, arm: IrType, value: IrExpr, loc: SrcLoc): IrExpr {
   const helper = lowerer.narrowedArmHelper(unionId, arm, loc);
   if (!helper) throw new InternalCompilerError(`lowerer bug: no checked extraction of '${lowerer.fmt(arm)}' from a filter's union`);
   return { kind: "call", callee: helper, args: [value], type: arm, loc };
+}
+
+/** A kept element of a narrowing filter whose result has several arms. */
+function keptArmsElement(lowerer: Lowerer, unionId: string, to: IrType & { kind: "union" }, value: IrExpr, loc: SrcLoc): IrExpr {
+  const helper = filterKeptArms(lowerer, unionId, to.unionId, loc);
+  if (!helper) throw new InternalCompilerError(`lowerer bug: no re-tag to '${lowerer.fmt(to)}' for a filter's union`);
+  return { kind: "call", callee: helper, args: [value], type: to, loc };
 }
 
 /** The element type of `new Array(n).fill(v)` / `Array(n).fill(v)` when the

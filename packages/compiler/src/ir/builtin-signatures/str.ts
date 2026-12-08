@@ -7,6 +7,9 @@ export const strSignatures = defineLibFnSignatures({
   /** `a.localeCompare(b)`: -1/0/1 in Node's root-locale collation for
    * Latin-script text (scr_str_locale_compare). Never throws. */
   "str.localeCompare": { argTypes: [STRING, STRING], result: F64 },
+  /** `a.localeCompare(b, locale, options)` for no locale or an English one and constant options, LLVM only: 1 for
+   * `numeric: true`, plus 2 for sensitivity "base", 4 for "accent", 6 for "variant" (the default). */
+  "str.localeCompareOptions": { argTypes: [STRING, STRING, F64], result: F64 },
   /** Annex B substr(start, length) with start ToNumber'd and length's
    * presence; never throws. */
   "str.substr": { argTypes: [STRING, F64, F64, BOOL], result: STRING },

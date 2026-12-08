@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { batchRoots, browserTarget, isBundlerSpecifier, isHostModule, projectDeclarationRoots, strictFrontend } from "./browser-target.js";
+import { batchRoots, browserTarget, isBundlerSpecifier, isHostModule, llvmLaneTarget, wasmGcLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, nodeHost, projectConfig, projectDeclarationRoots, projectLib, strictFrontend, tsFencesEnabled } from "./browser-target.js";
 import { readdirSync as browserReaddir, readFileSync as browserRead, statSync as browserStat } from "node:fs";
 /* THE program lifecycle: load → preflight — tsconfig adoption, the tsc
  * gate with its project-world second chance, the import/export form
@@ -42,10 +42,18 @@ import { readdirSync as browserReaddir, readFileSync as browserRead, statSync as
  *    JSON.parse's wording rather than tsc's, the one message-text delta on
  *    that path (no snapshot pins it). */
 
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import * as ts from "./ts7/adapter.js";
 import { rewriteJsx } from "./jsx-rewrite.js";
+import { rewriteHoistedMemberKeys, rewriteRegisteredMemberKeys } from "./hoisted-member-keys.js";
+import { rewriteDecoratedMembers } from "./decorated-members.js";
+import { rewriteStaticBlockFields } from "./static-block-fields.js";
+import { rewriteComputedErrorBases } from "./computed-error-base.js";
+import { rewriteAsyncMethodBodies } from "./async-method-bodies.js";
+import { rewriteTypeOnlyImports } from "./import-elision.js";
+import { rewriteLegacyDecorators } from "./legacy-decorators.js";
+import { parseJsonc, stripJsonc } from "./jsonc.js";
 import { parseSourceFile } from "./ts7/source-parser-node.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import {
@@ -56,14 +64,14 @@ import {
   tscPassthroughDiag,
   unsupportedDiag,
 } from "../diagnostics/diagnostic.js";
-import { compileConditions, isNodeModulesPath, nearestInvalidPackageJsonPath, nearestPackageType, nearestPkgJsonPath, projectDtsRuntimeSibling, resolveBareModule, resolveProjectModule, resolveTypeDirective, resolveWorkspaceSourceModule, setProjectPathMappings, setProjectRealm } from "./resolve.js";
+import { compileConditions, isNodeModulesPath, nearestInvalidPackageJsonPath, nearestPackageType, nearestPkgJsonPath, formatTwinSibling, isImportedTwin, projectDtsRuntimeSibling, setImportedTwins, resolveBareModule, resolveProjectModule, resolveTypeDirective, resolveWorkspaceSourceModule, setProjectPathMappings, setProjectRealm } from "./resolve.js";
 import { probeNodeImportRefusal, probeNodeRequireRefusal } from "./npm.js";
-import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticPackageOfPath, reportNpmStaticOffender, setNpmStaticDeclarationFunctions, setNpmStaticDeclarationOverloads, setNpmStaticPackages } from "./npm-static.js";
+import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticOrigin, npmStaticPackageOfPath, reportNpmStaticOffender, setNpmStaticDeclarationFunctions, setNpmStaticDeclarationOverloads, setNpmStaticDeclarationTypes, setNpmStaticPackages } from "./npm-static.js";
 import { hasPrunableSourcePackage, isPrunedNpmReexport, planNpmStaticReexports } from "./npm-static-prune.js";
 import { isNpmStaticSubclassArgument } from "./npm-static-subtyping.js";
-import { npmStaticDeclarationReexports, npmStaticRuntimeClassTargets, parseNpmStaticDeclarationFunctions, parseNpmStaticDeclarationOverloads, parseNpmStaticDeclarationProperties } from "./npm-static-declaration-syntax.js";
+import { npmStaticDeclarationReexports, npmStaticDeclarationTypedefs, npmStaticRuntimeClassTargets, parseNpmStaticDeclarationFunctions, parseNpmStaticDeclarationOverloads, parseNpmStaticDeclarationProperties, parseNpmStaticDeclarationTypes } from "./npm-static-declaration-syntax.js";
 import type { FrontendServices } from "./services.js";
-import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticOverloadSignature } from "./npm-static-declaration-syntax.js";
+import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticDeclarationType, NpmStaticDeclarationTypes, NpmStaticOverloadSignature } from "./npm-static-declaration-syntax.js";
 import { provenanceEntryFor, provenancePaths } from "./provenance-registry.js";
 import { cjsLexedExportsOfFile, cjsVisibleNames, isModuleExports } from "./cjs-syntax.js";
 import {
@@ -85,6 +93,7 @@ import {
   isWorkspacePackageName,
   npmPackageNameOf,
   isConditionSourcePath,
+  packageNameOfSpecifier,
   registerWorkspacePackage,
   workspacePackageOfPath,
 } from "./workspace-registry.js";
@@ -147,8 +156,7 @@ const FORCED_OPTIONS: ts.Ts7CompilerOptions = {
 /** The tsconfig's compilerOptions as JSONC (browser target adoption). */
 function parsedBrowserOptions(configFile: string): Record<string, unknown> | null {
   try {
-    const text = (ts.sys.readFile(configFile) ?? "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1").replace(/,(\s*[}\]])/g, "$1");
-    return (JSON.parse(text) as { compilerOptions?: Record<string, unknown> }).compilerOptions ?? null;
+    return (JSON.parse(stripJsonc(ts.sys.readFile(configFile) ?? "")) as { compilerOptions?: Record<string, unknown> }).compilerOptions ?? null;
   } catch { return null; }
 }
 
@@ -172,30 +180,7 @@ let browserAdopted: Partial<ts.Ts7CompilerOptions> = {};
  * MESSAGE is JSON.parse's, not 5.9.3's ("'}' expected.") — the one
  * remaining wording delta on this path, unpinned by any snapshot. */
 function jsoncSyntaxError(text: string): string | null {
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '"') {
-      const from = i;
-      i++;
-      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
-      out += text.slice(from, i + 1);
-      continue;
-    }
-    if (ch === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
-      continue;
-    }
-    if (ch === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      i = close < 0 ? text.length : close + 1;
-      continue;
-    }
-    out += ch;
-  }
-  // Trailing commas: `,` followed only by whitespace before } or ].
-  out = out.replace(/,(\s*[}\]])/g, "$1");
+  const out = stripJsonc(text);
   if (out.trim() === "") return null; // an empty config file is legal
   try {
     JSON.parse(out);
@@ -224,6 +209,91 @@ function projectAllowsSyntheticDefaultImports(options: Record<string, unknown>):
   return esModuleInterop || moduleKind === ts.ModuleKind.System || options["moduleResolution"] === ts.ModuleResolutionKind.Bundler;
 }
 
+/** Where a tsconfig's `paths` targets are relative to, found through its `extends` chain as TypeScript finds it: the
+ * `baseUrl` of the nearest config (itself first, then what it extends, the last `extends` entry first) that sets one,
+ * resolved against that config's directory, and the directory of the nearest config that sets `paths`. */
+function pathsBaseOf(configFile: string, seen = new Set<string>()): { baseUrl?: string; pathsDir?: string } {
+  if (seen.has(configFile) || seen.size > 32) return {};
+  seen.add(configFile);
+  const raw = parseJsonc(ts.sys.readFile(configFile) ?? "") as { extends?: unknown; compilerOptions?: { baseUrl?: unknown; paths?: unknown } } | null;
+  if (raw === null || typeof raw !== "object") return {};
+  const dir = dirname(configFile);
+  const own: { baseUrl?: string; pathsDir?: string } = {};
+  if (typeof raw.compilerOptions?.baseUrl === "string") own.baseUrl = resolve(dir, raw.compilerOptions.baseUrl);
+  if (raw.compilerOptions?.paths !== undefined) own.pathsDir = dir;
+  const parents = typeof raw.extends === "string" ? [raw.extends] : Array.isArray(raw.extends) ? raw.extends.filter((e): e is string => typeof e === "string") : [];
+  for (const spec of parents.reverse()) {
+    if (own.baseUrl !== undefined && own.pathsDir !== undefined) break;
+    const parent = extendedConfigPath(dir, configFile, spec);
+    if (parent === null) continue;
+    const up = pathsBaseOf(parent, seen);
+    if (own.baseUrl === undefined && up.baseUrl !== undefined) own.baseUrl = up.baseUrl;
+    if (own.pathsDir === undefined && up.pathsDir !== undefined) own.pathsDir = up.pathsDir;
+  }
+  return own;
+}
+
+/** A tsconfig's `paths` with absolute targets, found through its `extends` chain as TypeScript finds it: the map of the
+ * nearest config that sets one, its targets relative to the chain's baseUrl, else to that config's directory. Null
+ * when no config in the chain sets `paths`. */
+export function configPathsMap(configFile: string): Record<string, string[]> | null {
+  const rawOf = (file: string, seen: Set<string>): Record<string, unknown> | null => {
+    if (seen.has(file) || seen.size > 32) return null;
+    seen.add(file);
+    const raw = parseJsonc(ts.sys.readFile(file) ?? "") as { extends?: unknown; compilerOptions?: { paths?: unknown } } | null;
+    if (raw === null || typeof raw !== "object") return null;
+    const own = raw.compilerOptions?.paths;
+    if (own !== null && typeof own === "object") return own as Record<string, unknown>;
+    const parents = typeof raw.extends === "string" ? [raw.extends] : Array.isArray(raw.extends) ? raw.extends.filter((e): e is string => typeof e === "string") : [];
+    for (const spec of parents.reverse()) {
+      const parent = extendedConfigPath(dirname(file), file, spec);
+      const up = parent === null ? null : rawOf(parent, seen);
+      if (up !== null) return up;
+    }
+    return null;
+  };
+  const raw = rawOf(configFile, new Set());
+  if (raw === null) return null;
+  const walked = pathsBaseOf(configFile);
+  const base = walked.baseUrl ?? walked.pathsDir ?? dirname(configFile);
+  const paths: Record<string, string[]> = {};
+  for (const [key, targets] of Object.entries(raw)) {
+    if (!Array.isArray(targets)) continue;
+    paths[key] = targets.filter((t): t is string => typeof t === "string").map((t) => (isAbsolute(t) ? t : resolve(base, t)));
+  }
+  return paths;
+}
+
+/** A compiler option as a tsconfig's text sets it, itself or through its `extends` chain (the last entry wins), or
+ * undefined when no config in the chain sets it. */
+function inheritedOption(configFile: string, key: string, seen = new Set<string>()): unknown {
+  if (seen.has(configFile) || seen.size > 32) return undefined;
+  seen.add(configFile);
+  const raw = parseJsonc(ts.sys.readFile(configFile) ?? "") as { extends?: unknown; compilerOptions?: Record<string, unknown> } | null;
+  if (raw === null || typeof raw !== "object") return undefined;
+  if (raw.compilerOptions?.[key] !== undefined) return raw.compilerOptions[key];
+  const parents = typeof raw.extends === "string" ? [raw.extends] : Array.isArray(raw.extends) ? raw.extends.filter((e): e is string => typeof e === "string") : [];
+  for (const spec of parents.reverse()) {
+    const parent = extendedConfigPath(dirname(configFile), configFile, spec);
+    const up = parent === null ? undefined : inheritedOption(parent, key, seen);
+    if (up !== undefined) return up;
+  }
+  return undefined;
+}
+
+/** The file a tsconfig's `extends` entry names: a path (with `.json` added when it has none), or a package's config. */
+function extendedConfigPath(dir: string, configFile: string, spec: string): string | null {
+  if (spec.startsWith(".") || isAbsolute(spec)) {
+    const p = resolve(dir, spec);
+    return ts.sys.fileExists(p) ? p : ts.sys.fileExists(`${p}.json`) ? `${p}.json` : null;
+  }
+  const require = createRequire(configFile);
+  for (const candidate of [spec, `${spec}/tsconfig.json`]) {
+    try { return require.resolve(candidate); } catch { /* the next form */ }
+  }
+  return null;
+}
+
 /** The project's tsconfig adoption in the 7 world: tsgo's own config parser
  * (extends chains resolved server-side), the ADOPTED_OPTIONS subset taken,
  * the rest forced, the strictNullChecks floor enforced. */
@@ -231,7 +301,7 @@ function adoptProjectConfig7(
   host: ts.Ts7Host,
   entryPath: string,
 ): { configFile: string | null; options: ts.Ts7CompilerOptions; diags: ScrDiagnostic[] } {
-  const configFile = ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
+  const configFile = projectConfig() ?? ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
   if (!configFile) {
     return { configFile, options: { ...BASE_OPTIONS, ...strictFrontendForced(), ...FORCED_OPTIONS, ...browserLib() }, diags: [] };
   }
@@ -259,9 +329,12 @@ function adoptProjectConfig7(
   if (rawPaths !== undefined && typeof rawPaths === "object" && rawPaths !== null) {
     const configDir = dirname(configFile);
     const rawBaseUrl = parsed.options["baseUrl"];
-    const base = typeof rawBaseUrl === "string"
+    // As TypeScript decides it through `extends`: the baseUrl of the config that sets one, else the directory of the
+    // config that sets `paths` (an inherited map stays relative to the file it is written in).
+    const walked = pathsBaseOf(configFile);
+    const base = walked.baseUrl ?? (typeof rawBaseUrl === "string"
       ? (isAbsolute(rawBaseUrl) ? rawBaseUrl : resolve(configDir, rawBaseUrl))
-      : configDir;
+      : walked.pathsDir ?? configDir);
     const paths: Record<string, string[]> = {};
     for (const [key, targets] of Object.entries(rawPaths as Record<string, unknown>)) {
       if (!Array.isArray(targets)) continue;
@@ -283,6 +356,10 @@ function adoptProjectConfig7(
     adopted["strictBuiltinIteratorReturn"] ??= false;
   }
   for (const flag of REQUIRED_STRICT_FLAGS) {
+    if (flag === "useUnknownInCatchVariables" && catchSetting !== "refused") {
+      if (catchSetting === "annotated") delete adopted[flag];
+      continue;
+    }
     // (Under `strict: false` the members it switched off are covered by the one `strict` diagnostic.)
     if (adopted[flag] === false || (adopted[flag] === undefined && strictOff && flag === "strictNullChecks")) diags.push(flag === "strictNullChecks" ? strictNullChecksFloorDiag(configFile) : strictFamilyFloorDiag(configFile, flag));
     delete adopted[flag];
@@ -290,8 +367,11 @@ function adoptProjectConfig7(
 
   browserAdopted = {};
   if (browserTarget()) {
-    const raw = (parsedBrowserOptions(configFile) ?? {}) as { useDefineForClassFields?: boolean };
-    if (raw.useDefineForClassFields === false) browserAdopted = { useDefineForClassFields: false } as Partial<ts.Ts7CompilerOptions>;
+    if (inheritedOption(configFile, "useDefineForClassFields") === false) browserAdopted = { useDefineForClassFields: false } as Partial<ts.Ts7CompilerOptions>;
+    // projectLib: the libraries the tsconfig names, in place of ESNext and the DOM (a class that implements Map<K, V> as
+    // ES2024 declares it lacks the members ESNext adds).
+    const lib = projectLib() ? inheritedOption(configFile, "lib") : undefined;
+    if (Array.isArray(lib)) browserAdopted = { ...browserAdopted, lib: lib.filter((l): l is string => typeof l === "string").map((l) => /^lib\..*\.d\.ts$/.test(l) ? l : `lib.${l.toLowerCase()}.d.ts`) };
   }
   return { configFile, options: { ...BASE_OPTIONS, ...adopted, ...strictFrontendForced(), ...FORCED_OPTIONS, ...browserLib() }, diags };
 }
@@ -305,6 +385,21 @@ function strictFrontendForced(): Partial<ts.Ts7CompilerOptions> {
     ...(sf.noUncheckedIndexedAccess ? { noUncheckedIndexedAccess: true } : {}),
     ...(sf.exactOptionalPropertyTypes ? { exactOptionalPropertyTypes: true } : {}),
   } as Partial<ts.Ts7CompilerOptions>;
+}
+
+/** nodeHost (a Node realm on the browser target): @types/node, and each package the project's tsconfig lists in
+ * compilerOptions.types (an Electron app's "electron", whose declarations add `process.parentPort`), as program roots.
+ * A module that imports none of them still sees the realm's globals, as tsc does with the same tsconfig. */
+function nodeHostTypeRoots(entryPath: string): string[] {
+  const configFile = projectConfig() ?? ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
+  const listed = configFile ? parsedBrowserOptions(configFile)?.["types"] : undefined;
+  const names = ["node", ...(Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [])];
+  const roots: string[] = [];
+  for (const name of new Set(names)) {
+    const file = resolveTypeDirective(name, entryPath);
+    if (file !== null && !roots.includes(file)) roots.push(file);
+  }
+  return roots;
 }
 
 /** The target project's @types/node, resolved with the OWN resolver's
@@ -347,6 +442,8 @@ export interface LoadResult {
    * declaration surface. */
   externalTypeSpecifiersByFile: ReadonlyMap<string, readonly string[]>;
   projectWorld: () => ts.Program;
+  /** Compiled-in packages that publish no types, when the project world reads them untyped (untypedStaticPackages). */
+  untypedPackages?: readonly string[];
 }
 
 function declarationReexportTarget(fromFile: string, specifier: string): string | null {
@@ -434,6 +531,55 @@ function npmStaticDeclarationFunctionsOf(services: FrontendServices, entryPath: 
     }
   });
   return functions;
+}
+
+/** A package's declared types across its declaration closure; a name two files declare differently is dropped. A type
+ * one of them imports from another of the package's files (`import type { OmitUndefined } from "./types"`) comes along
+ * unexported, with the types that file's declaration names; where the name already means another type, the importing
+ * type is dropped. */
+function npmStaticDeclarationTypesOf(services: FrontendServices, entryPath: string): NpmStaticDeclarationTypes {
+  const types = new Map<string, NpmStaticDeclarationType | null>();
+  const parsed = new Map<string, NpmStaticDeclarationTypes>();
+  const importing: { path: string; name: string; entry: NpmStaticDeclarationType }[] = [];
+  visitNpmStaticDeclarationClosure(services, entryPath, (path, source) => {
+    const declared = parseNpmStaticDeclarationTypes(services.parse(path, source, "ts"));
+    parsed.set(path, declared);
+    for (const [name, entry] of declared) {
+      if (entry !== null && entry.imports.size > 0) importing.push({ path, name, entry });
+      const prior = types.get(name);
+      if (prior === undefined) types.set(name, entry);
+      else if (prior !== null && entry !== null && prior.comment === entry.comment) types.set(name, { ...prior, exported: prior.exported || entry.exported });
+      else types.set(name, null);
+    }
+  });
+  const typesIn = (path: string): NpmStaticDeclarationTypes => {
+    let declared = parsed.get(path);
+    if (declared === undefined) {
+      const source = trackedReadFile(path);
+      declared = source === null ? new Map() : parseNpmStaticDeclarationTypes(services.parse(path, source, "ts"));
+      parsed.set(path, declared);
+    }
+    return declared;
+  };
+  const bring = (path: string, name: string): boolean => {
+    const entry = typesIn(path).get(name) ?? null;
+    const prior = types.get(name);
+    if (entry === null || prior === null) return false;
+    if (prior !== undefined) return prior.comment === entry.comment;
+    types.set(name, { ...entry, exported: false });
+    if (entry.deps.every((dep) => reach(path, entry, dep))) return true;
+    types.set(name, null);
+    return false;
+  };
+  const reach = (path: string, entry: NpmStaticDeclarationType, dep: string): boolean => {
+    const from = entry.imports.get(dep);
+    const target = from === undefined ? path : declarationReexportTarget(path, from);
+    return target !== null && bring(target, dep);
+  };
+  for (const { path, name, entry } of importing) {
+    if (types.get(name)?.comment === entry.comment && ![...entry.imports.keys()].every((dep) => reach(path, entry, dep))) types.set(name, null);
+  }
+  return types;
 }
 
 function npmStaticDeclarationPropertiesOf(services: FrontendServices, entryPath: string): NpmStaticDeclarationProperties {
@@ -639,6 +785,8 @@ function loadProgram7(
   /** A program that is only checked for diagnostics (the npm-static authored world), never lowered: static root discovery then
    * asks for just the symbols it reads, not the whole-file symbol sweeps lowering relies on. */
   diagnosticsOnly = false,
+  /** node_modules JavaScript stays out of the program: a package without declarations is an untyped module. */
+  packagesUntyped = false,
 ): LoadResult & { disposeAll: () => void } {
   const config = adoptProjectConfig7(host, entryPath);
   const configuredPaths = config.options["paths"];
@@ -662,7 +810,7 @@ function loadProgram7(
   // compiles pay this; flagless builds keep the exact historical options.
   // Eight levels retain package-internal re-export chains such as Effect's;
   // the former four-level cap left valid bindings outside the checker graph.
-  if (npmStaticActive()) options.maxNodeModuleJsDepth = 8;
+  if (npmStaticActive() && !packagesUntyped) options.maxNodeModuleJsDepth = 8;
   // --provenance-sources: the registered entries become tsconfig "paths"
   // so tsgo's OWN resolution of the bare specifiers lands on the same
   // source files the preflight resolver answers — the checker types the
@@ -680,13 +828,17 @@ function loadProgram7(
   }
   // Browser target: lib.dom is the ambient world; Scriptc's Node-flavoured
   // ambients (TextEncoder, process, ...) would merge over the DOM's.
-  const coreRoots = browserTarget() ? [entryPath] : [entryPath, ambientDtsPath(), nodeTypes ?? fallbackDtsPath()];
+  // nodeHost: the realm's own declarations join, as tsc's `types` would load them (nodeHostTypeRoots).
+  const coreRoots = browserTarget() ? [entryPath, ...(nodeHost() ? nodeHostTypeRoots(entryPath) : [])] : [entryPath, ambientDtsPath(), nodeTypes ?? fallbackDtsPath()];
   const programRoots = [...coreRoots];
-  // Browser target: the project's own .d.ts files (Window augmentations, Vite env types).
+  // Browser target: the project's own .d.ts files (Window augmentations, Vite env types), from the config the program
+  // compiles under (CompileBaseOptions.projectConfig), else the entry's nearest.
   if (browserTarget()) {
-    const configFile = ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
+    const configFile = projectConfig() ?? ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
     const list = (dir: string) => { try { return browserReaddir(dir).map(name => ({ name, dir: browserStat(`${dir}/${name}`).isDirectory() })); } catch { return []; } };
-    programRoots.push(...projectDeclarationRoots(configFile, p => { try { return browserRead(p, "utf8"); } catch { return undefined; } }, list));
+    // A twin that gives way to its JavaScript is hidden from the checker: as a root it would be a missing file.
+    programRoots.push(...projectDeclarationRoots(configFile, p => { try { return browserRead(p, "utf8"); } catch { return undefined; } }, list)
+      .filter((root) => projectDtsRuntimeSibling(root) === null));
   }
   // Batch (shared host only): one program rooted at every batch entry serves
   // each compile of the batch; the entry is this compile's own file.
@@ -807,7 +959,7 @@ export function loadProgram(
   const declarationProperties = new Map<string, NpmStaticDeclarationProperties>();
   const projectionOwners = new Map<string, string | null>();
   for (const pkg of npmStaticPackages) {
-    const resolved = resolveBareModule(entryPath, pkg, "types-only");
+    const resolved = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "types-only");
     if (
       resolved === null ||
       resolved.packageName !== pkg ||
@@ -819,7 +971,7 @@ export function loadProgram(
     const properties = npmStaticDeclarationPropertiesOf(services, resolved.typesFile);
     const classNames = new Set([...overloads.keys(), ...properties.keys()]);
     if (classNames.size === 0) continue;
-    const runtime = resolveBareModule(entryPath, pkg, "js-only");
+    const runtime = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "js-only");
     if (runtime === null || !isJsSourceFileName(runtime.typesFile)) continue;
     const runtimeSource = trackedReadFile(runtime.typesFile);
     if (runtimeSource === null) continue;
@@ -881,17 +1033,31 @@ export function loadProgram(
   // return boundary.
   const declarationFunctions = new Map<string, NpmStaticDeclarationFunctions>();
   for (const pkg of npmStaticPackages) {
-    const resolved = resolveBareModule(entryPath, pkg, "types-only");
+    const resolved = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "types-only");
     const typesTwin = `@types/${pkg.startsWith("@") ? pkg.slice(1).replace("/", "__") : pkg}`;
     if (resolved === null || (resolved.packageName !== pkg && resolved.packageName !== typesTwin) ||
         !/\.d\.(?:ts|mts|cts)$/.test(resolved.typesFile)) continue;
     const functions = npmStaticDeclarationFunctionsOf(services, resolved.typesFile);
     if (functions.size === 0) continue;
-    const runtime = resolveBareModule(entryPath, pkg, "js-only");
+    const runtime = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "js-only");
     if (runtime === null || !isJsSourceFileName(runtime.typesFile)) continue;
     declarationFunctions.set(runtime.typesFile.split("\\").join("/"), functions);
   }
   setNpmStaticDeclarationFunctions(declarationFunctions);
+  // Declared types (type aliases and interfaces, `export type { … }`) ride on the runtime entry as JSDoc typedefs: with
+  // the declarations hidden, a type-only import would otherwise name nothing.
+  const declarationTypes = new Map<string, string>();
+  for (const pkg of npmStaticPackages) {
+    const resolved = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "types-only");
+    if (resolved === null || resolved.packageName !== pkg || !/\.d\.(?:ts|mts|cts)$/.test(resolved.typesFile)) continue;
+    const runtime = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg, "js-only");
+    if (runtime === null || !isJsSourceFileName(runtime.typesFile)) continue;
+    const runtimeSource = trackedReadFile(runtime.typesFile);
+    if (runtimeSource === null) continue;
+    const typedefs = npmStaticDeclarationTypedefs(npmStaticDeclarationTypesOf(services, resolved.typesFile), runtimeSource);
+    if (typedefs !== "") declarationTypes.set(runtime.typesFile.split("\\").join("/"), typedefs);
+  }
+  setNpmStaticDeclarationTypes(declarationTypes);
   // Workspace-package registrations reset per load (same discipline as the
   // npm-static set), then the opted-in names are probed UP FRONT: a
   // workspace-linked opt-in resolves to files whose realpaths carry no
@@ -902,25 +1068,62 @@ export function loadProgram(
   // resolver discovers their import edges.
   clearWorkspacePackages();
   for (const pkg of opts?.npmStatic ?? []) {
-    const probe = resolveBareModule(entryPath, pkg);
+    const probe = resolveBareModule(npmStaticOrigin(pkg, entryPath), pkg);
     if (probe?.workspaceDir !== undefined) registerWorkspacePackage(probe.packageName, probe.workspaceDir);
   }
   // Declaration-twin hiding is scoped to the entry's own package realm
   // (see projectDtsRuntimeSibling) — set before the host exists so the
-  // program never sees an out-of-realm twin hidden.
-  setProjectRealm(entryPath);
+  // program never sees an out-of-realm twin hidden. A program compiled under
+  // another project's config (projectConfig: a native page program's worker
+  // module) takes that project's realm, so a module both reach is read the
+  // same way in both, its twins hidden or kept alike.
+  setProjectRealm(projectConfig() ?? entryPath);
+  const configFile = projectConfig() ?? ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
+  legacyDecorators = configFile !== null && inheritedOption(configFile, "experimentalDecorators") === true;
+  catchIsAny = configFile !== null && (inheritedOption(configFile, "useUnknownInCatchVariables") ?? inheritedOption(configFile, "strict")) === false;
+  elideImports = legacyDecorators && !["verbatimModuleSyntax", "isolatedModules", "emitDecoratorMetadata"].some((key) => inheritedOption(configFile!, key) === true);
+  projectChecksJs = configFile !== null && inheritedOption(configFile, "checkJs") === true;
   // Two fs shadows compose: --npm-static's per-package hiding, and the
   // always-on project declaration-TWIN hiding (a .d.ts beside runtime JS
   // outside node_modules — the classic typed-JS-library entry — must not exist for
   // the checker, so its resolution lands on the JS Node actually loads;
   // resolve.ts answers the same sibling for scriptc's own edges).
-  const npmShadow = npmStaticFsShadow(services);
+  const npmShadow = npmStaticFsShadow(services, (path, text) => {
+    const source = activeSourceRewrite?.(path, text) ?? text;
+    return /\.[cm]?js$/.test(path) ? withJsRewritten(path, source) : withMemberKeysRewritten(source);
+  });
+  // In a native page program, and for a WasmGC program's statically imported twins, a JavaScript module whose declaration
+  // twin is hidden carries that twin's types as JSDoc typedefs, after its own text: a type-only import of them would
+  // otherwise name nothing.
+  setImportedTwins([]);
+  const carriesTypes = (twin: string): boolean => (browserTarget() && llvmLaneTarget()) || isImportedTwin(twin);
+  const twinTypes = new Map<string, string>();
+  const withTwinTypes = (path: string, text: string | undefined): string | undefined => {
+    const js = /\.([mc]?)js$/.exec(path);
+    if (js === null) return text;
+    const twin = `${path.slice(0, -js[0].length)}.d.${js[1]}ts`;
+    if (!carriesTypes(twin)) return text;
+    let typedefs = twinTypes.get(path);
+    if (typedefs === undefined) {
+      const source = projectDtsRuntimeSibling(twin) !== null && trackedFileExists(twin) ? trackedReadFile(path) : null;
+      typedefs = source === null ? "" : npmStaticDeclarationTypedefs(npmStaticDeclarationTypesOf(services, twin), source);
+      twinTypes.set(path, typedefs);
+    }
+    if (typedefs === "") return text;
+    const own = text ?? trackedReadFile(path);
+    return own === null ? text : own + typedefs;
+  };
+  let hidTwin = false;
   const fsShadow = {
     // A source file reaches the checker through the active source rewrite (setSourceRewrite: the migration rules),
     // then, a .tsx/.jsx file with JSX, rewritten into calls of its JSX runtime (jsx-rewrite.ts).
-    readFile: (path: string) => npmShadow?.readFile(path) ?? shadowSource(path),
-    hideFile: (path: string) =>
-      (npmShadow?.hideFile(path) ?? false) || projectDtsRuntimeSibling(path) !== null,
+    readFile: (path: string) => npmShadow?.readFile(path) ?? withTwinTypes(path, shadowSource(path)),
+    hideFile: (path: string) => {
+      if (npmShadow?.hideFile(path) ?? false) return true;
+      if (projectDtsRuntimeSibling(path) === null) return false;
+      hidTwin ||= carriesTypes(path);
+      return true;
+    },
   };
   // Opt-in for serial test runners (SCRIPTC_SHARE_TS7_HOST=1): one tsgo
   // server per directory serves every compile, so lib.dom and the rest of the
@@ -933,25 +1136,42 @@ export function loadProgram(
   if (shared && !sharedHostCurrent(shared)) { retireSharedHost(shareKey!, shared); shared = undefined; }
   if (shareKey !== null && !shared) { shared = services.createProgramHost({ cwd: dirname(entryPath), fsShadow }); sharedHosts.set(shareKey, shared); sharedHostSet.add(shared); }
   frontendStamp("start");
-  const host = shared ?? services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
+  let host = shared ?? services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
   frontendStamp("host");
   const closeHost = () => { if (!shared) host.close(); };
   try {
-    const load = loadProgram7(host, entryPath, externalTypes);
+    let load = loadProgram7(host, entryPath, externalTypes);
     if (shared) recordSharedHostFiles(shared, load.program);
+    // The JavaScript that replaces a twin can import further ones. A host keeps the files it has read: each round has its own.
+    for (let twins = staticallyImportedTwins(load.program, []); twins !== null; twins = staticallyImportedTwins(load.program, twins)) {
+      setImportedTwins(twins);
+      load.disposeAll();
+      closeHost();
+      shared = undefined;
+      host = services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
+      load = loadProgram7(host, entryPath, externalTypes);
+    }
     frontendStamp("load");
     let authoredHost: ts.Ts7Host | null = null;
     let authoredLoad: ReturnType<typeof loadProgram7> | null = null;
+    const untypedPackages = untypedStaticPackages(npmStaticPackages, entryPath);
     return {
       ...load,
       services,
-      projectWorld: npmStaticPackages.length === 0 ? load.projectWorld : () => {
+      untypedPackages,
+      projectWorld: () => {
+        // Those hidden declaration twins count as packages' do: the app was written to them.
+        if (npmStaticPackages.length === 0 && !hidTwin) return load.projectWorld();
         // Check authored code against the package's published declarations.
         // Runtime bodies still lower from JavaScript in the original world;
         // inference there must not manufacture errors in valid user code.
         if (!authoredLoad) {
-          authoredHost = services.createProgramHost({ cwd: dirname(entryPath) });
-          authoredLoad = loadProgram7(authoredHost, entryPath, externalTypes, true);
+          // Legacy decorators stay rewritten: the options it checks with are the rewritten program's.
+          authoredHost = services.createProgramHost({ cwd: dirname(entryPath), fsShadow: {
+            readFile: (path: string) => legacyDecorators && /\.(tsx|[cm]?ts)$/.test(path) ? shadowSource(path) : undefined,
+            hideFile: () => false,
+          } });
+          authoredLoad = loadProgram7(authoredHost, entryPath, externalTypes, true, untypedPackages.length > 0);
         }
         return authoredLoad.projectWorld();
       },
@@ -969,6 +1189,90 @@ export function loadProgram(
     throw error;
   }
 }
+
+/** On the WasmGC lane, `known` and the further per-format declaration twins (`lib.d.mts` beside `lib.mjs`) that the program
+ * imports values from with a static import; null when there are none. Nothing there could run such a module: every use of
+ * the import was refused. */
+function staticallyImportedTwins(program: ts.Program, known: readonly string[]): string[] | null {
+  if (!wasmGcLaneTarget() || llvmLaneTarget()) return null;
+  const files = program.getSourceFiles(), twins = new Set(files.map((sf) => sf.fileName).filter((f) => formatTwinSibling(f) !== null));
+  if (twins.size === 0) return null;
+  const found = files.filter((sf) => !sf.isDeclarationFile && !isNodeModulesPath(sf.fileName))
+    .flatMap((sf) => orderedImportsOf(program, sf).map(({ dep }) => dep?.fileName)).filter((f): f is string => f !== undefined && twins.has(f) && !known.includes(f));
+  return found.length === 0 ? null : [...new Set([...known, ...found])];
+}
+
+/** The compiled-in packages that publish no declarations (none of their own, no @types), on the lanes with native any.
+ * Nothing the program's author wrote says what such a package's values are: the types inferred from its JavaScript are the
+ * compiler's, and they miss what a constructor defines through `Object.defineProperties` or an alias of `this`. So the
+ * project world reads these packages untyped, and an error in authored code counts only when both worlds report it. A place
+ * only the inferred types refuse compiles on any. */
+function untypedStaticPackages(packages: readonly string[], entryPath: string): string[] {
+  if (!nativeAnyEnabled()) return [];
+  return packages.filter((pkg) => {
+    const types = resolveBareModule(entryPath, pkg, "types-only");
+    return types === null || !/\.d\.(?:ts|mts|cts)$/.test(types.typesFile);
+  });
+}
+
+/** Whether the project asks tsc to check its JavaScript (`checkJs`). The compiler always has the checker read it, for types. */
+let projectChecksJs = false;
+
+/** Errors JavaScript itself has, in the checker's 2xxx range: a name, a constructor or a default export declared twice. */
+const PLAIN_JS_CODES: ReadonlySet<number> = new Set([2300, 2392, 2451, 2528]);
+
+/** `override` codes (the modifier is missing, or the base class has no such member). The modifier changes nothing at run
+ * time, and a fenced base class keeps its members in another form. */
+const OVERRIDE_TSC_CODES: ReadonlySet<number> = new Set([4112, 4113, 4114, 4115, 4116, 4117]);
+
+/** An import the package's JavaScript does not satisfy (no such export, no default export, not a module). */
+const MODULE_SURFACE_CODES: ReadonlySet<number> = new Set([1192, 2305, 2306, 2307, 2497, 2613, 2614, 2724]);
+/** A declaration left without a type (noImplicitAny): what a package without types leaves behind, as in a callback it takes. */
+const IMPLICIT_ANY_CODES: ReadonlySet<number> = new Set([7005, 7006, 7008, 7010, 7011, 7016, 7018, 7019, 7022, 7023, 7024, 7031, 7034, 7053]);
+
+/** The program's classes that extend a class of one of `packages`, directly or through each other, by name. The checker drops
+ * an untyped base class, and with it every inherited member (TS2339 and TS4112 at each use). */
+function classesOverUntyped(program: ts.Program, packages: readonly string[]): ReadonlySet<string> {
+  const bases = new Map<string, string[]>(), found = new Set<string>();
+  for (const sf of program.getSourceFiles()) {
+    if (sf.isDeclarationFile || isNodeModulesPath(sf.fileName)) continue;
+    const imported = new Set<string>();
+    for (const s of sf.statements) {
+      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !packages.includes(packageNameOfSpecifier(s.moduleSpecifier.text))) continue;
+      const named = s.importClause?.namedBindings;
+      if (s.importClause?.name) imported.add(s.importClause.name.text);
+      if (named) for (const name of ts.isNamespaceImport(named) ? [named.name] : named.elements.map((e) => e.name)) imported.add(name.text);
+    }
+    ts.walkPreorder(sf, (n) => {
+      if (!(ts.isClassDeclaration(n) || ts.isClassExpression(n))) return undefined;
+      const name = n.name?.text ?? (ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name.text : undefined);
+      let base: ts.Node | undefined = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+      while (base && ts.isPropertyAccessExpression(base)) base = base.expression;
+      if (name === undefined || !base || !ts.isIdentifier(base)) return undefined;
+      if (imported.has(base.text)) found.add(name);
+      else bases.set(name, [...(bases.get(name) ?? []), base.text]);
+      return undefined;
+    });
+  }
+  for (let size = -1; size !== found.size;) {
+    size = found.size;
+    for (const [name, over] of bases) if (over.some((b) => found.has(b))) found.add(name);
+  }
+  return found;
+}
+
+/** The file Node did not find when an installed package names an entry that is not there (a workspace package before its
+ * build), or null when the package itself was not found. */
+const unbuiltEntry = (message: string): string | null => /^Cannot find module '([^']+)' imported from /.exec(message)?.[1] ?? null;
+
+/** Whether `pos` is in an import that loads a value: not in a type-only import, nor in a type elsewhere in the file. */
+function inValueImport(sf: ts.SourceFile | undefined, pos: number | undefined): boolean {
+  const at = pos === undefined ? undefined : sf?.statements.find((s) => s.getStart(sf) <= pos && pos < s.getEnd());
+  if (!at || pos === undefined || !ts.isImportDeclaration(at) || at.importClause?.isTypeOnly) return false;
+  const named = at.importClause?.namedBindings;
+  return !(named && ts.isNamedImports(named) && named.elements.some((e) => e.isTypeOnly && e.getStart(sf) <= pos && pos < e.getEnd()));
+}
+
 /** SCRIPTC_TIMING=1: the frontend's own phases (tsgo host, program load, the preflight's tsc gate), as the lowering's. */
 const frontendTiming = process.env["SCRIPTC_TIMING"] === "1";
 let frontendStampLast = 0;
@@ -1095,6 +1399,21 @@ function suppressedJsStrictness7(d: ts.Diagnostic): boolean {
     return ts.flattenDiagnosticMessageText(d, "\n").includes("'any'");
   }
   return false;
+}
+
+/** noUnusedLocals / noUnusedParameters codes (a declaration nothing reads). */
+const UNUSED_TSC_CODES: ReadonlySet<number> = new Set([6133, 6138, 6192, 6196, 6198, 6199, 6205]);
+
+/** A declaration left unread by the active source rewrite: a partial build's fence replaces a body, and the imports and
+ * locals only that body read become unused. That is the fence's doing, not the program's, so in a file the rewrite
+ * changed the project's noUnused* settings do not refuse it. Nor does an `override` modifier in any file. */
+function rewriteLeftUnused(p: ts.Program, d: ts.Diagnostic): boolean {
+  if (activeSourceRewrite === null || d.fileName === undefined) return false;
+  if (OVERRIDE_TSC_CODES.has(d.code)) return true;
+  if (!UNUSED_TSC_CODES.has(d.code)) return false;
+  let original: string;
+  try { original = browserRead(d.fileName, "utf8"); } catch { return false; }
+  return p.getSourceFile(d.fileName)?.text !== original;
 }
 
 /** The specifier of a `require("...")` call: the callee is the bare
@@ -2332,6 +2651,22 @@ function preflight7(load: LoadResult): {
     if (insideBlockComment(sf.text, d.pos)) return true;
     return d.code === 2300 && commentDup.has(`${d.fileName}:${sf.text.slice(d.pos, d.end)}`);
   };
+  /* The program's own JavaScript, on the lanes with native any, in a project that does not ask for `checkJs`: the author's tsc
+   * reports nothing here, and the build reports nothing for a compiled-in package's JavaScript. Most codes are relaxed in
+   * JavaScript on every lane (JS_RELAXED_TSC_CODES); here the rest are too (a write to a `@readonly` field, a global
+   * nothing declares). What JavaScript itself refuses still counts, as it does in an unchecked file under tsc. */
+  const uncheckedJs = new Map<string, boolean>();
+  const uncheckedJsSuppressed = (p: ts.Program, d: ts.Diagnostic, commentDup: Set<string>): boolean => {
+    if (!nativeAnyEnabled() || projectChecksJs || d.fileName === undefined || d.pos === undefined || !isJsSourceFileName(d.fileName)) return false;
+    const text = p.getSourceFile(d.fileName)?.text ?? "";
+    let unchecked = uncheckedJs.get(d.fileName);
+    if (unchecked === undefined) uncheckedJs.set(d.fileName, unchecked = !/^\s*\/\/\s*@ts-check\b/m.test(text.slice(0, 4096)));
+    if (!unchecked) return false;
+    if (insideBlockComment(text, d.pos)) return true;
+    // (1016: a required parameter after one the JSDoc calls optional.)
+    if (d.code === 1016 || (d.code === 2300 && commentDup.has(`${d.fileName}:${text.slice(d.pos, d.end)}`))) return true;
+    return d.code >= 2000 && !PLAIN_JS_CODES.has(d.code);
+  };
   /* A workspace member installed by COPY ships its JS inside node_modules,
    * where depth-0 exclusion keeps it out of the checker's program — an
    * UNTYPED member then types as an implicit-any module (TS7016) at every
@@ -2374,6 +2709,7 @@ function preflight7(load: LoadResult): {
       (d) =>
         d.category === ts.DiagnosticCategory.Error &&
         !suppressedJsStrictness7(d) &&
+        !rewriteLeftUnused(p, d) &&
         !npmStaticFileSuppressed(d) &&
         !nodeModulesJsSuppressed(d) &&
         !vendoredBundleSuppressed(p, d) &&
@@ -2381,7 +2717,8 @@ function preflight7(load: LoadResult): {
         !inferredJsDiagnosticSuppressed(p, d) &&
         !isNpmStaticSubclassArgument(p, d) &&
         !workspaceImplicitAnySuppressed(p, d) &&
-        !jsdocTypeSuppressed(p, d, commentDup),
+        !jsdocTypeSuppressed(p, d, commentDup) &&
+        !uncheckedJsSuppressed(p, d, commentDup),
     );
   };
 
@@ -2416,7 +2753,21 @@ function preflight7(load: LoadResult): {
     // errors, and a slip in one file costs a few files' check rather than the whole program's (3-4 s per large module).
     const erroring = new Set(tscErrors.flatMap((d) => (d.fileName === undefined ? [] : [d.fileName])));
     const programWide = tscErrors.some((d) => d.fileName === undefined);
-    for (const d of errorsOf(load.projectWorld(), programWide ? undefined : erroring)) diags.push(toPassthrough(d));
+    const projectErrors = errorsOf(load.projectWorld(), programWide ? undefined : erroring);
+    if (!load.untypedPackages?.length) for (const d of projectErrors) diags.push(toPassthrough(d));
+    else {
+      // Compared by text: the project world reads the files as written, so a rewritten file's positions differ.
+      const key = (d: ts.Diagnostic): string => `${d.fileName}\0${d.code}\0${ts.flattenDiagnosticMessageText(d, "\n")}`;
+      const inferred = new Set(tscErrors.map(key));
+      const over = classesOverUntyped(program, load.untypedPackages);
+      const inherited = (d: ts.Diagnostic): boolean => OVERRIDE_TSC_CODES.has(d.code) || ((d.code === 2339 || d.code === 2551) &&
+        (/ on type '([^']+)'/.exec(ts.flattenDiagnosticMessageText(d, "\n"))?.[1]?.match(/[$\w]+/g)?.some((name) => over.has(name)) ?? false));
+      const own = projectErrors.filter((d) => inferred.has(key(d)) && !IMPLICIT_ANY_CODES.has(d.code) && !inherited(d));
+      const reported = new Set(own.map(key));
+      // (An import of a name the package does not export fails when the module loads, types or not.)
+      for (const d of tscErrors) if (MODULE_SURFACE_CODES.has(d.code) && !reported.has(key(d)) && inValueImport(program.getSourceFile(d.fileName ?? ""), d.pos)) own.push(d);
+      for (const d of own) diags.push(toPassthrough(d));
+    }
   }
   frontendStamp("preflight.tsc-gate");
 
@@ -2765,7 +3116,9 @@ function preflight7(load: LoadResult): {
           if (refusal !== null) {
             const ambientNote = ambientDeclared(spec)
               ? `the '${spec}' module (it exists only as an ambient 'declare module' type surface — there is no runtime module to import)`
-              : `the '${spec}' package (nothing installed resolves it)`;
+              : unbuiltEntry(refusal.message) !== null
+                ? `the '${spec}' package (it is installed, but its entry ${unbuiltEntry(refusal.message)} does not exist: is the package built?)`
+                : `the '${spec}' package (nothing installed resolves it)`;
             refuse(refusal.message, "%Error", ambientNote);
             continue;
           }
@@ -3680,6 +4033,15 @@ export function isJsSourceFile(sf: ts.SourceFile): boolean {
   return isJsSourceFileName(sf.fileName);
 }
 
+/** A file whose refusals become throws at run time instead of failing the build: JavaScript, and with experimentalTsFences
+ * TypeScript too (partial builds). */
+export const defersRefusals = (sf: ts.SourceFile): boolean => isJsSourceFile(sf) || tsFencesEnabled();
+
+/** JavaScript source on the native page lane with native any (experimentalTsNativeAny): there the checker's types of
+ * values it inferred from JavaScript are descriptions, so a slot holds what JavaScript would put in it. */
+export const untypedPageJs = (node: ts.Node): boolean =>
+  nativePageWithoutEngine() && nativeAnyEnabled() && isJsSourceFile(node.getSourceFile());
+
 /** `import type …` declarations and named clauses whose every element is
  * `type`-qualified are ERASED by tsc at emit — Node's module graph has no
  * edge there, so module order, cycle detection, init calls, and the
@@ -3925,8 +4287,18 @@ export function isCjsExportTableLiteral(obj: ts.ObjectLiteralExpression): boolea
  * for its verification checks and for a build that runs them as a preprocessor. It answers a file's new text, or
  * undefined to leave the file as it is. A load with one active never shares a checker host. */
 let activeSourceRewrite: ((path: string, text: string) => string | undefined) | null = null;
-export function setSourceRewrite(rewrite: ((path: string, text: string) => string | undefined) | null): void {
+let activeRewriteIdentity = "";
+let unnamedRewrites = 0;
+/** `identity` names the rewrite's edits for the executable cache, whose key otherwise knows the files on disk only. A
+ * rewrite without one is never taken for another build's. */
+export function setSourceRewrite(rewrite: ((path: string, text: string) => string | undefined) | null, identity?: string): void {
   activeSourceRewrite = rewrite;
+  activeRewriteIdentity = rewrite ? identity ?? `${process.pid}-${Date.now()}-${++unnamedRewrites}` : "";
+}
+
+/** What names the source rewrite in force ("" for none). */
+export function sourceRewriteIdentity(): string {
+  return activeRewriteIdentity;
 }
 
 /** The source rewrite in force (a caller composing its own with it: a partial build inside a migrated one). */
@@ -3934,20 +4306,62 @@ export function getSourceRewrite(): ((path: string, text: string) => string | un
   return activeSourceRewrite;
 }
 
-/** A source file as the checker reads it: the active source rewrite, then a .tsx or .jsx file's JSX rewritten into
- * runtime calls (jsx-rewrite.ts); undefined when neither changes it. One JSX rewrite per file text. */
-const jsxRewrites = new Map<string, { text: string; out: string | null }>();
+/** A source file as the checker reads it: the active source rewrite, then the syntax rewrites (withSyntaxRewritten);
+ * undefined when neither changes it. */
 function shadowSource(path: string): string | undefined {
-  const jsx = /\.(tsx|jsx)$/.test(path);
-  if (!jsx && activeSourceRewrite === null) return undefined;
   if (!/\.(tsx|jsx|ts|mts|cts|js|mjs|cjs)$/.test(path)) return undefined;
+  if (activeSourceRewrite === null && !legacyDecorators && !/\.(tsx|jsx|[cm]?js)$/.test(path)) return undefined;
   let text: string;
   try { text = browserRead(path, "utf8"); } catch { return undefined; }
-  const migrated = activeSourceRewrite?.(path, text) ?? text;
-  if (!jsx) return migrated === text ? undefined : migrated;
-  const known = jsxRewrites.get(path);
-  const out = known && known.text === migrated ? known.out : rewriteJsx(path, migrated, parseSourceFile);
-  if (!known || known.text !== migrated) jsxRewrites.set(path, { text: migrated, out });
-  const result = out ?? migrated;
+  const result = withSyntaxRewritten(path, activeSourceRewrite?.(path, text) ?? text);
   return result === text ? undefined : result;
+}
+
+/** Whether the project's tsconfig sets `experimentalDecorators` (itself or through `extends`). Set per program load. */
+let legacyDecorators = false;
+/** Whether the project's own tsconfig types a catch variable `any` (`useUnknownInCatchVariables: false`, or `strict: false`
+ * without it). Set per program load. */
+let catchIsAny = false;
+export const projectCatchIsAny = (): boolean => catchIsAny;
+/** What a project's `useUnknownInCatchVariables: false` does to the build. "annotated": its migration edits annotate every
+ * catch variable the program reads (migrate's catch-any), so the setting changes nothing and the checker runs with it on.
+ * "project": project-gen's own builds, which read the sources before those edits, check them as the project does. */
+type CatchSetting = "refused" | "annotated" | "project";
+let catchSetting: CatchSetting = "refused";
+export const getCatchSetting = (): CatchSetting => catchSetting;
+export const setCatchSetting = (to: CatchSetting): void => { catchSetting = to; };
+/** Whether such a project also leaves imports to TypeScript's emit, which drops the ones used only as types. */
+let elideImports = false;
+
+/** A file's text (after the source rewrite) as the checker reads it: a .tsx or .jsx file's JSX rewritten into runtime
+ * calls (jsx-rewrite.ts), and under `experimentalDecorators` a TypeScript file's decorators into calls
+ * (legacy-decorators.ts); any other file as it is. The offsets of the diagnostics in such a file are offsets into this
+ * text (a partial build fences there). One rewrite per file text. */
+const syntaxRewrites = new Map<string, { text: string; legacy: boolean; out: string }>();
+const withMemberKeysRewritten = (text: string): string => {
+  const hoisted = rewriteHoistedMemberKeys(text) ?? text;
+  return rewriteRegisteredMemberKeys(hoisted) ?? hoisted;
+};
+const withJsRewritten = (path: string, text: string): string => {
+  const keyed = withMemberKeysRewritten(text);
+  if (!browserTarget()) return keyed;
+  if (!llvmLaneTarget()) return rewriteComputedErrorBases(path, keyed, parseSourceFile) ?? keyed;
+  const decorated = rewriteDecoratedMembers(path, keyed, parseSourceFile) ?? keyed;
+  const fields = rewriteStaticBlockFields(path, decorated, parseSourceFile) ?? decorated;
+  return (nativeAnyEnabled() ? rewriteAsyncMethodBodies(path, fields, parseSourceFile) : null) ?? fields;
+};
+export function withSyntaxRewritten(path: string, text: string): string {
+  if (/\.[cm]?js$/.test(path)) return withJsRewritten(path, text);
+  const jsx = /\.(tsx|jsx)$/.test(path);
+  const legacy = legacyDecorators && /\.(tsx|[cm]?ts)$/.test(path) && !/[\\/]node_modules[\\/]/.test(path);
+  if (!jsx && !legacy) return text;
+  const known = syntaxRewrites.get(path);
+  if (known && known.text === text && known.legacy === legacy) return known.out;
+  let out = legacy ? withMemberKeysRewritten(text) : text;
+  if (legacy) out = rewriteLegacyDecorators(path, out, parseSourceFile) ?? out;
+  if (jsx) out = rewriteJsx(path, out, parseSourceFile) ?? out;
+  // After the JSX: its factory (`React.createElement`) is a use of an import the source does not name.
+  if (legacy && elideImports) out = rewriteTypeOnlyImports(path, out, parseSourceFile) ?? out;
+  syntaxRewrites.set(path, { text, legacy, out });
+  return out;
 }

@@ -1,10 +1,11 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, STRING, RUNTIME_ERROR_CLASSES, typeEquals, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, DYN, F64, STRING, RUNTIME_ERROR_CLASSES, typeEquals, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { transformStmtList } from "../../ir/traverse.js";
 import { isJsSourceFile, locOf } from "../program.js";
-import { newFnCtx, type Lowerer } from "./lowerer.js";
+import { exactClassCapsules } from "../browser-target.js";
+import { newFnCtx, nodeThrowExpr, type Lowerer } from "./lowerer.js";
 import { classMemberNameOf, findGenericMethodOn, findMethodOn, genericOverrideBelow, type ClassInfo } from "./lower-classes.js";
 import { canEraseGenericInstance, erasedGenericInstance, funcTypeFromParamShapes, implicitDefaultInstance, type GenericFnInfo, type ParamShape } from "./lower-calls.js";
 import { errorToStringMethod } from "./error-methods.js";
@@ -104,6 +105,15 @@ export function erasableGenericMethod(lowerer: Lowerer, info: ClassInfo, method:
     !lowerer.overrideBelow(info, method) && !genericOverrideBelow(lowerer, info, method);
 }
 
+/** Whether `method` can be read as a value: a plain method, or a generic one with an implicit-parameter or erased instance (one
+ * whose erased signature does not map, such as a constructor-typed parameter, has none). */
+export function methodHasValue(lowerer: Lowerer, info: ClassInfo, method: string): boolean {
+  const generic = findMethodOn(lowerer, info, method) ? null : findGenericMethodOn(lowerer, info, method);
+  if (!generic) return true;
+  return (generic.info.implicitParams !== undefined && generic.declarer.decl !== undefined && !lowerer.overrideBelow(info, method) && !genericOverrideBelow(lowerer, info, method)) ||
+    erasableGenericMethod(lowerer, info, method, generic);
+}
+
 export function classMethodValue(lowerer: Lowerer, blame: ts.Node, info: ClassInfo, method: string, loc: SrcLoc): IrExpr | null {
   const found = findMethodOn(lowerer, info, method);
   const generic = found ? null : findGenericMethodOn(lowerer, info, method);
@@ -119,11 +129,12 @@ export function classMethodValue(lowerer: Lowerer, blame: ts.Node, info: ClassIn
   let callee: string;
   if (found) {
     owner = found.declarer;
-    if (found.sig.abstract) lowerer.unsupported("SC1090", blame, "values of abstract method declarations");
     params = found.sig.params;
     ret = found.sig.ret;
     callee = `%${owner.def.name}.${method}`;
-    if (!owner.builtinError) lowerer.noteEdge(callee);
+    // An abstract method's value runs the receiver's own implementation.
+    if (found.sig.abstract) { if (lowerer.overrideBelow(owner, method)) lowerer.noteVirtualEdge(owner, method); }
+    else if (!owner.builtinError) lowerer.noteEdge(callee);
   } else if (generic?.info.implicitParams && generic.declarer.decl &&
       !lowerer.overrideBelow(info, method) && !genericOverrideBelow(lowerer, info, method)) {
     owner = generic.declarer;
@@ -159,6 +170,8 @@ export function classMethodValue(lowerer: Lowerer, blame: ts.Node, info: ClassIn
       args: [{ kind: "libCall", fn: "dyn.this", args: [], type: DYN, loc }], type: receiverType, loc };
     const call: IrExpr = owner.builtinError ? {
       kind: "libCall", fn: "error.toString", args: [receiver], type: ret, loc,
+    } : found?.sig.abstract ? !lowerer.overrideBelow(owner, method) ? nodeThrowExpr(1, "", `this.${method} is not a function`, ret, loc) : {
+      kind: "virtualCall", className: owner.def.name, method, args: [receiver, ...thunkParams.map((p) => varRef(p.localId, p.type, loc))], type: ret, loc,
     } : {
       kind: "call", callee, args: [receiver, ...thunkParams.map((p) => varRef(p.localId, p.type, loc))], type: ret, loc,
     };
@@ -229,6 +242,57 @@ function reflectedMethodValue(lowerer: Lowerer, info: ClassInfo, method: string,
   }
 }
 
+/** Whether instances of `info` are boxed under their own class (exactClassCapsules): a program class whose root is one too.
+ * Then a value's key is its class: no arm looks for it under an ancestor's key. */
+export function boxedAsItsClass(info: ClassInfo): boolean {
+  if (!exactClassCapsules() || info.def.runtime || info.builtinEmitter || info.builtinStream || info.builtinError) return false;
+  for (let at = info.base; at; at = at.base) if (at.def.runtime || at.builtinEmitter || at.builtinStream || at.builtinError) return false;
+  return true;
+}
+
+/** The class a `dyn.typedRefIs` test of a value boxed under its own class names, with the local it tests, or null. */
+function classTestOf(lowerer: Lowerer, stmt: IrStmt): { local: string; key: string; receiver: IrExpr } | null {
+  if (stmt.kind !== "if" || stmt.else_ !== null || stmt.cond.kind !== "libCall" || stmt.cond.fn !== "dyn.typedRefIs") return null;
+  const [receiver, key] = stmt.cond.args;
+  if (receiver?.kind !== "varRef" || key?.kind !== "strLit" || !key.value.startsWith("object:")) return null;
+  const info = lowerer.classes.get(key.value.slice("object:".length));
+  return info && boxedAsItsClass(info) ? { local: receiver.localId, key: key.value, receiver } : null;
+}
+
+/** A generated table's run of class arms (one `if` per class, each testing the same value for exactly its class) as one
+ * switch by class (ir/class-case.ts). A value has one class, so the arms answer alike in any order. */
+export function foldClassArms(lowerer: Lowerer, functions: readonly IrFunction[]): void {
+  if (!exactClassCapsules()) return;
+  for (const fn of functions) {
+    if (!fn.name.startsWith("%") || fn.body.length < 3) continue;
+    const out: IrStmt[] = [];
+    for (let i = 0; i < fn.body.length;) {
+      const first = classTestOf(lowerer, fn.body[i]!);
+      const keys = new Set<string>();
+      let end = i;
+      if (first && fn.locals.some((local) => local.id === first.local && !local.mutable)) {
+        for (; end < fn.body.length; end++) {
+          const test = classTestOf(lowerer, fn.body[end]!);
+          if (!test || test.local !== first.local || keys.has(test.key)) break;
+          keys.add(test.key);
+        }
+      }
+      if (!first || end - i < 3) {
+        out.push(...fn.body.slice(i, Math.max(end, i + 1)));
+        i = Math.max(end, i + 1);
+        continue;
+      }
+      const loc = fn.body[i]!.loc;
+      const table = [...keys].map((key, at) => `${at + 1} ${key}`).join("\n");
+      out.push({ kind: "switch", loc, disc: { kind: "libCall", fn: "dyn.classCase", args: [first.receiver, { kind: "strLit", value: table, type: STRING, loc }], type: F64, loc },
+        cases: fn.body.slice(i, end).map((stmt, at) => ({ test: { kind: "numLit", value: at + 1, type: F64, loc },
+          body: [{ kind: "block", body: stmt.kind === "if" ? stmt.then : [], loc }, { kind: "break", loc }] })) });
+      i = end;
+    }
+    if (out.length !== fn.body.length) fn.body = out;
+  }
+}
+
 /** Complete adapters after all native class bodies and instantiations exist. */
 export function finalizeClassMethodValues(lowerer: Lowerer, functions: IrFunction[]): void {
   const byName = new Map(functions.map((fn) => [fn.name, fn]));
@@ -246,7 +310,12 @@ export function finalizeClassMethodValues(lowerer: Lowerer, functions: IrFunctio
           ], else_: null, loc },
         ], else_: null, loc });
       }
-      for (const info of lowerer.classes.values()) {
+      const ownerInfo = lowerer.classes.get(owner);
+      const byNumber = ownerInfo !== undefined && boxedAsItsClass(ownerInfo);
+      if (byNumber) branches.push({ kind: "if", cond: { kind: "libCall", fn: "dyn.classInstanceOf", args: [receiver,
+        { kind: "strLit", value: typeKey(fn.returnType), type: STRING, loc }], type: BOOL, loc },
+        then: [{ kind: "return", value: { kind: "dynCheck", value: receiver, type: fn.returnType, loc }, loc }], else_: null, loc });
+      else for (const info of lowerer.classes.values()) {
         const name = info.def.name;
         if (RUNTIME_ERROR_CLASSES.has(name)) continue;
         if (!lowerer.isSubclassOf(name, owner) && !lowerer.isSubclassOf(owner, name) && name !== owner) continue;

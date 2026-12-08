@@ -2,7 +2,10 @@
 import { InternalCompilerError } from "../../errors.js";
 import { undefinedArmTag } from "../../ir/analysis.js";
 import {
+  canConvertToDyn,
   canMarshalFuncIntoIsland,
+  funcHiddenParamCount,
+  dynHoldable,
   type IrExpr,
   type IrType,
   islandCallbackRet,
@@ -10,11 +13,13 @@ import {
   isRefCounted,
   isUnitType,
   STRING,
+  textCodecRecordClass,
   typeKey,
 } from "../../ir/ir.js";
 import { FN_ATTRS, releaseSym } from "./shapes.js";
 import type { LlvmEmitterContext, LlValue } from "./expr-context.js";
 import { f64Lit } from "./common.js";
+import { nativeDyn } from "../../frontend/browser-target.js";
 
 export function emitJsMarshal(
   host: LlvmEmitterContext,
@@ -30,6 +35,16 @@ export function emitJsMarshal(
     if (fallible) host.emitPendingCheck();
     return out;
   };
+  const byReference = (): LlValue => {
+    const d = B.tmp();
+    B.line(`${d} = call ptr @${host.dyn.toDynHelper(e.value.type)}(ptr ${v.name})`);
+    host.declare(`declare ptr @scr_jsval_from_program(ptr)`);
+    host.declare(`declare void @scr_dyn_release(ptr)`);
+    const t = B.tmp();
+    B.line(`${t} = call ptr @scr_jsval_from_program(ptr ${d})`);
+    B.line(`call void @scr_dyn_release(ptr ${d})`);
+    return host.own({ name: t, type: e.type });
+  };
   switch (e.value.type.kind) {
     case "f64":
       return simple("scr_jsval_from_f64", "double", false);
@@ -37,13 +52,16 @@ export function emitJsMarshal(
       return simple("scr_jsval_from_bool", "i1", false);
     case "string":
       return simple("scr_jsval_from_str", "ptr", false);
+    case "bigint":
+      // A bigint crossing IN (the host island carries BigInts: a WebAssembly i64, a BigInt the page keeps).
+      return simple("scr_jsval_from_bigint", "ptr", false);
     case "dyn":
       // A CHECKED-DYNAMIC (dyn) value entering the island: deep copy,
       // data kinds only — boxed functions/handles/promises throw the
       // catchable TypeError in the runtime, and a wrapped island value
       // unwraps to the SAME engine value (the identity round trip).
       // Transfer ownership to the island runtime.
-      return simple("scr_jsval_from_dyn", "ptr", true);
+      return simple(e.opaque ? "scr_jsval_from_posted" : "scr_jsval_from_dyn", "ptr", true);
     case "bytes":
       // A typed array crossing IN: a COPY (the boundary's copy stance).
       return simple("scr_jsval_from_bytes", "ptr", true);
@@ -55,12 +73,15 @@ export function emitJsMarshal(
       // when the scriptc promise settles (the async-callback return
       // bridge). from_promise takes ownership of a +1 — retain past
       // the borrowed frame temp. Transfer ownership to the island runtime.
-      const tag = islandPromisePayloadTag(e.value.type.inner);
+      // A checked-dynamic payload (an any-typed async function's promise crossing to a page method: `f(x).catch(...)`)
+      // settles the host's promise with its value as a host value: the host island's HI_PAYLOAD_DYN
+      // (scr_host_island.c), which the engine island does not have.
+      const tag = islandPromisePayloadTag(e.value.type.inner) ?? (e.value.type.inner.kind === "dyn" && host.hostIsland ? "dyn" : null);
       if (!tag)
         throw new InternalCompilerError(
           "llvm emitter bug: jsMarshal of a promise outside the bridge payload domain",
         );
-      const tagN = { void: 0, f64: 1, bool: 2, string: 3, jsval: 4, jsvalArr: 5 }[tag];
+      const tagN = { void: 0, f64: 1, bool: 2, string: 3, jsval: 4, jsvalArr: 5, dyn: 100 }[tag];
       host.declare(`declare ptr @scr_promise_retain(ptr)`);
       host.declare(`declare ptr @scr_jsval_from_promise(ptr, i32)`);
       const pr = B.tmp();
@@ -71,12 +92,21 @@ export function emitJsMarshal(
       host.emitPendingCheck();
       return out;
     }
+    case "classval": {
+      // A class itself crossing IN (an `any` argument of a fenced signature): it has no checked-dynamic view to cross
+      // by reference, so it crosses as JSON.stringify gives a function, undefined.
+      host.declare(`declare ptr @scr_jsval_undefined()`);
+      const t = B.tmp();
+      B.line(`${t} = call ptr @scr_jsval_undefined()`);
+      return host.own({ name: t, type: e.type });
+    }
     case "func": {
       // A closure entering the island as a host function: from_closure
       // retains it; the engine's finalizer releases it at teardown. The
       // per-signature adapter gives the runtime one uniform call shape.
       const fn = e.value.type;
-      const adapter = canMarshalFuncIntoIsland(fn)
+      const hidden = host.hostIsland && funcHiddenParamCount(fn) > 0;
+      const adapter = canMarshalFuncIntoIsland(fn) && !hidden
         ? host.islandAdapter(
             fn.params.length,
             fn.ret.kind as "void" | "jsval" | "f64" | "bool" | "string",
@@ -87,27 +117,52 @@ export function emitJsMarshal(
       // rule): the wrapper hands the trailing slot the engine array of
       // the surplus arguments. A typed rest (`...xs: any[]`) takes the same
       // array and converts it like any array parameter.
-      const arity = fn.rest === true ? -fn.params.length : fn.params.length;
+      // A hidden last parameter (an untyped rest parameter, `arguments`) is a native list the host's runtime makes:
+      // HI_ARITY_SURPLUS or HI_ARITY_ALL, taken off the arity of the declared parameters (scr_host_island.c).
+      const declared = fn.rest === true && (!hidden || fn.restAbi !== undefined) ? -fn.params.length : fn.params.length;
+      const arity = declared - (!hidden ? 0 : fn.argumentsAll === true ? 8192 : 4096);
       const t = B.tmp();
       B.line(
         `${t} = call ptr @scr_jsval_from_closure(ptr ${v.name}, i32 ${arity}, ptr @${adapter})`,
       );
       return host.own({ name: t, type: e.type });
     }
-    case "object": {
+    case "object":
       // A class instance crossing IN: by reference, as WasmGC hands the page the object itself (`window.x =
       // service`). The island holds its checked-dynamic capsule opaquely and gives the same value back; a JSON copy
       // cannot hold a class graph (its fields may have no checked-dynamic view).
-      const d = B.tmp();
-      B.line(`${d} = call ptr @${host.dyn.toDynHelper(e.value.type)}(ptr ${v.name})`);
-      host.declare(`declare ptr @scr_jsval_from_program(ptr)`);
-      host.declare(`declare void @scr_dyn_release(ptr)`);
-      const t = B.tmp();
-      B.line(`${t} = call ptr @scr_jsval_from_program(ptr ${d})`);
-      B.line(`call void @scr_dyn_release(ptr ${d})`);
-      return host.own({ name: t, type: e.type });
-    }
+      return byReference();
     default: {
+      // A text codec is a record whose methods are the runtime's: on the host island it crosses by reference, as a
+      // class instance does (its JSON copy is an empty object).
+      if (host.hostIsland && textCodecRecordClass(e.value.type, (id) => host.recordsById.get(id)) !== null) return byReference();
+      // A record or array that holds a function the per-field lift could not convert (one answering a record with
+      // methods): by reference on the host island. JSON leaves functions out, and the page would find no such member.
+      if (host.hostIsland && (e.value.type.kind === "record" || e.value.type.kind === "array") && holdsFunction(e.value.type, host) &&
+        canConvertToDyn(e.value.type, (id) => host.recordsById.get(id), (id) => host.unionsById.get(id))) return byReference();
+      // A record with page values beside compiled ones (an object that stands in for a class instance, `{ world, canvas }
+      // as never`) has no text at all: the checked-dynamic copy, whatever its other fields hold.
+      const holdsPageValue = host.hostIsland && e.value.type.kind === "record" && nativeDyn() &&
+        host.recordsById.get(e.value.type.shapeId)?.fields.some((f) => f.type.kind === "jsval") === true &&
+        dynHoldable(e.value.type, (id) => host.recordsById.get(id), (id) => host.unionsById.get(id));
+      // On the host island a record, array or union crosses as its checked-dynamic copy: JSON text would turn NaN and the
+      // infinities into null, and the record of a page object must cross as that object (scr_page_record_value). A type
+      // whose own records and arrays can hold a cycle keeps the text, whose writer throws on one (the checked-dynamic
+      // copy traps). Class instances are held by reference, so a cycle through one ends there.
+      if (host.hostIsland && (e.value.type.kind === "record" || e.value.type.kind === "array" || e.value.type.kind === "union") &&
+        (!copyCanCycle(e.value.type, host) &&
+          canConvertToDyn(e.value.type, (id) => host.recordsById.get(id), (id) => host.unionsById.get(id)) || holdsPageValue)) {
+        const d = B.tmp(), t = B.tmp();
+        B.line(`${d} = call ptr @${host.dyn.toDynHelper(e.value.type)}(ptr ${v.name})`);
+        host.declare(`declare ptr @scr_jsval_from_dyn(ptr)`);
+        host.declare(`declare void @scr_dyn_release(ptr)`);
+        B.line(`${t} = call ptr @scr_jsval_from_dyn(ptr ${d})`);
+        B.line(`call void @scr_dyn_release(ptr ${d})`);
+        const out = host.own({ name: t, type: e.type });
+        host.emitPendingCheck();
+        return out;
+      }
+      const page = host.hostIsland && e.value.type.kind === "record" ? pageRecordOr(host, v.name) : null;
       // JSON-safe composite: deep copy through the emitted serializer
       // and the engine's JSON parser (documented aliasing divergence).
       const helper = host.walkers.jsonWriteHelper(e.value.type);
@@ -120,14 +175,84 @@ export function emitJsMarshal(
       B.line(`call void @${helper}(ptr ${buf}, ${host.llType(e.value.type)} ${v.name})`);
       const js = B.tmp();
       B.line(`${js} = call ptr @scr_jb_finish(ptr ${buf})`);
-      host.own({ name: js, type: STRING });
       const t = B.tmp();
       B.line(`${t} = call ptr @scr_jsval_from_json(ptr ${js})`);
-      const out = host.own({ name: t, type: e.type });
+      host.declare(`declare void @scr_str_release(ptr)`);
+      B.line(`call void @scr_str_release(ptr ${js})`);
+      const out = host.own({ name: page === null ? t : page(t), type: e.type });
       host.emitPendingCheck();
       return out;
     }
   }
+}
+
+/** A record's page object (scr_jsval_page_record), or what the caller makes of the record: the block that follows runs
+ * only for a record without one, and the answer joins its value with the page object. */
+function pageRecordOr(host: LlvmEmitterContext, record: string): (made: string) => string {
+  const B = host.B;
+  host.declare(`declare ptr @scr_jsval_page_record(ptr)`);
+  const slot = B.slot(), page = B.tmp(), found = B.tmp();
+  const other = B.newLabel("marshal.other"), done = B.newLabel("marshal.done");
+  B.entryAllocas.push(`${slot} = alloca ptr`);
+  B.line(`${page} = call ptr @scr_jsval_page_record(ptr ${record})`);
+  B.line(`store ptr ${page}, ptr ${slot}`);
+  B.line(`${found} = icmp ne ptr ${page}, null`);
+  B.condBr(found, done, other);
+  B.startBlock(other);
+  return (made) => {
+    B.line(`store ptr ${made}, ptr ${slot}`);
+    B.br(done);
+    B.startBlock(done);
+    const out = B.tmp();
+    B.line(`${out} = load ptr, ptr ${slot}`);
+    return out;
+  };
+}
+
+/** Whether a copy of a value of type `t` (its records, lists and unions, to the class instances they hold) can come back
+ * to a record or list it is in the middle of copying. */
+function copyCanCycle(t: IrType, host: LlvmEmitterContext, open = new Set<string>(), done = new Set<string>()): boolean {
+  if (t.kind !== "record" && t.kind !== "array" && t.kind !== "union" && t.kind !== "map" && t.kind !== "set" && t.kind !== "promise") return false;
+  const key = typeKey(t);
+  if (open.has(key)) return true;
+  if (done.has(key)) return false;
+  open.add(key);
+  const shape = t.kind === "record" ? host.recordsById.get(t.shapeId) : undefined;
+  const parts = t.kind === "record" ? [...(shape?.fields.map((f) => f.type) ?? []), ...(shape?.indexValue ? [shape.indexValue] : [])]
+    : t.kind === "union" ? host.unionsById.get(t.unionId)?.arms ?? []
+    : t.kind === "map" ? [t.key, t.value] : t.kind === "promise" ? [t.inner] : [t.elem];
+  const cycles = parts.some((part) => copyCanCycle(part, host, open, done));
+  open.delete(key);
+  done.add(key);
+  return cycles;
+}
+
+/** Whether a record or array type has a function somewhere in its fields or elements. */
+function holdsFunction(t: IrType, host: LlvmEmitterContext, seen = new Set<string>()): boolean {
+  if (t.kind === "func") return true;
+  if (t.kind === "array") return holdsFunction(t.elem, host, seen);
+  if (t.kind === "union") {
+    if (seen.has(t.unionId)) return false;
+    seen.add(t.unionId);
+    return (host.unionsById.get(t.unionId)?.arms ?? []).some((arm) => holdsFunction(arm, host, seen));
+  }
+  if (t.kind !== "record" || seen.has(t.shapeId)) return false;
+  seen.add(t.shapeId);
+  const shape = host.recordsById.get(t.shapeId);
+  return !!shape && [...shape.fields.map((f) => f.type), ...(shape.indexValue ? [shape.indexValue] : [])].some((f) => holdsFunction(f, host, seen));
+}
+
+/** How the source spells what a page call or construct names (`Worker`, `ui.Panel`), for its TypeError; null when the
+ * callee is no plain name. */
+function calleeSpelling(e: IrExpr & { kind: "jsOp" }): string | null {
+  if (e.calleeName !== undefined) return e.calleeName;
+  const spell = (callee: IrExpr | undefined): string | null => {
+    if (callee?.kind !== "jsOp" || callee.name === undefined) return null;
+    if (callee.op === "globalGet") return callee.name;
+    const of = callee.op === "getProp" ? spell(callee.args[0]) : null;
+    return of === null ? null : `${of}.${callee.name}`;
+  };
+  return spell(e.args[0]);
 }
 
 export function emitJsOp(host: LlvmEmitterContext, e: IrExpr & { kind: "jsOp" }): LlValue {
@@ -295,10 +420,12 @@ export function emitJsOp(host: LlvmEmitterContext, e: IrExpr & { kind: "jsOp" })
     }
     case "callFn": {
       const pack = argPack(args.slice(1).map((x) => x.name));
-      host.declare(`declare ptr @scr_jsval_call(ptr, i32, ptr)`);
+      const what = calleeSpelling(e);
+      host.declare(what === null ? `declare ptr @scr_jsval_call(ptr, i32, ptr)` : `declare ptr @scr_jsval_call_named(ptr, i32, ptr, ptr)`);
       return fallible(() => {
         const t = B.tmp();
-        B.line(`${t} = call ptr @scr_jsval_call(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack})`);
+        B.line(what === null ? `${t} = call ptr @scr_jsval_call(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack})`
+          : `${t} = call ptr @scr_jsval_call_named(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack}, ptr ${host.internLiteral(what)})`);
         return t;
       });
     }
@@ -329,12 +456,12 @@ export function emitJsOp(host: LlvmEmitterContext, e: IrExpr & { kind: "jsOp" })
     }
     case "construct": {
       const pack = argPack(args.slice(1).map((x) => x.name));
-      host.declare(`declare ptr @scr_jsval_construct(ptr, i32, ptr)`);
+      const what = calleeSpelling(e);
+      host.declare(what === null ? `declare ptr @scr_jsval_construct(ptr, i32, ptr)` : `declare ptr @scr_jsval_construct_named(ptr, i32, ptr, ptr)`);
       return fallible(() => {
         const t = B.tmp();
-        B.line(
-          `${t} = call ptr @scr_jsval_construct(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack})`,
-        );
+        B.line(what === null ? `${t} = call ptr @scr_jsval_construct(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack})`
+          : `${t} = call ptr @scr_jsval_construct_named(ptr ${a(0)}, i32 ${args.length - 1}, ptr ${pack}, ptr ${host.internLiteral(what)})`);
         return t;
       });
     }
@@ -401,9 +528,19 @@ export function emitJsOp(host: LlvmEmitterContext, e: IrExpr & { kind: "jsOp" })
       B.line(`${t} = call ptr @scr_jsval_null()`);
       return host.own({ name: t, type: e.type });
     }
-    case "callMethodSpread":
-      // The page-array method spread is a WasmGC browser lowering only.
-      throw new InternalCompilerError("llvm emitter bug: jsOp callMethodSpread is a WasmGC browser op");
+    case "callMethodSpread": {
+      // `o.m(...pre, ...s)` on an island or host receiver: callSpread's guards and iteration with `o` as the
+      // method's receiver; the last operand spells the spread expression for the nullish TypeError.
+      host.declare(`declare ptr @scr_jsval_call_method_spread(ptr, ptr, ptr, ptr, ptr)`);
+      const spreadSym = host.internLiteral(e.spreadName ?? "");
+      return fallible(() => {
+        const t = B.tmp();
+        B.line(
+          `${t} = call ptr @scr_jsval_call_method_spread(ptr ${a(0)}, ptr ${nameSym()}, ptr ${a(1)}, ptr ${a(2)}, ptr ${spreadSym})`,
+        );
+        return t;
+      });
+    }
     default:
       throw new InternalCompilerError(`llvm emitter bug: jsOp ${e.op satisfies never}`);
   }
@@ -441,6 +578,15 @@ export function emitJsExit(host: LlvmEmitterContext, e: IrExpr & { kind: "jsExit
       host.emitPendingCheck();
       return out;
     }
+    case "bigint": {
+      // A BigInt exit (a WebAssembly i64 result): kind-checked, +1.
+      host.declare(`declare ptr @scr_jsval_exit_bigint(ptr)`);
+      const t = B.tmp();
+      B.line(`${t} = call ptr @scr_jsval_exit_bigint(ptr ${v.name})`);
+      const out = host.own({ name: t, type: e.type });
+      host.emitPendingCheck();
+      return out;
+    }
     case "bytes": {
       // Uint8Array exit: kind-checked, copied out (+1).
       host.declare(`declare ptr @scr_jsval_exit_bytes(ptr)`);
@@ -468,8 +614,12 @@ export function emitJsExit(host: LlvmEmitterContext, e: IrExpr & { kind: "jsExit
       // composite.
       // A record, array or union target reads the host value itself (its declared fields by property get, an
       // array through its own iteration): a DOM element's or DOMRect's size members are accessors, which JSON
-      // drops. The checked copy keeps the boundary's aliasing stance. Other targets keep the JSON round trip.
-      const readsIsland = e.type.kind === "array" || e.type.kind === "union" ||
+      // drops. The checked copy keeps the boundary's aliasing stance. A promise target reads it too: a host promise
+      // is a dyn promise there (its payload checked when it settles), where JSON would make it `{}`. Other targets
+      // keep the JSON round trip.
+      // A function target (`cond ? Date.now : performance.now.bind(performance)`) calls the host function.
+      // A class instance the page holds comes back as itself.
+      const readsIsland = e.type.kind === "object" || e.type.kind === "array" || e.type.kind === "union" || e.type.kind === "promise" || e.type.kind === "func" ||
         (e.type.kind === "record" && !host.recordsById.get(e.type.shapeId)?.tuple && !host.recordsById.get(e.type.shapeId)?.indexValue);
       const roundTrip = (): string => {
         if (readsIsland) {
@@ -642,7 +792,8 @@ export function islandTypedAdapter(
     islandCallbackRet(fn.ret, (id) => host.recordsById.get(id), (id) => host.unionsById.get(id))
     ?? { async: fn.ret.kind === "promise", tag: "viaDyn" };
   // The return's type is part of the key: json and viaDyn emit a per-type conversion.
-  const key = `ita:${fn.params.map((p) => typeKey(p)).join(",")}=>${ret.async ? "P:" : ""}${ret.tag}:${typeKey(fn.ret)}`;
+  const hidden = host.hostIsland && funcHiddenParamCount(fn) > 0;
+  const key = `ita:${fn.params.map((p) => typeKey(p)).join(",")}${hidden ? ",+list" : ""}=>${ret.async ? "P:" : ""}${ret.tag}:${typeKey(fn.ret)}`;
   let sym = host.resolveThunks.get(key);
   if (sym) return sym;
   sym = `sc_ita_${host.resolveThunks.size}`;
@@ -674,6 +825,12 @@ export function islandTypedAdapter(
       );
     }
   });
+  // The hidden parameter's list, made by the caller and moved into the callee like the converted slots.
+  if (hidden) {
+    host.declare(`declare void @scr_dyn_release(ptr)`);
+    d.push(`  %listp = getelementptr inbounds ptr, ptr %argv, i64 ${fn.params.length}`, `  %list = load ptr, ptr %listp`);
+    cleanup.push(`  call void @scr_dyn_release(ptr %list)`);
+  }
   let blk = 0;
   const failCheckPtr = (val: string): void => {
     // NULL result → convfail.
@@ -734,6 +891,13 @@ export function islandTypedAdapter(
         d.push(`  %sx${i} = call ptr @scr_jsval_exit_str(ptr %av${i})`);
         failCheckPtr(`%sx${i}`);
         d.push(`  store ptr %sx${i}, ptr %sl${i}`);
+        break;
+      }
+      case "bigint": {
+        host.declare(`declare ptr @scr_jsval_exit_bigint(ptr)`);
+        d.push(`  %gx${i} = call ptr @scr_jsval_exit_bigint(ptr %av${i})`);
+        failCheckPtr(`%gx${i}`);
+        d.push(`  store ptr %gx${i}, ptr %sl${i}`);
         break;
       }
       default: {
@@ -805,6 +969,7 @@ export function islandTypedAdapter(
       passed.push(`${ty} %ld${i}`);
     }
   });
+  if (hidden) passed.push(`ptr %list`);
   d.push(
     `  %fnp = getelementptr inbounds %ScrClosure, ptr %c, i64 0, i32 1`,
     `  %fn = load ptr, ptr %fnp`,

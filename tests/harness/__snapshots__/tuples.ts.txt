@@ -37,11 +37,11 @@ tuples.ts:25:15 - error SC1090: spreading a variable-length value into a fixed t
      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   26 | 
 
-tuples.ts:31:13 - error SC1090: '.length' of a computed tuple expression (the arity is a constant — bind the tuple to a const first) is not supported yet
+tuples.ts:31:13 - error SC1090: reading 'length' from a value of type '[string, number]' is not supported yet
 
   30 | }
-  31 | console.log(mk().length);
-     |             ^~~~~~~~~~~
+  31 | console.log(mk()[0].length);
+     |             ^~~~~~~~~~~~~~
   32 | 
 
 tuples.ts:35:13 - error SC1090: '.join()' on arrays of this element type (number, string, and boolean arrays join — unions of those with undefined/null arms too, the units printing empty like JS) is not supported yet

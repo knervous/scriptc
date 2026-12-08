@@ -12,6 +12,7 @@ void scr_dyn_native_define_hidden(ScrDyn *target, ScrDyn *key, ScrDyn *value, bo
 ScrDyn *scr_dyn_native_array_ctor_value(ScrDyn *is_array, ScrDyn *from, ScrDyn *of);
 ScrDyn *scr_dyn_native_object_ctor_value(ScrDyn *names, ScrDyn *values);
 ScrDyn *scr_dyn_native_ctor_statics(ScrDyn *ctor, ScrDyn *names, ScrDyn *values, const char *id, size_t id_len);
+ScrDyn *scr_dyn_native_namespace_value(ScrDyn *members, const char *id, size_t id_len);
 ScrDyn *scr_dyn_native_symbol_ctor_value(ScrDyn *call, ScrDyn *for_fn, ScrDyn *key_for);
 ScrDyn *scr_dyn_native_builtin_function(const char *id, size_t id_len);
 bool scr_dyn_native_instance_of_global(const ScrDyn *value, const char *name, size_t len);
@@ -40,6 +41,8 @@ ScrDyn *scr_dyn_freeze_record(ScrDyn *value);
 bool scr_dyn_native_index_test(const ScrDyn *value, double index, int test);
 ScrDyn *scr_dyn_native_array_index_get(const ScrDyn *array, double index);
 void scr_dyn_native_array_index_set(ScrDyn *array, double index, ScrDyn *value);
+ScrDyn *scr_dyn_native_element_get(const ScrDyn *value, double index);
+void scr_dyn_native_typed_index_set(ScrDyn *value, double index, ScrDyn *stored);
 
 ScrDyn *scr_dyn_native_collection_new(const char *kind, const ScrDyn *seed);
 

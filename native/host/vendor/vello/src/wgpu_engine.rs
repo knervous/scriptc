@@ -1299,10 +1299,66 @@ impl<'a> TransientBindMap<'a> {
     }
 }
 
+/// [fork] A host's per-recording GPU time (vendor/vello/PROVENANCE.md): with a sink installed, every recording on a
+/// device with TIMESTAMP_QUERY is timed as VELLO_TIMING times it ([`stage_timing`]), and the sum of its compute
+/// passes' GPU time is handed to the sink with the label the recording thread set and the tag current when it was
+/// recorded. The results are read back without waiting, at a later recording on the same renderer, so a renderer's
+/// last few recordings before the process ends go unreported.
+pub mod gpu_time {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    /// A recording's label, the tag when it was recorded, and its compute passes' GPU time in ms.
+    pub type Sink = fn(label: &'static str, tag: u64, ms: f64);
+
+    static HOOK: OnceLock<(Sink, fn() -> u64)> = OnceLock::new();
+
+    thread_local! {
+        static LABEL: Cell<&'static str> = const { Cell::new("vello") };
+    }
+
+    /// Installs the sink and the tag source, once (a later call is ignored). A renderer times its recordings from its
+    /// first recording after this (a renderer that recorded before goes on as it was).
+    pub fn install(sink: Sink, tag: fn() -> u64) {
+        let _ = HOOK.set((sink, tag));
+    }
+
+    /// Whether a sink is installed.
+    pub fn installed() -> bool {
+        HOOK.get().is_some()
+    }
+
+    /// The recordings this thread makes until the guard drops carry `label` (`"vello"` when none was set); the label
+    /// before comes back when it drops.
+    pub fn label(label: &'static str) -> Scope {
+        Scope(LABEL.with(|l| l.replace(label)))
+    }
+
+    /// The guard [`label`] answers.
+    pub struct Scope(&'static str);
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            LABEL.with(|l| l.set(self.0));
+        }
+    }
+
+    /// This thread's label and the tag now.
+    pub(super) fn current() -> (&'static str, u64) {
+        (LABEL.with(Cell::get), HOOK.get().map_or(0, |(_, tag)| tag()))
+    }
+
+    pub(super) fn deliver(label: &'static str, tag: u64, ms: f64) {
+        if let Some((sink, _)) = HOOK.get() {
+            sink(label, tag, ms);
+        }
+    }
+}
+
 /// [fork] VELLO_TIMING=1: every GPU stage dispatch timed by timestamp queries (the device must have
 /// TIMESTAMP_QUERY), read back without waiting (a recording whose slot is still mapping goes untimed), and every two
 /// seconds each stage's GPU time per paint printed, a paint counted by its fine dispatch. For finding which of Vello's
-/// stages a GPU spends its time in (vendor/vello/PROVENANCE.md).
+/// stages a GPU spends its time in (vendor/vello/PROVENANCE.md). The same timer serves [`gpu_time`]'s sink.
 mod stage_timing {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -1320,6 +1376,8 @@ mod stage_timing {
         readback: wgpu::Buffer,
         state: Arc<AtomicU8>,
         labels: Vec<&'static str>,
+        /// [`super::gpu_time`]: the recording's label and tag.
+        owner: (&'static str, u64),
     }
 
     pub(super) struct Timer {
@@ -1331,15 +1389,20 @@ mod stage_timing {
         sums: BTreeMap<&'static str, (f64, u32)>,
         untimed: u32,
         since: Instant,
+        /// VELLO_TIMING=1 (the stages printed); else the timer serves only [`super::gpu_time`].
+        print: bool,
     }
 
     impl Timer {
         pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timer> {
-            if std::env::var("VELLO_TIMING").as_deref() != Ok("1") {
+            let print = std::env::var("VELLO_TIMING").as_deref() == Ok("1");
+            if !print && !super::gpu_time::installed() {
                 return None;
             }
             if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-                eprintln!("vello timing: unavailable (no TIMESTAMP_QUERY)");
+                if print {
+                    eprintln!("vello timing: unavailable (no TIMESTAMP_QUERY)");
+                }
                 return None;
             }
             let count = PASSES * 2;
@@ -1360,17 +1423,21 @@ mod stage_timing {
                     }),
                     state: Arc::new(AtomicU8::new(FREE)),
                     labels: Vec::new(),
+                    owner: ("vello", 0),
                 })
                 .collect();
-            eprintln!("vello timing: on");
-            Some(Timer { set, resolve, slots, period_ns: f64::from(queue.get_timestamp_period()), sums: BTreeMap::new(), untimed: 0, since: Instant::now() })
+            if print {
+                eprintln!("vello timing: on");
+            }
+            Some(Timer { set, resolve, slots, period_ns: f64::from(queue.get_timestamp_period()), sums: BTreeMap::new(), untimed: 0, since: Instant::now(), print })
         }
 
         /// A free slot for a recording, if any (else the recording goes untimed).
         pub(super) fn begin(&mut self) -> Option<usize> {
             let free = self.slots.iter().position(|s| s.state.load(Ordering::Acquire) == FREE);
-            if free.is_none() {
-                self.untimed += 1;
+            match free {
+                Some(slot) => self.slots[slot].owner = super::gpu_time::current(),
+                None => self.untimed += 1,
             }
             free
         }
@@ -1419,21 +1486,27 @@ mod stage_timing {
                     .map(|view| view.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect())
                     .unwrap_or_default();
                 slot.readback.unmap();
+                let mut recording = 0.0;
                 for (label, pair) in slot.labels.drain(..).zip(stamps.chunks_exact(2)) {
                     if pair[0] == 0 || pair[1] < pair[0] {
                         continue;
                     }
-                    let e = self.sums.entry(label).or_insert((0.0, 0));
-                    e.0 += (pair[1] - pair[0]) as f64 * self.period_ns / 1e6;
-                    e.1 += 1;
+                    let ms = (pair[1] - pair[0]) as f64 * self.period_ns / 1e6;
+                    recording += ms;
+                    if self.print {
+                        let e = self.sums.entry(label).or_insert((0.0, 0));
+                        e.0 += ms;
+                        e.1 += 1;
+                    }
                 }
+                super::gpu_time::deliver(slot.owner.0, slot.owner.1, recording);
                 slot.state.store(FREE, Ordering::Release);
             }
         }
 
         /// Every two seconds: each stage's GPU ms per paint, most first.
         pub(super) fn report(&mut self) {
-            if self.since.elapsed() < Duration::from_secs(2) {
+            if !self.print || self.since.elapsed() < Duration::from_secs(2) {
                 return;
             }
             self.since = Instant::now();

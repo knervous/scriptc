@@ -1,5 +1,116 @@
 # Changelog
 
+## 0.5.0 (2026-12-08)
+
+- **Electron apps:** `scriptw project-gen --electron` compiles every layer of an app to WebAssembly, for the Electron you already use.
+- **npm packages:** more of them compile in as published. zod 4 does, in development and release builds, and so does three.js's main build.
+- **project-gen and migrate** take a package by name, read the types npm publishes for it, and a plain build says when project-gen should come first.
+- **Wrong results fixed:** some programs computed wrong values without an error. If you pass fractions through methods over typed arrays, rebuild with this version.
+
+### Commands
+
+- **`build` and `run` check whether project-gen should come first.** A build without `--profile` counts the functions without types and the code the compiler refuses. With 50 or more untyped functions that are at least half of them, or 10 or more refused places, it warns before code generation and prints the project-gen command to run. The build goes on. `--skip-project-gen`, given once, stops the check for that program: the choice is kept in the build cache and each build says so in one line. `--check-project-gen` brings it back. `scriptw project-gen <entry> --dry-run` prints the same counts and writes nothing.
+- **`--native-any`** on `build`, `migrate` and `project-gen` asks for compiled `any` values without compiling packages in. With it, type errors in the program's plain JavaScript stop the build only under `checkJs` or `// @ts-check`. `project-gen` tries it by itself when such errors stop a run.
+- **`scriptw project-gen <package>` and `scriptw migrate <package>`** take an installed package or a package directory, with no program to write. project-gen runs the package's README and `@example` code, then calls its exports and the methods of what they return until coverage stops growing.
+- **project-gen uses the types packages publish.** For each package compiled in, it reads the package's own types, its installed `@types` package, or the `@types` package npm has for that version, and compares them with what the run saw (`types.json`). With `--migrate assume` they become checked edits to the packages' overlay. Downloads are checked against npm's hash and stay in the build cache. `--types installed` stays off the network; `--types off` skips the step.
+- project-gen reads a declaration file beside a local JavaScript file (`lib.d.mts` for `lib.mjs`) as it reads a package's types, and its typed edits now reach JavaScript functions that already have a comment (`/** @type {number} */` at the parameter).
+- project-gen's `report.json` groups the JavaScript that the compiler refuses and compiles as a runtime error (`throws`), and says which of it the run reached.
+- project-gen profiles class constructors, methods and accessors, which it skipped before, and files packages installed by pnpm under their own names.
+- **`scriptw project-gen`** type-checks against the project's own `lib` from its tsconfig and writes `<out>/refusals.json`, the compiler's refusals of the program as written grouped by shape, with places, roots and follow-ons, also when the record build fails. With `--report`, a program too typed to fence still gets `report.html` from those refusals, and the run ends without an error.
+- **`scriptw migrate`** checks the program as a build with the same options does, reads one that uses the DOM as a page program, and lists the errors the program had before any edit.
+- **An installed package whose entry file is missing** is named as not built.
+
+### Electron apps
+
+- `scriptw project-gen --electron` (`electronGen(config)`, `electron/electron-gen.ts`) compiles every layer of an Electron app and writes the app to package (`<app>/.scriptw/electron`). The npm packages a page or a sandboxed preload imports are compiled in, since nothing there could load them.
+  - **Layers found:** from the main process's source: `utilityProcess.fork` and worker_threads `Worker` targets, each window's `preload`, and each `loadFile` page's scripts, including a Vite page's `./main.ts`. A config's `layers` replaces the detection.
+  - **Loaders:** each layer gets a generic loader where the app loads its script, chosen by how Electron loads that file:
+    - an ES module beside the `.wasm` for main, utility processes and worker threads (CommonJS for `.cjs`);
+    - a single script with the module and runtime inlined for a preload;
+    - the module inlined, with `scriptw-host.js` loaded first, for a page.
+  - **Pages:** a page's Content-Security-Policy gets `'wasm-unsafe-eval'` when it lacks it.
+  - **Report:** `scriptw-electron.json` lists each layer's module and fences, and the JavaScript left: loaders, runtime, and npm packages not compiled in.
+  - **Tested:** two test apps (a flat one and electron-vite's layout, five layers) run in Electron 44 with no fences and show what their JavaScript builds show. `tests/electron-gen/run.mjs` runs in the CI `electron` job.
+  - **Runtime:** the host runtime ships as `dist/electron/scriptw-host.{mjs,cjs,js}`, which the compiler build bundles with rollup (`scripts/electron-host.mjs`).
+
+### npm packages compiled in
+
+- **Packages without types:** typed page code now compiles against a `--compile-packages` package that publishes no types, such as three.js without `@types/three`. Where only the types inferred from the package's JavaScript refuse the code, the place is compiled untyped. Your own type errors still stop the build.
+- **Compiled-in packages:**
+  - A page build takes a package's browser files (the `browser` and `module` export conditions) instead of its Node ones.
+  - A package's own CommonJS module works as a value: `exports.CST = cst`, `{ cst }`, `Object.keys(cst)`.
+  - An untyped function that the compiler refuses for the argument types a call passes, but not for untyped ones, now runs its untyped form instead of throwing (`switch (ch) { case undefined: ... }` over a string).
+  - Fixed: a function inside a `.call(...)`, or inside another expression the compiler tries more than one way, lost the statements the compiler refuses and returned `undefined`. Those statements now throw when they run.
+  - `scriptw migrate` covers the packages a build compiles in. Their edits apply as the build reads the files (`--migrate`); `migrate --write` never writes into node_modules.
+  - A CommonJS file whose exports cannot be read from its text (a wrapper such as `;(function () { ... }).call(this)`) runs inside a function, as Node runs it.
+  - Fixed: `new root.Set([1])` and `x instanceof root.Map`, with the constructor read off the global object, gave a plain object and `false` in programs without compiled collections.
+  - **zod 4:** parsing bad input works in a page build (`safeParse`, `parse`, `refine`, `flatten`, `treeifyError`, `instanceof z.ZodError`), and zod builds with `--release`. `safeParse` of bad input threw "Object.defineProperty" on `_zod`. The fixes are general:
+    - An `Error` made by package code takes properties as any object does, assigned or defined, `name` and `message` included. `e.name = "Q"` was lost.
+    - A class whose base is chosen at run time (`const Base = options.Base ?? Object; class Made extends Base {}`) makes real errors when the base is an `Error`. Such an error's `constructor` is the base.
+    - `instanceof` asks a compiled function's own `Symbol.hasInstance`.
+    - Package code can add a property to a typed object it was given, or delete one. Both threw.
+    - `namespace[key]` reads an export of a module namespace by a computed name.
+  - Fixed: a `--release` build was refused for the typed copy of a package function that the program no longer used.
+  - In JavaScript, `a && b` and `a || b` accept operands with no common type (`pretty && new Counter()`).
+  - Fixed: copying a module namespace, or a frozen object with symbol keys, from untyped code threw "'ownKeys' on proxy"; `Object.isFrozen(namespace)` was an internal compiler error; a CommonJS constant that is exported but never read could produce an invalid module.
+- **Local JavaScript with a declaration file beside it:** in a WebAssembly build, `import { f } from "./lib.mjs"` compiles `lib.mjs` when `lib.d.mts` (or `.cjs` with `.d.cts`) sits next to it, as native page programs do. Every use of `f` was refused (SC1090). A module reached only by `import("./lib.mjs")` is still the page's to provide.
+
+### Wrong results fixed
+
+- **WasmGC:** a double passed on or returned by a method over typed-array storage is no longer cut to an int32 (2.5 became 2, NaN and -0 became 0, with nothing reported). A virtual call through a class that only inherits the method, with an override below it, no longer makes an invalid module, and a method-style call of a closure field is refused only where a closure of that type reads `this`.
+- **Fixed a wrong value:** a top-level assignment to a declared static field (`class A { static n = 1 }`, then `A.n = 5`) was dropped when the program only read it as `A.n`.
+- **Typed programs, wrong results fixed:** writes through `object as { material?: T }` over a class instance reach a subclass's members; a subclass value assigned to a field of a class union no longer throws; `Object.assign` copies a required field that holds undefined. Field reads and writes on a variable narrowed by `instanceof` to a subclass are typed again.
+- A record read into a tagged union goes to the member its tag names. It could go to another member with the same fields.
+- **JavaScript functions return what their variables hold.** `let name = ""; name = value; return name` threw a `TypeError` ("expected string at $, got number") when the value was of another kind than the variable started with. So did functions that return a parameter with a default, or a member of an object literal. Class fields that start as a number, and array literals of numbers, still refuse other values.
+- WasmGC: `Object.keys`, `Object.values`, `Object.entries` and for-in over a page object typed as a dictionary (a page function's `Record<string, number>` result) list the page object's keys. They listed none, while keyed reads, writes and deletes already reached it.
+- **Fixed in browsers:** `new TextDecoder().decode(bytes)` threw in a build that is not a page build (a linked program, for example) when its memory can grow.
+- **Page globals a module declares for itself** (`declare const X: T`, `declare function f(): void`) are read from the page. They threw "X is not defined" even when the page had them. One the page lacks still throws that ReferenceError.
+
+### Code that compiles now
+
+- **Typed classes:** a method that answers `this`, called on a subclass, gives the subclass, and a TypeScript override of such a method no longer rejects the class. `record[key] += n` compiles when the key's literal type names number fields.
+- **Generic classes:** `Mesh<Plane>` goes where `Mesh<Geometry>` is expected. A type parameter bounded by a class of the program is compiled once, at its bound, when the program mixes its arguments; a read through a narrower type is a checked downcast (a value of another class throws a `TypeError`). A class whose members name instantiations of itself (`static of(): Box<number>`) builds, and a class that names a generic class below it no longer runs its own method in place of the override.
+- **Static fields without an initializer** (`private static instance?: Foo`) compile. They read `undefined` until they are assigned.
+- **`as const satisfies T`** gives the literal its own type all the way down, so a data table written that way builds.
+- **Typed programs, forms that compile now:** `Object.assign` between typed objects with any number of sources, compound assignment to a narrowed optional field, overrides with fewer parameters, `filter` to a subclass, `map` to functions, `Array.from({ length }, () => undefined)`, `entries()` and `keys()` of a readonly tuple, searches and spreads over `number[] | Float32Array`, `Number.parseInt` and `Number.parseFloat` over a string, and class values in a WasmGC build without a page.
+- Many TypeScript forms that were refused now compile: object spreads with a computed key, `Object.assign` with a partial record, `as const satisfies`, narrowing `.filter` callbacks, array methods with untyped callbacks, and generic loops over `keyof T`.
+- **Array callbacks with an unannotated element:** a member can be read from a conditional or logical expression with the element as one of its arms, as in `n.map((x) => (x < 5 ? 0 : x).toFixed(2))` (refused with SC1090 before).
+- **Updates of untyped members:** `op=` and `++` work on fields, array elements, static fields and `Record<string, T>` entries that hold `any`; `"key" in record` works with an index signature; `(a[i]! *= 5)` works as a value.
+- A recursive type with an untyped part, such as the one `clsx` takes (`Part[] | Record<string, any> | string`), compiles with compiled `any` values.
+- **Globals a program makes itself:** in a program without a page, `declare global { var document: Page }` with `globalThis.document = new Page()` is one variable every module sees (refused with SC1030 before).
+- **`Promise.all` over dynamic imports:** `const both = await Promise.all([import("./a.js"), import("./a.js")])` (one module twice) and an import beside a value of another type compile again when the result is kept whole.
+- A type predicate that answers wrongly (`x is T`) throws a `TypeError` the program can catch.
+- **Fixed internal compiler errors:** `fn?.(...)` on a function with a rest parameter; a union of number tuples narrowed by `length`; array callbacks with untyped rest parameters.
+
+### Libraries, linking and embedding
+
+- **`scriptw/weak`:** `WeakIds` finds an object by number without keeping it alive, and reports the numbers of the objects that are gone. It is the table a binding needs when an engine outside the program knows its objects by handle. It works under Node, in WebAssembly and in native programs (`docs/intrinsics.md`).
+- **Bindings generator:** `node scripts/bindings/generate.mjs` writes TypeScript classes, the link manifests and the C shim for an engine behind a C ABI, from a catalog of its classes. It names each class or member the program uses that is not bound. The generator is in the repository, not in this package. It serves WebAssembly programs linked with the engine's module, and native programs, which are built from source (`docs/linking.md`).
+- The Node host realm (`compile(entry, { browser: true, nodeHost: true })`): a browser build for a Node realm (Electron's main process, preloads, utility processes and worker threads).
+  - Node's globals are island values; `@types/node` and the tsconfig's `types` packages are roots of the program.
+  - Node builtins are host modules. `child_process.fork` and worker_threads' `Worker` are the host's, so their entries are not compiled into the program.
+  - Where `@types/node` augments an ES lib type (`ErrorConstructor`), the ES type stays compiled.
+- Host options for embedding:
+  - `values: "copy"` passes compiled arrays and records to page functions, and returns them from compiled callbacks, as plain copies. Electron's native bindings refuse the proxies: `IsArray` fails, option dictionaries do not convert, structured clone fails.
+  - `url` sets the compiled module's `import.meta.url`.
+  - `globals` answers page global reads first (a sandboxed preload's `process` and `require`, which are not globals).
+
+### Native programs, built from source
+
+The native target's companion packages are not on npm, so these apply to builds from a checkout of the repository.
+
+- `scriptw project-gen --electron --native` (experimental, built from source: its host is not on npm) compiles a whole Electron app into one native executable: main process, preloads, pages and workers. No Electron, Chromium, Node or JavaScript engine runs in it. The pages are drawn by scriptw's own host, with `navigator.gpu`. Tried on macOS arm64 only; `docs/electron-native.md` lists what works and what doesn't.
+  - **Shadow roots on native pages:** `attachShadow`, styles that stay inside the root, `:host`, `:host()` and `:host-context()`, focus, hit tests, and events that are retargeted. Slots, `::part` and `adoptedStyleSheets` are not supported; the host's log names each one a page uses, once.
+- **Native target:** the runtime and LLVM backend take upstream scriptc's fixes and speedups through 2026-12-07: timers, `rejectionHandled`, collection of cycles through an `Error`'s payload, heap growth, frozen-array guards, Node's maximum string length in `repeat`, `padStart`, `padEnd` and dynamic `join` (a catchable `RangeError`), faster awaited async calls and string building. Small accessors with a rare slow path no longer check the stack where they are inlined, so code that calls them in loops runs faster. Endless recursion through a chain of functions with thousands of locals throws a `RangeError`; it could crash.
+- **SIMD math in native programs:**
+  - Fixed: a native program that used `scriptw/math3d` did not build (invalid LLVM IR).
+  - `mat4MulIntoFast`, `mat4MulBatchFast` and `mat4MulBatchRightFast` are four-lane vector code natively, as they are in WebAssembly. A batch takes about 2 ns a product on an Apple silicon Mac, where Node takes 15 to 18.
+  - `mat4MulF64` is the exact product for `Float64Array` storage only.
+  - Vector loads and stores check their index as an integer, as `a[i]` does. Storing the result of arithmetic in a `Float64Array` is cheaper.
+  - `scriptw/simd` type-checks under `noUncheckedIndexedAccess`.
+- **Native release builds no longer carry your folders in error stacks.** Stack frames and the compiler's own run-time messages name a source from the repository's root (`src/main.ts`, `node_modules/pkg/index.js`). `sourceTextRoot` picks another folder, or `false` the old paths. Development builds keep full paths.
+- `SCRIPTC_CODEGEN_JOBS=<n>` limits how many parts of a native build are compiled at once, for a machine that is busy with other work.
+
 ## 0.4.1 (2026-12-06)
 
 - Linking with C and other wasm modules: `--ffi <manifest.json>` and `--link <link.json>` (`ffi` and `link` in `compile`), and `instantiateLinked` in `scriptw/host`. Functions the program declares and an FFI manifest binds become imports from another wasm module, which shares the compiled module's memory and, through the link's `allocator`, owns every typed array's storage. The same program and manifest build natively against a C archive with `--target native --ffi`. [docs/linking.md]({{repository}}/blob/main/docs/linking.md) walks through a C library built both ways (`tests/link`, checked by `tests/harness/link.test.ts`) and says who owns the memory, the allocator and each argument.

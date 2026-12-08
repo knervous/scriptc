@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* scriptc runtime — public API.
  * Every scriptc binary compiles these sources in; there is no shared library.
  *
@@ -63,6 +64,7 @@
 #include "scr_arena.h"
 #include "scr_itable.h"
 #include "scr_slots.h"
+#include "scr_weak_ids.h"
 #include "scr_parallel.h"
 #include "scr_async.h"
 #include "scr_events.h"

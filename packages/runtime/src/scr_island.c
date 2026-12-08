@@ -390,6 +390,7 @@ enum {
   ISL_H_HASOWN,
   ISL_H_ASSIGN,
   ISL_H_ITERDRAIN,
+  ISL_H_CALLMETHODSPREAD,
   ISL_H_COUNT,
 };
 
@@ -461,7 +462,14 @@ static const char isl_prelude[] =
     "else if(typeof v===\"number\")d=\"number \"+v;else if(typeof v===\"boolean\")d=\"boolean \"+v;"
     "else if(typeof v===\"function\")d=\"function\";else d=\"object\";"
     "throw new TypeError(d+\" is not iterable (cannot read property Symbol(Symbol.iterator))\")}"
-    "const o=[];for(const x of v)o.push(x);return o}]";
+    "const o=[];for(const x of v)o.push(x);return o},"
+    /* ISL_H_CALLMETHODSPREAD: the method form of ISL_H_CALLSPREAD
+     * (`o[k](...pre, ...s)`), so `o` is the receiver. */
+    "(o,k,p,s,w)=>{if(s===undefined||s===null)"
+    "throw new TypeError(w+\" is not iterable (cannot read property \"+s+\")\");"
+    "if(typeof s[Symbol.iterator]!==\"function\")"
+    "throw new TypeError(\"Spread syntax requires ...iterable[Symbol.iterator] to be a function\");"
+    "return o[k](...p,...s)}]";
 
 static void isl_free_boot(void);
 static void isl_prom_wraps_teardown(void);
@@ -1880,6 +1888,24 @@ ScrJsval *scr_jsval_call_spread(ScrJsval *f, ScrJsval *pre, ScrJsval *spread, co
   return isl_cell_new(r);
 }
 
+/* `o.name(...pre, ...spread)` on an island receiver (jsOp callMethodSpread),
+ * through ISL_H_CALLMETHODSPREAD. Borrows everything; +1 out, or NULL with
+ * the engine exception bridged. */
+ScrJsval *scr_jsval_call_method_spread(ScrJsval *o, const ScrStr *name, ScrJsval *pre, ScrJsval *spread,
+                                       const ScrStr *what) {
+  isl_entry();
+  JSValue argv[5] = {o->v, JS_NewStringLen(isl_ctx, name->data, name->len), pre->v, spread->v,
+                     JS_NewStringLen(isl_ctx, what->data, what->len)};
+  JSValue r = JS_Call(isl_ctx, isl_helpers[ISL_H_CALLMETHODSPREAD], JS_UNDEFINED, 5, argv);
+  JS_FreeValue(isl_ctx, argv[1]);
+  JS_FreeValue(isl_ctx, argv[4]);
+  if (JS_IsException(r)) {
+    isl_bridge_exception();
+    return NULL;
+  }
+  return isl_cell_new(r);
+}
+
 /* `new X(...)` on an island callee (jsOp construct). Borrows everything;
  * +1 out, or NULL with the engine exception bridged. */
 ScrJsval *scr_jsval_construct(ScrJsval *f, int argc, ScrJsval **argv) {
@@ -1894,6 +1920,16 @@ ScrJsval *scr_jsval_construct(ScrJsval *f, int argc, ScrJsval **argv) {
     return NULL;
   }
   return isl_cell_new(r);
+}
+
+ScrJsval *scr_jsval_construct_named(ScrJsval *f, int argc, ScrJsval **argv, const ScrStr *what) {
+  (void)what;
+  return scr_jsval_construct(f, argc, argv);
+}
+
+ScrJsval *scr_jsval_call_named(ScrJsval *f, int argc, ScrJsval **argv, const ScrStr *what) {
+  (void)what;
+  return scr_jsval_call(f, argc, argv);
 }
 
 /* ── closures entering the island (host functions) ────────────────────

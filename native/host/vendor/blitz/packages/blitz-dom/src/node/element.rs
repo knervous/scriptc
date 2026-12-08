@@ -58,6 +58,10 @@ pub struct ElementData {
     /// The element's parsed style attribute (used by stylo)
     pub style_attribute: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
+    /// [fork] The style block was changed through CSSOM (`el.style`) since the `style` attribute's text was written
+    /// (`sync_style_text` writes it when something reads the text).
+    pub style_text_stale: bool,
+
     /// Heterogeneous data that depends on the element's type.
     /// For example:
     ///   - The image data for \<img\> elements.
@@ -312,6 +316,7 @@ impl Clone for ElementData {
             attrs: self.attrs.clone(),
             is_focussable: self.is_focussable,
             style_attribute: self.style_attribute.clone(),
+            style_text_stale: self.style_text_stale,
             special_data: self.special_data.clone(),
             background_images: self.background_images.clone(),
             mask_images: self.mask_images.clone(),
@@ -375,6 +380,18 @@ pub enum SpecialElementData {
     TextInput(TextInputData),
     /// Checkbox checked state
     CheckboxInput(bool),
+    /// [fork] A select's drop-down control (select.rs)
+    Select(Box<crate::select::SelectData>),
+    /// [fork] A range input's value (range.rs)
+    Range(Box<crate::range::RangeData>),
+    /// [fork] A color input's value (color_input.rs)
+    Color(Box<crate::color_input::ColorData>),
+    /// [fork] The wrapper element that stands for a ShadowRoot (shadow.rs)
+    ShadowRoot(Box<crate::shadow::ShadowRootData>),
+    /// [fork] The detached element a shadow host's own children live under, and the host (shadow.rs)
+    LightChildren(NodeId),
+    /// [fork] An option's selectedness, once script or the user set it (before, its `selected` attribute's)
+    OptionSelected(bool),
     /// Selected files
     #[cfg(feature = "file-input")]
     FileInput(FileData),
@@ -395,6 +412,12 @@ impl Clone for SpecialElementData {
             Self::TableRoot(data) => Self::TableRoot(data.clone()),
             Self::TextInput(data) => Self::TextInput(data.clone()),
             Self::CheckboxInput(data) => Self::CheckboxInput(*data),
+            Self::Select(data) => Self::Select(data.clone()),
+            Self::Range(data) => Self::Range(data.clone()),
+            Self::Color(data) => Self::Color(data.clone()),
+            // A copy of a host has no shadow root (`deep_clone_node`).
+            Self::ShadowRoot(_) | Self::LightChildren(_) => Self::None,
+            Self::OptionSelected(data) => Self::OptionSelected(*data),
             #[cfg(feature = "file-input")]
             Self::FileInput(data) => Self::FileInput(data.clone()),
             Self::None => Self::None,
@@ -422,6 +445,7 @@ impl ElementData {
             attrs: Attributes::new(attrs),
             is_focussable: false,
             style_attribute: Default::default(),
+            style_text_stale: false,
             inline_layout_data: None,
             list_item_data: None,
             special_data: SpecialElementData::None,
@@ -604,6 +628,14 @@ impl ElementData {
         }
     }
 
+    /// [fork] A drop-down select's label and measure, once laid out (select.rs).
+    pub fn select_data(&self) -> Option<&crate::select::SelectData> {
+        match &self.special_data {
+            SpecialElementData::Select(data) => Some(data),
+            _ => None,
+        }
+    }
+
     pub fn checkbox_input_checked(&self) -> Option<bool> {
         match self.special_data {
             SpecialElementData::CheckboxInput(checked) => Some(checked),
@@ -678,7 +710,16 @@ impl ElementData {
                 })
     }
 
+    /// [fork] The `style` attribute's text as the block stands, when CSSOM changed the block since.
+    pub fn sync_style_text(&mut self, guard: &SharedRwLock) {
+        if std::mem::take(&mut self.style_text_stale) {
+            let css = self.style_attribute_css(guard);
+            self.attrs.set(QualName::new(None, markup5ever::ns!(), local_name!("style")), &css);
+        }
+    }
+
     pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
+        self.style_text_stale = false;
         self.style_attribute = self.attr(local_name!("style")).map(|style_str| {
             ServoArc::new(guard.wrap(parse_style_attribute(
                 style_str,
@@ -761,6 +802,7 @@ impl ElementData {
         self.mutable_style_attribute(guard)
             .write_with(&mut guard.write())
             .extend(source_property_declaration.drain(), Importance::Normal);
+        self.style_text_stale = true;
 
         true
     }
@@ -820,6 +862,7 @@ impl ElementData {
         let style = style.write_with(&mut guard);
         if let Some(index) = style.first_declaration_to_remove(&property_id) {
             style.remove_property(&property_id, index);
+            self.style_text_stale = true;
             return true;
         }
 
@@ -951,6 +994,12 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::TableRoot(_) => f.write_str("NodeSpecificData::TableRoot"),
             SpecialElementData::TextInput(_) => f.write_str("NodeSpecificData::TextInput"),
             SpecialElementData::CheckboxInput(_) => f.write_str("NodeSpecificData::CheckboxInput"),
+            SpecialElementData::Select(_) => f.write_str("NodeSpecificData::Select"),
+            SpecialElementData::ShadowRoot(_) => f.write_str("NodeSpecificData::ShadowRoot"),
+            SpecialElementData::LightChildren(_) => f.write_str("NodeSpecificData::LightChildren"),
+            SpecialElementData::Range(_) => f.write_str("NodeSpecificData::Range"),
+            SpecialElementData::Color(_) => f.write_str("NodeSpecificData::Color"),
+            SpecialElementData::OptionSelected(_) => f.write_str("NodeSpecificData::OptionSelected"),
             #[cfg(feature = "file-input")]
             SpecialElementData::FileInput(_) => f.write_str("NodeSpecificData::FileInput"),
             SpecialElementData::None => f.write_str("NodeSpecificData::None"),

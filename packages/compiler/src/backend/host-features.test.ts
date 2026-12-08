@@ -103,6 +103,46 @@ describe("the set a program links", () => {
     expect(selectHostSet({ sets: tied, reach: none }).set).toBe("a");
   });
 
+  test("a fetch whose written URL stays in the app needs no network", () => {
+    const fetched = (url: unknown) => hostReach(program({ kind: "jsOp", op: "callFn", args: [globalGet("fetch"), { kind: "jsMarshal", value: url, type: t, loc }], type: t, loc }));
+    const joined = (left: unknown, right: unknown) => ({ kind: "strConcat", left, right, type: { kind: "string" }, loc });
+    const name = { kind: "varRef", localId: "x", type: { kind: "string" }, loc };
+    for (const url of ["/api/items", "./a.json", "?q=1", "app://main/x", "data:text/plain,a"]) expect(fetched(str(url)).beyondApp, url).toBeUndefined();
+    expect(fetched(joined(joined(str("/api/"), name), str("/x"))).beyondApp).toBeUndefined();
+    for (const url of ["https://example.test/", "HTTP://example.test/", "//example.test/x", "/", "items"]) expect(fetched(str(url)).beyondApp, url).toMatchObject({ name: "fetch" });
+    expect(fetched(joined(str("/"), name)).beyondApp).toMatchObject({ name: "fetch" });
+    expect(fetched(name).beyondApp).toMatchObject({ name: "fetch" });
+    // Any host set still has the service: a page served over http reaches its server with "/api".
+    expect(fetched(str("/api/items")).services).toEqual(["net"]);
+  });
+
+  test("WebAssembly links the wasm set only when the program names it", () => {
+    const sets: HostSetChoice[] = [...SETS, { name: "wasm", services: ["window", "gpu", "audio", "net", "rtc", "wasm"] }];
+    const named = hostReach(program(member("callMethod", "instantiate", globalGet("WebAssembly"), str("x"))));
+    expect(named.services).toEqual(["wasm"]);
+    expect(selectHostSet({ sets, reach: named }).set).toBe("wasm");
+    // By its name in a string (`globalThis["WebAssembly"]`), as the global-object reads above.
+    expect(hostReach(program(lib("global.bindingRead", str("WebAssembly")))).services).toEqual(["wasm"]);
+    // A read the pass cannot name needs every service but wasm: wasmtime links only where WebAssembly is named.
+    expect(selectHostSet({ sets, reach: hostReach(program(globalGet("globalThis"))) }).set).toBe("full");
+    expect(selectHostSet({ sets, reach: hostReach(program(globalGet("fetch"))) }).set).toBe("headless");
+  });
+
+  test("wasm-jit is asked for, never reached: it brings wasm, and a program that only names WebAssembly keeps wasm", () => {
+    const sets: HostSetChoice[] = [
+      ...SETS,
+      { name: "wasm", services: ["window", "gpu", "audio", "net", "rtc", "wasm"] },
+      { name: "wasm-jit", services: ["window", "gpu", "audio", "net", "rtc", "wasm", "wasm-jit"] },
+    ];
+    const named = hostReach(program(member("callMethod", "instantiate", globalGet("WebAssembly"), str("x"))));
+    expect(named.services).toEqual(["wasm"]);
+    expect(selectHostSet({ sets, reach: named }).set).toBe("wasm");
+    expect(selectHostSet({ sets, reach: named, request: parseHostFeatures(["wasm-jit"]) }).set).toBe("wasm-jit");
+    expect(closeHostServices(["wasm-jit"])).toEqual(["wasm", "wasm-jit"]);
+    // Opaque reads never pull either form in.
+    expect(selectHostSet({ sets, reach: hostReach(program(globalGet("globalThis"))) }).set).toBe("full");
+  });
+
   test("the reason names the first reach of each service", () => {
     const reach = hostReach(program(globalGet("fetch"), globalGet("AudioContext")));
     expect(selectHostSet({ sets: SETS, reach }).reason).toBe("audio: AudioContext (/p/main.ts@0); net: fetch (/p/main.ts@0)");

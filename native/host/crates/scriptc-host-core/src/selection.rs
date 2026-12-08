@@ -455,6 +455,13 @@ pub fn text_reset(id: NodeId) {
     });
 }
 
+/// Everything in `n` selected (Ctrl+A in an editing host; `execCommand("selectAll")` elsewhere, over the body).
+pub fn select_all(n: NodeId) {
+    let len = with(|d| d.children(n).len());
+    break_typing(n);
+    select_points((n, 0), (n, len));
+}
+
 /// The DOM's "replace data": `count` UTF-16 units at `offset` of a text node's data become `data`, the ranges in it
 /// kept where the DOM keeps them.
 fn replace_data(d: &mut Dom, node: NodeId, offset: usize, count: usize, data: &str) {
@@ -468,7 +475,10 @@ fn replace_data(d: &mut Dom, node: NodeId, offset: usize, count: usize, data: &s
         record(Op::Text { node, old: content.clone(), new: new.clone() });
     }
     match d.doc.get_node(node).map(|n| &n.data) {
-        Some(NodeData::Text(_)) => d.mutate().set_node_text(node, &new),
+        Some(NodeData::Text(_)) => {
+            d.mutate().set_node_text(node, &new);
+            d.queue_record(node, super::RecordKind::CharacterData { old: Some(content.clone()) });
+        }
         Some(NodeData::Comment { .. }) => d.set_comment(node, &new),
         _ => return,
     }
@@ -513,6 +523,11 @@ fn split_text(d: &mut Dom, node: NodeId, offset: usize) -> Result<NodeId, String
 
 pub fn is_fragment(n: NodeId) -> bool {
     STATE.with(|s| s.borrow().fragments.contains(&n))
+}
+
+/// A detached element that stands for a fragment from here on (a template's contents).
+pub fn mark_fragment(n: NodeId) {
+    STATE.with(|s| s.borrow_mut().fragments.insert(n));
 }
 
 fn new_fragment(d: &mut Dom) -> NodeId {
@@ -777,6 +792,11 @@ pub fn create_range() -> Value {
     range_value(slot)
 }
 
+/// A new range collapsed at a point (`document.caretRangeFromPoint`).
+pub fn collapsed_range(p: Point) -> Value {
+    range_value(new_range(p, p, 0))
+}
+
 pub const RANGE_METHODS: &[&str] = &[
     "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "collapse", "selectNode",
     "selectNodeContents", "cloneContents", "deleteContents", "extractContents", "insertNode", "cloneRange", "toString",
@@ -941,22 +961,24 @@ pub fn range_call(slot: usize, name: &str, args: &[Value]) -> Result<Value, Stri
                 }
             })));
         }
-        // The box of the range's first piece of text, else of its start's element (one box, as getBoundingClientRect
-        // of an element: line fragments are not split out).
+        // The boxes of the elements inside it and of its text (geometry.rs).
         "getBoundingClientRect" | "getClientRects" => {
-            let (s, _) = bounds(slot)?;
-            let el = with(|d| {
-                let mut at = Some(s.0);
-                while let Some(n) = at.filter(|n| !d.is_element(*n)) {
-                    at = d.parent(n);
+            let (s, e) = bounds(slot)?;
+            let (elements, texts) = with_quiet(|d| {
+                let (s, e) = (fixed(d, s), fixed(d, e));
+                let (mut elements, mut texts) = (Vec::new(), Vec::new());
+                let common = common_ancestor(d, s.0, e.0);
+                for n in std::iter::once(common).chain(d.descendants(common)) {
+                    let under = |d: &Dom| d.parent(n).is_some_and(|p| d.is_element(p) && contained(d, p, s, e));
+                    if is_text(d, n) && (n == s.0 || n == e.0 || contained(d, n, s, e)) && !under(d) {
+                        texts.push((n, if n == s.0 { s.1 } else { 0 }, if n == e.0 { e.1 } else { node_length(d, n) }));
+                    } else if d.is_element(n) && contained(d, n, s, e) && !under(d) {
+                        elements.push(n);
+                    }
                 }
-                at
+                (elements, texts)
             });
-            let rect = match el {
-                Some(n) => super::call(n, "getBoundingClientRect", &[])?,
-                None => super::client_rect([0.0; 4])?,
-            };
-            return Ok(if name == "getClientRects" { crate::values::new_array(&[rect]) } else { rect });
+            return super::geometry::range_rects(&elements, &texts, name == "getBoundingClientRect");
         }
         _ => return Err(format!("{name} is not a function")),
     }
@@ -1429,9 +1451,7 @@ pub fn key_default(target: NodeId, key: &str, mods: Mods) -> Result<(), String> 
     };
     match key {
         "a" | "A" if shortcut => {
-            let len = with(|d| d.children(host).len());
-            break_typing(host);
-            select_points((host, 0), (host, len));
+            select_all(host);
             return Ok(());
         }
         "ArrowLeft" if !mods.shift && !collapsed => {

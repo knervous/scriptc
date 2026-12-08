@@ -1,0 +1,8 @@
+copy: record became a separate record: a typed value has one layout
+copy: record became a separate record: a typed value has one layout
+copy: an untyped object became a separate record: the type has no fields
+copy: an untyped object became a separate record: a plain object (this value is frozen, sealed or not extensible)
+copy: an untyped object became a separate record: a plain object (this value has a declared accessor property)
+copy: an untyped object became a separate record: a plain object (this value has a prototype)
+copy: an untyped object became a separate record: a plain object (this value has symbol-keyed properties)
+copy: an untyped object became a separate record: one object is in two places of the value

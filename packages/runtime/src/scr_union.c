@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Tagged unions — immutable refcounted boxes: tag + one payload slot (see
  * scr_runtime.h). Ref arms own their payload and carry its RC entry points
  * as function pointers (mirroring ScrBox's SCR_BOX_OBJ mechanism), so this
@@ -49,7 +50,35 @@ static ScrUnion *scr_union_alloc(uint32_t tag) {
   return u;
 }
 
+/* The integers of the first two arms, shared and immortal like the booleans
+ * below (a number or undefined is arm 0 or 1). A box is filled by whoever
+ * asks for it first; two threads that do write the same values, and the count
+ * last. */
+#if SCR_INT_BOXES
+static ScrUnion scr_union_ints[2][SCR_INT_BOXES];
+static inline ScrUnion *scr_union_int_box(uint32_t tag, double v) {
+  if (tag > 1 || !(v >= 0 && v < SCR_INT_BOXES)) return NULL;
+  unsigned value = (unsigned)v;
+  uint64_t bits, whole;
+  double back = (double)value;
+  memcpy(&bits, &v, sizeof bits);
+  memcpy(&whole, &back, sizeof whole);
+  if (bits != whole) return NULL; /* a fraction, or negative zero */
+  ScrUnion *u = &scr_union_ints[tag][value];
+  if (__builtin_expect(__atomic_load_n(&u->rc, __ATOMIC_ACQUIRE) != SIZE_MAX, 0)) {
+    __atomic_store_n(&u->tag, tag, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->slot, bits, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->rc, SIZE_MAX, __ATOMIC_RELEASE);
+  }
+  return u;
+}
+#endif
+
 ScrUnion *scr_union_new_f64(uint32_t tag, double v) {
+#if SCR_INT_BOXES
+  ScrUnion *shared = scr_union_int_box(tag, v);
+  if (shared) return shared;
+#endif
   ScrUnion *u = scr_union_alloc(tag);
   memcpy(&u->slot, &v, sizeof v);
   return u;

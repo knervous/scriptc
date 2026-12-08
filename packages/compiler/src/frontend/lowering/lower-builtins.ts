@@ -1,8 +1,10 @@
 import { widensReducedRecords } from "./reduced-returns.js";
+import { builtinImportCall } from "./import-call.js";
 import { jsDocTagged } from "./js-speculative-types.js";
 import { lowerWorkerThreadsCall } from "./builtins/workers.js";
 import { keyedHelperName } from "./stable-names.js";
-import { browserTarget, hostHandlesEnabled, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, hostHandlesEnabled, llvmLaneTarget, nativeAnyEnabled, nativeDyn, tsUntyped, wasmGcLaneTarget } from "../browser-target.js";
+import { checkedClassConstructionPacked } from "./class-construction.js";
 import { staticTextDecoderEncoding } from "./text-decoder-encoding.js";
 import { checkedPromiseAll } from "./checked-promise-all.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -17,7 +19,7 @@ import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { lowerCheckedPredicateValue } from "./lower-builtin-values.js";
 import { PoisonError, dynUndefinedExpr, ladderFenceExpr, newFnCtx, nodeThrowExpr, own } from "./lowerer.js";
-import { canonicalBuiltinModule, isCreateRequireBinding7, isJsSourceFile, isNodeEsmFile, locOf, npmStaticDepSf7, requireSpecOf, resolveImport } from "../program.js";
+import { canonicalBuiltinModule, isCreateRequireBinding7, isJsSourceFile, isNodeEsmFile, locOf, npmStaticDepSf7, requireSpecOf, resolveImport, untypedPageJs } from "../program.js";
 import { isRelativeSpecifier } from "../workspace-registry.js";
 import { probeNodeRequireRefusal } from "../npm.js";
 import { isNpmStaticPackage } from "../npm-static.js";
@@ -50,7 +52,7 @@ import { registerHttpClientFnBinding, voidizedCallback } from "./lower-server.js
 import { pairsSnapshotHelper } from "./pairs-snapshot.js";
 import { isJsonStringifyDynamicType, typeKey as irTypeKey, unionContainerArmsOk } from "../../ir/ir.js";
 import { bufEncoding } from "./containers/bytes.js";
-import { BOOL, BYTES_U8, CHILD_T, CHILDSTREAM_T, CHILDWRITER_T, CRYPTOHASH_T, CRYPTOHMAC_T, CAUGHT, DYN, F64, FILEHANDLE_T, FSWATCHER_T, PROCSTREAM_T, type IrExpr, type IrFunction, type IrLibFn, type IrLocal, type IrStmt, type IrType, JSVAL, NULL_T, SEARCH_PARAMS_T, SPAWNRES_T, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canBoxFuncIntoDyn, canConvertToDyn, funcOf, isUnitType, typeEquals, typeKey } from "../../ir/ir.js";
+import { BOOL, BYTES_U8, CHILD_T, CHILDSTREAM_T, CHILDWRITER_T, CRYPTOHASH_T, CRYPTOHMAC_T, CAUGHT, DYN, F64, FILEHANDLE_T, FSWATCHER_T, PROCSTREAM_T, type IrExpr, type IrFunction, type IrLibFn, type IrLocal, type IrNumBinOp, type IrStmt, type IrType, JSVAL, NULL_T, SEARCH_PARAMS_T, SPAWNRES_T, STATS_T, STRING, type SrcLoc, UNDEFINED_T, VOID, arrayOf, canBoxFuncIntoDyn, canConvertToDyn, funcOf, isLiveDynRefType, isUnitType, typeEquals, typeKey } from "../../ir/ir.js";
 import { boolLit, countedFor, numLit, strLit, varRef } from "../../ir/build.js";
 import { staticForkModulePath } from "../fork-target.js";
 import { tsgoPath } from "../dts-paths.js";
@@ -64,6 +66,43 @@ function optionalStringTags(lowerer: Lowerer, type: IrType): { stringTag: number
   const stringTag = lowerer.armTag(type.unionId, STRING);
   const undefinedTag = lowerer.armTag(type.unionId, UNDEFINED_T);
   return stringTag >= 0 && undefinedTag >= 0 ? { stringTag, undefinedTag } : null;
+}
+
+/** `d.toLocaleString()`, `d.toLocaleDateString()` and `d.toLocaleTimeString()` without a locale in a native page program
+ * (the LLVM lane's browser target). The native host has no ICU data and no page locale; its default locale is en-US, as
+ * for Number.prototype.toLocaleString() there and in Node built with small-icu. The forms are Node's en-US ones over the
+ * local time parts: "12/6/2026", "3:05:09 PM" and "12/6/2026, 3:05:09 PM", and "Invalid Date" for an invalid Date. The
+ * receiver is evaluated once. */
+function dateLocaleEnUs(lowerer: Lowerer, name: string, receiver: IrExpr, loc: SrcLoc): IrExpr {
+  const dateT: IrType = { kind: "date" };
+  const held = lowerer.declareHiddenLocal("%localeDate", dateT);
+  const stmts: IrStmt[] = [{ kind: "varDecl", localId: held.id, init: receiver, loc }];
+  const part = (member: string): (() => IrExpr) => {
+    const local = lowerer.declareHiddenLocal(`%locale.${member}`, F64);
+    const read: IrExpr = { kind: "libCall", fn: "date.hostNum", args: [{ kind: "strLit", value: member, type: STRING, loc }, varRef(held.id, dateT, loc)], type: F64, loc };
+    stmts.push({ kind: "varDecl", localId: local.id, init: read, loc });
+    return () => varRef(local.id, F64, loc);
+  };
+  const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
+  const str = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
+  const text = (value: IrExpr): IrExpr => ({ kind: "toString", operand: value, type: STRING, loc });
+  const join = (...pieces: IrExpr[]): IrExpr => pieces.reduce((left, right) => ({ kind: "strConcat", left, right, type: STRING, loc }));
+  const bin = (op: IrNumBinOp, left: IrExpr, right: IrExpr, type: IrType): IrExpr => ({ kind: "bin", op, left, right, type, loc });
+  const pick = (cond: IrExpr, then: IrExpr, else_: IrExpr): IrExpr => ({ kind: "ternary", cond, then, else_, type: then.type, loc });
+  const time = part("getTime");
+  const dateText = (): IrExpr => {
+    const month = part("getMonth"), day = part("getDate"), year = part("getFullYear");
+    return join(text(bin("+", month(), num(1), F64)), str("/"), text(day()), str("/"), text(year()));
+  };
+  const timeText = (): IrExpr => {
+    const hours = part("getHours"), minutes = part("getMinutes"), seconds = part("getSeconds");
+    const pad = (value: () => IrExpr): IrExpr => pick(bin("<", value(), num(10), BOOL), join(str("0"), text(value())), text(value()));
+    const hour12 = pick(bin("===", bin("%", hours(), num(12), F64), num(0), BOOL), num(12), bin("%", hours(), num(12), F64));
+    return join(text(hour12), str(":"), pad(minutes), str(":"), pad(seconds), str(" "), pick(bin("<", hours(), num(12), BOOL), str("AM"), str("PM")));
+  };
+  const form = name === "toLocaleDateString" ? dateText() : name === "toLocaleTimeString" ? timeText() : join(dateText(), str(", "), timeText());
+  const result = pick(bin("!==", time(), time(), BOOL), str("Invalid Date"), form);
+  return { kind: "seqExpr", stmts, result, type: STRING, loc };
 }
 
 /** URL component assignment captures its receiver and RHS once, and yields
@@ -429,6 +468,9 @@ function lowerBuiltinOptionalDefault(
       module = cr !== null && cr.spec !== null ? canonicalBuiltinModule(cr.spec) : null;
     } else if (ts.isIdentifier(init)) {
       module = lowerer.builtinNamespaceModuleOf(init);
+    } else if (ts.isAwaitExpression(init)) {
+      // `const { readFile } = await import("node:fs/promises")`: the statement keeps the await alone.
+      module = builtinImportCall(lowerer, init)?.module ?? null;
     }
     if (module === null) return null;
     for (const el of decl.name.elements) {
@@ -1660,10 +1702,29 @@ function lowerFsSyncBufferWindow(
     throw new InternalCompilerError(`unhandled lowered zlib member ${bi.member}`);
   }
 
+/** A file URL given to an fs call as a path (`readFile(new URL("./data.json", import.meta.url))`, and the second path of a
+   * copy or rename): lowerExprExpecting gives the call its path, whatever form the call lowers to. */
+  function noteUrlPaths(lowerer: Lowerer, call: ts.CallExpression): void {
+    for (let arg of call.arguments.slice(0, 2)) {
+      while (ts.isParenthesizedExpression(arg) || ts.isSatisfiesExpression(arg)) arg = arg.expression;
+      const symbol = lowerer.typeOf(arg).getSymbol();
+      if (symbol?.name === "URL" && lowerer.checker.declarationsOf(symbol).some((d) => lowerer.isStdlibFile(d.getSourceFile()))) lowerer.fsUrlPaths.add(arg);
+    }
+  }
+
+  /** The path of a noted URL: its href, converted as fileURLToPath converts it. */
+  export function lowerFsUrlPath(lowerer: Lowerer, node: ts.Expression): IrExpr {
+    const url = lowerer.lowerExpr(node), loc = locOf(node);
+    if (url.type.kind === "url") return { kind: "libCall", fn: "url.fileURLToPathUrl", args: [url], type: STRING, loc };
+    const href: IrExpr = { kind: "jsOp", op: "getProp", name: "href", args: [lowerer.jsvalIn(url, node)], type: JSVAL, loc };
+    return { kind: "libCall", fn: "url.fileURLToPathStr", args: [lowerer.coerceInto(node, href, STRING)], type: STRING, loc };
+  }
+
   export function lowerBuiltinModuleCall(lowerer: Lowerer, expr: ts.CallExpression,
     bi: { module: string; member: string },
     fn: BuiltinModuleFn,
     loc: SrcLoc,): IrExpr {
+    if (bi.module === "fs" || bi.module === "fs/promises") noteUrlPaths(lowerer, expr);
     const name = expr.expression.getText();
     if (bi.module === "util/types") {
       if (expr.arguments.some(ts.isSpreadElement)) lowerer.noLowering(`${name} with spread arguments`, expr);
@@ -2441,17 +2502,111 @@ function lowerFsSyncBufferWindow(
         loc,
       };
     }
-    // accessSync(p, mode?): an omitted mode is Node's F_OK (0). The mode
-    // is an ordinary number — fs.constants.* reads bake to literals.
-    if (bi.module === "fs" && bi.member === "accessSync") {
+    // fs.promises.rm(p, options): rmSync's option matrix (literal recursive/force booleans, maxRetries/retryDelay
+    // numbers) behind a settled promise, so a failure rejects instead of throwing.
+    if (bi.module === "fs/promises" && bi.member === "rm" && expr.arguments.length === 2) {
+      const opts = literalBoolOptions(lowerer, expr.arguments[1]!, ["recursive", "force"], ["maxRetries", "retryDelay"]);
+      if (opts === null) {
+        lowerer.noLowering(
+          "fs.promises.rm with an options argument beyond { recursive, force, maxRetries, retryDelay }",
+          expr.arguments[1]!,
+          "the recursive/force flags must be boolean literals; maxRetries/retryDelay are numbers; other options have no lowering",
+        );
+      }
+      const path = lowerer.lowerExprExpecting(expr.arguments[0]!, STRING);
+      const recursive = boolLit(opts.bools["recursive"] === true, loc);
+      const force = boolLit(opts.bools["force"] === true, loc);
+      const type: IrType = { kind: "promise", inner: VOID };
+      if (opts.exprs["maxRetries"] === undefined && opts.exprs["retryDelay"] === undefined) {
+        return { kind: "libCall", fn: "fsp.rmOpts", args: [path, recursive, force], type, loc };
+      }
+      const num = (node: ts.Expression | undefined, dflt: number): IrExpr =>
+        node ? lowerer.lowerExprExpecting(node, F64) : { kind: "numLit", value: dflt, type: F64, loc };
+      return {
+        kind: "libCall",
+        fn: "fsp.rmRetry",
+        args: [path, recursive, force, num(opts.exprs["maxRetries"], 0), num(opts.exprs["retryDelay"], 100)],
+        type,
+        loc,
+      };
+    }
+    // fs.promises.writeFile(p, bytes): writeFileSync's byte write behind a settled promise.
+    if (bi.module === "fs/promises" && bi.member === "writeFile" && expr.arguments.length === 2) {
+      const dataIr = lowerer.mapTypeOf(lowerer.typeOf(expr.arguments[1]!));
+      if (dataIr?.kind === "bytes") {
+        if (dataIr.elem !== "u8") {
+          lowerer.noLowering(
+            `fs.promises.writeFile of '${lowerer.fmt(dataIr)}' data`,
+            expr.arguments[1]!,
+            "byte writes take Uint8Array/Buffer data",
+          );
+        }
+        const path = lowerer.lowerExprExpecting(expr.arguments[0]!, STRING);
+        const data = lowerer.lowerExprExpecting(expr.arguments[1]!, BYTES_U8);
+        return { kind: "libCall", fn: "fsp.writeFileBytes", args: [path, data], type: { kind: "promise", inner: VOID }, loc };
+      }
+    }
+    // statSync / lstatSync(p, { throwIfNoEntry }): with a flag that may be false the result is `Stats | undefined`,
+    // the probe that answers undefined for a missing entry (other failures still throw); a literal true flag is the
+    // plain stat. The flag may be any boolean expression; it evaluates after the path, as Node reads it.
+    if (bi.module === "fs" && (bi.member === "statSync" || bi.member === "lstatSync") && expr.arguments.length === 2) {
+      const optsNode = expr.arguments[1]!;
+      let flagNode: ts.Expression | null = null;
+      let ok = ts.isObjectLiteralExpression(optsNode);
+      if (ok) {
+        for (const p of (optsNode as ts.ObjectLiteralExpression).properties) {
+          const m = optionMember(p);
+          if (m?.name === "throwIfNoEntry" && flagNode === null) flagNode = m.value;
+          else if (m?.name === "bigint" && m.value.kind === ts.SyntaxKind.FalseKeyword) continue;
+          else { ok = false; break; }
+        }
+      }
+      if (!ok) {
+        lowerer.noLowering(
+          `${bi.member} with an options argument beyond { throwIfNoEntry }`,
+          optsNode,
+          "pass the options inline: { throwIfNoEntry: <boolean> } (bigint: false is accepted); other options have no lowering",
+        );
+      }
+      const noFollow = bi.member === "lstatSync";
+      const callType = lowerer.mapTypeOf(lowerer.typeOf(expr));
+      const path = lowerer.lowerExprExpecting(expr.arguments[0]!, STRING);
+      const literalTrue = flagNode === null || flagNode.kind === ts.SyntaxKind.TrueKeyword;
+      if (callType?.kind === "stats") {
+        if (!literalTrue) {
+          lowerer.noLowering(
+            `${bi.member} with a throwIfNoEntry that may be false where the result is typed Stats`,
+            expr,
+            "the result is Stats | undefined when throwIfNoEntry may be false",
+          );
+        }
+        return { kind: "libCall", fn: noFollow ? "fs.lstatSync" : "fs.statSync", args: [path], type: STATS_T, loc };
+      }
+      const arms = callType?.kind === "union" ? lowerer.unions.get(callType.unionId)?.arms : undefined;
+      if (!arms || arms.length !== 2 || !arms.some((a) => a.kind === "stats") || !arms.some((a) => a.kind === "undefinedT")) {
+        lowerer.noLowering(
+          `${bi.member}(path, options) where the result is not Stats or Stats | undefined`,
+          expr,
+          `${bi.member}(path, { throwIfNoEntry: false }) answers Stats | undefined`,
+        );
+      }
+      const flag = flagNode ? lowerer.lowerExprExpecting(flagNode, BOOL) : boolLit(true, loc);
+      return { kind: "libCall", fn: noFollow ? "fs.lstatProbeSync" : "fs.statProbeSync", args: [path, flag], type: callType!, loc };
+    }
+    // accessSync(p, mode?) and fs/promises access(p, mode?): an omitted mode
+    // is Node's F_OK (0). The mode is an ordinary number — fs.constants.*
+    // reads bake to literals. The promise form rejects where the sync one throws.
+    if ((bi.module === "fs" && bi.member === "accessSync") || (bi.module === "fs/promises" && bi.member === "access")) {
       if (expr.arguments.length < 1 || expr.arguments.length > 2) {
-        lowerer.noLowering(`accessSync with ${expr.arguments.length} arguments`, expr);
+        lowerer.noLowering(`${bi.member} with ${expr.arguments.length} arguments`, expr);
       }
       const path = lowerer.lowerExprExpecting(expr.arguments[0]!, STRING);
       const mode: IrExpr = expr.arguments[1]
         ? lowerer.lowerExprExpecting(expr.arguments[1], F64)
         : { kind: "numLit", value: 0, type: F64, loc };
-      return { kind: "libCall", fn: "fs.accessSync", args: [path, mode], type: VOID, loc };
+      return bi.module === "fs"
+        ? { kind: "libCall", fn: "fs.accessSync", args: [path, mode], type: VOID, loc }
+        : { kind: "libCall", fn: "fsp.access", args: [path, mode], type: { kind: "promise", inner: VOID }, loc };
     }
     if (bi.module === "fs" && (bi.member === "writeFileSync" || bi.member === "appendFileSync") && expr.arguments.length === 2) {
       const dataIr = lowerer.mapTypeOf(lowerer.typeOf(expr.arguments[1]!));
@@ -2766,6 +2921,8 @@ function lowerFsSyncBufferWindow(
     // Reflect.construct(target, args[, newTarget]): the dyn construct (the prototype of newTarget when given).
     if (reflectMember === "construct" && nativeDyn() && browserTarget() && !access.questionDotToken && (call.arguments.length === 2 || call.arguments.length === 3) && !call.arguments.some(ts.isSpreadElement)) {
       const loc = locOf(call), args = dynCallArgs(lowerer, call);
+      // The LLVM lane's runtime cannot run a compiled class's constructor from its boxed value: the packed dispatch can.
+      if (llvmLaneTarget() && args.length === 2) return checkedClassConstructionPacked(lowerer, args[0]!, args[1]!, loc);
       return { kind: "libCall", fn: "dyn.reflectConstruct", args: [args[0]!, args[1]!, args[2] ?? dynUndefinedExpr(loc)], type: DYN, loc };
     }
     if (reflectMember === "get" || reflectMember === "set") {
@@ -5169,7 +5326,9 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
         const raw: IrExpr = { kind: "jsOp", op: "callMethod", name: "stringify", args, type: JSVAL, loc };
         return { kind: "jsOp", op: "toStr", args: [raw], type: STRING, loc };
       }
-      if (!lowerer.jsonStringifySafe(value.type) && !lowerer.bareUndefinedArmedUnion(value.type) && lowerer.dynConvertible(value.type)) {
+      // A class value has no dyn form (dynFrom refuses it): it keeps the refusal below.
+      // A root that may be undefined (`JSON.stringify(next?.deck)`) answers undefined for it on the browser lanes.
+      if (!lowerer.jsonStringifySafe(value.type) && (nativeDyn() || !lowerer.bareUndefinedArmedUnion(value.type)) && value.type.kind !== "classval" && lowerer.dynConvertible(value.type)) {
         // Not statically serializable but checked-dynamic convertible (a
         // record whose slot also carries a class arm, e.g. a Vector2 that
         // flowed into an {x, y} slot): the runtime's own JSON.stringify over
@@ -5177,7 +5336,7 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
         // fields in order, toJSON hooks, shared references kept.
         const boxed = lowerer.coerceToExpected(value, DYN);
         if (boxed.type.kind === "dyn") {
-          const live: IrExpr = boxed.kind === "dynFrom" && boxed.value.type.kind !== "date" ? { ...boxed, liveRef: true } : boxed;
+          const live: IrExpr = boxed.kind === "dynFrom" && boxed.value.type.kind !== "date" && isLiveDynRefType(boxed.value.type, (id) => lowerer.unions.get(id)) ? { ...boxed, liveRef: true } : boxed;
           const raw: IrExpr = {
             kind: "libCall", fn: "json.stringifyReplacer",
             args: [live, dynUndefinedExpr(loc), { kind: "strLit", value: indent, type: STRING, loc }],
@@ -6479,7 +6638,9 @@ function lowerOptionalStringSearchParams(lowerer: Lowerer, init: IrExpr, loc: Sr
    * receivers. */
   export function lowerStatsMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
-    if (call.questionDotToken || access.questionDotToken) return null;
+    // `entry?.isFile()`: the optional chain binds the narrowed receiver and re-dispatches the call with its token
+    // handled, so the call lowers here as its plain spelling would.
+    if (call.questionDotToken || (access.questionDotToken && !lowerer.chainHandled.has(access))) return null;
     if (lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind !== "stats") return null;
     if (!lowerer.isStdlibMember(access)) return null;
     const name = access.name.text;
@@ -8002,7 +8163,7 @@ function lowerProcessIpcSend(lowerer: Lowerer, call: ts.CallExpression): IrExpr 
    * type probes (isBlockDevice, ...) fence with the supported list. */
   export function lowerDirentMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
-    if (call.questionDotToken || access.questionDotToken) return null;
+    if (call.questionDotToken || (access.questionDotToken && !lowerer.chainHandled.has(access))) return null;
     if (!lowerer.isStdlibMember(access)) return null;
     const recvSym = lowerer.typeOf(access.expression).getSymbol();
     if (recvSym?.name !== "Dirent") return null;
@@ -9209,8 +9370,8 @@ export const NUMBER_CONSTANTS: Record<string, number | undefined> = {
 /** Method calls on THE `Number` global: the predicate statics lower to
    * plain C over f64 arguments; `Number.parseFloat`/`Number.parseInt` ARE
    * the global parsers (the spec aliases them), so they get the same
-   * island lowering — engine execution under --dynamic, per-site SC2012
-   * without it (parseInt takes an explicit radix, like the global). Null
+   * static lowering over a string. Other arguments need the engine
+   * (--dynamic, per-site SC2012 without it). Null
    * for non-Number receivers. */
   export function lowerNumberStaticCall(lowerer: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
@@ -9263,6 +9424,11 @@ export const NUMBER_CONSTANTS: Record<string, number | undefined> = {
           call,
           undefined,
         );
+      }
+      // A string, and a number for the radix: the global parsers' own lowering.
+      const text = tryLowerExpression(lowerer, call.arguments[0]!), radix = call.arguments[1] ? tryLowerExpression(lowerer, call.arguments[1]) : numLit(0, loc);
+      if (text?.type.kind === "string" && radix?.type.kind === "f64") {
+        return { kind: "libCall", fn: member === "parseInt" ? "num.parseInt" : "num.parseFloat", args: member === "parseInt" ? [text, radix] : [text], type: F64, loc };
       }
       lowerer.requireDynamicApi(`'Number.${member}'`, call);
       const callee: IrExpr = { kind: "jsOp", op: "globalGet", name: member, args: [], type: JSVAL, loc };
@@ -9355,6 +9521,9 @@ const DATE_METHOD_HINT =
       const receiver: IrExpr = raw.type.kind === "dyn"
         ? { kind: "libCall", fn: "date.checkedValue", args: [raw], type: { kind: "date" }, loc } : raw;
       if (receiver.type.kind !== "date") lowerer.badType(access.expression, lowerer.typeOf(access.expression));
+      if (llvmLaneTarget() && call.arguments.length === 0 && (name === "toLocaleString" || name === "toLocaleDateString" || name === "toLocaleTimeString")) {
+        return dateLocaleEnUs(lowerer, name, receiver, loc);
+      }
       // (toLocale*String locales / options keep their own types: the emitter snapshots a record or array into a fresh page object.)
       const args = call.arguments.map((a) => hostMember.arg === "f64" ? lowerer.lowerExprExpecting(a, F64) : lowerer.lowerExpr(a));
       return { kind: "libCall", fn: hostMember.ret === "f64" ? "date.hostNum" : "date.hostStr",
@@ -9445,6 +9614,30 @@ function storedTextCodecClassOf(lowerer: Lowerer, expr: ts.Expression): TextCode
   ) ? sym.name : null;
 }
 
+/** TextDecoder.decode's input is optional: an undefined input decodes as no bytes (""), so a `Uint8Array | undefined`
+ * value (an array destructuring position, an optional field) decodes its bytes arm and reads undefined as empty bytes.
+ * The value is evaluated once. Null still has no lowering (the decoder's TypeError). */
+function optionalDecodeInput(lowerer: Lowerer, arg: IrExpr, loc: SrcLoc): IrExpr {
+  if (arg.type.kind !== "union" || lowerer.unions.get(arg.type.unionId)?.arms.length !== 2) return arg;
+  const unionId = arg.type.unionId;
+  const bytesTag = lowerer.armTag(unionId, BYTES_U8);
+  const undefinedTag = lowerer.armTag(unionId, UNDEFINED_T);
+  if (bytesTag < 0 || undefinedTag < 0) return arg;
+  const held = lowerer.declareHiddenLocal("%decodeInput", arg.type);
+  const value = (): IrExpr => varRef(held.id, arg.type, loc);
+  return {
+    kind: "seqExpr", stmts: [{ kind: "varDecl", localId: held.id, init: arg, loc }],
+    result: {
+      kind: "ternary",
+      cond: { kind: "unionIsTag", unionId, tag: undefinedTag, negated: false, value: value(), type: BOOL, loc },
+      then: { kind: "bytesNew", source: null, type: BYTES_U8, loc },
+      else_: { kind: "unionNarrow", unionId, tag: bytesTag, value: value(), type: BYTES_U8, loc },
+      type: BYTES_U8, loc,
+    },
+    type: BYTES_U8, loc,
+  };
+}
+
 function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, access: ts.PropertyAccessExpression): IrExpr | null {
   const cls = storedTextCodecClassOf(lowerer, access.expression);
   if (cls === null || !lowerer.isStdlibMember(access)) return null;
@@ -9472,6 +9665,7 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
   if (cls === "TextDecoder" && (arg.type.kind === "dyn" || arg.type.kind === "bytes" && arg.type.elem !== "u8")) {
     arg = { kind: "libCall", fn: "bytes.bufferSource", args: [lowerer.coerceInto(call.arguments[0]!, arg, DYN)], type: BYTES_U8, loc };
   }
+  if (cls === "TextDecoder") arg = optionalDecodeInput(lowerer, arg, loc);
   if (cls === "TextDecoder" && !(arg.type.kind === "bytes" && arg.type.elem === "u8")) {
     lowerer.noLowering(`TextDecoder.decode of '${lowerer.fmt(arg.type)}' values`, call,
       "Uint8Array/Buffer input decodes (ArrayBuffer values have no representation)");
@@ -9593,6 +9787,7 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
       if (arg.type.kind === "dyn" || arg.type.kind === "bytes" && arg.type.elem !== "u8") {
         arg = { kind: "libCall", fn: "bytes.bufferSource", args: [lowerer.coerceInto(argNode, arg, DYN)], type: BYTES_U8, loc };
       }
+      arg = optionalDecodeInput(lowerer, arg, loc);
       if (!(arg.type.kind === "bytes" && arg.type.elem === "u8")) {
         lowerer.noLowering(
           `TextDecoder.decode of '${lowerer.fmt(arg.type)}' values`,
@@ -9872,6 +10067,17 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
         }
         return resultArms.some((a) => typeEquals(a, inner));
       };
+      // The LLVM lane has no dynamic Promise global to fall back on. A result holding an untyped value
+      // (`Promise<unknown>`, `Promise<any>`) takes any typed promise entry there instead: the entry is widened to the
+      // result's promise as a checked return widens one (its settlement boxed into the dyn value, coerceToExpected), so a
+      // `Promise<void>` entry fulfils the race with undefined.
+      if (llvmLaneTarget() && resultT?.kind === "promise" && resultT.inner.kind === "dyn") {
+        lowered.forEach((entry, i) => {
+          if (entry.type.kind === "promise" && !compatible(entry) && lowerer.dynConvertible(entry.type)) {
+            lowered[i] = lowerer.coerceToExpected(entry, resultT);
+          }
+        });
+      }
       if (llvmLaneTarget()) {
         if (resultT?.kind !== "promise") {
           lowerer.noLowering("Promise.race with this combined result type", call, "the entries' value types must combine into a representable union");
@@ -10045,6 +10251,14 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
       }
       const argNode = call.arguments[0];
       if (argNode !== undefined) {
+        // Native any on the native page lane: the runtime tells a promise, a thenable and a plain value apart.
+        if (browserTarget() && llvmLaneTarget() && nativeAnyEnabled() && isJsSourceFile(call.getSourceFile())) {
+          const v = lowerer.lowerExpr(argNode);
+          if (v.type.kind === "promise") return v;
+          if (v.type.kind === "dyn" || lowerer.dynConvertible(v.type)) {
+            return { kind: "libCall", fn: "dyn.promiseResolve", args: [lowerer.coerceInto(argNode, v, DYN), dynUndefinedExpr(loc)], type: { kind: "promise", inner: DYN }, loc };
+          }
+        }
         const argT = lowerer.typeOf(argNode);
         const argIr = lowerer.mapTypeOf(argT);
         if (argIr?.kind === "promise") {
@@ -10201,7 +10415,8 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
       if (entries.type.kind === "set") {
         entries = { kind: "setIntrinsic", method: "toArray", receiver: entries, args: [], type: arrayOf(entries.type.elem), loc: locOf(argNode) };
       }
-      if (!lowerer.dynamic && isJsSourceFile(call.getSourceFile()) && entries.type.kind === "dyn") return checkedPromiseAll(lowerer, entries, loc);
+      // (Native page programs with native any too: the host's own Promise.all would answer a page list of them.)
+      if ((!lowerer.dynamic && isJsSourceFile(call.getSourceFile()) || untypedPageJs(call) || tsUntyped()) && entries.type.kind === "dyn") return checkedPromiseAll(lowerer, entries, loc);
       // A NON-literal island argument (`Promise.all(plugins.map((p) =>
       // loadPlugin(p)))` — the loadPlugins shape, where the checker
       // spells `any[]`): the ENGINE's own Promise.all runs over the
@@ -10644,7 +10859,7 @@ export function uniformPromiseAllResult(lowerer: Lowerer, call: ts.CallExpressio
 
 /** Whether the awaited result is destructured on the spot:
  * `const [a, b] = await Promise.all([...])` or `[a, b] = await ...`. */
-function promiseAllResultDestructured(call: ts.CallExpression): boolean {
+export function promiseAllResultDestructured(call: ts.CallExpression): boolean {
   const outer = (n: ts.Node): ts.Node => {
     let at = n;
     while (at.parent && ts.isParenthesizedExpression(at.parent)) at = at.parent;
@@ -10681,6 +10896,7 @@ function heterogeneousPromiseAll(lowerer: Lowerer, call: ts.CallExpression, elem
   const slotTuple = lowerer.mapTypeOf(lowerer.typeOf(call));
   const slotShape = slotTuple?.kind === "promise" && slotTuple.inner.kind === "record" ? lowerer.shapes.get(slotTuple.inner.shapeId) : undefined;
   if (slotShape?.tuple && slotShape.fields.length === elems.length) {
+    const settled = elems;
     elems = elems.map((entry, i) => entry.type.kind === "promise" && entry.type.inner.kind === "moduleNs" &&
       slotShape.fields.find((f) => f.name === String(i))?.type.kind === "dyn"
       ? lowerer.coerceToExpected(entry, { kind: "promise", inner: DYN }) : entry);
@@ -10698,20 +10914,24 @@ function heterogeneousPromiseAll(lowerer: Lowerer, call: ts.CallExpression, elem
         loc,
       }), loc, "alltuple");
     }
+    // Beside entries of other types the namespaces stay typed arms of the union below (an untyped value is no union arm);
+    // their slots take the namespace object where the tuple is read back.
+    elems = settled;
   }
   const inners = elems.map((e) => (e.type as IrType & { kind: "promise" }).inner);
   const armsOf = (t: IrType): IrType[] => (t.kind === "union" ? lowerer.unions.get(t.unionId)?.arms ?? [] : [t]);
   const arms = [...new Map(inners.flatMap(armsOf).map((arm) => [irTypeKey(arm), arm] as const)).entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, arm]) => arm);
-  if (arms.length < 2 || arms.some((arm) => arm.kind === "union") || !unionContainerArmsOk(arms)) return null;
+  if (arms.length < 2 || arms.some((arm) => arm.kind === "union" || arm.kind === "dyn") || !unionContainerArmsOk(arms)) return null;
   const unionT: IrType & { kind: "union" } = { kind: "union", unionId: lowerer.unions.intern(arms) };
   const resultT = lowerer.mapTypeOf(lowerer.typeOf(call));
   if (resultT?.kind !== "promise" || resultT.inner.kind !== "record") return null;
   const tupleT = resultT.inner;
   const shape = lowerer.shapes.get(tupleT.shapeId);
   if (!shape?.tuple || shape.fields.length !== inners.length) return null;
-  if (!shape.fields.every((f, i) => f.name === String(i) && typeEquals(f.type, inners[i]!))) return null;
+  const namespaceSlot = (i: number): boolean => inners[i]!.kind === "moduleNs" && shape.fields[i]!.type.kind === "dyn";
+  if (!shape.fields.every((f, i) => f.name === String(i) && (typeEquals(f.type, inners[i]!) || namespaceSlot(i)))) return null;
   const wrapped = elems.map((entry) => liftedAwaitMap(lowerer, entry, unionT, (value) => lowerer.coerceToExpected(value, unionT), loc, "allarm"));
   if (!wrapped.every((w) => w.type.kind === "promise" && typeEquals(w.type.inner, unionT))) return null;
   const all: IrExpr = {
@@ -10737,7 +10957,7 @@ function heterogeneousPromiseAll(lowerer: Lowerer, call: ts.CallExpression, elem
     fields: inners.map((inner, i) => {
       const read = extract({ kind: "arrayGet", arr: values, index: { kind: "numLit", value: i, type: F64, loc }, type: unionT, loc }, inner);
       if (!read) failed = true;
-      return { name: String(i), value: read ?? values };
+      return { name: String(i), value: read && namespaceSlot(i) ? lowerer.coerceToExpected(read, shape.fields[i]!.type) : read ?? values };
     }),
     type: tupleT,
     loc,

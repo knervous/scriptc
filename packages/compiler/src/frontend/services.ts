@@ -8,6 +8,7 @@ import * as syntax from "./npm-static-declaration-syntax.js";
 import { applyNpmStaticDefinedBranches } from "./npm-static-defined-branches.js";
 import { applyNpmStaticForwardingImports } from "./npm-static-forwarding-imports.js";
 import { applyNpmStaticDecoratedClasses } from "./npm-static-decorated-classes.js";
+import { applyNpmStaticModuleWrapper } from "./npm-static-module-wrapper.js";
 import type { SourceFile } from "./ts7/ast-types.js";
 
 /** Evaluate an isolated, self-contained TypeScript callback under a finite
@@ -72,6 +73,11 @@ export class FrontendServices {
     this.ensureOpen();
     if (!isBundlerCjsCandidate(source)) return null;
     return rewriteBundlerCjsWithParser(this.sourceParser(), source, path);
+  }
+  moduleWrapper(path: string, source: string): string | null {
+    this.ensureOpen();
+    if (!/\bmodule\b|\bexports\b/.test(source)) return null;
+    return applyNpmStaticModuleWrapper(this.parse(path, source, "js"), source);
   }
   definedBranches(path: string, source: string, table: ReadonlyMap<string, string | number | boolean | null>): string | null {
     this.ensureOpen();

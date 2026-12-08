@@ -382,6 +382,11 @@ impl BaseDocument {
         let has_layout_box = generates_box && !is_non_atomic_inline;
 
         let Ok(property_id) = PropertyId::parse_enabled_for_all_content(property_name) else {
+            // [fork] `writing-mode` is a disabled property without the writing-mode feature (its Stylo pref is off):
+            // nothing parses it, and every box is laid out horizontally, as its initial value says.
+            if property_name == "writing-mode" {
+                return "horizontal-tb".into();
+            }
             return String::new();
         };
         // Logical longhands resolve as the physical longhand they map to

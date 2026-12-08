@@ -307,11 +307,11 @@ describe("in-module math: sin and cos pairs", () => {
 });
 
 /* Node-side differential over millions of arguments: sin, cos and the paired routines against V8's Math (bit for bit where V8
- * evaluates fdlibm plainly, as on x64; against the multiply-add-fused evaluation of the source on arm64, which the tests above
- * tie to V8). The ranges are the reduction's: below pi/4, the medium path (to 2^20 * pi/2), the large path, random bits. */
+ * evaluates fdlibm plainly, as on x64; against the plain evaluation of the source on arm64, where V8 fuses multiply-adds and
+ * wasm does not). The ranges are the reduction's: below pi/4, the medium path (to 2^20 * pi/2), the large path, random bits. */
 describe("in-module math: sin and cos over millions of arguments", () => {
   const p = buildPaired();
-  const oracle = V8_ARM ? { sin: fused["sin"]!, cos: fused["cos"]! } : { sin: Math.sin, cos: Math.cos };
+  const oracle = V8_ARM ? { sin: plain["sin"]!, cos: plain["cos"]! } : { sin: Math.sin, cos: Math.cos };
   const ranges: [string, () => number, number][] = [
     ["below pi/4", () => (rand() - 0.5) * (PI / 2), 400000],
     ["transform half angles", () => (rand() - 0.5) * 60, 600000],

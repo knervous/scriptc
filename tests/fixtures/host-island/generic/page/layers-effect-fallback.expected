@@ -1,0 +1,4 @@
+hit 120,80 DIV#glow
+hit 120,210 DIV#gone
+hit 300,80 DIV#wave
+hit 200,150 DIV#over

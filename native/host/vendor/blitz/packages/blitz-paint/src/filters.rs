@@ -31,9 +31,9 @@ pub(crate) fn convert_single_filter(filter: &StyloFilter, scale: f32) -> Option<
         StyloFilter::DropShadow(shadow) => FilterEffect::drop_shadow(
             shadow.horizontal.px() * scale,
             shadow.vertical.px() * scale,
-            // [fork] A shadow's blur radius is twice its Gaussian's standard deviation (CSS Filter Effects,
-            // drop-shadow(): "the standard deviation ... is equal to half the blur radius"), as Chrome draws it.
-            shadow.blur.px() / 2.0 * scale,
+            // The third length is the Gaussian's standard deviation, as Chrome draws it (measured: 2px gives a
+            // deviation of 2), where a box-shadow's blur radius is twice its own.
+            shadow.blur.px() * scale,
             // TODO: pass in correct currentColor
             shadow
                 .color

@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* EventEmitter and the node:stream constructors as checked-dynamic
  * constructor values. JavaScript constructor functions inherit from them
  * the pre-class way:
@@ -1611,6 +1612,8 @@ bool scr_dyn_function_instanceof(ScrDyn *value, ScrDyn *callee) {
   /* An island constructor answers through V8; only a program that links
    * the island units, which install the table, can hold one. */
   if (scr_ni_dyn_handle(callee)) return scr_ni_dyn_ops->instance_of(value, callee) == 1;
+  int page = scr_dyn_jsval_instanceof(value, callee);
+  if (page != -2) return page == 1;
   if (!scr_dyn_is_callable(callee)) {
     static const char message[] = "Right-hand side of 'instanceof' is not callable";
     scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);

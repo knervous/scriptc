@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -25,24 +26,61 @@ pub enum Cloned {
     Bool(bool),
     Number(f64),
     Str(String),
+    BigInt(crate::objects::BigInt),
     Array(Vec<Cloned>),
     Object(Vec<(String, Cloned)>),
     /// A typed array: its element kind (values.rs numbering) and bytes.
     Bytes(u32, Vec<u8>),
+    /// What a program whose `any` is a compiled value posted: its bytes and the values among them that the host
+    /// carries (scr_host_island.h scr_host_message_open). Only [`posted`] makes one.
+    Message(Vec<u8>, Vec<Cloned>),
 }
 
 /// How deep a clone goes (a cyclic value fails rather than recursing forever).
 const CLONE_DEPTH: usize = 64;
 
-/// A value cloned out of this thread: a DataCloneError's message for what cannot be cloned (a function, a host object
-/// that is not plain data, a promise).
-pub fn clone_out(v: &Value) -> Result<Cloned, String> {
-    clone_at(v, 0)
+unsafe extern "C" {
+    fn scr_host_program_fields(id: u64, out: *mut crate::abi::HostVal) -> bool;
+    fn scr_host_program_data(data: *const u8, hosts: *const crate::abi::HostVal, out: *mut crate::abi::HostVal) -> bool;
+    fn scr_host_message_open(id: u64, data: *mut *const u8, len: *mut usize, hosts: *mut *const crate::abi::HostVal, host_count: *mut usize) -> *mut c_void;
+    fn scr_host_message_close(message: *mut c_void);
 }
 
-fn clone_at(v: &Value, depth: usize) -> Result<Cloned, String> {
+/// A posted value cloned out of this thread: a DataCloneError's message for what cannot be cloned (a function, a host
+/// object that is not plain data, a promise).
+pub fn posted(v: &Value) -> Result<Cloned, String> {
+    let Value::Program(id) = v else { return clone_at(v, 0, "postMessage") };
+    let (mut data, mut len, mut hosts, mut count) = (std::ptr::null(), 0, std::ptr::null(), 0);
+    // SAFETY: the runtime's own value by the id it gave it.
+    let message = unsafe { scr_host_message_open(*id, &mut data, &mut len, &mut hosts, &mut count) };
+    if message.is_null() {
+        // A getter threw, or the value is none of the program's plain data.
+        return match crate::abi::take_exception() {
+            Some(thrown) => Err(crate::abi::throw(thrown)),
+            None => clone_at(v, 0, "postMessage"),
+        };
+    }
+    // SAFETY: both lists are the message's, until it closes.
+    let (data, hosts) = unsafe { (std::slice::from_raw_parts(data, len).to_vec(), std::slice::from_raw_parts(hosts, count)) };
+    let hosts: Result<Vec<_>, _> = hosts.iter().map(|h| clone_at(&unsafe { crate::abi::value_from_wire(h) }, 1, "postMessage")).collect();
+    // SAFETY: opened above, closed once.
+    unsafe { scr_host_message_close(message) };
+    Ok(Cloned::Message(data, hosts?))
+}
+
+/// The same for a value an IndexedDB store keeps.
+pub fn clone_out(v: &Value) -> Result<Cloned, String> {
+    clone_at(v, 0, "postMessage")
+}
+
+/// The page's own `structuredClone(value)`: the copy a message would carry, made on this thread.
+pub fn structured_clone(v: &Value) -> Result<Value, String> {
+    Ok(clone_in(&clone_at(v, 0, "structuredClone")?))
+}
+
+fn clone_at(v: &Value, depth: usize, api: &str) -> Result<Cloned, String> {
     if depth > CLONE_DEPTH {
-        return Err("Failed to execute 'postMessage': the value is too deeply nested (or cyclic) to be cloned.".into());
+        return Err(format!("Failed to execute '{api}': the value is too deeply nested (or cyclic) to be cloned."));
     }
     Ok(match v {
         Value::Undefined => Cloned::Undefined,
@@ -50,11 +88,26 @@ fn clone_at(v: &Value, depth: usize) -> Result<Cloned, String> {
         Value::Bool(b) => Cloned::Bool(*b),
         Value::Number(n) => Cloned::Number(*n),
         Value::Str(s) => Cloned::Str(s.clone()),
-        Value::Closure(_) | Value::Program(_) => return Err(not_cloneable("a function or a compiled object")),
+        Value::BigInt(b) => Cloned::BigInt(b.clone()),
+        Value::Closure(_) => return Err(not_cloneable(api, "a function")),
+        Value::Program(id) if values::program_bytes(*id).is_some() => Cloned::Bytes(values::U8, values::source_bytes(v).unwrap_or_default()),
+        // An instance of one of the program's classes: a plain object with its own fields, as browsers clone one.
+        Value::Program(id) => {
+            let mut fields = crate::abi::HostVal::UNDEFINED;
+            // SAFETY: the runtime's own value by the id it gave it; the answer's count is released below.
+            if !unsafe { scr_host_program_fields(*id, &mut fields) } {
+                return Err(not_cloneable(api, "a compiled object"));
+            }
+            // SAFETY: the object the call above made.
+            let plain = unsafe { crate::abi::value_from_wire(&fields) };
+            let cloned = clone_at(&plain, depth + 1, api);
+            objects::release(fields.r#ref);
+            cloned?
+        }
         Value::Object(r) => {
             let r = *r;
             if !objects::is_value(r) || values::is_promise(r) {
-                return Err(not_cloneable("a host object"));
+                return Err(not_cloneable(api, "a host object"));
             }
             if let Some((elem, data)) = values::bytes_of(r) {
                 Cloned::Bytes(elem, data)
@@ -65,14 +118,14 @@ fn clone_at(v: &Value, depth: usize) -> Result<Cloned, String> {
                 };
                 let mut items = Vec::with_capacity(len);
                 for i in 0..len {
-                    items.push(clone_at(&values::get(r, &i.to_string())?.unwrap_or(Value::Undefined), depth + 1)?);
+                    items.push(clone_at(&values::get(r, &i.to_string())?.unwrap_or(Value::Undefined), depth + 1, api)?);
                 }
                 Cloned::Array(items)
             } else {
                 let mut props = Vec::new();
                 for key in values::own_keys(r) {
                     let v = values::get(r, &key)?.unwrap_or(Value::Undefined);
-                    props.push((key, clone_at(&v, depth + 1)?));
+                    props.push((key, clone_at(&v, depth + 1, api)?));
                 }
                 Cloned::Object(props)
             }
@@ -80,18 +133,20 @@ fn clone_at(v: &Value, depth: usize) -> Result<Cloned, String> {
     })
 }
 
-fn not_cloneable(what: &str) -> String {
-    crate::abi::throw(values::new_error("DataCloneError", &format!("Failed to execute 'postMessage': {what} could not be cloned.")))
+fn not_cloneable(api: &str, what: &str) -> String {
+    crate::abi::throw(values::new_error("DataCloneError", &format!("Failed to execute '{api}': {what} could not be cloned.")))
 }
 
 /// A clone made into this thread's values (fresh: their counts drop when the current operation ends).
 pub fn clone_in(c: &Cloned) -> Value {
     match c {
-        Cloned::Undefined => Value::Undefined,
+        // (A message's bytes are only read on arrival, by set_data.)
+        Cloned::Undefined | Cloned::Message(..) => Value::Undefined,
         Cloned::Null => Value::Null,
         Cloned::Bool(b) => Value::Bool(*b),
         Cloned::Number(n) => Value::Number(*n),
         Cloned::Str(s) => Value::Str(s.clone()),
+        Cloned::BigInt(b) => Value::BigInt(b.clone()),
         Cloned::Bytes(elem, data) => values::new_bytes(*elem, data.clone()),
         Cloned::Array(items) => {
             let items: Vec<Value> = items.iter().map(clone_in).collect();
@@ -105,6 +160,71 @@ pub fn clone_in(c: &Cloned) -> Value {
                 }
             }
             o
+        }
+    }
+}
+
+/// Sets a message event's `data`. Where the program's `any` is a compiled value, an array or object arrives as one.
+pub fn set_data(event: &Value, c: &Cloned) {
+    let Value::Object(event) = event else { return };
+    let (mut tree, mut tree_hosts) = (Vec::new(), Vec::new());
+    let (data, hosts) = match c {
+        Cloned::Message(data, hosts) => (data, hosts.iter().map(clone_in).collect()),
+        Cloned::Array(_) | Cloned::Object(_) => {
+            encode(c, &mut tree, &mut tree_hosts);
+            (&tree, tree_hosts)
+        }
+        _ => {
+            let _ = values::set(*event, "data", clone_in(c));
+            return;
+        }
+    };
+    let wires: Vec<_> = hosts.iter().map(crate::abi::to_wire_borrowed).collect();
+    let mut out = crate::abi::HostVal::UNDEFINED;
+    // SAFETY: both lists outlive the call; the answer's count moves into `program`.
+    if unsafe { scr_host_program_data(data.as_ptr(), wires.as_ptr(), &mut out) } {
+        let program = Value::Program(out.r#ref);
+        let _ = values::set(*event, "data", program.clone());
+        values::release_value(program);
+    } else {
+        let _ = values::set(*event, "data", clone_in(c));
+    }
+}
+
+/// A tree the host holds in the form of scr_host_island.c hi_message_put.
+fn encode(c: &Cloned, data: &mut Vec<u8>, hosts: &mut Vec<Value>) {
+    fn text(s: &str, data: &mut Vec<u8>) {
+        data.extend((s.len() as u32).to_ne_bytes());
+        data.extend_from_slice(s.as_bytes());
+    }
+    match c {
+        Cloned::Undefined => data.push(0),
+        Cloned::Null => data.push(1),
+        Cloned::Bool(b) => data.push(2 + *b as u8),
+        Cloned::Number(n) => {
+            data.push(4);
+            data.extend(n.to_ne_bytes());
+        }
+        Cloned::Str(s) => {
+            data.push(5);
+            text(s, data);
+        }
+        Cloned::Array(items) => {
+            data.push(6);
+            data.extend((items.len() as u32).to_ne_bytes());
+            items.iter().for_each(|v| encode(v, data, hosts));
+        }
+        Cloned::Object(props) => {
+            data.push(7);
+            data.extend((props.len() as u32).to_ne_bytes());
+            for (k, v) in props {
+                text(k, data);
+                encode(v, data, hosts);
+            }
+        }
+        Cloned::BigInt(_) | Cloned::Bytes(..) | Cloned::Message(..) => {
+            data.push(8);
+            hosts.push(clone_in(c));
         }
     }
 }
@@ -234,7 +354,7 @@ pub const PORT_METHODS: &[&str] = &["postMessage", "start", "close", "addEventLi
 pub fn port_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String> {
     match name {
         "postMessage" => {
-            let data = clone_out(args.first().unwrap_or(&Value::Undefined))?;
+            let data = posted(args.first().unwrap_or(&Value::Undefined))?;
             let Some(Some(other)) = with_port(id, |p| if p.receiver.closed { None } else { p.other }) else { return Ok(Value::Undefined) };
             let started = with_port(other, |p| {
                 if !p.started {
@@ -371,7 +491,7 @@ pub fn broadcast_call(id: u32, name: &str, args: &[Value]) -> Result<Value, Stri
             if closed {
                 return Err(crate::abi::throw(values::new_error("InvalidStateError", "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed")));
             }
-            let data = clone_out(args.first().unwrap_or(&Value::Undefined))?;
+            let data = posted(args.first().unwrap_or(&Value::Undefined))?;
             let me = std::thread::current().id();
             // Every other channel of the name, in creation order: this thread's as tasks here, another's to its inbox.
             let targets: Vec<(std::thread::ThreadId, u32, Doorbell)> = REGISTRY
@@ -470,8 +590,10 @@ pub fn run() -> bool {
         let event = values::new_object();
         if let Value::Object(e) = event {
             let _ = values::set(e, "type", Value::Str("message".into()));
-            let _ = values::set(e, "data", clone_in(data));
-            let _ = values::set(e, "origin", Value::Str(String::new()));
+            set_data(&event, data);
+            // A port's message has no origin; a channel's has its sender's (the page's: there is one).
+            let origin = if matches!(task, Task::Broadcast(..)) { crate::page::origin_of(&crate::modules::page()) } else { String::new() };
+            let _ = values::set(e, "origin", Value::Str(origin));
             let _ = values::set(e, "lastEventId", Value::Str(String::new()));
         }
         for h in handlers {

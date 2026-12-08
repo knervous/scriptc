@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* The prototype read of a class test's walk: `value instanceof C`, for a
  * class of the program, compares each prototype on the value's chain with
  * the class's own.
@@ -18,8 +19,9 @@
  * instance.
  *
  * A Proxy has its target's prototype unless its handler has a
- * getPrototypeOf trap, which is refused by name like the other traps the
- * runtime does not run.
+ * getPrototypeOf trap, which is called and answers with an object or null.
+ * A trap over a target that is not extensible is refused by name: its
+ * answer has to be the target's own prototype.
  *
  * A unit of its own, selected only by programs that call
  * dyn.classTestPrototype: scr_json.c is linked by nearly every program, and
@@ -34,16 +36,40 @@ ScrDyn *scr_dyn_class_test_prototype(ScrDyn *object) {
   switch (object->kind) {
   case SCR_DYN_OBJ:
   case SCR_DYN_ARR:
-  case SCR_DYN_FUNC:
     break;
+  case SCR_DYN_FUNC: {
+    /* Function.prototype unless the program replaced it. */
+    ScrDyn *table = scr_dyn_function_properties_existing(object);
+    ScrDyn *prototype = table && table->prototype ? scr_dyn_retain(table->prototype) : scr_dyn_new_null();
+    scr_dyn_release(table);
+    return prototype;
+  }
   case SCR_DYN_PROXY: {
     ScrDyn *trap = scr_dyn_obj_read(object->v.proxy.handler, "getPrototypeOf", 14);
     bool none = !trap || trap->kind == SCR_DYN_UNDEF || trap->kind == SCR_DYN_NULL;
+    if (scr_exc_pending() || none) {
+      scr_dyn_release(trap);
+      return scr_exc_pending() ? NULL : scr_dyn_class_test_prototype(object->v.proxy.target);
+    }
+    bool extensible = scr_dyn_is_extensible(object->v.proxy.target);
+    if (!extensible && !scr_exc_pending()) scr_dyn_proxy_unsupported("getPrototypeOf traps over a target that is not extensible");
+    ScrDyn *answer = NULL;
+    if (!scr_exc_pending()) {
+      ScrDyn *args[] = { object->v.proxy.target };
+      scr_dyn_this_push_dyn(object->v.proxy.handler);
+      answer = scr_dyn_call(trap, args, 1, "Proxy trap");
+      scr_dyn_this_pop();
+    }
     scr_dyn_release(trap);
-    if (scr_exc_pending()) return NULL;
-    if (none) return scr_dyn_class_test_prototype(object->v.proxy.target);
-    scr_dyn_proxy_unsupported("getPrototypeOf traps");
-    return NULL;
+    if (scr_exc_pending()) { scr_dyn_release(answer); return NULL; }
+    if (!answer || answer->kind == SCR_DYN_UNDEF || answer->kind == SCR_DYN_BOOL || answer->kind == SCR_DYN_NUM ||
+        answer->kind == SCR_DYN_STR || answer->kind == SCR_DYN_BIGINT || answer->kind == SCR_DYN_SYMBOL) {
+      static const char message[] = "'getPrototypeOf' on proxy: trap returned neither object nor null";
+      scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
+      scr_dyn_release(answer);
+      return NULL;
+    }
+    return answer;
   }
   case SCR_DYN_HANDLE:
     if (!scr_ni_dyn_handle(object)) return scr_dyn_new_null();

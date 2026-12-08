@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* scriptc runtime — dynamic-tier values (scr_js.h): reference counting,
  * the dyn boundary conversions, and the generic operators over jsvals.
  *
@@ -109,7 +110,7 @@ ScrDyn *scr_js_to_dyn_borrow(ScrJsVal v) { return scr_js_to_dyn(scr_js_retain(v)
 static ScrJsVal scr_js_adopt(ScrDyn *d) {
   if (!d) return scr_js_undefined();
 #if SCR_JS_IMMEDIATES
-  if (!d->prototype && !d->symbol_properties && !d->symbol_keys) {
+  if (scr_dyn_is_leaf(d) || (!d->prototype && !d->symbol_properties && !d->symbol_keys)) {
     ScrJsVal out;
     switch (d->kind) {
     case SCR_DYN_NUM: out = scr_js_from_double(d->v.num); break;

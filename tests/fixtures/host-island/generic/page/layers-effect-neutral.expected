@@ -1,0 +1,6 @@
+hit 60,60 DIV#none
+hit 160,60 DIV#glow
+hit 260,60 DIV#dissolve
+hit 60,170 DIV#wipe
+hit 160,170 DIV#child
+hit 20,280 HTML

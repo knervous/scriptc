@@ -33,6 +33,9 @@ pub struct TextLayout {
     /// containing block (as `SPAN_*_CB` flags). The inline root claims those boxes in its place.
     /// Set by each `RunMode::PerformLayout` run of inline layout.
     pub span_cb_flags: stylo_taffy::StyleFlags,
+    /// [fork] Where the laid-out text paints (`layout/paint_damage.rs` `text_ink`), in the layout's device px: measured
+    /// by each `RunMode::PerformLayout` run of inline layout, `None` until then and after the lines are broken again.
+    pub ink: Option<kurbo::Rect>,
 }
 
 impl TextLayout {

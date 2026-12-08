@@ -412,6 +412,13 @@ ScrDyn *scr_worker_thread_name_current(void) {
 #include <unistd.h>
 #endif
 
+#ifdef SCR_THREAD_SLOT
+void scr_stack_guard_set(uintptr_t guard) {
+  scr_stack_guard = guard;
+  scr_thread_state()->stack_guard = guard;
+}
+#endif
+
 #ifdef SCR_STACK_GUARD_TSD
 /* The guard's thread-specific-data slot (scr_runtime.h). libpthread keeps a
  * thread's values in an array at its thread pointer, indexed by key, which

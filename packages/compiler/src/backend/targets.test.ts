@@ -217,6 +217,7 @@ describe("native code-generation targets", () => {
       "arm64-apple-macosx14.0.0",
       "-pthread",
       "-Wl,-dead_strip",
+      "-Wl,-U,_scr_host_fetch_transport",
     ]);
   });
 

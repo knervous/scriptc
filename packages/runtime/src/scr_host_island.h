@@ -29,15 +29,17 @@ enum {
   SCR_HV_CLOSURE = 6,  /* a compiled function: ref is its closure id (scr_host_closure_*) */
   SCR_HV_PROGRAM = 7,  /* a compiled value held by reference (a class instance): opaque to the host, which retains
                           and releases it like a closure (scr_host_closure_*); the same value when it comes back */
+  SCR_HV_BIGINT = 8,   /* ABI 4: a BigInt. flag 1: it fits a signed 64-bit integer, which ref holds (two's
+                          complement); flag 0: str/len hold its decimal digits (a leading '-' when negative) */
 };
 
 typedef struct ScrHostVal {
   uint32_t kind;
-  uint32_t flag;      /* SCR_HV_BOOL: 0/1 */
+  uint32_t flag;      /* SCR_HV_BOOL: 0/1; SCR_HV_BIGINT: 1 when ref holds it */
   double number;      /* SCR_HV_NUMBER */
   const char *str;    /* SCR_HV_STRING: UTF-8, borrowed (valid until the next call into the other side) */
   size_t len;
-  ScrHostRef ref;     /* SCR_HV_OBJECT / SCR_HV_CLOSURE */
+  ScrHostRef ref;     /* SCR_HV_OBJECT / SCR_HV_CLOSURE / SCR_HV_PROGRAM; SCR_HV_BIGINT with flag 1 */
 } ScrHostVal;
 
 enum { SCR_HOST_OK = 0, SCR_HOST_THREW = 1 };
@@ -116,7 +118,8 @@ typedef struct ScrHostOps {
                          ScrHostVal *out);
 } ScrHostOps;
 
-#define SCR_HOST_ABI 3
+/* ABI 4 adds a value kind (SCR_HV_BIGINT) and no operation: a host at 3 would take a BigInt for undefined. */
+#define SCR_HOST_ABI 4
 
 /* Provided by the embedding application (link time): its vtable, asked for once on the island's first use. */
 const ScrHostOps *scr_host_ops(void);
@@ -137,6 +140,38 @@ int scr_host_take_exception(ScrHostVal *out);
 void scr_host_object_disposed(ScrHostRef obj);
 /* ABI 3: gives back the `owner` new_bytes_owned handed over (the compiled typed array's storage may go with it). */
 void scr_host_bytes_release(void *owner);
+
+/* The page's clearTimeout got a number below SCR_HOST_TIMER_BASE (scr_async.h): one of the program's own timers. */
+void scr_host_clear_program_timer(double handle);
+
+/* Memory the host lends the program in place (its WebAssembly service: a WebAssembly.Memory's buffer). Exports the
+ * host calls, no vtable change: a host without that service never names them.
+ *
+ * scr_host_alias_buffer: a compiled ArrayBuffer over `len` bytes of the host's memory at `data`, handed to the host as
+ * a SCR_HV_PROGRAM value it owns (+1; scr_host_closure_release gives it back). The program's typed arrays and
+ * DataViews over it read and write that memory, with no copy. The host keeps the memory mapped at `data`, never moved
+ * or shrunk, for as long as the program's thread runs (a detached view still points there).
+ * scr_host_alias_buffer_detach: detaches it (a grown memory's old buffer): its byteLength and every view's length
+ * become 0.
+ * scr_host_program_bytes: the bytes of a compiled ArrayBuffer the program handed over by reference (SCR_HV_PROGRAM),
+ * borrowed until the next call into the program: 1, or 0 when the value is not one (or is shared memory). */
+int scr_host_alias_buffer(uint8_t *data, size_t len, ScrHostVal *out);
+void scr_host_alias_buffer_detach(ScrHostRef program);
+int scr_host_program_bytes(ScrHostRef program, const uint8_t **data, size_t *len);
+
+/* A message between two ports or threads as the program's own arrays, objects and strings: code that reads it as `any`
+ * then works on compiled values, where each read of a host object would cross (and a splice of a host array copy it).
+ * scr_host_untyped_program: called before main by a program whose `any` is a compiled value; the rest answers NULL or
+ * false in every other program.
+ * scr_host_message_open: an array or object the program posts (a SCR_HV_PROGRAM value) as bytes (scr_host_island.c
+ * hi_message_put) and the values among them that the host carries itself, borrowed until scr_host_message_close. NULL
+ * with the exception pending when a getter threw.
+ * scr_host_program_data: such bytes as a SCR_HV_PROGRAM value the host owns, on the receiving thread; `hosts` (borrowed)
+ * are its copies of those values. */
+void scr_host_untyped_program(void);
+void *scr_host_message_open(ScrHostRef program, const uint8_t **data, size_t *len, const ScrHostVal **hosts, size_t *host_count);
+void scr_host_message_close(void *message);
+bool scr_host_program_data(const uint8_t *data, const ScrHostVal *hosts, ScrHostVal *out);
 
 #ifdef __cplusplus
 }

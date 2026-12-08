@@ -57,8 +57,10 @@ test("every module header compiles on its own", async () => {
 });
 
 test("scr_runtime.h holds no declarations of its own", () => {
+  // Comments are not declarations: block comments, and line comments such as the "modified from scriptc" notice.
   const text = readFileSync(join(srcDir, "scr_runtime.h"), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");

@@ -55,8 +55,24 @@ export function arrayValueRead(lowerer: Lowerer, arr: IrExpr, index: IrExpr, ele
   };
 }
 
-/** Read a stabilized union of native arrays without copying either the
- * receiver or its elements. Every arm contributes its missing-value case. */
+/** Whether every type is an array or a fixed tuple, as the arms of `[A] | [A, B] | A[]` are. */
+export function allSequences(lowerer: Lowerer, types: readonly IrType[]): boolean {
+  return types.length > 0 && types.every((type) => type.kind === "array" || fixedTuple(lowerer, type) !== null);
+}
+
+/** A union of such arms. */
+export function unionOfSequences(lowerer: Lowerer, type: IrType): boolean {
+  return type.kind === "union" && allSequences(lowerer, lowerer.unions.get(type.unionId)?.arms ?? []);
+}
+
+function fixedTuple(lowerer: Lowerer, type: IrType) {
+  const shape = type.kind === "record" ? lowerer.shapes.get(type.shapeId) : undefined;
+  return type.kind === "record" && shape?.tuple && !shape.indexValue ? { shapeId: type.shapeId, fields: shape.fields } : null;
+}
+
+/** Read one position of a stabilized union of native arrays and fixed tuples without copying either the
+ * receiver or its elements. An array arm contributes its missing-value case, and a tuple arm too short
+ * for the position (a literal one) reads undefined. */
 export function unionArrayValueRead(lowerer: Lowerer, value: IrExpr, index: IrExpr, loc: SrcLoc): IrExpr | null {
   if (value.type.kind !== "union") return null;
   const unionId = value.type.unionId;
@@ -64,11 +80,14 @@ export function unionArrayValueRead(lowerer: Lowerer, value: IrExpr, index: IrEx
   if (!arms?.length) return null;
   // Keep the collection's IrType union layout and narrow each element at
   // its use; an inferred array predicate changes the collection's ABI.
-  for (const arm of arms) if (arm.kind !== "array") return null;
+  const positions: (IrExpr | null)[] = [];
   const answers = new Map<string, IrType>();
-  for (const arm of arms) {
-    if (arm.kind !== "array") return null;
-    const answer = arrayValueType(lowerer, arm.elem);
+  for (const [tag, arm] of arms.entries()) {
+    const tuple = fixedTuple(lowerer, arm);
+    if (arm.kind !== "array" && (tuple === null || index.kind !== "numLit")) return null;
+    const field = tuple?.fields.find((f) => index.kind === "numLit" && f.name === String(index.value));
+    positions.push(tuple && field ? { kind: "recordGet", obj: { kind: "unionNarrow", unionId, tag, value, type: arm, loc }, shapeId: tuple.shapeId, field: field.name, type: field.type, loc } : null);
+    const answer = arm.kind === "array" ? arrayValueType(lowerer, arm.elem) : field?.type ?? UNDEFINED_T;
     const parts = answer.kind === "union" ? lowerer.unions.get(answer.unionId)!.arms : [answer];
     for (const part of parts) answers.set(typeKey(part), part);
   }
@@ -79,9 +98,9 @@ export function unionArrayValueRead(lowerer: Lowerer, value: IrExpr, index: IrEx
   let result: IrExpr | null = null;
   for (let tag = arms.length - 1; tag >= 0; tag--) {
     const arm = arms[tag]!;
-    if (arm.kind !== "array") return null;
     const receiver: IrExpr = { kind: "unionNarrow", unionId, tag, value, type: arm, loc };
-    const read = lowerer.coerceToExpected(arrayValueRead(lowerer, receiver, index, arm.elem, loc), type);
+    const read = lowerer.coerceToExpected(arm.kind === "array" ? arrayValueRead(lowerer, receiver, index, arm.elem, loc)
+      : positions[tag] ?? { kind: "unitLit", unit: "undefined", type: UNDEFINED_T, loc }, type);
     result = result === null ? read : {
       kind: "ternary", cond: { kind: "unionIsTag", unionId, tag, value, negated: false, type: BOOL, loc },
       then: read, else_: result, type, loc,

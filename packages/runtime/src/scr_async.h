@@ -719,6 +719,11 @@ double scr_set_interval(ScrClosure *cb, double ms); /* cb ownership moves in */
  * fulfills with the undefined dyn value (+1). */
 ScrPromise *scr_immediate_promise(void);
 void scr_clear_interval(double handle);
+/* A page host's timers (`window.setTimeout`) count from SCR_HOST_TIMER_BASE, the program's from 1, and either side's clear
+ * passes the other's number on: the program's through this hook (scr_host_island.c), the host's through
+ * scr_host_clear_program_timer. */
+#define SCR_HOST_TIMER_BASE 1073741824.0
+extern void (*scr_host_timer_clear)(double handle);
 /* The island timer bridge (scr_web.c): a one-shot entry WITH a clear
  * handle (island clearTimeout cancels; ids share the interval space so
  * scr_clear_interval serves both), and the teardown sweep that releases

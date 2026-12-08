@@ -21,15 +21,32 @@ use blitz_dom::{BaseDocument, DocumentConfig, LocalName, Namespace, NodeData, Qu
 
 use crate::abi;
 use crate::objects::{self, Value};
+use crate::reflect;
 
 // Selection, Range, DocumentFragment and contenteditable editing (a child module: it works on this module's document).
 #[path = "selection.rs"]
 mod selection;
+#[path = "shadow.rs"]
+mod shadow;
+#[path = "range_input.rs"]
+pub mod range_input;
+#[path = "select_element.rs"]
+pub mod select_element;
 #[path = "text_field.rs"]
 mod text_field;
 // The clipboard (copy, cut, paste, DataTransfer) and the editing commands' keys (undo, redo).
 #[path = "clipboard.rs"]
 mod clipboard;
+// A style element's CSSStyleSheet and its rules.
+#[path = "sheets.rs"]
+mod sheets;
+// Boxes and points of the laid-out document.
+#[path = "geometry.rs"]
+mod geometry;
+#[path = "canvas2d.rs"]
+pub mod canvas2d;
+#[path = "inert.rs"]
+pub(crate) mod inert;
 
 /// The page the program starts on (an embedding application may load its own with [`load_html`]).
 const SHELL: &str = "<!DOCTYPE html><html><head><title></title></head><body></body></html>";
@@ -43,6 +60,8 @@ pub enum Aux {
     ClassList(NodeId),
     /// `el.dataset` (DOMStringMap over the data-* attributes: `dataset.fooBar` is `data-foo-bar`).
     Dataset(NodeId),
+    /// `el.attributes` (a live NamedNodeMap; each read makes the Attr).
+    Attributes(NodeId),
     /// `node.childNodes` (a live NodeList).
     ChildNodes(NodeId),
     /// A static NodeList (`querySelectorAll`).
@@ -58,6 +77,14 @@ pub enum Aux {
     Selection,
     /// A ClipboardEvent's `clipboardData` (clipboard.rs, by slot).
     DataTransfer(usize),
+    /// A `<style>` element's `sheet`, its live `cssRules`, and one rule's text (sheets.rs).
+    Sheet(NodeId),
+    Rules(NodeId),
+    Rule(Rc<str>),
+    /// A NodeIterator or a TreeWalker (inert.rs, by slot).
+    Walk(usize),
+    /// A canvas's 2D context (canvas2d.rs).
+    Canvas2d(NodeId),
 }
 
 /// What a listener is registered on: a node (the document is the root node) or the window.
@@ -93,9 +120,18 @@ struct EventState {
     stop_immediate: bool,
     canceled: bool,
     dispatching: bool,
+    /// Whether it goes on from a shadow root to the host.
+    composed: bool,
+    /// The relatedTarget as the current node sees it, and the way the event goes (shadow.rs).
+    related: Option<NodeId>,
+    path: Rc<[shadow::Step]>,
     time: f64,
     /// A mouse, pointer, wheel or keyboard event's fields (input from a window).
     input: Option<Box<InputFields>>,
+    /// A CustomEvent's `detail` (held by the event).
+    detail: Option<Value>,
+    /// A drawable canvas's `paint` event: its changedElements (drawable.rs).
+    changed: Option<Vec<NodeId>>,
 }
 
 /// Modifier keys held during an input event.
@@ -168,6 +204,30 @@ struct InputFields {
     transfer: Option<usize>,
 }
 
+/// What a MutationObserver record says changed (observers.rs makes the record objects).
+#[derive(Clone, Debug)]
+pub enum RecordKind {
+    /// An attribute set or removed (a style property written is `style`, its old value unknown).
+    Attributes { name: String, old: Option<String> },
+    /// Children added to or removed from the target, with the siblings around the change.
+    ChildList { added: Vec<NodeId>, removed: Vec<NodeId>, previous: Option<NodeId>, next: Option<NodeId> },
+    /// A text or comment node's data.
+    CharacterData { old: Option<String> },
+}
+
+/// One MutationObserver record, queued at the change while an observer wants records (observers.rs `wants_records`).
+#[derive(Clone, Debug)]
+pub struct MutationRecord {
+    /// The document's mutation count after the change: an observer delivers the records past its last delivery's.
+    pub seq: u64,
+    pub target: NodeId,
+    /// The target and its ancestors at the change: a subtree observer matches against them, as a browser matches the
+    /// registered observers of the target's inclusive ancestors when the change is made (a node since moved or removed
+    /// is still reported to the observers it was under).
+    pub path: Vec<NodeId>,
+    pub kind: RecordKind,
+}
+
 struct Dom {
     doc: BaseDocument,
     listeners: Vec<Listener>,
@@ -179,6 +239,8 @@ struct Dom {
     origin: std::time::Instant,
     /// Changes to the document so far (every mutation goes through [`Dom::mutate`]): MutationObserver's clock.
     mutations: u64,
+    /// MutationObserver records not yet delivered to every observer (observers.rs), oldest first.
+    records: Vec<MutationRecord>,
 }
 
 impl Dom {
@@ -201,8 +263,11 @@ impl Dom {
             net_provider: Some(net_provider),
             ..Default::default()
         };
-        let doc = blitz_html::HtmlDocument::from_html(html, config).into_inner();
-        Dom { doc, listeners: Vec::new(), next_listener: 1, expandos: HashMap::new(), events: Vec::new(), free_events: Vec::new(), origin: std::time::Instant::now(), mutations: 0 }
+        let mut doc = blitz_html::HtmlDocument::from_html(html, config).into_inner();
+        // The mouse's :hover follows the hit through a drawable canvas to what the page drew there, as clicks do
+        // ([`hit_element`], drawable.rs `hit_child`).
+        doc.set_drawable_hit(Some(drawable_hit));
+        Dom { doc, listeners: Vec::new(), next_listener: 1, expandos: HashMap::new(), events: Vec::new(), free_events: Vec::new(), origin: std::time::Instant::now(), mutations: 0, records: Vec::new() }
     }
     /// The document's mutator, counted (a MutationObserver delivers when the count moved), and the page repainted.
     fn mutate(&mut self) -> blitz_dom::DocumentMutator<'_> {
@@ -211,12 +276,59 @@ impl Dom {
         repaint();
         self.doc.mutate()
     }
+    /// Queues a MutationObserver record for the change just made (after its `mutate`), while an observer wants records.
+    fn queue_record(&mut self, target: NodeId, kind: RecordKind) {
+        if !crate::observers::wants_records() {
+            return;
+        }
+        let mut path = vec![target];
+        let mut at = self.parent(target);
+        while let Some(p) = at {
+            path.push(p);
+            at = self.parent(p);
+        }
+        self.records.push(MutationRecord { seq: self.mutations, target, path, kind });
+    }
+    /// A text or comment node's data (a CharacterData record's old value).
+    fn data_of(&self, id: NodeId) -> Option<String> {
+        match &self.doc.get_node(id)?.data {
+            NodeData::Text(t) => Some(t.content.clone()),
+            NodeData::Comment { contents } => Some(contents.clone()),
+            _ => None,
+        }
+    }
+    /// A child-list record for `nodes` just added under `parent` (consecutive, in order).
+    fn queue_added(&mut self, parent: NodeId, nodes: &[NodeId]) {
+        let Some(first) = nodes.first().copied() else { return };
+        let previous = self.sibling(first, -1, false);
+        let next = nodes.last().and_then(|last| self.sibling(*last, 1, false));
+        self.queue_record(parent, RecordKind::ChildList { added: nodes.to_vec(), removed: Vec::new(), previous, next });
+    }
     fn node(&self, id: NodeId) -> Result<&blitz_dom::Node, String> {
         self.doc.get_node(id).ok_or_else(|| "a node that no longer exists".to_string())
     }
+    /// `parentNode`: a shadow host for its light children, none for a ShadowRoot (shadow.rs; `up` goes on to its host).
     fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.doc.get_node(id)?.parent
+        let node = self.doc.get_node(id)?;
+        if node.tree().has_shadow_roots() && node.shadow_root_data().is_some() {
+            return None;
+        }
+        node.composed_parent().map(|p| p.id)
     }
+    /// How far a text field's own text is scrolled, and the most it can be (CSS px), on the axis it scrolls: down for a
+    /// textarea, across for a single line.
+    fn text_scroll(&self, n: NodeId, down: bool) -> Option<(f64, f64)> {
+        let node = self.doc.get_node(n)?;
+        let input = node.element_data()?.text_input_data()?;
+        if input.is_multiline != down {
+            return None;
+        }
+        let l = node.final_layout();
+        let width = l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
+        let height = l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom;
+        Some((f64::from(input.scroll_offset), f64::from(input.max_scroll_offset(width, height))))
+    }
+
     fn is_element(&self, id: NodeId) -> bool {
         self.doc.get_node(id).is_some_and(|n| n.is_element())
     }
@@ -224,17 +336,17 @@ impl Dom {
         self.doc.get_node(id).is_some_and(|n| matches!(n.data, NodeData::Document(_)))
     }
     fn children(&self, id: NodeId) -> Vec<NodeId> {
-        self.doc.get_node(id).map(|n| n.children.to_vec()).unwrap_or_default()
+        self.doc.get_node(id).map(|n| n.dom_child_ids().to_vec()).unwrap_or_default()
     }
     fn element_children(&self, id: NodeId) -> Vec<NodeId> {
         self.children(id).into_iter().filter(|c| self.is_element(*c)).collect()
     }
     fn sibling(&self, id: NodeId, offset: isize, elements: bool) -> Option<NodeId> {
-        let p = self.doc.get_node(self.parent(id)?)?;
-        let mut at = p.index_of_child(id)?;
+        let p = self.doc.get_node(self.parent(id)?)?.dom_child_ids();
+        let mut at = p.iter().position(|c| *c == id)?;
         loop {
             at = at.checked_add_signed(offset)?;
-            let c = *p.children.get(at)?;
+            let c = *p.get(at)?;
             if !elements || self.is_element(c) {
                 return Some(c);
             }
@@ -248,7 +360,13 @@ impl Dom {
     }
     fn read_attr(&self, id: NodeId, name: &str) -> Option<String> {
         let el = self.doc.get_node(id)?.element_data()?;
-        el.attrs().iter().find(|a| &*a.name.local == name).map(|a| a.value.clone())
+        // Changed through `el.style` since its text was written: the style as it stands.
+        if name == "style" && el.style_text_stale {
+            return Some(el.style_attribute_css(self.doc.guard()));
+        }
+        let attrs = el.attrs();
+        let prefixed = name.contains(':').then(|| attrs.iter().find(|a| geometry::qualified(&a.name) == name)).flatten();
+        prefixed.or_else(|| attrs.iter().find(|a| &*a.name.local == name)).map(|a| a.value.clone())
     }
     /// The contenteditable attribute's state: "true" / "false" / "plaintext-only" when set to one of those (an empty
     /// value is "true"), else "inherit".
@@ -274,15 +392,46 @@ impl Dom {
     /// HTML elements lowercase attribute names (setAttribute's first step).
     fn attr_name(&self, id: NodeId, name: &str) -> QualName {
         let name = if self.is_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
+        // A prefixed one the parser made (`xlink:href` in inline SVG) is the element's own name, namespace and all.
+        if let Some((prefix, local)) = name.split_once(':')
+            && let Some(attr) = self.attributes(id).iter().find(|a| a.name.prefix.as_deref() == Some(prefix) && *a.name.local == *local)
+        {
+            return attr.name.clone();
+        }
         QualName::new(None, ns!(), LocalName::from(name))
+    }
+    fn attributes(&self, id: NodeId) -> &[blitz_dom::Attribute] {
+        self.doc.get_node(id).and_then(|node| node.element_data()).map_or(&[], |e| e.attrs())
+    }
+    /// The qualified names of an element's attributes, its written style among them.
+    fn attribute_names(&mut self, id: NodeId) -> Vec<String> {
+        self.doc.sync_style_text(id);
+        self.attributes(id).iter().map(|a| geometry::qualified(&a.name)).collect()
     }
     fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
         let q = self.attr_name(id, name);
+        // A canvas that may become drawable (drawable.rs): its children's changes fire paint at it.
+        if matches!(&*q.local, "content" | "layoutsubtree") && self.tag(id).as_deref() == Some("canvas") {
+            crate::drawable::note_canvas(id);
+        }
+        let old = self.read_attr(id, &q.local);
+        let name = q.local.to_string();
         self.mutate().set_attribute(id, q, value);
+        if matches!(name.as_str(), "width" | "height") {
+            canvas2d::resized(self, id);
+            #[cfg(feature = "gpu")]
+            crate::web_gpu::canvas::resized(id);
+        }
+        self.queue_record(id, RecordKind::Attributes { name, old });
     }
     fn clear_attr(&mut self, id: NodeId, name: &str) {
         let q = self.attr_name(id, name);
+        let old = self.read_attr(id, &q.local);
+        let name = q.local.to_string();
         self.mutate().clear_attribute(id, q);
+        if old.is_some() {
+            self.queue_record(id, RecordKind::Attributes { name, old });
+        }
     }
     fn root(&self) -> NodeId {
         self.doc.root_node().id
@@ -293,7 +442,7 @@ impl Dom {
             if id == root {
                 return true;
             }
-            match self.parent(id) {
+            match self.up(id) {
                 Some(p) => id = p,
                 None => return false,
             }
@@ -301,6 +450,58 @@ impl Dom {
     }
     fn body(&self) -> Option<NodeId> {
         self.doc.find_body_node().map(|n| n.id)
+    }
+    /// Whether the node generates no box: it is not in the document, or `display: none` is on it or an ancestor
+    /// (getClientRects' test). Styles must be resolved.
+    fn boxless(&self, id: NodeId) -> bool {
+        if !self.connected(id) || self.in_light_children(id) {
+            return true;
+        }
+        let mut at = Some(id);
+        while let Some(n) = at {
+            if self.doc.resolved_style_value(n, "display") == "none" {
+                return true;
+            }
+            at = self.up(n);
+        }
+        false
+    }
+    /// DOM's compareDocumentPosition: where `other` is relative to `id`, as the Node interface's bits
+    /// (DISCONNECTED 1, PRECEDING 2, FOLLOWING 4, CONTAINS 8, CONTAINED_BY 16, IMPLEMENTATION_SPECIFIC 32).
+    fn document_position(&self, id: NodeId, other: NodeId) -> u16 {
+        const DISCONNECTED: u16 = 1;
+        const PRECEDING: u16 = 2;
+        const FOLLOWING: u16 = 4;
+        const CONTAINS: u16 = 8;
+        const CONTAINED_BY: u16 = 16;
+        const IMPLEMENTATION_SPECIFIC: u16 = 32;
+        if id == other {
+            return 0;
+        }
+        let path = |mut at: NodeId| {
+            let mut nodes = vec![at];
+            while let Some(p) = self.parent(at) {
+                nodes.push(p);
+                at = p;
+            }
+            nodes.reverse();
+            nodes
+        };
+        let (mine, theirs) = (path(id), path(other));
+        if mine[0] != theirs[0] {
+            // Different trees: disconnected, in an order that stays the same for the pair (by node id).
+            return DISCONNECTED | IMPLEMENTATION_SPECIFIC | if other < id { PRECEDING } else { FOLLOWING };
+        }
+        let shared = mine.iter().zip(&theirs).take_while(|(a, b)| a == b).count();
+        if shared == mine.len() {
+            return CONTAINED_BY | FOLLOWING;
+        }
+        if shared == theirs.len() {
+            return CONTAINS | PRECEDING;
+        }
+        let siblings = self.children(mine[shared - 1]);
+        let index = |n: NodeId| siblings.iter().position(|c| *c == n);
+        if index(theirs[shared]) < index(mine[shared]) { PRECEDING } else { FOLLOWING }
     }
     fn document_element(&self) -> Option<NodeId> {
         self.children(self.root()).into_iter().find(|c| self.is_element(*c))
@@ -336,7 +537,7 @@ impl Dom {
             if id == child {
                 return Err(dom_error("HierarchyRequestError", "the new child is an ancestor of the parent"));
             }
-            at = self.parent(id);
+            at = self.up(id);
         }
         Ok(())
     }
@@ -346,26 +547,32 @@ impl Dom {
             // Live ranges inside it move to where it was (selection.rs); an edit being recorded notes it (undo).
             selection::node_removed(self, id);
             selection::record_removed(self, id);
+            let (parent, previous, next) = (self.parent(id), self.sibling(id, -1, false), self.sibling(id, 1, false));
             self.mutate().remove_node(id);
+            if let Some(parent) = parent {
+                self.queue_record(parent, RecordKind::ChildList { added: Vec::new(), removed: vec![id], previous, next });
+            }
         }
     }
     fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), String> {
         self.check_hierarchy(parent, child)?;
         // A DocumentFragment inserts its children (selection.rs).
-        if selection::is_fragment(child) {
+        if self.inserts_children(child) {
             for c in self.children(child) {
                 self.append(parent, c)?;
             }
             return Ok(());
         }
         self.detach(child);
-        self.mutate().append_children(parent, &[child]);
+        let holder = self.holder(parent);
+        self.mutate().append_children(holder, &[child]);
+        self.queue_added(parent, &[child]);
         selection::record_inserted(self, child);
         Ok(())
     }
     fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), String> {
         self.check_hierarchy(parent, child)?;
-        if selection::is_fragment(child) {
+        if self.inserts_children(child) {
             for c in self.children(child) {
                 self.insert_before(parent, c, reference)?;
             }
@@ -387,8 +594,12 @@ impl Dom {
         }
         match reference {
             Some(r) => self.mutate().insert_nodes_before(r, &[child]),
-            None => self.mutate().append_children(parent, &[child]),
+            None => {
+                let holder = self.holder(parent);
+                self.mutate().append_children(holder, &[child]);
+            }
         }
+        self.queue_added(parent, &[child]);
         selection::record_inserted(self, child);
         Ok(())
     }
@@ -401,30 +612,42 @@ impl Dom {
         match &self.node(id).map(|n| &n.data) {
             Ok(NodeData::Text(_)) => {
                 selection::text_reset(id);
-                self.mutate().set_node_text(id, text)
+                let old = self.data_of(id);
+                self.mutate().set_node_text(id, text);
+                self.queue_record(id, RecordKind::CharacterData { old });
             }
             Ok(NodeData::Comment { .. }) => self.set_comment(id, text),
             Ok(NodeData::Document(_)) | Err(_) => {}
             Ok(_) => {
                 self.remove_children(id);
                 if !text.is_empty() {
+                    let holder = self.holder(id);
                     let mut m = self.mutate();
                     let t = m.create_text_node(text);
-                    m.append_children(id, &[t]);
+                    m.append_children(holder, &[t]);
+                    drop(m);
+                    self.queue_added(id, &[t]);
                 }
             }
         }
     }
     fn set_comment(&mut self, id: NodeId, text: &str) {
+        let old = self.data_of(id);
         if let Some(NodeData::Comment { contents }) = self.doc.get_node_mut(id).map(|n| &mut n.data) {
             *contents = text.to_string();
+            // A change MutationObserver sees (its clock and a CharacterData record).
+            self.mutations += 1;
             repaint();
+            self.queue_record(id, RecordKind::CharacterData { old });
         }
     }
     fn set_inner_html(&mut self, id: NodeId, html: &str) {
         // set_inner_html drops the old children: detach them first so a node a reference names is never dropped.
         self.remove_children(id);
-        self.mutate().set_inner_html(id, html);
+        let holder = self.holder(id);
+        self.mutate().set_inner_html(holder, html);
+        let added = self.children(id);
+        self.queue_added(id, &added);
     }
     fn inner_html(&self, id: NodeId) -> String {
         self.children(id).into_iter().filter_map(|c| self.doc.get_node(c)).map(|n| n.outer_html()).collect()
@@ -486,7 +709,8 @@ impl Dom {
         self.set_attr(id, "class", &tokens.join(" "));
     }
     fn new_event(&mut self, kind: &str, bubbles: bool, cancelable: bool, trusted: bool) -> usize {
-        let state = EventState { kind: kind.to_string(), bubbles, cancelable, trusted, time: self.origin.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
+        let composed = shadow::COMPOSED.contains(&kind);
+        let state = EventState { kind: kind.to_string(), bubbles, cancelable, trusted, composed, time: self.origin.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
         match self.free_events.pop() {
             Some(i) => {
                 self.events[i] = Some(state);
@@ -602,6 +826,31 @@ thread_local! {
 
 fn repaint() {
     DIRTY.with(|d| d.set(true));
+    bump_epoch();
+}
+
+/// The page's epoch (`scriptc:page-epoch` `epoch()`): a count that moves whenever anything a DOM, CSSOM or layout read
+/// could see may have changed, so equal counts promise equal reads. It may move when nothing did; it never stays put
+/// when something did. It moves on every repaint mark (mutations, the viewport, scrolls, a document that changed for
+/// any reason [`repaint`] covers), a resolve that did work ([`resolve_doc`]), a resource arriving, input, focus, and a
+/// drawable canvas's element geometry; and at every look while CSS animations or transitions run ([`page_epoch`]).
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn bump_epoch() {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `scriptc:page-epoch` `epoch()`: the document resolved first, as a layout read would (a change still pending, such
+/// as a hover's restyle, moves the count now), and a running animation counted as a change at every look (the painter
+/// advances it with resolves of its own).
+pub fn page_epoch() -> f64 {
+    with_quiet(|d| {
+        if d.doc.is_animating() {
+            bump_epoch();
+        }
+        resolve_doc(&mut d.doc, "page epoch");
+    });
+    EPOCH.load(std::sync::atomic::Ordering::Relaxed) as f64
 }
 
 /// The next frame resolves and repaints: what a paint's own resolve left for the next (window_android.rs).
@@ -631,9 +880,24 @@ pub fn page_path() -> Option<std::path::PathBuf> {
     std::env::var_os("SCRIPTC_HOST_PAGE").map(std::path::PathBuf::from).or_else(|| crate::installed(crate::config::get().installed_page))
 }
 
+/// A page whose HTML the program was handed (a layer's page loaded from a URL, [`set_page_source`]), in place of a file.
+static PAGE_SOURCE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The page is `html` (its URL is [`crate::modules::set_page`]'s), not a file: set before its document is made.
+pub fn set_page_source(html: String) {
+    *PAGE_SOURCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(html);
+}
+
+fn page_source() -> Option<String> {
+    PAGE_SOURCE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The page file's `<title>` text (the window's title), if it has one.
 pub fn page_title() -> Option<String> {
-    let html = crate::read_to_string(&page_path()?).ok()?;
+    let html = match page_source() {
+        Some(html) => html,
+        None => crate::read_to_string(&page_path()?).ok()?,
+    };
     let start = html.find("<title>")? + "<title>".len();
     let end = start + html[start..].find("</title>")?;
     let title = html[start..end].trim().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
@@ -643,6 +907,9 @@ pub fn page_title() -> Option<String> {
 /// The page the program starts on: the HTML file [`page_path`] names, as the layer prepares it (layer.rs `page_html`),
 /// else an empty shell.
 fn page_html() -> String {
+    if let Some(html) = page_source() {
+        return html;
+    }
     let Some(path) = page_path() else { return SHELL.to_string() };
     match crate::read_to_string(&path) {
         Ok(html) => crate::layer::get().page_html(&html, &path),
@@ -679,6 +946,10 @@ pub fn document_focused() -> bool {
 pub fn take_dirty() -> bool {
     // The caret's blink phase (its repaint is a change too).
     let blinked = caret_blink_tick();
+    with_quiet(|d| {
+        sheets::flush(&mut d.doc);
+        canvas2d::flush(d);
+    });
     let dirty = DIRTY.with(|d| d.replace(false)) | LOADED.swap(false, std::sync::atomic::Ordering::AcqRel) | blinked;
     // A change may have moved the selection (live ranges): the caret Blitz draws follows it (selection.rs).
     if dirty {
@@ -693,6 +964,7 @@ static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 pub fn resource_arrived() {
     LOADED.store(true, std::sync::atomic::Ordering::Release);
+    bump_epoch();
 }
 
 /// The Blitz document for the window's paint, without marking it changed.
@@ -710,7 +982,14 @@ pub fn tag_of(n: NodeId) -> Option<String> {
 }
 
 pub fn with_document_quiet<R>(f: impl FnOnce(&mut BaseDocument) -> R) -> R {
-    with_quiet(|d| f(&mut d.doc))
+    with_quiet(|d| {
+        // The window's paint (and blitz-ui's painter) resolves the document itself: when that resolve will do work,
+        // reads after it may differ (the page's epoch), whoever resolves.
+        if d.doc.needs_resolve(document_time()) {
+            bump_epoch();
+        }
+        f(&mut d.doc)
+    })
 }
 
 /// The window's size changed (physical pixels, scale).
@@ -725,6 +1004,7 @@ pub fn load_html(html: &str) {
     let dom = Dom::from_html(html);
     let old = DOM.with(|d| d.borrow_mut().replace(dom));
     drop(old);
+    bump_epoch();
 }
 
 /// `window.scrollTo` / `scrollBy` (objects.rs): the viewport scrolled by (dx, dy) CSS px of offset, clamped to the
@@ -755,6 +1035,12 @@ pub fn with_document<R>(f: impl FnOnce(&mut BaseDocument) -> R) -> R {
 /// A DOMException's message as the program sees it.
 fn dom_error(name: &str, message: impl std::fmt::Display) -> String {
     format!("{name}: {message}")
+}
+
+/// A DOMException thrown as one: an Error of that name (instanceof DOMException), not a TypeError carrying the name in
+/// its message as `dom_error`'s Err does.
+fn dom_exception(name: &str, message: impl std::fmt::Display) -> String {
+    crate::abi::throw(crate::values::new_error(name, &message.to_string()))
 }
 
 fn valid_name(name: &str) -> Result<(), String> {
@@ -841,6 +1127,7 @@ fn truthy(v: &Value) -> bool {
         Value::Bool(b) => *b,
         Value::Number(n) => *n != 0.0 && !n.is_nan(),
         Value::Str(s) => !s.is_empty(),
+        Value::BigInt(b) => *b != objects::BigInt::Small(0),
         Value::Object(_) | Value::Closure(_) | Value::Program(_) => true,
     }
 }
@@ -956,7 +1243,7 @@ pub fn text_center(needle: &str) -> Option<(f64, f64)> {
                     best = Some((area, (r.x + r.width / 2.0, r.y + r.height / 2.0)));
                 }
             }
-            stack.extend(d.children(n));
+            stack.extend(d.doc.get_node(n).map(|node| node.children.to_vec()).unwrap_or_default());
         }
         best.map(|(_, c)| c)
     })
@@ -974,6 +1261,7 @@ pub fn set_title(t: String) {
                 let Some(head) = d.head() else { return };
                 let el = d.mutate().create_element(html_name("title"), vec![]);
                 d.mutate().append_children(head, &[el]);
+                d.queue_added(head, &[el]);
                 el
             }
         };
@@ -990,10 +1278,16 @@ pub fn element_children(n: NodeId) -> Vec<NodeId> {
 
 
 pub fn interface_name(n: NodeId) -> String {
+    if inert::is_document(n) {
+        return "HTMLDocument".into();
+    }
     if selection::is_fragment(n) {
         return "DocumentFragment".into();
     }
     with(|d| {
+        if d.is_shadow_root(n) {
+            return "ShadowRoot".into();
+        }
         let Some(node) = d.doc.get_node(n) else { return "Node".into() };
         match &node.data {
             NodeData::Document(_) => "HTMLDocument".into(),
@@ -1010,8 +1304,18 @@ pub fn interface_name(n: NodeId) -> String {
 }
 
 pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
+    // `node.ELEMENT_NODE`: the interface's constants, read off a node.
+    if name.starts_with(|c: char| c.is_ascii_uppercase()) && let Some(v) = node_constant("Node", name) {
+        return Ok(Some(Value::Number(v)));
+    }
     // Objects of their own (made outside the document's borrow).
-    let (element, document) = with(|d| (d.is_element(n), d.is_document(n)));
+    let (element, document, shadow_root) = with(|d| (d.is_element(n), d.is_document(n), d.is_shadow_root(n)));
+    if inert::is_document(n) && let Some(v) = inert::document_get(n, name) {
+        return Ok(Some(v));
+    }
+    if shadow_root && let Some(v) = shadow::get(n, name) {
+        return Ok(Some(v));
+    }
     // A DocumentFragment (an element standing for one: selection.rs) answers as a fragment.
     if selection::is_fragment(n) {
         match name {
@@ -1023,15 +1327,32 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
     }
     // A layout size read lays the document out first, as a browser's forced reflow does (a canvas inserted this turn
     // has a box at once).
-    if element && matches!(name, "clientWidth" | "clientHeight" | "clientLeft" | "clientTop" | "offsetWidth" | "offsetHeight" | "scrollTop" | "scrollLeft" | "scrollWidth" | "scrollHeight") {
+    if element && matches!(name, "clientWidth" | "clientHeight" | "clientLeft" | "clientTop" | "offsetWidth" | "offsetHeight" | "offsetLeft" | "offsetTop" | "offsetParent" | "scrollTop" | "scrollLeft" | "scrollWidth" | "scrollHeight") {
         resolve_layout();
+    }
+    if element && matches!(name, "innerHTML" | "outerHTML") {
+        with_quiet(|d| d.doc.sync_style_text(n));
     }
     match name {
         "children" if element || document => return Ok(Some(Value::Object(objects::children_ref(n)))),
         "childNodes" => return Ok(Some(objects::aux_value(Aux::ChildNodes(n)))),
+        "options" | "selectedOptions" if element && tag_of(n).as_deref() == Some("select") => return Ok(select_element::list(n, name)),
         "classList" if element => return Ok(Some(objects::aux_value(Aux::ClassList(n)))),
         "dataset" if element => return Ok(Some(objects::aux_value(Aux::Dataset(n)))),
+        "shadowRoot" if element => return Ok(Some(node_value(with(|d| d.open_shadow_root(n))))),
         "style" if element => return Ok(Some(objects::aux_value(Aux::Style(n)))),
+        "sheet" if tag_of(n).as_deref() == Some("style") => {
+            // An element outside the document has no sheet.
+            return Ok(Some(if with(|d| d.connected(n)) { objects::aux_value(Aux::Sheet(n)) } else { Value::Null }));
+        }
+        "innerText" | "outerText" if element => return Ok(Some(Value::Str(geometry::inner_text(n)))),
+        "attributes" if element => return Ok(Some(objects::aux_value(Aux::Attributes(n)))),
+        "content" if tag_of(n).as_deref() == Some("template") => return Ok(Some(node_value(Some(inert::template_content(n))))),
+        "innerHTML" if tag_of(n).as_deref() == Some("template") => {
+            let content = inert::template_content(n);
+            return Ok(Some(Value::Str(with_quiet(|d| d.inner_html(content)))));
+        }
+        "implementation" if document => return Ok(Some(objects::page_object(crate::page::PageObj::DomImplementation))),
         "defaultView" if document => return Ok(Some(target_value(Target::Window))),
         "title" if document => return Ok(Some(Value::Str(title()))),
         _ => {}
@@ -1045,6 +1366,18 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
     with(|d| {
         let node = d.node(n)?;
         let element = node.is_element();
+        if element
+            && matches!(name, "value" | "valueAsNumber" | "min" | "max" | "step")
+            && let Some(v) = range_input::get(d, n, name)
+        {
+            return Ok(Some(v));
+        }
+        if element
+            && matches!(name, "value" | "selectedIndex" | "length" | "type" | "text" | "label" | "selected" | "defaultSelected" | "index" | "form")
+            && let Some(v) = select_element::get(d, n, name)
+        {
+            return Ok(Some(v));
+        }
         Ok(Some(match name {
             "nodeType" => Value::Number(match &node.data {
                 NodeData::Element(_) | NodeData::AnonymousBlock(_) => 1.0,
@@ -1058,11 +1391,11 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             "tagName" if element => Value::Str(d.node_name(n)),
             "localName" if element => Value::Str(d.tag(n).unwrap_or_default()),
             "namespaceURI" => node.element_data().map_or(Value::Null, |e| Value::Str(e.name.ns.to_string())),
-            "ownerDocument" => if document { Value::Null } else { node_value(Some(d.root())) },
-            "parentNode" => node_value(node.parent),
-            "parentElement" => node_value(node.parent.filter(|p| d.is_element(*p))),
-            "firstChild" => node_value(node.children.first().copied()),
-            "lastChild" => node_value(node.children.last().copied()),
+            "ownerDocument" => if document { Value::Null } else { node_value(Some(inert::document_of(d, n).unwrap_or(d.root()))) },
+            "parentNode" => node_value(d.parent(n)),
+            "parentElement" => node_value(d.parent(n).filter(|p| d.is_element(*p) && !d.is_shadow_root(*p))),
+            "firstChild" => node_value(node.dom_child_ids().first().copied()),
+            "lastChild" => node_value(node.dom_child_ids().last().copied()),
             "nextSibling" => node_value(d.sibling(n, 1, false)),
             "previousSibling" => node_value(d.sibling(n, -1, false)),
             "firstElementChild" => node_value(d.element_children(n).first().copied()),
@@ -1073,7 +1406,9 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             "isConnected" => Value::Bool(d.connected(n)),
             // Layout sizes (CSS px, rounded as browsers do; laid out above): client* the padding box (no scrollbars natively) and its border offsets, offset* the border box; the document
             // element's client size is the viewport's. 0 for a node without a box.
-            "clientWidth" | "clientHeight" | "clientLeft" | "clientTop" | "offsetWidth" | "offsetHeight" if element => {
+            "offsetWidth" | "offsetHeight" | "offsetLeft" | "offsetTop" if element => Value::Number(geometry::offset(d, n, name)),
+            "offsetParent" if element => node_value(geometry::offset_parent(d, n)),
+            "clientWidth" | "clientHeight" | "clientLeft" | "clientTop" if element => {
                 let root = d.doc.root_element().id == n;
                 let (w, h) = (d.doc.viewport().window_size.0 as f32, d.doc.viewport().window_size.1 as f32);
                 let scale = d.doc.viewport().scale();
@@ -1084,17 +1419,34 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                     "clientWidth" => l.size.width - l.border.left - l.border.right,
                     "clientHeight" => l.size.height - l.border.top - l.border.bottom,
                     "clientLeft" => l.border.left,
-                    "clientTop" => l.border.top,
-                    "offsetWidth" => l.size.width,
-                    _ => l.size.height,
+                    _ => l.border.top,
                 };
                 Value::Number(f64::from(v.max(0.0)).round())
+            }
+            // CSSOM View's offsetParent and offsetLeft/offsetTop (CSS px, rounded; laid out above). The offset parent is the
+            // nearest positioned containing block, or body, td or th (Blitz's offset_parent), else body; an element with
+            // no box, the root, body and a fixed element have none. The offsets are the border box's from the offset
+            // parent's padding edge (Blitz's offset_top_left), transforms not applied; 0 with no box, for the root and body.
+            "offsetParent" | "offsetLeft" | "offsetTop" if element => {
+                let root_or_body = d.doc.root_element().id == n || d.tag(n).as_deref() == Some("body");
+                let boxless = d.boxless(n);
+                let node = d.node(n)?;
+                match name {
+                    "offsetParent" if root_or_body || boxless || d.doc.resolved_style_value(n, "position") == "fixed" => Value::Null,
+                    "offsetParent" => node_value(node.offset_parent().map(|p| p.id).or_else(|| d.body())),
+                    _ if root_or_body || boxless => Value::Number(0.0),
+                    _ => {
+                        let at = node.offset_top_left();
+                        Value::Number(f64::from(if name == "offsetLeft" { at.x } else { at.y }).round())
+                    }
+                }
             }
             // Scrolling (CSS px): the offset Blitz keeps per scroller, and the content's extent, the client box plus
             // the distance it scrolls (as a browser's scroll sizes; the client size for a box that does not scroll).
             "scrollTop" | "scrollLeft" if element => {
                 let offset = d.doc.get_node(n).map_or((0.0, 0.0), |node| (node.scroll_offset().x, node.scroll_offset().y));
-                Value::Number(if name == "scrollTop" { offset.1 } else { offset.0 })
+                let text = d.text_scroll(n, name == "scrollTop").map(|(at, _)| at);
+                Value::Number(text.unwrap_or(if name == "scrollTop" { offset.1 } else { offset.0 }))
             }
             "scrollWidth" | "scrollHeight" if element => {
                 let l = d.doc.get_node(n).map(|node| node.final_layout()).copied().unwrap_or_default();
@@ -1103,6 +1455,8 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                 } else {
                     l.size.width - l.border.left - l.border.right + l.scroll_width()
                 };
+                // A text field's text scrolls inside it.
+                let v = v + d.text_scroll(n, name == "scrollHeight").map_or(0.0, |(_, most)| most as f32);
                 Value::Number(f64::from(v.max(0.0)).round())
             }
             "contentEditable" if d.is_element(n) => Value::Str(d.content_editable(n).into()),
@@ -1112,7 +1466,7 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                 NodeData::Comment { contents } => Value::Str(contents.clone()),
                 _ => Value::Null,
             },
-            "data" | "wholeText" => match &node.data {
+            "data" | "wholeText" if !element => match &node.data {
                 NodeData::Text(t) => Value::Str(t.content.clone()),
                 NodeData::Comment { contents } => Value::Str(contents.clone()),
                 _ => return Ok(d.expando(n, name)),
@@ -1135,6 +1489,8 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                 Value::Str(d.read_attr(n, attr).unwrap_or_default())
             }
             "title" if element => Value::Str(d.read_attr(n, "title").unwrap_or_default()),
+            // ARIA members reflect their attributes (absent reads as null).
+            _ if element && geometry::aria_attribute(name).is_some() => geometry::aria_attribute(name).and_then(|a| d.read_attr(n, &a)).map_or(Value::Null, Value::Str),
             "hidden" | "disabled" | "selected" | "multiple" | "defaultChecked" | "required" | "readOnly" if element => {
                 let attr = match name {
                     "defaultChecked" => "checked",
@@ -1146,7 +1502,7 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             // A text field's (text_field.rs): its editor's text.
             "value" if element && text_field::is_field(d, n) => Value::Str(text_field::value(d, n)),
             "defaultValue" if element && text_field::is_field(d, n) => Value::Str(text_field::default_value(d, n)),
-            "value" if element => match node.element_data().and_then(|e| e.text_input_data()) {
+            "value" if element && !numbered(d, n) => match node.element_data().and_then(|e| e.text_input_data()) {
                 Some(t) => Value::Str(t.editor.raw_text().to_string()),
                 None => Value::Str(d.read_attr(n, "value").unwrap_or_default()),
             },
@@ -1181,7 +1537,7 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             },
             "tabIndex" if element => Value::Number(match d.read_attr(n, "tabindex").and_then(|v| v.trim().parse::<i32>().ok()) {
                 Some(i) => i as f64,
-                None if matches!(d.tag(n).as_deref(), Some("a" | "area" | "button" | "input" | "select" | "textarea" | "summary" | "iframe")) => 0.0,
+                None if matches!(d.tag(n).as_deref(), Some("a" | "area" | "audio" | "button" | "input" | "object" | "select" | "textarea" | "summary" | "iframe" | "video")) => 0.0,
                 None => -1.0,
             }),
             "width" | "height" if matches!(d.tag(n).as_deref(), Some("canvas" | "img" | "video")) => {
@@ -1193,15 +1549,22 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                 };
                 Value::Number(attr.map_or(default, f64::from))
             }
+            // HTML-in-Canvas's reflections (drawable.rs): `content` of the content attribute, `layoutSubtree` of the
+            // boolean layoutsubtree attribute.
+            "content" if d.tag(n).as_deref() == Some("canvas") => Value::Str(d.read_attr(n, "content").unwrap_or_default()),
+            "layoutSubtree" if d.tag(n).as_deref() == Some("canvas") => Value::Bool(d.read_attr(n, "layoutsubtree").is_some()),
             // The document's members.
             "body" if document => node_value(d.body()),
+            "location" if document => crate::objects::page_object(crate::page::PageObj::Location),
             "head" if document => node_value(d.head()),
             "documentElement" if document => node_value(d.document_element()),
-            "activeElement" if document => node_value(d.doc.get_focussed_node_id().filter(|f| d.is_element(*f)).or_else(|| d.body())),
+            "activeElement" if document => node_value(d.active_element(n).or_else(|| d.body())),
             "readyState" if document => Value::Str("complete".into()),
             "URL" | "documentURI" if document => Value::Str(d.doc.base_url().to_string()),
             "baseURI" => Value::Str(d.doc.base_url().to_string()),
             "compatMode" if document => Value::Str("CSS1Compat".into()),
+            // No cookies and no page before this one.
+            "cookie" | "referrer" if document => Value::Str(String::new()),
             "characterSet" if document => Value::Str("UTF-8".into()),
             // The Fullscreen API: the window full screen (the fullscreen section below).
             "fullscreenEnabled" | "webkitFullscreenEnabled" if document => Value::Bool(fullscreen_enabled()),
@@ -1211,9 +1574,26 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             // Page visibility: hidden while the window is minimized (the visibility section below).
             "visibilityState" | "webkitVisibilityState" if document => Value::Str(if page_hidden() { "hidden" } else { "visible" }.into()),
             "hidden" | "webkitHidden" if document => Value::Bool(page_hidden()),
-            _ => return Ok(d.expando(n, name)),
+            _ => match reflect::attribute(|| d.tag(n), name) {
+                Some(row) => match (d.read_attr(n, row.attr), row.kind) {
+                    (at, reflect::Kind::Flag) => Value::Bool(at.is_some()),
+                    (None, reflect::Kind::Url(true)) => Value::Str(crate::modules::page().to_string()),
+                    (None, _) => row.absent,
+                    (Some(at), reflect::Kind::Text) => Value::Str(at),
+                    (Some(at), reflect::Kind::Url(_)) => Value::Str(d.doc.base_url().join(&at).map_or(at, |r| r.to_string())),
+                    (Some(at), reflect::Kind::Number) => at.trim().parse::<f64>().map_or(row.absent, Value::Number),
+                    (Some(at), reflect::Kind::Word(word)) => Value::Bool(matches!(row.absent, Value::Bool(true)) != at.eq_ignore_ascii_case(word)),
+                    (Some(at), reflect::Kind::Choice) => Value::Str(at.to_ascii_lowercase()),
+                },
+                None => return Ok(d.expando(n, name)),
+            },
         }))
     })
+}
+
+/// An element whose `value` is a number (reflect.rs).
+fn numbered(d: &Dom, n: NodeId) -> bool {
+    matches!(d.tag(n).as_deref(), Some("li" | "meter" | "progress"))
 }
 
 impl Dom {
@@ -1240,6 +1620,12 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
             other => objects::to_display(other).trim().parse().unwrap_or(0.0),
         };
         with(|d| {
+            if let Some((at, most)) = d.text_scroll(n, name == "scrollTop") {
+                if let Some(input) = d.doc.get_node_mut(n).and_then(|node| node.element_data_mut()).and_then(|e| e.text_input_data_mut()) {
+                    input.scroll_offset = if to.is_finite() { to.clamp(0.0, most) as f32 } else { at as f32 };
+                }
+                return;
+            }
             let at = d.doc.get_node(n).map_or((0.0, 0.0), |node| (node.scroll_offset().x, node.scroll_offset().y));
             let (x, y) = if name == "scrollTop" { (at.0, to) } else { (to, at.1) };
             d.doc.scroll_to(n, x, y, blitz_dom::ScrollBehavior::Instant);
@@ -1281,15 +1667,28 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
         Value::Null => String::new(),
         v => objects::to_display(v),
     };
+    // A template's markup goes into its content.
+    if name == "innerHTML" && tag_of(n).as_deref() == Some("template") {
+        inert::set_template_html(n, &text);
+        return Ok(());
+    }
     let mut old: Option<Value> = None;
     let r = with(|d| {
+        if element && (range_input::set(d, n, name, &value, &text) || select_element::set(d, n, name, &value, &text)) {
+            return Ok(());
+        }
         match name {
             "textContent" => d.set_text_content(n, &text),
+            "innerText" if element => geometry::set_inner_text(d, n, &text),
             "nodeValue" | "data" if !element && !document => d.set_text_content(n, &text),
             "innerHTML" if element => d.set_inner_html(n, &text),
             "className" if element => d.set_attr(n, "class", &text),
             "id" | "title" | "dir" | "lang" | "name" if element => d.set_attr(n, name, &text),
             "type" if element => d.set_attr(n, "type", &text),
+            _ if element && geometry::aria_attribute(name).is_some() => {
+                let attr = geometry::aria_attribute(name).unwrap_or_default();
+                if matches!(value, Value::Null | Value::Undefined) { d.clear_attr(n, &attr) } else { d.set_attr(n, &attr, &text) }
+            }
             // contenteditable reflected: "true" / "false" / "plaintext-only" set it, "inherit" removes it.
             "contentEditable" if element => match text.to_ascii_lowercase().as_str() {
                 "inherit" => d.clear_attr(n, "contenteditable"),
@@ -1304,7 +1703,7 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
                     if textarea { d.set_text_content(n, &text) } else { d.set_attr(n, "value", &text) }
                 }
             }
-            "value" | "defaultValue" if element => d.set_attr(n, "value", &text),
+            "value" | "defaultValue" if element && !numbered(d, n) => d.set_attr(n, "value", &text),
             "placeholder" if element => d.set_attr(n, "placeholder", &text),
             "maxLength" | "minLength" if element => {
                 let attr = if name == "maxLength" { "maxlength" } else { "minlength" };
@@ -1344,9 +1743,41 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
                 };
                 d.set_attr(n, name, &i.to_string());
             }
+            "content" if d.tag(n).as_deref() == Some("canvas") => {
+                let text = objects::to_display(&value);
+                d.set_attr(n, "content", &text);
+            }
+            "layoutSubtree" if d.tag(n).as_deref() == Some("canvas") => {
+                if crate::values::truthy(&value) { d.set_attr(n, "layoutsubtree", "") } else { d.clear_attr(n, "layoutsubtree") }
+            }
             // Read-only members ignore the write (as JavaScript does outside strict mode).
             "nodeType" | "nodeName" | "tagName" | "parentNode" | "parentElement" | "firstChild" | "lastChild" | "nextSibling"
             | "previousSibling" | "children" | "childNodes" | "isConnected" | "ownerDocument" | "childElementCount" => {}
+            _ if reflect::attribute(|| d.tag(n), name).is_some() => {
+                let Some(row) = reflect::attribute(|| d.tag(n), name) else { return Ok(()) };
+                match row.kind {
+                    // `crossOrigin = null` and the like.
+                    _ if matches!(row.absent, Value::Null) && matches!(value, Value::Null) => d.clear_attr(n, row.attr),
+                    reflect::Kind::Number => {
+                        let number = text.trim().parse::<f64>().unwrap_or(0.0);
+                        // A meter's and a progress bar's are fractions; the rest are whole.
+                        let whole = !matches!(d.tag(n).as_deref(), Some("meter" | "progress"));
+                        d.set_attr(n, row.attr, &objects::to_display(&Value::Number(if whole { number.trunc() } else { number })));
+                    }
+                    reflect::Kind::Flag if truthy(&value) => d.set_attr(n, row.attr, ""),
+                    reflect::Kind::Flag => d.clear_attr(n, row.attr),
+                    reflect::Kind::Word(word) => {
+                        let starts = matches!(row.absent, Value::Bool(true));
+                        let other = match word {
+                            "true" => "false",
+                            "false" => "true",
+                            _ => "yes",
+                        };
+                        d.set_attr(n, row.attr, if truthy(&value) == starts { other } else { word });
+                    }
+                    reflect::Kind::Text | reflect::Kind::Url(_) | reflect::Kind::Choice => d.set_attr(n, row.attr, &text),
+                }
+            }
             // Anything else is a property of the node object (an expando).
             _ => {
                 match &value {
@@ -1365,6 +1796,20 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
     });
     release_value(old);
     r
+}
+
+/// `delete node[name]`: a property the program set on the node.
+pub fn remove_expando(n: NodeId, name: &str) {
+    let old = with(|d| {
+        let props = d.expandos.get_mut(&n)?;
+        props.iter().position(|(k, _)| k == name).map(|i| props.remove(i).1)
+    });
+    release_value(old);
+}
+
+/// `delete element.dataset[name]`: removes the attribute.
+pub fn remove_data(n: NodeId, name: &str) {
+    with(|d| d.clear_attr(n, &data_attribute(name)));
 }
 
 fn release_value(v: Option<Value>) {
@@ -1396,31 +1841,40 @@ fn set_handler(target: Target, kind: &str, closure: Option<u64>) {
 }
 
 const NODE_METHODS: &[&str] = &[
-    "appendChild", "insertBefore", "removeChild", "replaceChild", "append", "prepend", "replaceChildren", "remove", "before", "after",
-    "replaceWith", "contains", "getRootNode", "hasChildNodes", "cloneNode", "isSameNode", "addEventListener", "removeEventListener",
+    "appendChild", "insertBefore", "moveBefore", "removeChild", "replaceChild", "append", "prepend", "replaceChildren", "remove", "before", "after",
+    "replaceWith", "contains", "compareDocumentPosition", "getRootNode", "hasChildNodes", "cloneNode", "isSameNode", "addEventListener", "removeEventListener",
     "dispatchEvent", "toString",
 ];
-const ELEMENT_METHODS: &[&str] = &[
+pub const ELEMENT_METHODS: &[&str] = &[
     "setAttribute", "getAttribute", "removeAttribute", "hasAttribute", "toggleAttribute", "hasAttributes", "setAttributeNS",
     "removeAttributeNS", "getAttributeNS", "click", "focus", "blur", "closest", "matches", "querySelector", "querySelectorAll",
-    "getElementsByTagName", "getElementsByClassName", "getBoundingClientRect", "getClientRects",
-    "setPointerCapture", "releasePointerCapture", "hasPointerCapture", "requestPointerLock", "requestFullscreen",
-    "webkitRequestFullscreen",
+    "getElementsByTagName", "getElementsByClassName", "getBoundingClientRect", "getClientRects", "insertAdjacentHTML", "insertAdjacentElement", "insertAdjacentText",
+    "setPointerCapture", "releasePointerCapture", "hasPointerCapture", "requestPointerLock", "requestFullscreen", "getAttributeNames", "getAttributeNode", "removeAttributeNode",
+    "webkitRequestFullscreen", "getAnimations", "attachShadow",
 ];
 const DOCUMENT_METHODS: &[&str] = &[
     "createElement", "createElementNS", "createTextNode", "createComment", "createEvent", "getElementById", "querySelector",
     "querySelectorAll", "getElementsByTagName", "getElementsByClassName", "hasFocus", "exitPointerLock",
-    "exitFullscreen", "webkitExitFullscreen", "createRange", "getSelection", "createDocumentFragment",
+    "execCommand", "queryCommandEnabled", "queryCommandSupported",
+    "exitFullscreen", "webkitExitFullscreen", "createRange", "getSelection", "createDocumentFragment", "elementFromPoint", "elementsFromPoint",
+    "caretRangeFromPoint", "createNodeIterator", "createTreeWalker", "importNode", "adoptNode",
 ];
 
 /// HTMLMediaElement's methods, on a video or audio element.
 const MEDIA_METHODS: &[&str] = &["play", "pause", "load", "canPlayType"];
 
 pub fn has_method(n: NodeId, name: &str) -> bool {
-    let (element, document) = with(|d| (d.is_element(n), d.is_document(n)));
-    NODE_METHODS.contains(&name) || (element && ELEMENT_METHODS.contains(&name)) || (document && DOCUMENT_METHODS.contains(&name))
+    let (element, document, shadow_root) = with(|d| (d.is_element(n), d.is_document(n), d.is_shadow_root(n)));
+    if shadow_root {
+        return NODE_METHODS.contains(&name) && !shadow::NOT_ROOT_METHODS.contains(&name) || shadow::ROOT_METHODS.contains(&name);
+    }
+    NODE_METHODS.contains(&name) || (element && ELEMENT_METHODS.contains(&name)) || ((document || inert::is_document(n)) && DOCUMENT_METHODS.contains(&name))
+        || (matches!(name, "getContext" | "toDataURL" | "toBlob") && tag_of(n).as_deref() == Some("canvas"))
         || (MEDIA_METHODS.contains(&name) && matches!(tag_of(n).as_deref(), Some("video" | "audio")))
+        || (select_element::METHODS.contains(&name) && tag_of(n).as_deref() == Some("select"))
+        || (range_input::METHODS.contains(&name) && range_input::is_range(n))
         || (matches!(name, "setSelectionRange" | "select") && matches!(tag_of(n).as_deref(), Some("input" | "textarea")))
+        || (crate::drawable::CANVAS_METHODS.contains(&name) && tag_of(n).as_deref() == Some("canvas"))
 }
 
 pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
@@ -1446,7 +1900,14 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             })
             .collect()
     };
+    if crate::drawable::CANVAS_METHODS.contains(&name) && tag_of(n).as_deref() == Some("canvas") {
+        return crate::drawable::call(n, name, args);
+    }
+    if let Some(answer) = range_input::call(n, name, args).or_else(|| select_element::call(n, name, args)) {
+        return answer;
+    }
     match name {
+        "attachShadow" => return shadow::attach(n, args.first()),
         "toString" => return Ok(Value::Str(format!("[object {}]", interface_name(n)))),
         // No media decoding natively: play() rejects as a browser's does for a source it cannot play (the page's
         // catch moves on, as the intro film closes), and there is nothing to pause or load.
@@ -1457,6 +1918,54 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             return Ok(promise);
         }
         "pause" | "load" => return Ok(Value::Undefined),
+        // A context the host does not have ("2d" among them): null, as a browser answers for one it cannot make.
+        "toDataURL" => return Ok(crate::images::data_url(n, args)),
+        "toBlob" => return crate::images::to_blob(n, args),
+        // One kind of context for a canvas's life: another kind answers null too.
+        "getContext" => return Ok(match arg(0).as_str() {
+            #[cfg(feature = "gpu")]
+            "2d" if crate::web_gpu::canvas::has(n) => Value::Null,
+            "2d" => canvas2d::context(n),
+            #[cfg(feature = "gpu")]
+            "webgpu" if !canvas2d::has(n) => crate::web_gpu::canvas::context(n),
+            _ => Value::Null,
+        }),
+        // Web Animations' read side: no Animation objects exist on this host yet (scripted animations included), so the
+        // list is empty when Stylo runs no CSS animation or transition on the element (or, with `{ subtree: true }`, in
+        // its subtree). When one runs, that is said plainly rather than answered with an empty list.
+        "getAnimations" if with(|d| d.is_element(n)) => {
+            let subtree = match args.first() {
+                Some(Value::Object(r)) => objects::get(*r, "subtree").is_ok_and(|v| crate::values::truthy(&v)),
+                _ => false,
+            };
+            // Styles resolved first: Stylo starts a CSS animation or transition as it restyles.
+            if with(|d| {
+                resolve_doc(&mut d.doc, "getAnimations");
+                d.doc.has_css_animations(n, subtree)
+            }) {
+                return Err(dom_exception("NotSupportedError", "Failed to execute 'getAnimations' on 'Element': a CSS animation or transition runs here, and this host has no Animation objects for it yet."));
+            }
+            return Ok(crate::values::new_array(&[]));
+        }
+        // CSSOM View: the topmost element at viewport CSS px (x, y), through a drawable canvas to what the page drew
+        // there; null outside the viewport, the root element over nothing. Both are WebIDL doubles: a non-finite one
+        // throws.
+        "elementFromPoint" if with(|d| d.is_document(n)) => {
+            let (x, y) = (args.first().map_or(f64::NAN, crate::geometry::to_number), args.get(1).map_or(f64::NAN, crate::geometry::to_number));
+            if !x.is_finite() || !y.is_finite() {
+                return Err("Failed to execute 'elementFromPoint' on 'Document': The provided double value is non-finite.".into());
+            }
+            return Ok(with(|d| {
+                resolve_doc(&mut d.doc, "elementFromPoint");
+                let v = d.doc.viewport();
+                let scale = f64::from(v.scale());
+                let (width, height) = (f64::from(v.window_size.0) / scale, f64::from(v.window_size.1) / scale);
+                if x < 0.0 || y < 0.0 || x > width || y > height {
+                    return Value::Null;
+                }
+                node_value(hit_element(d, x, y).map(|hit| d.retarget(hit, Some(n))).or_else(|| d.doc.try_root_element().map(|r| r.id)))
+            }));
+        }
         // The pointer lock (the input section below).
         "requestPointerLock" => return Ok(request_pointer_lock(n)),
         "exitPointerLock" => {
@@ -1505,9 +2014,6 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             });
             return client_rect([x, y, w, h]);
         }
-        // Its boxes: none for an element that generates no box (`display: none` on it or an ancestor, the visibility
-        // test pad navigation makes), else its border box as getBoundingClientRect gives it (one box: line fragments
-        // of an inline element are not split out).
         // Pointer capture: the pointer's events go to this element until it lifts or the capture is released.
         "setPointerCapture" | "releasePointerCapture" | "hasPointerCapture" => {
             let id = match args.first() {
@@ -1534,30 +2040,45 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 _ => Value::Bool(CAPTURES.with(|c| c.borrow().get(&id) == Some(&n))),
             });
         }
-        "getClientRects" => {
-            let rect = with_quiet(|d| {
-                resolve_doc(&mut d.doc, "getClientRects");
-                let mut at = Some(n);
-                while let Some(id) = at {
-                    if d.doc.resolved_style_value(id, "display") == "none" {
-                        return None;
-                    }
-                    at = d.doc.get_node(id).and_then(|node| node.parent);
-                }
-                d.doc.transformed_client_rect(n).map(|r| [r.x, r.y, r.width, r.height])
-            });
-            let rects = match rect {
-                Some(r) => vec![client_rect(r)?],
-                None => Vec::new(),
+        "getClientRects" => return geometry::client_rects(n),
+        "getAttributeNames" => {
+            let names: Vec<Value> = with(|d| d.attribute_names(n)).into_iter().map(Value::Str).collect();
+            return Ok(crate::values::new_array(&names));
+        }
+        "getAttributeNode" => return Ok(attribute_node(n, &arg(0))?.unwrap_or(Value::Null)),
+        "removeAttributeNode" => {
+            let Some(Value::Object(attr)) = args.first() else { return Err("Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.".into()) };
+            return remove_attribute_node(n, &str_of(Some(&objects::get(*attr, "name")?)));
+        }
+        "elementFromPoint" | "elementsFromPoint" | "caretRangeFromPoint" => {
+            let num = |i: usize| match args.get(i) {
+                Some(Value::Number(x)) if x.is_finite() => Ok(*x),
+                _ => Err(format!("Failed to execute '{name}' on 'Document': The provided double value is non-finite.")),
             };
-            return Ok(crate::values::new_array(&rects));
+            let (x, y) = (num(0)?, num(1)?);
+            if name == "caretRangeFromPoint" {
+                return Ok(geometry::caret_at(x, y).map_or(Value::Null, selection::collapsed_range));
+            }
+            let found = shadow::seen_from(n, geometry::elements_at(x, y));
+            if name == "elementFromPoint" {
+                return Ok(node_value(found.first().copied()));
+            }
+            return Ok(crate::values::new_array(&found.into_iter().map(|n| node_value(Some(n))).collect::<Vec<_>>()));
         }
         "addEventListener" | "removeEventListener" => return listener(Target::Node(n), name == "addEventListener", args),
         "dispatchEvent" => return dispatch_event_arg(Target::Node(n), args),
         // Ranges, the selection and fragments (selection.rs).
+        "execCommand" | "queryCommandEnabled" | "queryCommandSupported" => return Ok(Value::Bool(clipboard::exec_command(name, &arg(0))?)),
         "createRange" => return Ok(selection::create_range()),
         "getSelection" => return Ok(selection::get_selection()),
         "createDocumentFragment" => return Ok(selection::create_fragment()),
+        "createNodeIterator" | "createTreeWalker" => return inert::new_walk(name == "createNodeIterator", args),
+        // Every node is in one Blitz document: to import is to clone, to adopt is to take out of the tree.
+        "importNode" => return call(node_arg(0)?, "cloneNode", &args[1..]),
+        "adoptNode" => {
+            call(node_arg(0)?, "remove", &[])?;
+            return Ok(args[0].clone());
+        }
         // The focus moves with its events (blur and focusout at the old element, focus and focusin at the new), as
         // a press moves it; an editing host the selection is not in gets a caret at its start.
         // Only a focusable element takes it (a browser's focus() on another does nothing); `:focus-visible` as the
@@ -1611,6 +2132,59 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
         }
         _ => {}
     }
+    // insertAdjacentHTML, insertAdjacentElement, insertAdjacentText: what they insert, then before, prepend, append or
+    // after. The markup is parsed inside a detached element of the kind that will hold it.
+    if let Some(kind) = name.strip_prefix("insertAdjacent") {
+        let place = match arg(0).to_ascii_lowercase().as_str() {
+            "beforebegin" => "before",
+            "afterbegin" => "prepend",
+            "beforeend" => "append",
+            "afterend" => "after",
+            other => return Err(dom_error("SyntaxError", format!("the position '{other}' is not one of beforebegin, afterbegin, beforeend or afterend"))),
+        };
+        let outside = matches!(place, "before" | "after");
+        let holder = if outside { with(|d| d.parent(n)) } else { Some(n) };
+        if kind == "Element" {
+            node_arg(1)?;
+            if holder.is_none() {
+                return Ok(Value::Null);
+            }
+            call(n, place, &args[1..2])?;
+            return Ok(args[1].clone());
+        }
+        if kind == "Text" {
+            return call(n, place, &[Value::Str(arg(1))]);
+        }
+        let Some(holder) = holder.filter(|&h| with(|d| d.is_element(h))) else {
+            return Err(dom_error("NoModificationAllowedError", "the element has no parent element to insert beside it"));
+        };
+        with(|d| {
+            let tag = d.tag(holder).unwrap_or_else(|| "div".into());
+            let inside = d.mutate().create_element(html_name(&tag), Vec::new());
+            d.set_inner_html(inside, &arg(1));
+            let nodes = d.children(inside);
+            for &c in &nodes {
+                d.detach(c);
+            }
+            let anchor = match place {
+                "before" => Some(n),
+                "after" => d.sibling(n, 1, false),
+                "prepend" => d.children(n).first().copied(),
+                _ => None,
+            };
+            match anchor {
+                Some(a) => d.mutate().insert_nodes_before(a, &nodes),
+                None => {
+                    let inside = d.holder(holder);
+                    d.mutate().append_children(inside, &nodes);
+                }
+            }
+            d.queue_added(holder, &nodes);
+        });
+        return Ok(Value::Undefined);
+    }
+    // getRootNode({ composed: true }).
+    let composed = name == "getRootNode" && matches!(args.first(), Some(Value::Object(r)) if objects::get(*r, "composed").is_ok_and(|v| truthy(&v)));
     let insert_list = match name {
         "append" | "prepend" | "replaceChildren" | "before" | "after" | "replaceWith" => Some(nodes_of(args)),
         _ => None,
@@ -1629,6 +2203,45 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 d.insert_before(n, node_arg(0)?, reference)?;
                 args[0].clone()
             }
+            // DOM's moveBefore: the node moved into this one before the reference child, its state kept (the same node,
+            // its data, and the focus, which the removal half would give up). Only within one tree, and only an
+            // element or character data.
+            "moveBefore" => {
+                let node = node_arg(0)?;
+                let reference = match args.get(1) {
+                    None | Some(Value::Null | Value::Undefined) => None,
+                    Some(_) => Some(node_arg(1)?),
+                };
+                let movable = d.is_element(node) || matches!(d.doc.get_node(node).map(|x| &x.data), Some(NodeData::Text(_) | NodeData::Comment { .. }));
+                if !movable {
+                    return Err(dom_exception("HierarchyRequestError", "Failed to execute 'moveBefore' on 'Element': the node is neither an element nor character data."));
+                }
+                let root = |d: &Dom, mut at: NodeId| {
+                    while let Some(p) = d.parent(at) {
+                        at = p;
+                    }
+                    at
+                };
+                if root(d, n) != root(d, node) {
+                    return Err(dom_exception("HierarchyRequestError", "Failed to execute 'moveBefore' on 'Element': the new parent and the node are in different trees."));
+                }
+                d.check_hierarchy(n, node)?;
+                if let Some(r) = reference && d.parent(r) != Some(n) {
+                    return Err(dom_exception("NotFoundError", "Failed to execute 'moveBefore' on 'Element': the reference node is not a child of this node."));
+                }
+                let reference = if reference == Some(node) {
+                    let siblings = d.children(n);
+                    siblings.iter().position(|c| *c == node).and_then(|i| siblings.get(i + 1).copied())
+                } else {
+                    reference
+                };
+                let focused = d.doc.get_focussed_node_id();
+                d.insert_before(n, node, reference)?;
+                if let Some(f) = focused && d.connected(f) && d.doc.get_focussed_node_id() != Some(f) {
+                    { bump_epoch(); d.doc.set_focus_to(f); }
+                }
+                Value::Undefined
+            }
             "removeChild" => {
                 let c = node_arg(0)?;
                 if d.parent(c) != Some(n) {
@@ -1645,7 +2258,9 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 d.check_hierarchy(n, new)?;
                 if new != old {
                     d.detach(new);
+                    let (previous, next) = (d.sibling(old, -1, false), d.sibling(old, 1, false));
                     d.mutate().replace_node_with(old, &[new]);
+                    d.queue_record(n, RecordKind::ChildList { added: vec![new], removed: vec![old], previous, next });
                 }
                 args[1].clone()
             }
@@ -1654,7 +2269,7 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 for item in insert_list.unwrap() {
                     match item {
                         // A DocumentFragment inserts its children (selection.rs).
-                        Ok(id) if selection::is_fragment(id) => nodes.extend(d.children(id)),
+                        Ok(id) if d.inserts_children(id) => nodes.extend(d.children(id)),
                         Ok(id) => nodes.push(id),
                         Err(text) => nodes.push(d.mutate().create_text_node(&text)),
                     }
@@ -1695,8 +2310,12 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 }
                 match anchor {
                     Some(a) if d.parent(a) == Some(parent) && !nodes.contains(&a) => d.mutate().insert_nodes_before(a, &nodes),
-                    _ => d.mutate().append_children(parent, &nodes),
+                    _ => {
+                        let inside = d.holder(parent);
+                        d.mutate().append_children(inside, &nodes);
+                    }
                 }
+                d.queue_added(parent, &nodes);
                 Value::Undefined
             }
             "remove" => {
@@ -1718,17 +2337,21 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 },
                 _ => Value::Bool(false),
             },
+            "compareDocumentPosition" => Value::Number(f64::from(d.document_position(n, node_arg(0)?))),
             "getRootNode" => {
-                let mut id = n;
-                while let Some(p) = d.parent(id) {
-                    id = p;
+                let mut root = d.tree_root(n);
+                while composed && let Some(host) = d.up(root) {
+                    root = d.tree_root(host);
                 }
-                node_value(Some(id))
+                node_value(Some(root))
             }
             "hasChildNodes" => Value::Bool(!d.children(n).is_empty()),
             "isSameNode" => Value::Bool(matches!(args.first(), Some(Value::Object(r)) if objects::node_id(*r) == Some(n))),
+            "cloneNode" if d.is_shadow_root(n) => return Err(dom_exception("NotSupportedError", "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.")),
             "cloneNode" => {
-                let deep = args.first().is_some_and(truthy);
+                // A slider's copy keeps the value that script or the user set; it has no children.
+                let deep = args.first().is_some_and(truthy) || d.node(n)?.element_data().is_some_and(blitz_dom::range::is_range);
+                d.doc.sync_style_text(n);
                 let copy = if deep {
                     d.mutate().deep_clone_node(n)
                 } else {
@@ -1749,6 +2372,9 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                         _ => return Err(dom_error("NotSupportedError", "this node cannot be cloned")),
                     }
                 };
+                if selection::is_fragment(n) {
+                    selection::mark_fragment(copy);
+                }
                 node_value(Some(copy))
             }
             "setAttribute" => {
@@ -1758,7 +2384,7 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             }
             "getAttribute" => {
                 let q = d.attr_name(n, &arg(0));
-                d.read_attr(n, &q.local).map_or(Value::Null, Value::Str)
+                d.read_attr(n, &geometry::qualified(&q)).map_or(Value::Null, Value::Str)
             }
             "removeAttribute" => {
                 d.clear_attr(n, &arg(0));
@@ -1766,32 +2392,39 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             }
             "hasAttribute" => {
                 let q = d.attr_name(n, &arg(0));
-                Value::Bool(d.read_attr(n, &q.local).is_some())
+                Value::Bool(d.read_attr(n, &geometry::qualified(&q)).is_some())
             }
             "hasAttributes" => Value::Bool(d.node(n)?.element_data().is_some_and(|e| !e.attrs().is_empty())),
             "toggleAttribute" => {
                 valid_name(&arg(0))?;
                 let q = d.attr_name(n, &arg(0));
-                let present = d.read_attr(n, &q.local).is_some();
+                let present = d.read_attr(n, &geometry::qualified(&q)).is_some();
                 let on = match args.get(1) {
                     None | Some(Value::Undefined) => !present,
                     Some(force) => truthy(force),
                 };
+                let name = q.local.to_string();
                 if on && !present {
                     d.mutate().set_attribute(n, q, "");
+                    d.queue_record(n, RecordKind::Attributes { name, old: None });
                 } else if !on && present {
                     d.mutate().clear_attribute(n, q);
+                    d.queue_record(n, RecordKind::Attributes { name, old: Some(String::new()) });
                 }
                 Value::Bool(on)
             }
             "setAttributeNS" => {
                 let q = ns_name(args.first().unwrap_or(&Value::Null), &arg(1));
+                let name = q.local.to_string();
                 d.mutate().set_attribute(n, q, &arg(2));
+                d.queue_record(n, RecordKind::Attributes { name, old: None });
                 Value::Undefined
             }
             "removeAttributeNS" => {
                 let q = ns_name(args.first().unwrap_or(&Value::Null), &arg(1));
+                let name = q.local.to_string();
                 d.mutate().clear_attribute(n, q);
+                d.queue_record(n, RecordKind::Attributes { name, old: None });
                 Value::Undefined
             }
             "getAttributeNS" => {
@@ -1805,7 +2438,7 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
                 let sel = arg(0);
                 let mut at = Some(n);
                 let mut found = None;
-                while let Some(id) = at {
+                while let Some(id) = at.filter(|id| !d.is_shadow_root(*id)) {
                     if d.matches(id, &sel)? {
                         found = Some(id);
                         break;
@@ -1818,6 +2451,9 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             "getElementById" => node_value(d.get_element_by_id(n, &arg(0))),
             "createElement" => {
                 valid_name(&arg(0))?;
+                if crate::page::custom_element(&arg(0)).is_some() {
+                    return Err(dom_error("NotSupportedError", format!("making the custom element <{}> is not supported natively", arg(0))));
+                }
                 node_value(Some(d.mutate().create_element(html_name(&arg(0)), vec![])))
             }
             "createElementNS" => {
@@ -1832,20 +2468,28 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
 }
 
 /// A class name as a selector's identifier (CSS.escape for what class tokens hold).
-fn css_escape(s: &str) -> String {
+/// `CSS.escape(s)`: the CSSOM's "serialize an identifier".
+pub fn css_escape(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if c.is_ascii_alphanumeric() && !(i == 0 && c.is_ascii_digit()) || c == '-' || c == '_' || !c.is_ascii() {
+        let digit = c.is_ascii_digit() && (i == 0 || i == 1 && s.starts_with('-'));
+        if c == '\0' {
+            out.push('\u{fffd}');
+        } else if c.is_ascii_control() || digit {
+            out.push_str(&format!("\\{:x} ", c as u32));
+        } else if (c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()) && s != "-" {
             out.push(c);
         } else {
-            out.push_str(&format!("\\{:x} ", c as u32));
+            out.push('\\');
+            out.push(c);
         }
     }
     out
 }
 
-/// `addEventListener(type, listener[, capture])` / `removeEventListener`: the third argument is a boolean (capture);
-/// an options dictionary is not a host value, so it reads as not capturing.
+/// `addEventListener(type, listener[, options])` / `removeEventListener`: a boolean is `capture`; of an options
+/// dictionary `capture`, `once` and an AbortSignal already aborted are read (`passive` changes nothing here, and a later
+/// abort does not remove the listener).
 fn listener(target: Target, add: bool, args: &[Value]) -> Result<Value, String> {
     let kind = str_of(args.first());
     let closure = match args.get(1) {
@@ -1853,7 +2497,15 @@ fn listener(target: Target, add: bool, args: &[Value]) -> Result<Value, String> 
         Some(Value::Null | Value::Undefined) | None => return Ok(Value::Undefined),
         Some(_) => return Err(format!("Failed to execute '{}': parameter 2 is not of type 'Object'.", if add { "addEventListener" } else { "removeEventListener" })),
     };
-    let capture = args.get(2).is_some_and(|o| matches!(o, Value::Bool(true)));
+    let option = |key: &str| match args.get(2) {
+        Some(Value::Object(r)) => objects::get(*r, key).is_ok_and(|v| truthy(&v)),
+        _ => false,
+    };
+    let capture = matches!(args.get(2), Some(Value::Bool(true))) || option("capture");
+    let once = add && option("once");
+    if add && let Some(Value::Object(r)) = args.get(2) && let Ok(Value::Object(signal)) = objects::get(*r, "signal") && objects::get(signal, "aborted").is_ok_and(|v| truthy(&v)) {
+        return Ok(Value::Undefined);
+    }
     let existing = with(|d| d.listeners.iter().position(|l| !l.property && l.target == target && l.kind == kind && l.capture == capture && l.closure == closure));
     match (add, existing) {
         (true, None) => {
@@ -1861,7 +2513,7 @@ fn listener(target: Target, add: bool, args: &[Value]) -> Result<Value, String> 
             with(|d| {
                 let id = d.next_listener;
                 d.next_listener += 1;
-                d.listeners.push(Listener { id, target, kind, capture, once: false, property: false, closure });
+                d.listeners.push(Listener { id, target, kind, capture, once, property: false, closure });
             });
         }
         (false, Some(i)) => {
@@ -1904,44 +2556,34 @@ fn fire(target: Target, ev: usize) -> Result<bool, String> {
 /// reports the exception; it never reaches dispatchEvent's or click()'s caller): [`report_exception`]. Answers
 /// whether the event was not canceled.
 fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
-    let path: Vec<Target> = with(|d| {
-        let mut path = vec![target];
-        if let Target::Node(n) = target {
-            let mut last = n;
-            let mut at = d.parent(n);
-            while let Some(p) = at {
-                path.push(Target::Node(p));
-                last = p;
-                at = d.parent(p);
-            }
-            if last == d.root() {
-                path.push(Target::Window);
-            }
+    // The way there (through shadow trees: shadow.rs).
+    let (kind, bubbles, path) = with(|d| -> Result<_, String> {
+        let e = d.event(ev)?;
+        let (composed, related) = (e.composed, e.input.as_deref().and_then(|i| i.related).or(e.related));
+        let path: Rc<[shadow::Step]> = match target {
+            Target::Node(n) => shadow::path(d, n, related, composed),
+            Target::Window => vec![shadow::Step { at: target, target, related, at_target: true }],
         }
-        path
-    });
-    let kind = with(|d| -> Result<String, String> {
+        .into();
         let e = d.event(ev)?;
         e.target = Some(target);
+        e.path = path.clone();
         e.dispatching = true;
         e.stop = false;
         e.stop_immediate = false;
-        Ok(e.kind.clone())
+        Ok((e.kind.clone(), e.bubbles, path))
     })?;
-    let bubbles = with(|d| d.event(ev).map(|e| e.bubbles))?;
-    // (node, phase, capturing listeners?) in dispatch order.
-    let mut order: Vec<(Target, u8, bool)> = Vec::new();
-    for t in path.iter().rev() {
-        order.push((*t, if *t == target { 2 } else { 1 }, true));
-    }
-    for t in path.iter() {
-        if *t == target {
-            order.push((*t, 2, false));
-        } else if bubbles {
-            order.push((*t, 3, false));
+    // (step, phase, capturing listeners?) in dispatch order.
+    let down = path.iter().rev().map(|step| (step, if step.at_target { 2 } else { 1 }, true));
+    let up = path.iter().filter(|step| step.at_target || bubbles).map(|step| (step, if step.at_target { 2 } else { 3 }, false));
+    // Where listeners for the event are, read again after some ran: the other steps do nothing.
+    let listened = || with(|d| d.listeners.iter().filter(|l| l.kind == kind).map(|l| (l.target, l.capture)).collect::<Vec<_>>());
+    let mut places = listened();
+    for (step, phase, capture) in down.chain(up) {
+        let at = step.at;
+        if !places.contains(&(at, capture)) {
+            continue;
         }
-    }
-    for (at, phase, capture) in order {
         let stopped = with(|d| {
             let e = d.event(ev).ok()?;
             if e.stop {
@@ -1949,6 +2591,8 @@ fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
             }
             e.phase = phase;
             e.current = Some(at);
+            e.target = Some(step.target);
+            e.related = step.related;
             Some(())
         });
         if stopped.is_none() {
@@ -1977,9 +2621,25 @@ fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
                 break;
             }
         }
+        places = listened();
     }
     let canceled = with(|d| {
+        // What is left to read afterwards: the target the document sees, and none for an event that stayed in a shadow tree.
+        let last = path.iter().rev().find(|step| step.at_target || bubbles);
+        let inside = matches!(last, Some(shadow::Step { target: Target::Node(n), .. }) if d.is_shadow_root(d.tree_root(*n)));
         let e = d.event(ev).ok()?;
+        if let Some(step) = last {
+            e.target = Some(step.target);
+            e.related = step.related;
+        }
+        if inside {
+            e.target = None;
+            e.related = None;
+            if let Some(input) = e.input.as_deref_mut() {
+                input.related = None;
+            }
+        }
+        e.path = Rc::default();
         e.phase = 0;
         e.current = None;
         e.dispatching = false;
@@ -1988,6 +2648,23 @@ fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
         Some(e.canceled)
     });
     Ok(!canceled.unwrap_or(false))
+}
+
+/// A drawable canvas's `paint` event (drawable.rs): not bubbling, not cancelable, trusted, with its changedElements.
+pub fn fire_paint(canvas: NodeId, changed: Vec<NodeId>) {
+    let ev = with(|d| {
+        let ev = d.new_event("paint", false, false, true);
+        if let Some(Some(state)) = d.events.get_mut(ev) {
+            state.changed = Some(changed);
+        }
+        ev
+    });
+    let _ = fire(Target::Node(canvas), ev);
+}
+
+/// Whether a node is in the document.
+pub fn is_connected(n: NodeId) -> bool {
+    with_quiet(|d| d.connected(n))
 }
 
 /// A plain event of `kind` at the window (a host event such as `resize`: not bubbling, not cancelable, trusted).
@@ -2040,8 +2717,22 @@ pub fn window_call(name: &str, args: &[Value]) -> Result<Value, String> {
 
 // ---- the objects that are not nodes ------------------------------------------------------------------------------
 
+/// An element's attribute as an Attr, by its name.
+fn attribute_node(n: NodeId, name: &str) -> Result<Option<Value>, String> {
+    let q = with(|d| geometry::qualified(&d.attr_name(n, name)));
+    let at = with(|d| d.attribute_names(n)).iter().position(|a| *a == q);
+    Ok(at.map(|i| geometry::attributes(n)).transpose()?.and_then(|all| all.into_iter().nth(at?)))
+}
+
+/// `removeAttributeNode` and `removeNamedItem`: the attribute taken off, as an Attr.
+fn remove_attribute_node(n: NodeId, name: &str) -> Result<Value, String> {
+    let Some(attr) = attribute_node(n, name)? else { return Err(dom_error("NotFoundError", "The attribute is not the element's own")) };
+    call(n, "removeAttribute", &[Value::Str(name.into())])?;
+    Ok(attr)
+}
+
 /// The nodes of a list object, now (a live list reads the tree).
-fn list_items(a: &Aux) -> Option<Vec<NodeId>> {
+pub fn list_items(a: &Aux) -> Option<Vec<NodeId>> {
     match a {
         Aux::ChildNodes(n) => Some(with(|d| d.children(*n))),
         Aux::List(items) => Some(items.to_vec()),
@@ -2059,9 +2750,18 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
     }
     match a {
         Aux::Range(slot) => selection::range_get(*slot, name),
+        Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => Ok(sheets::get(a, name)),
         Aux::Selection => selection::selection_get(name),
         Aux::DataTransfer(slot) => Ok(clipboard::transfer_get(*slot, name)),
+        Aux::Walk(i) => Ok(inert::walk_get(*i, name)),
+        Aux::Canvas2d(n) => Ok(canvas2d::get(*n, name)),
         Aux::Dataset(n) => Ok(Some(with(|d| d.read_attr(*n, &data_attribute(name))).map_or(Value::Undefined, Value::Str))),
+        Aux::Attributes(n) if name == "length" => Ok(Some(Value::Number(with(|d| d.attribute_names(*n)).len() as f64))),
+        Aux::Attributes(n) => Ok(match name.parse::<usize>() {
+            Ok(i) => Some(geometry::attributes(*n)?.into_iter().nth(i).unwrap_or(Value::Undefined)),
+            Err(_) if aux_has_method(a, name) => None,
+            Err(_) => attribute_node(*n, name)?,
+        }),
         Aux::ClassList(n) => {
             let tokens = with(|d| d.class_tokens(*n));
             Ok(match name {
@@ -2070,6 +2770,9 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
                 _ => name.parse::<usize>().ok().map(|i| tokens.get(i).map_or(Value::Undefined, |t| Value::Str(t.clone()))),
             })
         }
+        // Its methods are not properties of the style, so a read of one is the method bound to it (objects.rs get).
+        Aux::Style(_) if aux_has_method(a, name) => Ok(None),
+        Aux::Style(n) if name == "length" => Ok(Some(Value::Number(with(|d| d.read_attr(*n, "style")).map_or(0, |css| css.split(';').filter(|p| !p.trim().is_empty()).count()) as f64))),
         Aux::Style(n) => Ok(Some(Value::Str(match name {
             "cssText" => with(|d| d.read_attr(*n, "style")).unwrap_or_default(),
             _ => with(|d| d.doc.get_style_property(*n, &css_property(name))),
@@ -2093,13 +2796,32 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
                     "returnValue" => Got::V(Value::Bool(!e.canceled)),
                     "cancelBubble" => Got::V(Value::Bool(e.stop)),
                     "isTrusted" => Got::V(Value::Bool(e.trusted)),
-                    "composed" => Got::V(Value::Bool(false)),
+                    "composed" => Got::V(Value::Bool(e.composed)),
                     "timeStamp" => Got::V(Value::Number(e.time)),
-                    "relatedTarget" if e.input.is_some() => Got::T(e.input.as_deref().and_then(|i| i.related).map(Target::Node)),
+                    "detail" if e.detail.is_some() => Got::V(e.detail.clone().unwrap_or(Value::Null)),
+                    "view" if e.input.is_some() => Got::T(e.trusted.then_some(Target::Window)),
+                    "changedElements" if e.changed.is_some() => {
+                        let nodes: Vec<Value> = e.changed.iter().flatten().map(|n| Value::Object(objects::node_ref(*n))).collect();
+                        Got::V(crate::values::new_array(&nodes))
+                    }
+                    "relatedTarget" if e.input.is_some() || shadow::FOCUS.contains(&e.kind.as_str()) => Got::T(e.related.or(e.input.as_deref().and_then(|i| i.related)).map(Target::Node)),
                     _ => match e.input.as_deref() {
                         Some(i) => Got::V(match name {
-                            "clientX" | "pageX" | "screenX" | "x" | "offsetX" => Value::Number(i.client.0),
-                            "clientY" | "pageY" | "screenY" | "y" | "offsetY" => Value::Number(i.client.1),
+                            "clientX" | "pageX" | "screenX" | "x" => Value::Number(i.client.0),
+                            "clientY" | "pageY" | "screenY" | "y" => Value::Number(i.client.1),
+                            // From the target's padding edge.
+                            "offsetX" | "offsetY" => {
+                                let (client, target) = (i.client, e.target);
+                                let at = match target {
+                                    Some(Target::Node(n)) if d.is_element(n) => {
+                                        resolve_doc(&mut d.doc, "MouseEvent.offsetX");
+                                        let border = d.doc.get_node(n).map(|node| node.final_layout().border).unwrap_or_default();
+                                        d.doc.transformed_client_rect(n).map_or((0.0, 0.0), |r| (r.x + f64::from(border.left), r.y + f64::from(border.top)))
+                                    }
+                                    _ => (0.0, 0.0),
+                                };
+                                return Ok(Some(Got::V(Value::Number(if name == "offsetX" { client.0 - at.0 } else { client.1 - at.1 }))));
+                            }
                             "button" => Value::Number(i.button as f64),
                             "buttons" => Value::Number(i.buttons as f64),
                             "shiftKey" => Value::Bool(i.mods.shift),
@@ -2124,9 +2846,14 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
                             "deltaX" => Value::Number(i.delta.0),
                             "deltaY" => Value::Number(i.delta.1),
                             "deltaZ" => Value::Number(0.0),
+                            // Chromium's older names for the same turn: 120 for a notch of 40 px.
+                            "wheelDeltaX" if e.kind == "wheel" => Value::Number(-3.0 * i.delta.0),
+                            "wheelDeltaY" | "wheelDelta" if e.kind == "wheel" => Value::Number(-3.0 * i.delta.1),
                             "movementX" => Value::Number(i.movement.0),
                             "movementY" => Value::Number(i.movement.1),
-                            "deltaMode" => Value::Number(0.0),
+                            "deltaMode" | "DOM_DELTA_PIXEL" => Value::Number(0.0),
+                            "DOM_DELTA_LINE" if e.kind == "wheel" => Value::Number(1.0),
+                            "DOM_DELTA_PAGE" if e.kind == "wheel" => Value::Number(2.0),
                             "detail" => Value::Number(i.detail),
                             // The mouse is pointer 1, each finger its own (2 + its id), as a browser numbers them.
                             "pointerId" if i.pointer => Value::Number(i.touch.map_or(1.0, |t| 2.0 + f64::from(t))),
@@ -2147,18 +2874,29 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
     }
 }
 
+/// The objects with a Symbol.iterator: the lists and an element's classes.
+pub fn aux_iterates(a: &Aux) -> bool {
+    matches!(a, Aux::ChildNodes(_) | Aux::List(_) | Aux::Collection(..) | Aux::ClassList(_) | Aux::Rules(_) | Aux::Attributes(_))
+}
+
 pub fn aux_has_method(a: &Aux, name: &str) -> bool {
     match a {
+        // (An HTMLCollection has no keys, values or entries.)
+        Aux::ChildNodes(_) | Aux::List(_) | Aux::ClassList(_) if matches!(name, "keys" | "values" | "entries") => true,
         Aux::ChildNodes(_) | Aux::List(_) | Aux::Collection(..) => matches!(name, "item" | "forEach" | "toString"),
+        Aux::Attributes(_) => matches!(name, "item" | "getNamedItem" | "removeNamedItem" | "toString"),
         Aux::ClassList(_) => matches!(name, "add" | "remove" | "toggle" | "contains" | "replace" | "item" | "toString" | "forEach"),
         Aux::Style(_) => matches!(name, "setProperty" | "removeProperty" | "getPropertyValue" | "getPropertyPriority" | "toString"),
         // getModifierState: a keyboard or mouse event's (any event answers it; one without input holds no modifier).
-        Aux::Event(_) => matches!(name, "stopPropagation" | "stopImmediatePropagation" | "preventDefault" | "initEvent" | "toString" | "getModifierState"),
+        Aux::Event(_) => matches!(name, "stopPropagation" | "stopImmediatePropagation" | "preventDefault" | "initEvent" | "toString" | "getModifierState" | "composedPath"),
         // A DOMStringMap's members are its keys only.
         Aux::Dataset(_) => false,
         Aux::Range(_) => selection::RANGE_METHODS.contains(&name),
+        Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => sheets::has_method(a, name),
         Aux::Selection => selection::SELECTION_METHODS.contains(&name),
         Aux::DataTransfer(_) => clipboard::TRANSFER_METHODS.contains(&name),
+        Aux::Walk(i) => inert::walk_methods(*i).contains(&name),
+        Aux::Canvas2d(_) => canvas2d::METHODS.contains(&name),
     }
 }
 
@@ -2171,8 +2909,16 @@ pub fn aux_set(a: &Aux, name: &str, value: Value) -> Result<(), String> {
                     d.set_attr(*n, "style", &v);
                 } else {
                     let p = css_property(name);
+                    let before = d.doc.get_style_property(*n, &p);
                     let mut m = d.mutate();
                     if v.is_empty() { m.remove_style_property(*n, &p) } else { m.set_style_property(*n, &p, &v) }
+                    drop(m);
+                    // A style property written is a `style` attribute record when the declaration changed (a browser
+                    // queues none when the attribute's text stays the same); the attribute text is not kept in step
+                    // with the declarations here, so its old value is unknown.
+                    if d.doc.get_style_property(*n, &p) != before {
+                        d.queue_record(*n, RecordKind::Attributes { name: "style".to_string(), old: None });
+                    }
                 }
             });
             Ok(())
@@ -2199,6 +2945,11 @@ pub fn aux_set(a: &Aux, name: &str, value: Value) -> Result<(), String> {
                 Ok(())
             })
         }
+        Aux::Walk(i) => {
+            inert::walk_set(*i, name, &value);
+            Ok(())
+        }
+        Aux::Canvas2d(n) => canvas2d::set(*n, name, &value),
         // Read-only (a list's length, an index): the write is ignored.
         _ => Ok(()),
     }
@@ -2219,11 +2970,26 @@ pub fn aux_call(obj: u64, a: &Aux, name: &str, args: &[Value]) -> Result<Value, 
     match a {
         Aux::Range(slot) => return selection::range_call(*slot, name, args),
         Aux::Selection => return selection::selection_call(name, args),
+        Aux::Walk(i) => return inert::walk_call(*i, name),
+        Aux::Canvas2d(n) => return canvas2d::call(*n, name, args),
         Aux::DataTransfer(slot) if name != "toString" => return clipboard::transfer_call(*slot, name, args),
+        Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) if name != "toString" => return sheets::call(a, name, args),
         _ => {}
     }
     if name == "toString" && !matches!(a, Aux::ClassList(_)) {
         return Ok(Value::Str(aux_display(a)));
+    }
+    if matches!(name, "keys" | "values" | "entries") && aux_has_method(a, name) {
+        if name == "values" {
+            return Ok(crate::values::new_list_iterator(obj));
+        }
+        let Some(Value::Number(length)) = aux_get(a, "length")? else { return Err(format!("{name} is not a function")) };
+        let mut out = Vec::new();
+        for i in 0..length as usize {
+            let key = Value::Number(i as f64);
+            out.push(if name == "keys" { key } else { crate::values::new_array(&[key, aux_get(a, &i.to_string())?.unwrap_or(Value::Undefined)]) });
+        }
+        return Ok(crate::values::new_snapshot_iterator(out));
     }
     if let Some(items) = list_items(a) {
         return match name {
@@ -2245,6 +3011,12 @@ pub fn aux_call(obj: u64, a: &Aux, name: &str, args: &[Value]) -> Result<Value, 
         };
     }
     match a {
+        Aux::Attributes(n) => match name {
+            "item" => Ok(aux_get(a, &str_of(args.first()))?.filter(|v| !matches!(v, Value::Undefined)).unwrap_or(Value::Null)),
+            "getNamedItem" => Ok(attribute_node(*n, &str_of(args.first()))?.unwrap_or(Value::Null)),
+            "removeNamedItem" => remove_attribute_node(*n, &str_of(args.first())),
+            _ => Err(format!("{name} is not a function")),
+        },
         Aux::ClassList(n) => {
             let n = *n;
             match name {
@@ -2331,14 +3103,22 @@ pub fn aux_call(obj: u64, a: &Aux, name: &str, args: &[Value]) -> Result<Value, 
                 "setProperty" => {
                     let v = args.get(1).map(css_value).unwrap_or_default();
                     with(|d| {
+                        let before = d.doc.get_style_property(n, &p);
                         let mut m = d.mutate();
                         if v.is_empty() { m.remove_style_property(n, &p) } else { m.set_style_property(n, &p, &v) }
+                        drop(m);
+                        if d.doc.get_style_property(n, &p) != before {
+                            d.queue_record(n, RecordKind::Attributes { name: "style".to_string(), old: None });
+                        }
                     });
                     Ok(Value::Undefined)
                 }
                 "removeProperty" => Ok(Value::Str(with(|d| {
                     let old = d.doc.get_style_property(n, &p);
                     d.mutate().remove_style_property(n, &p);
+                    if !old.is_empty() {
+                        d.queue_record(n, RecordKind::Attributes { name: "style".to_string(), old: None });
+                    }
                     old
                 }))),
                 "getPropertyValue" => Ok(Value::Str(with(|d| d.doc.get_style_property(n, &p)))),
@@ -2359,6 +3139,13 @@ pub fn aux_call(obj: u64, a: &Aux, name: &str, args: &[Value]) -> Result<Value, 
                 "CapsLock" | "NumLock" | "ScrollLock" => lock_key_on(&key),
                 _ => false,
             }))
+        }
+        Aux::Event(i) if name == "composedPath" => {
+            let path = with(|d| {
+                let (path, current) = d.event(*i).map(|e| (e.path.clone(), e.current)).unwrap_or_default();
+                shadow::composed_path(d, &path, current)
+            });
+            Ok(crate::values::new_array(&path.into_iter().map(target_value).collect::<Vec<_>>()))
         }
         Aux::Event(i) => {
             let i = *i;
@@ -2400,12 +3187,16 @@ pub fn aux_display(a: &Aux) -> String {
     match a {
         Aux::Style(_) => "[object CSSStyleDeclaration]".into(),
         Aux::Dataset(_) => "[object DOMStringMap]".into(),
+        Aux::Attributes(_) => "[object NamedNodeMap]".into(),
         Aux::ClassList(n) => with(|d| d.read_attr(*n, "class")).unwrap_or_default(),
         Aux::ChildNodes(_) | Aux::List(_) => "[object NodeList]".into(),
         Aux::Collection(..) => "[object HTMLCollection]".into(),
         Aux::Range(_) => "[object Range]".into(),
         Aux::Selection => "[object Selection]".into(),
         Aux::DataTransfer(_) => "[object DataTransfer]".into(),
+        Aux::Walk(i) => format!("[object {}]", inert::walk_interface(*i)),
+        Aux::Canvas2d(_) => "[object CanvasRenderingContext2D]".into(),
+        Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => format!("[object {}]", sheets::interface(a)),
         Aux::Event(i) => {
             let i = *i;
             let kind = with_quiet(|d| d.event(i).map(|e| (e.kind.clone(), e.input.as_ref().map(|f| (f.pointer, !f.key.is_empty() || !f.code.is_empty())))).ok());
@@ -2424,6 +3215,9 @@ pub fn aux_display(a: &Aux) -> String {
 
 /// The object table freed `a`'s object.
 pub fn aux_freed(a: &Aux) {
+    if let Aux::Canvas2d(n) = a {
+        canvas2d::context_freed(*n);
+    }
     if let Aux::Range(slot) = a {
         selection::aux_freed(*slot);
     }
@@ -2432,10 +3226,12 @@ pub fn aux_freed(a: &Aux) {
     }
     if let Aux::Event(i) = a {
         // A ClipboardEvent's count on its DataTransfer goes with it.
+        let mut detail = None;
         let transfer = with(|d| {
             let mut transfer = None;
             if let Some(slot) = d.events.get_mut(*i) {
                 if let Some(e) = slot.take() {
+                    detail = e.detail;
                     transfer = e.input.and_then(|f| f.transfer);
                     d.free_events.push(*i);
                 }
@@ -2445,12 +3241,17 @@ pub fn aux_freed(a: &Aux) {
         if let Some(t) = transfer {
             clipboard::unref(t);
         }
+        if let Some(v) = detail {
+            crate::values::release_value(v);
+        }
     }
 }
 
 // ---- input from a window -------------------------------------------------------------------------------------------
 
 thread_local! {
+    /// The press under way had its pointerdown cancelled.
+    static MOUSE_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The element the pressed button went down on (a click is a down and an up on the same element).
     static PRESSED: std::cell::Cell<Option<(i16, NodeId)>> = const { std::cell::Cell::new(None) };
     /// The last press: its button, when and where it went down, and how many presses it counts (a double click's 2,
@@ -2479,12 +3280,39 @@ const MULTI_CLICK_PX: f64 = 4.0;
 /// The element at viewport CSS px (x, y): Blitz's hit test on the laid-out document (the body when nothing is there).
 fn hit_target(d: &mut Dom, x: f64, y: f64) -> NodeId {
     resolve_doc(&mut d.doc, "hit test");
-    let mut id = d.doc.hit(x as f32, y as f32).map(|h| h.node_id).filter(|n| d.doc.get_node(*n).is_some());
-    // A text node is its parent element's.
-    while let Some(n) = id.filter(|n| !d.is_element(*n)) {
-        id = d.parent(n);
+    hit_element(d, x, y).or_else(|| d.body()).unwrap_or_else(|| d.root())
+}
+
+/// Blitz's hit through a drawable canvas (blitz-dom `set_drawable_hit`, for `:hover`): drawable.rs `hit_child`.
+fn drawable_hit(doc: &BaseDocument, canvas: NodeId, x: f32, y: f32) -> Option<(NodeId, f32, f32)> {
+    crate::drawable::hit_child(doc, canvas, f64::from(x), f64::from(y)).map(|(node, x, y)| (node, x as f32, y as f32))
+}
+
+/// The element Blitz's hit test finds at viewport CSS px (x, y) on the resolved document, None over nothing: through
+/// a drawable canvas to what the page drew there, an anonymous box or a text node as the element it belongs to.
+fn hit_element(d: &Dom, x: f64, y: f64) -> Option<NodeId> {
+    // Blitz's hit test takes the page's coordinates: the viewport point plus the window's scroll (it takes the scroll back
+    // off for fixed boxes). Was: the viewport point as is, so after the window scrolled, a press and elementFromPoint
+    // found what lay that far up the page (the pin hit-scrolled-viewport).
+    let scroll = d.doc.viewport_scroll();
+    let hit = d.doc.hit((x + scroll.x) as f32, (y + scroll.y) as f32);
+    let mut id = hit.map(|h| h.node_id).filter(|n| d.doc.get_node(*n).is_some());
+    // A drawable canvas's hit is what the page drew at the point, if anything (drawable.rs), and so on through a
+    // drawable canvas inside that.
+    if let Some(h) = hit {
+        let (mut canvas, mut cx, mut cy) = (h.node_id, f64::from(h.x), f64::from(h.y));
+        while d.doc.is_drawable_canvas(canvas) {
+            let Some((inner, ix, iy)) = crate::drawable::hit_child(&d.doc, canvas, cx, cy) else { break };
+            id = Some(inner);
+            (canvas, cx, cy) = (inner, ix, iy);
+        }
     }
-    id.or_else(|| d.body()).unwrap_or_else(|| d.root())
+    // An anonymous box is its nearest real node's, and a text node its parent element's.
+    id = id.and_then(|n| d.doc.nearest_non_anonymous_ancestor(n));
+    while let Some(n) = id.filter(|n| !d.is_element(*n) || d.is_shadow_root(*n)) {
+        id = d.up(n);
+    }
+    id
 }
 
 /// Whether the element takes the focus (a press's, focus()'s): a `tabindex`, a control that is not disabled (nor a
@@ -2539,7 +3367,7 @@ fn in_disabled_control(d: &Dom, id: NodeId) -> bool {
         if d.is_element(n) && disabled_control(d, n) {
             return true;
         }
-        at = d.parent(n);
+        at = d.up(n);
     }
     false
 }
@@ -2547,6 +3375,9 @@ fn in_disabled_control(d: &Dom, id: NodeId) -> bool {
 /// Whether the element is being rendered and can be seen (sequential focus navigation skips the rest): neither it nor
 /// an ancestor `display: none`, nor itself `visibility: hidden`.
 fn rendered(d: &Dom, id: NodeId) -> bool {
+    if d.in_light_children(id) {
+        return false;
+    }
     if matches!(d.doc.resolved_style_value(id, "visibility").as_str(), "hidden" | "collapse") {
         return false;
     }
@@ -2555,7 +3386,7 @@ fn rendered(d: &Dom, id: NodeId) -> bool {
         if d.is_element(n) && d.doc.resolved_style_value(n, "display") == "none" {
             return false;
         }
-        at = d.parent(n);
+        at = d.up(n);
     }
     true
 }
@@ -2568,7 +3399,7 @@ fn tab_index(d: &Dom, id: NodeId) -> i32 {
 /// The sequential focus navigation order: the focusable, rendered elements with a non-negative tab index, those with
 /// a positive one first (ascending, then in tree order), then the rest in tree order.
 fn tab_order(d: &Dom) -> Vec<NodeId> {
-    let all: Vec<NodeId> = d.descendants(d.root()).into_iter().filter(|n| focusable(d, *n) && tab_index(d, *n) >= 0 && rendered(d, *n)).collect();
+    let all: Vec<NodeId> = d.rendered_descendants(d.root()).into_iter().filter(|n| focusable(d, *n) && tab_index(d, *n) >= 0 && rendered(d, *n)).collect();
     let mut positive: Vec<(i32, usize, NodeId)> = all.iter().enumerate().filter(|(_, n)| tab_index(d, **n) > 0).map(|(i, n)| (tab_index(d, *n), i, *n)).collect();
     positive.sort_by_key(|(t, i, _)| (*t, *i));
     positive.into_iter().map(|(.., n)| n).chain(all.iter().copied().filter(|n| tab_index(d, *n) == 0)).collect()
@@ -2591,7 +3422,7 @@ fn tab_navigation(back: bool) -> Result<(), String> {
             Some(i) => order[(i + 1) % order.len()],
             None => {
                 // From an element outside the order: the first after it (the last before it) in tree order.
-                let tree = d.descendants(d.root());
+                let tree = d.rendered_descendants(d.root());
                 let pos = |n: NodeId| tree.iter().position(|m| *m == n).unwrap_or(0);
                 match from {
                     Some(f) if back => order.iter().rev().copied().find(|n| pos(*n) < pos(f)).unwrap_or(order[order.len() - 1]),
@@ -2784,6 +3615,8 @@ fn request_pointer_lock(n: NodeId) -> Value {
         Some((held, _)) if held == n => {}
         // Another element's lock moves to this one without letting the mouse go.
         Some((_, at)) => {
+            // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+            bump_epoch();
             LOCK.with(|l| l.set(Some((n, at))));
             announce_lock("pointerlockchange");
         }
@@ -2793,6 +3626,8 @@ fn request_pointer_lock(n: NodeId) -> Value {
                 return promise;
             }
             let at = LAST_AT.with(|l| l.borrow().get(&1).copied()).unwrap_or_default();
+            // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+            bump_epoch();
             LOCK.with(|l| l.set(Some((n, at))));
             announce_lock("pointerlockchange");
         }
@@ -2803,6 +3638,8 @@ fn request_pointer_lock(n: NodeId) -> Value {
 
 /// `document.exitPointerLock()` (and every other end of the lock): the mouse back where it was, shown.
 fn exit_pointer_lock() {
+    // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+    bump_epoch();
     if LOCK.with(|l| l.take()).is_some() {
         platform_lock(false);
         announce_lock("pointerlockchange");
@@ -2839,6 +3676,8 @@ pub fn set_page_hidden(hidden: bool) {
     if PAGE_HIDDEN.with(|h| h.replace(hidden)) == hidden {
         return;
     }
+    // document.hidden and visibilityState read otherwise (the page's epoch).
+    bump_epoch();
     let root = with_quiet(|d| d.root());
     if let Err(e) = fire_plain(root, "visibilitychange", true) {
         eprintln!("scriptc-host: visibilitychange: {e}");
@@ -2914,6 +3753,8 @@ pub fn toggle_fullscreen() -> bool {
     if !fullscreen_enabled() || !platform_fullscreen(true) {
         return false;
     }
+    // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+    bump_epoch();
     FULLSCREEN.with(|f| f.set(Some(root)));
     ESCAPE_HELD.with(|e| e.set(None));
     owe_fullscreen("fullscreenchange", root, None);
@@ -2940,6 +3781,8 @@ fn request_fullscreen(n: NodeId) -> Value {
         owe_fullscreen("fullscreenerror", n, Some(r));
         return promise;
     }
+    // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+    bump_epoch();
     FULLSCREEN.with(|f| f.set(Some(n)));
     ESCAPE_HELD.with(|e| e.set(None));
     owe_fullscreen("fullscreenchange", n, Some(r));
@@ -2949,6 +3792,8 @@ fn request_fullscreen(n: NodeId) -> Value {
 /// `document.exitFullscreen()` (and fullscreen's every other end): the window back as it was. Asked of a document
 /// that is not full screen, its promise rejects, as a browser's does.
 fn exit_fullscreen(promise: Option<u64>) {
+    // document.fullscreenElement / pointerLockElement (and :fullscreen) read otherwise (the page's epoch).
+    bump_epoch();
     let Some(n) = FULLSCREEN.with(|f| f.take()) else {
         if let Some(r) = promise {
             crate::values::settle(r, true, &crate::values::new_error("TypeError", "Document not active"));
@@ -3101,10 +3946,11 @@ fn key_code(key: &str, code: &str) -> f64 {
 /// The element with the focus, if it is still in the document; a focused element that left the document gives the
 /// focus up (the document's focus fixup: keys then go to the body).
 fn focused_element(d: &mut Dom) -> Option<NodeId> {
-    let f = d.doc.get_focussed_node_id()?;
+    let f = d.doc.focus_owner()?;
     if d.is_element(f) && d.connected(f) {
         return Some(f);
     }
+    bump_epoch();
     d.doc.clear_focus();
     None
 }
@@ -3115,7 +3961,11 @@ fn focused_element(d: &mut Dom) -> Option<NodeId> {
 fn move_under(new: Option<NodeId>, at: Option<(f64, f64)>, f: &InputFields) -> Result<(), String> {
     with(|d| {
         let changed = match at {
-            Some((x, y)) => d.doc.set_hover_to(x as f32, y as f32),
+            // The page's coordinates, as Blitz's hover takes them ([`hit_element`]).
+            Some((x, y)) => {
+                let scroll = d.doc.viewport_scroll();
+                d.doc.set_hover_to((x + scroll.x) as f32, (y + scroll.y) as f32)
+            }
             None => d.doc.clear_hover(),
         };
         if changed {
@@ -3132,10 +3982,10 @@ fn move_under(new: Option<NodeId>, at: Option<(f64, f64)>, f: &InputFields) -> R
             let mut out = Vec::new();
             let mut at = n;
             while let Some(id) = at {
-                if d.is_element(id) {
+                if d.is_element(id) && !d.is_shadow_root(id) {
                     out.push(id);
                 }
-                at = d.parent(id);
+                at = d.up(id);
             }
             out
         })
@@ -3178,6 +4028,8 @@ fn move_under(new: Option<NodeId>, at: Option<(f64, f64)>, f: &InputFields) -> R
 /// press focuses the nearest focusable ancestor (blurring the old one). While the pointer is locked, the mouse's
 /// events go to the lock's element. Err when a listener threw.
 pub fn input(ev: &Input) -> Result<(), String> {
+    // Hover, focus, active and scroll state may change (the page's epoch).
+    bump_epoch();
     if trace_input() {
         eprintln!("input: {ev:?} (locked: {})", LOCK.with(|l| l.get()).is_some());
     }
@@ -3253,14 +4105,16 @@ pub fn input(ev: &Input) -> Result<(), String> {
                 PointerKind::Move => {
                     f.button = -1;
                     fire_input(target, "pointermove", f.clone(), true)?;
-                    // A browser sends no compatibility mousemove while a finger drags (only a tap's, at its end).
-                    if touch.is_some() {
+                    // A browser sends no compatibility mousemove while a finger drags (only a tap's, at its end), nor in a
+                    // press whose pointerdown was cancelled.
+                    if touch.is_some() || (*buttons != 0 && MOUSE_CANCELLED.with(|c| c.get())) {
                         return Ok(());
                     }
                     f.pointer = false;
                     f.button = 0;
                     fire_input(target, "mousemove", f, true)?;
                     text_field::drag(x, y, *buttons);
+                    range_input::drag(x, y, *buttons)?;
                 }
                 PointerKind::Down => {
                     KEYBOARD_MODALITY.with(|k| k.set(false));
@@ -3280,10 +4134,13 @@ pub fn input(ev: &Input) -> Result<(), String> {
                             repaint();
                         }
                     });
-                    fire_input(target, "pointerdown", f.clone(), true)?;
+                    // A cancelled pointerdown ends the press for the mouse: no mousedown, mousemove or mouseup until the
+                    // button is up, and the focus stays. The click still comes.
+                    let mouse = fire_input(target, "pointerdown", f.clone(), true)?;
+                    MOUSE_CANCELLED.with(|c| c.set(!mouse));
                     f.pointer = false;
                     f.detail = f64::from(count);
-                    let proceed = fire_input(target, "mousedown", f.clone(), true)?;
+                    let proceed = mouse && fire_input(target, "mousedown", f.clone(), true)?;
                     if proceed && locked.is_none() {
                         focus_for_press(target)?;
                         // In an editing host the press puts the caret where it landed (selection.rs); in a text field
@@ -3291,10 +4148,19 @@ pub fn input(ev: &Input) -> Result<(), String> {
                         selection::press_caret(x, y);
                         if *button == 0 && touch.is_none() {
                             text_field::press(target, x, y, count, mods.shift);
+                            range_input::press(target, x, y)?;
+                            select_element::press(target)?;
                         }
                     }
-                    // Elsewhere than on Windows the context menu comes with the press.
-                    if !cfg!(windows) && *button == 2 && touch.is_none() {
+                    // Elsewhere than on Windows the context menu comes with the press; on a Mac, with Control's too.
+                    if !cfg!(windows) && (*button == 2 || cfg!(target_os = "macos") && *button == 0 && mods.ctrl) && touch.is_none() {
+                        if *button == 0 {
+                            // Such a press makes no click.
+                            PRESSED.with(|p| p.set(None));
+                            text_field::release();
+                            range_input::release()?;
+                        }
+                        f.detail = 0.0;
                         fire_input(target, "contextmenu", f, true)?;
                     }
                 }
@@ -3310,7 +4176,10 @@ pub fn input(ev: &Input) -> Result<(), String> {
                     fire_input(target, "pointerup", f.clone(), true)?;
                     f.pointer = false;
                     f.detail = f64::from(count);
-                    fire_input(target, "mouseup", f.clone(), true)?;
+                    let cancelled = MOUSE_CANCELLED.with(|c| if *buttons == 0 { c.replace(false) } else { c.get() });
+                    if !cancelled {
+                        fire_input(target, "mouseup", f.clone(), true)?;
+                    }
                     let pressed = PRESSED.with(|p| p.take());
                     if let Some((b, down_on)) = pressed.filter(|(b, _)| b == button) {
                         // The click goes to the nearest element containing both the down's and the up's targets.
@@ -3322,14 +4191,15 @@ pub fn input(ev: &Input) -> Result<(), String> {
                                     if m == n {
                                         return Some(n);
                                     }
-                                    t = d.parent(m);
+                                    t = d.up(m);
                                 }
-                                at = d.parent(n);
+                                at = d.up(n);
                             }
                             None
                         });
                         if b == 0 {
                             text_field::release();
+                            range_input::release()?;
                         }
                         // A disabled control's click is not dispatched (nor its double click).
                         if let Some(c) = common.filter(|c| !with_quiet(|d| in_disabled_control(d, *c))) {
@@ -3347,6 +4217,7 @@ pub fn input(ev: &Input) -> Result<(), String> {
                     }
                     // On Windows the context menu comes with the release.
                     if cfg!(windows) && *button == 2 && touch.is_none() {
+                        f.detail = 0.0;
                         fire_input(target, "contextmenu", f, true)?;
                     }
                 }
@@ -3449,6 +4320,12 @@ pub fn input(ev: &Input) -> Result<(), String> {
             if *down && proceed && key == "Tab" && !mods.ctrl && !mods.alt && !mods.meta {
                 return tab_navigation(mods.shift);
             }
+            // macOS: Command+Q and Command+W are the menu's, once the page has let them pass. There is one window, so both close it.
+            #[cfg(target_os = "macos")]
+            if *down && proceed && mods.meta && !mods.ctrl && !mods.alt && !mods.shift && matches!(key.as_str(), "q" | "w") {
+                crate::window::request_close();
+                return Ok(());
+            }
             if *down && proceed && clipboard::key_default(key, *mods)? {
                 return Ok(());
             }
@@ -3458,7 +4335,7 @@ pub fn input(ev: &Input) -> Result<(), String> {
                 // A text field's default goes to the field focused now (a keydown listener may have moved the
                 // focus, as a chat box's Enter does): text_field.rs; else an editing host's.
                 let done = match with(focused_element) {
-                    Some(f) => text_field::key_default(f, key, *mods)?,
+                    Some(f) => text_field::key_default(f, key, *mods)? || range_input::key_default(f, key, *mods)? || select_element::key_default(f, key, *mods)?,
                     None => false,
                 };
                 if !done {
@@ -3481,7 +4358,7 @@ fn focus_for_press(target: NodeId) -> Result<(), String> {
                 new = Some(n);
                 break;
             }
-            at = d.parent(n);
+            at = d.up(n);
         }
         (focused_element(d), new)
     });
@@ -3505,20 +4382,33 @@ fn change_focus(old: Option<NodeId>, new: Option<NodeId>) -> Result<(), String> 
     text_field::focus_moving(old, new)?;
     with(|d| match new {
         Some(n) => {
-            d.doc.set_focus_to(n);
+            { bump_epoch(); d.doc.set_focus_to(n); }
         }
         None => d.doc.clear_focus(),
     });
     repaint();
     if let Some(n) = old.filter(|n| with(|d| d.is_element(*n))) {
-        fire_plain(n, "blur", false)?;
-        fire_plain(n, "focusout", true)?;
+        fire_focus(n, "blur", false, new)?;
+        fire_focus(n, "focusout", true, new)?;
     }
     if let Some(n) = new.filter(|n| with(|d| d.is_element(*n))) {
-        fire_plain(n, "focus", false)?;
-        fire_plain(n, "focusin", true)?;
+        fire_focus(n, "focus", false, old)?;
+        fire_focus(n, "focusin", true, old)?;
     }
     Ok(())
+}
+
+/// A focus event, whose relatedTarget is the other element the focus moved between.
+fn fire_focus(target: NodeId, kind: &str, bubbles: bool, related: Option<NodeId>) -> Result<(), String> {
+    let ev = with(|d| {
+        let ev = d.new_event(kind, bubbles, false, true);
+        let related = related.filter(|r| d.connected(*r));
+        if let Ok(e) = d.event(ev) {
+            e.related = related;
+        }
+        ev
+    });
+    fire(Target::Node(target), ev).map(|_| ())
 }
 
 /* ── interfaces (instanceof) ────────────────────────────────────────── */
@@ -3527,18 +4417,23 @@ fn change_focus(old: Option<NodeId>, new: Option<NodeId>) -> Result<(), String> 
 /// node's kind (namespace and tag) or an event's type.
 pub const INTERFACES: &[&str] = &[
     "HTMLElement", "SVGElement", "Element", "Node", "Text", "Comment", "Document", "DocumentFragment", "Window",
-    "Event", "UIEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "FocusEvent", "InputEvent", "WheelEvent", "TouchEvent",
+    "Event", "CustomEvent", "UIEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "FocusEvent", "InputEvent", "WheelEvent", "TouchEvent",
     "HTMLIFrameElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "HTMLFormElement", "HTMLAnchorElement",
     "HTMLImageElement", "HTMLCanvasElement", "HTMLDivElement", "HTMLSpanElement", "HTMLButtonElement", "HTMLLabelElement",
     "HTMLOptionElement", "HTMLVideoElement", "HTMLAudioElement", "HTMLParagraphElement", "HTMLUListElement", "HTMLOListElement",
     "HTMLLIElement", "HTMLTableElement", "HTMLStyleElement", "HTMLLinkElement", "HTMLScriptElement", "HTMLBodyElement",
     "HTMLHeadElement", "HTMLHtmlElement", "HTMLDialogElement", "HTMLDetailsElement", "HTMLProgressElement",
-    "HTMLTemplateElement", "HTMLTitleElement", "HTMLBRElement", "Range", "Selection", "ClipboardEvent", "DataTransfer",
+    "HTMLTemplateElement", "HTMLTitleElement", "HTMLBRElement", "Range", "Selection", "ClipboardEvent", "DataTransfer", "NamedNodeMap",
+    "NodeFilter", "NodeIterator", "TreeWalker", "CanvasRenderingContext2D",
+    "ShadowRoot",
 ];
 
 /// Node's constants (nodeType values, compareDocumentPosition's bits), read off the Node interface object and every
 /// interface below it (`Node.TEXT_NODE`, `HTMLElement.ELEMENT_NODE`), as a browser's constructors inherit them.
 pub fn node_constant(interface: &str, name: &str) -> Option<f64> {
+    if interface == "NodeFilter" {
+        return inert::filter_constant(name);
+    }
     let node_interface = matches!(interface, "Node" | "Element" | "HTMLElement" | "SVGElement" | "Text" | "Comment" | "Document" | "DocumentFragment")
         || (interface.starts_with("HTML") && interface.ends_with("Element"));
     if !node_interface {
@@ -3566,10 +4461,16 @@ pub fn node_constant(interface: &str, name: &str) -> Option<f64> {
 
 /// The interfaces a node implements, most general first.
 pub fn node_interfaces(n: NodeId) -> Vec<&'static str> {
+    if inert::is_document(n) {
+        return vec!["Node", "Document"];
+    }
     if selection::is_fragment(n) {
         return vec!["Node", "DocumentFragment"];
     }
     with_quiet(|d| {
+        if d.is_shadow_root(n) {
+            return vec!["Node", "DocumentFragment", "ShadowRoot"];
+        }
         let Some(node) = d.doc.get_node(n) else { return Vec::new() };
         let mut out = vec!["Node"];
         match &node.data {
@@ -3598,10 +4499,17 @@ pub fn aux_interfaces(a: &Aux) -> Vec<&'static str> {
         Aux::Range(_) => return vec!["Range"],
         Aux::Selection => return vec!["Selection"],
         Aux::DataTransfer(_) => return vec!["DataTransfer"],
+        Aux::Attributes(_) => return vec!["NamedNodeMap"],
+        Aux::Walk(i) => return vec![inert::walk_interface(*i)],
+        Aux::Canvas2d(_) => return vec!["CanvasRenderingContext2D"],
+        Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => return vec![sheets::interface(a)],
         _ => {}
     }
     let Aux::Event(slot) = a else { return Vec::new() };
-    let kind = with_quiet(|d| d.events.get(*slot).and_then(|e| e.as_ref()).map(|e| e.kind.clone())).unwrap_or_default();
+    let (kind, custom) = with_quiet(|d| d.events.get(*slot).and_then(|e| e.as_ref()).map(|e| (e.kind.clone(), e.detail.is_some()))).unwrap_or_default();
+    if custom {
+        return vec!["Event", "CustomEvent"];
+    }
     let mut out = vec!["Event"];
     let ui: &[&'static str] = match kind.as_str() {
         "click" | "dblclick" | "auxclick" | "contextmenu" | "mousedown" | "mouseup" | "mousemove" | "mouseover" | "mouseout" | "mouseenter" | "mouseleave" => &["UIEvent", "MouseEvent"],
@@ -3634,28 +4542,64 @@ fn data_attribute(key: &str) -> String {
 }
 
 /// The event interfaces a program may construct.
-pub const CONSTRUCTIBLE_EVENTS: &[&str] = &["Event", "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "FocusEvent", "InputEvent"];
+pub const CONSTRUCTIBLE_EVENTS: &[&str] = &["Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "FocusEvent", "InputEvent"];
 
 /// `new MouseEvent(type, init)` (and the other constructible interfaces), as a browser answers it: an event of `type`,
-/// its fields from `init` when that is another event (a program may replay input on its canvas so), else the
-/// dictionary defaults (not bubbling, not cancelable, no position).
-pub fn construct_event(args: &[Value]) -> Result<Value, String> {
+/// its fields from `init`: another event (a program may replay input on its canvas so), or the dictionary's members with
+/// their defaults (not bubbling, not cancelable, no position).
+pub fn construct_event(interface: &str, args: &[Value]) -> Result<Value, String> {
     let Some(kind) = args.first().filter(|v| !matches!(v, Value::Undefined)).map(objects::to_display) else {
-        return Err("Failed to construct 'Event': 1 argument required, but only 0 present.".into());
+        return Err(format!("Failed to construct '{interface}': 1 argument required, but only 0 present."));
     };
-    let from = match args.get(1) {
-        Some(Value::Object(r)) => match objects::aux_of(*r) {
-            Some(Aux::Event(slot)) => Some(slot),
-            _ => None,
-        },
+    let init = match args.get(1) {
+        Some(Value::Object(r)) => Some(*r),
         _ => None,
     };
+    let from = init.and_then(objects::aux_of).and_then(|a| if let Aux::Event(slot) = a { Some(slot) } else { None });
+    // Read before the document is borrowed (a member may be a getter's).
+    let field = |name: &str| init.filter(|_| from.is_none()).and_then(|r| objects::get(r, name).ok()).filter(|v| !matches!(v, Value::Undefined));
+    let on = |name: &str| field(name).is_some_and(|v| truthy(&v));
+    let num = |name: &str| match field(name) {
+        Some(Value::Number(x)) if x.is_finite() => x,
+        _ => 0.0,
+    };
+    let text = |name: &str| field(name).map(|v| objects::to_display(&v)).unwrap_or_default();
+    let custom = interface == "CustomEvent";
+    let given = (!matches!(interface, "Event" | "CustomEvent") && from.is_none()).then(|| {
+        Box::new(InputFields {
+            client: (num("clientX"), num("clientY")),
+            button: num("button") as i16,
+            buttons: num("buttons") as u16,
+            mods: Mods { shift: on("shiftKey"), ctrl: on("ctrlKey"), alt: on("altKey"), meta: on("metaKey") },
+            key: text("key"),
+            code: text("code"),
+            repeat: on("repeat"),
+            delta: (num("deltaX"), num("deltaY")),
+            detail: num("detail"),
+            pointer: interface == "PointerEvent",
+            touch: (interface == "PointerEvent" && text("pointerType") == "touch").then(|| num("pointerId") as i32 - 2),
+            primary: on("isPrimary"),
+            movement: (num("movementX"), num("movementY")),
+            keyboard: interface == "KeyboardEvent",
+            related: field("relatedTarget").and_then(|v| if let Value::Object(r) = v { objects::node_id(r) } else { None }),
+            input_type: text("inputType"),
+            data: field("data").map(|v| objects::to_display(&v)),
+            transfer: None,
+        })
+    });
+    let detail = custom.then(|| field("detail").unwrap_or(Value::Null));
+    if let Some(v) = &detail {
+        crate::values::retain_value(v);
+    }
+    let (bubbles, cancelable, composed) = (on("bubbles"), on("cancelable"), on("composed"));
     let slot = with(|d| {
-        let copied = from.and_then(|s| d.events.get(s).and_then(|e| e.as_ref()).map(|e| (e.bubbles, e.cancelable, e.input.clone())));
-        let (bubbles, cancelable, input) = copied.unwrap_or((false, false, None));
+        let copied = from.and_then(|s| d.events.get(s).and_then(|e| e.as_ref()).map(|e| (e.bubbles, e.cancelable, e.composed, e.input.clone())));
+        let (bubbles, cancelable, composed, input) = copied.unwrap_or((bubbles, cancelable, composed, given));
         let slot = d.new_event(&kind, bubbles, cancelable, false);
         if let Some(Some(e)) = d.events.get_mut(slot) {
+            e.composed = composed;
             e.input = input;
+            e.detail = detail;
         }
         slot
     });
@@ -3687,10 +4631,17 @@ pub fn resolve_layout() {
 /// once when nothing changed since the last (`BaseDocument::needs_resolve`): every caller may resolve freely.
 pub fn resolve_doc(doc: &mut BaseDocument, why: &'static str) {
     let now = document_time();
-    if crate::abi::calls::on() && !doc.needs_resolve(now) {
+    if doc.needs_resolve(now) {
+        // Styles or boxes may change: reads after this may differ (the page's epoch).
+        bump_epoch();
+    } else if crate::abi::calls::on() {
         crate::abi::calls::count("resolve clean (returned at once)", 0);
     }
     let _trace = crate::abi::calls::span(|| format!("resolve ({why})"));
+    // The loads that arrived since the last frame (a window's frame takes them in too): a page with no window shown
+    // still gets its stylesheets before its layout is read.
+    crate::modules::deliver_loads();
+    sheets::flush(doc);
     doc.resolve(now);
 }
 
@@ -3705,6 +4656,12 @@ pub fn set_native_surface(id: NodeId) {
 pub fn set_view_surfaces(ids: &[NodeId]) {
     SURFACES.with(|s| s.borrow_mut().1 = ids.to_vec());
     apply_native_surfaces();
+}
+
+/// `id` repaints at the next paint, its style and layout unchanged: what an embedder draws in it changed (the page's
+/// GPU canvas, page_gpu.rs).
+pub fn repaint_node(id: NodeId) {
+    with_quiet(|d| d.doc.repaint_node(id));
 }
 
 thread_local! {
@@ -3792,6 +4749,16 @@ pub fn content_box(id: NodeId) -> Option<[f32; 4]> {
 /// The document's mutation count (MutationObserver's clock).
 pub fn mutation_count() -> u64 {
     with_quiet(|d| d.mutations)
+}
+
+/// The MutationObserver records queued after `seq`, oldest first (observers.rs).
+pub fn mutation_records_after(seq: u64) -> Vec<MutationRecord> {
+    with_quiet(|d| d.records.iter().filter(|r| r.seq > seq).cloned().collect())
+}
+
+/// Forgets the records every observer has had: those up to `seq`.
+pub fn drop_mutation_records(seq: u64) {
+    with_quiet(|d| d.records.retain(|r| r.seq > seq));
 }
 
 /// `getComputedStyle(el).getPropertyValue(name)`: Blitz's resolved value, as a browser reads it.

@@ -150,6 +150,8 @@ export function validateModule(mod: IrModule): IrValidationError[] {
   const moduleLoc: SrcLoc = { file: mod.sourceFile, start: 0, end: 0 };
   if (mod.workers !== undefined && typeof mod.workers !== "boolean")
     errors.push({ message: "worker execution mode must be a boolean", loc: moduleLoc });
+  if (mod.sharedChecks !== undefined && mod.sharedChecks !== true)
+    errors.push({ message: "sharedChecks must be true when present", loc: moduleLoc });
   if (mod.declBoundary !== undefined && mod.declBoundary !== true)
     errors.push({ message: "declBoundary must be true when present", loc: moduleLoc });
   const declOrigins = mod.declOrigins;
@@ -3545,6 +3547,10 @@ function validateFunction(
       case "recordKeyGet": {
         checkExpr(e.obj);
         checkExpr(e.key);
+        if (e.miss !== undefined) {
+          checkExpr(e.miss);
+          expectType(e.miss, e.type, "recordKeyGet miss");
+        }
         const shape = records.get(e.shapeId);
         if (!shape) {
           err(`recordKeyGet on undeclared shape "${e.shapeId}"`, e.loc);
@@ -7343,7 +7349,7 @@ function validateFunction(
         checkExpr(e.value);
         if (e.type.kind !== "jsval") err(`jsMarshal must be jsval, got ${e.type.kind}`, e.loc);
         const src = e.value.type;
-        if (e.opaque) { if (!isOpaqueCrossingType(src)) err(`opaque jsMarshal of ${src.kind}`, e.loc); break; }
+        if (e.opaque) { if (!isOpaqueCrossingType(src) && src.kind !== "dyn") err(`opaque jsMarshal of ${src.kind}`, e.loc); break; }
         // The marshal direction admits qualifying closures (host-function
         // wrapping) on top of the JSON-safe set; jsExit does not. Typed
         // closures (per-param call-time conversion through the exit

@@ -67,12 +67,13 @@ import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmS
 import { npmPackageNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./workspace-registry.js";
 import { trackedExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
 import { substituteSource } from "./intrinsic-substitutions.js";
-import { defines } from "./browser-target.js";
+import { browserTarget, nativePageWithoutEngine, primitiveDefines } from "./browser-target.js";
 
 let activePackages: ReadonlySet<string> = new Set();
 let declarationOverloads: ReadonlyMap<string, NpmStaticDeclarationOverloads> = new Map();
 let declarationProperties: ReadonlyMap<string, NpmStaticDeclarationProperties> = new Map();
 let declarationFunctions: ReadonlyMap<string, NpmStaticDeclarationFunctions> = new Map();
+let declarationTypes: ReadonlyMap<string, string> = new Map();
 
 /** Offender records of the CURRENT load attempt: packages whose static
  * compilation the preflight had to refuse, with the first reason. The
@@ -88,6 +89,7 @@ export function setNpmStaticPackages<T extends Iterable<string>>(packages: T): v
   declarationOverloads = new Map();
   declarationProperties = new Map();
   declarationFunctions = new Map();
+  declarationTypes = new Map();
   offenders.clear();
   rewriteCache.clear();
   untypedPkgCache.clear();
@@ -107,6 +109,30 @@ export function setNpmStaticDeclarationOverloads(
 export function setNpmStaticDeclarationFunctions(functions: ReadonlyMap<string, NpmStaticDeclarationFunctions>): void {
   declarationFunctions = functions;
   rewriteCache.clear();
+}
+
+/** The typedef comments each runtime entry carries for its package's declared types (npmStaticDeclarationTypedefs),
+ * appended to the file's text, so every offset before them is unchanged. */
+export function setNpmStaticDeclarationTypes(types: ReadonlyMap<string, string>): void {
+  declarationTypes = types;
+  rewriteCache.clear();
+}
+
+/** The file whose import found each package auto detection chose (pipeline.ts): the package's declarations and runtime
+ * entry resolve from there, since a package installed only for a nested project (a monorepo's app) does not resolve
+ * from the program's entry. Kept across one compile's load attempts. */
+const packageOrigins = new Map<string, string>();
+
+export function clearNpmStaticOrigins(): void {
+  packageOrigins.clear();
+}
+
+export function noteNpmStaticOrigin(pkg: string, fromFile: string): void {
+  if (!packageOrigins.has(pkg)) packageOrigins.set(pkg, fromFile);
+}
+
+export function npmStaticOrigin(pkg: string, entryPath: string): string {
+  return packageOrigins.get(pkg) ?? entryPath;
 }
 
 export function npmStaticActive(): boolean {
@@ -145,6 +171,20 @@ export function reportNpmStaticOffender(pkg: string, reason: string): void {
 
 export function npmStaticOffenders(): ReadonlyMap<string, string> {
   return offenders;
+}
+
+/** Why each package the frontend judged and left out of the program did not compile into it, as the last frontend run
+ * settled it (its npm-static fallback statuses). A build with no engine to serve such a package names the reason. */
+let fallbackReasons: ReadonlyMap<string, string> = new Map();
+
+export function setNpmStaticFallbacks(statuses: readonly { package: string; status: string; detail?: string }[]): void {
+  const reasons = new Map<string, string>();
+  for (const s of statuses) if (s.status === "fallback" && !reasons.has(s.package)) reasons.set(s.package, s.detail ?? "refused");
+  fallbackReasons = reasons;
+}
+
+export function npmStaticFallbackReason(pkg: string): string | undefined {
+  return fallbackReasons.get(pkg);
 }
 
 /** The DefinitelyTyped name mangling ("@scope/pkg" → "scope__pkg") — the
@@ -234,11 +274,14 @@ export function npmStaticTransformPkgJson(pkg: Record<string, unknown>): void {
     //    under import+require (either matcher finds it there), an object's
     //    entries splice inline — earlier real keys keep winning, exactly
     //    Node's first-match-in-key-order rule.
-    if (obj["node"] !== undefined) {
+    //    The browser target takes a package's browser build the same way: "browser" and "module" (a bundler's ES module
+    //    condition) hoist, and "node" does not match.
+    const hoisted = browserTarget() ? ["browser", "module"] : ["node"];
+    if (hoisted.some((condition) => obj[condition] !== undefined)) {
       const entries = Object.entries(obj);
       for (const k of Object.keys(obj)) delete obj[k];
       for (const [k, val] of entries) {
-        if (k !== "node") {
+        if (!hoisted.includes(k)) {
           if (!(k in obj)) obj[k] = val;
           continue;
         }
@@ -344,8 +387,11 @@ export interface NpmStaticFsShadow {
 }
 
 /** The virtual-FS shadow loadProgram hands the tsgo host — null when the
- * flag is off, so flagless compiles keep the exact host behavior. */
-export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow | null {
+ * flag is off, so flagless compiles keep the exact host behavior.
+ * `edited` is a file's text after the load's active source rewrite (a
+ * migration's edits, a partial build's fences): a package file this shadow
+ * serves is projected from that text, not from the disk. */
+export function npmStaticFsShadow(services: FrontendServices, edited: (path: string, text: string) => string): NpmStaticFsShadow | null {
   if (!npmStaticActive()) return null;
   return {
     readFile: (path) => {
@@ -389,17 +435,18 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
       // recognizers cannot finish) marks the PACKAGE an offender with the
       // reason — the fallback loop islands it, never a failed build — and
       // the file serves untouched for the doomed load.
-      if (path.endsWith(".js") || path.endsWith(".cjs")) {
+      if (path.endsWith(".js") || path.endsWith(".cjs") || path.endsWith(".mjs")) {
         const hit = rewriteCache.get(path);
         if (hit !== undefined) return hit ?? undefined;
         let rewritten: string | null = null;
         try {
           const disk = trackedReadFile(path);
+          // The active source rewrite first (migration edits, a partial build's fences), as for the program's own files.
           // An intrinsics manifest's substitutions replace the bodies of the functions it names (intrinsic-substitutions.ts).
-          const read = disk === null ? null : substituteSource(path, disk);
+          const read = disk === null ? null : substituteSource(path, edited(path, disk));
           // A load-time build switch the `define` table decides (`if (process.env.NODE_ENV === 'production')`) keeps
           // only its live arm, as a bundler's fold does (npm-static-defined-branches.ts).
-          const folded = read === null ? null : services.definedBranches(path, read, defines());
+          const folded = read === null ? null : services.definedBranches(path, read, primitiveDefines());
           // A barrel's forwarding imports become re-exports the pruning can drop (npm-static-forwarding-imports.ts).
           const unforwarded = folded ?? read;
           const forwarded = unforwarded === null ? null : services.forwardingImports(path, unforwarded);
@@ -429,8 +476,11 @@ export function npmStaticFsShadow(services: FrontendServices): NpmStaticFsShadow
               projected?.text ?? propertyProjected?.text ?? findWidened?.text ?? classFields?.text ?? source,
               declarationFunctions.get(path.split("\\").join("/")) ?? new Map(),
             );
-            const latest = functionsProjected?.text ?? projected?.text ?? propertyProjected?.text ?? findWidened?.text ?? classFields?.text;
-            const answer = services.rewriteCjs(latest ?? source, path);
+            const projectedText = functionsProjected?.text ?? projected?.text ?? propertyProjected?.text ?? findWidened?.text ?? classFields?.text;
+            const typedefs = declarationTypes.get(path.split("\\").join("/"));
+            const latest = typedefs === undefined ? projectedText : `${projectedText ?? source}${typedefs}`;
+            // A file whose exports its text does not show runs inside a function (npm-static-module-wrapper.ts).
+            const answer = services.rewriteCjs(latest ?? source, path) ?? (browserTarget() ? services.moduleWrapper(path, latest ?? source) : null);
             if (answer !== null && typeof answer === "object") {
               reportNpmStaticOffender(target.pkg, answer.degrade);
             } else {
@@ -482,6 +532,9 @@ function looksUnminified(source: string): boolean {
   return source.length / lines.length <= 200;
 }
 
+/** The largest minified entry a program with no JavaScript engine compiles (see npmStaticIneligibleReason). */
+const SMALL_MINIFIED_BYTES = 16 * 1024;
+
 function hasTransformMarkers(source: string): boolean {
   return TRANSFORM_MARKERS.some((m) => source.includes(m));
 }
@@ -504,7 +557,9 @@ export function npmStaticIneligibleReason(
   if (jsEntry === null) return "no runtime JS entry resolves";
   const source = trackedReadFile(jsEntry);
   if (source === null) return `its runtime entry ${jsEntry} cannot be read`;
-  if (!looksUnminified(source)) return "its shipped JS looks minified";
+  // A program with no JavaScript engine (a native page program) has no other home for the package: a small module (a
+  // one-line helper published minified) is compiled all the same.
+  if (!looksUnminified(source) && !(nativePageWithoutEngine() && source.length <= SMALL_MINIFIED_BYTES)) return "its shipped JS looks minified";
   if (hasTransformMarkers(source)) {
     return "its shipped JS carries build-transform markers (bundled/transpiled dist)";
   }

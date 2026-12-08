@@ -1,0 +1,46 @@
+{
+  "catalog": "catalog.json",
+  "specifiers": ["three", "three/webgpu", "three/tsl"],
+  "engine": {
+    "header": "engine.h",
+    "prefix": "eng",
+    "numbered": true
+  },
+  "diagnostic": "UNSUPPORTED_EXPORT",
+  "support": "support.ts",
+  "values": {
+    "Vector3": {
+      "components": ["x", "y", "z"],
+      "memory": 1
+    },
+    "Color": {
+      "components": ["r", "g", "b"],
+      "from": "Color | number",
+      "assign": "set",
+      "accepts": ["ColorRepresentation"]
+    },
+    "Matrix4": {
+      "array": "elements",
+      "length": 16
+    }
+  },
+  "parts": "parts.ts",
+  "canvas": "engine",
+  "columns": {
+    "Object3D.position": 0
+  },
+  "memory": {
+    "FogExp2.color": { "number": 0, "changed": true }
+  },
+  "callbacks": ["onBeforeRender"],
+  "flush": ["WebGPURenderer.render", "WebGPURenderer.painted"],
+  "ffi": "engine.ffi.json",
+  "link": "engine.link.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "paths": {
+      "scriptw/weak": ["../../packages/intrinsics/weak.ts"]
+    }
+  }
+}

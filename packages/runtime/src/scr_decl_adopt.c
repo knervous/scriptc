@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* The declaration-typed boundary's adoption, linked only by programs with
  * boundary casts (runtime feature declAdopt).
  *
@@ -52,6 +53,8 @@ typedef struct {
    * would be gone. So any child the walk cannot make one object with the
    * built one in its place ends the walk, and nothing is adopted. */
   bool whole;
+  /* What ended a whole walk, for the copy report (scr_dyn_copy_note). */
+  const char *why;
 } ScrDeclAdoptList;
 
 static void scr_decl_adopt_push(ScrDeclAdoptList *list, ScrDyn *node, ScrDyn *capsule) {
@@ -76,7 +79,7 @@ static bool scr_decl_adopt_keeps_attributes(const ScrDyn *capsule) {
 }
 
 static bool scr_decl_adopt_plain(const ScrDyn *n, const ScrDyn *capsule, const ScrDynPath *path,
-                                 bool lenient) {
+                                 ScrDeclAdoptList *list) {
   const char *want = NULL;
   if (n->kind == SCR_DYN_OBJ) {
     if (n->prototype || n->null_proto || n->v.obj.class_name)
@@ -89,13 +92,30 @@ static bool scr_decl_adopt_plain(const ScrDyn *n, const ScrDyn *capsule, const S
       want = "a plain object";
     else {
       const bool keeps_attributes = scr_decl_adopt_keeps_attributes(capsule);
+      /* The kept source view marks a declared entry with a data
+       * placeholder and carries an undeclared accessor's descriptor. A
+       * declared accessor has no native field form (the conversion stored
+       * the getter's value once), so adoption refuses it by name. */
+      const ScrDyn *view =
+          keeps_attributes ? scr_record_source_view(capsule->v.typed_ref.ptr) : NULL;
       for (size_t i = 0; i < scr_dyn_obj_count(n) && !want; i++) {
         ScrDynProp e = scr_dyn_obj_prop_at(n, i);
+        bool declared = false;
+        for (size_t k = 0; e.accessor && view && k < scr_dyn_obj_count(view) && !declared; k++) {
+          ScrDynProp v = scr_dyn_obj_prop_at(view, k);
+          declared = !v.accessor && v.key_len == e.key_len &&
+                     memcmp(v.key, e.key, e.key_len) == 0;
+        }
         /* A non-enumerable data property stays one only where the built
          * record keeps a view of its source; a read-only or
-         * non-configurable one has no native form yet. */
-        if (e.accessor) want = "a plain object (this value has accessor properties)";
-        else if (!e.writable || !e.configurable)
+         * non-configurable one has no native form yet. An accessor is kept
+         * through the same source view, which carries its descriptor,
+         * unless the record declares the name. */
+        if (e.accessor && declared)
+          want = "a plain object (this value has a declared accessor property)";
+        else if (e.accessor && !keeps_attributes)
+          want = "a plain object (this value has accessor properties)";
+        else if (!e.accessor && (!e.writable || !e.configurable))
           want = "a plain object (this value has read-only or non-configurable properties)";
         else if (!e.enumerable && !keeps_attributes)
           want = "a plain object (this value has a non-enumerable key its record type cannot keep)";
@@ -110,7 +130,8 @@ static bool scr_decl_adopt_plain(const ScrDyn *n, const ScrDyn *capsule, const S
       want = "a plain array (this value is frozen, sealed or not extensible)";
   }
   if (!want) return true;
-  if (!lenient) scr_dyn_check_fail(path, want, n);
+  list->why = want;
+  if (!list->lenient) scr_dyn_check_fail(path, want, n);
   return false;
 }
 
@@ -148,8 +169,9 @@ static bool scr_decl_adopt_identity(const ScrDyn *child) {
 /* In a whole adoption, whether a child the walk does not follow (a
  * function, a class instance, a boxed native value) is the object the built
  * value holds in its place. `built` is owned. */
-static bool scr_decl_adopt_kept(const ScrDyn *child, ScrDyn *built) {
+static bool scr_decl_adopt_kept(ScrDeclAdoptList *list, const ScrDyn *child, ScrDyn *built) {
   bool same = built && scr_dyn_strict_eq(child, built);
+  if (!same) list->why = "the typed value holds a copy of a member (an instance, a function or a value of another layout)";
   scr_dyn_release(built);
   return same;
 }
@@ -162,15 +184,17 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
     /* Nothing to adopt. A whole adoption goes on only where the built value
      * holds the node itself. */
     bool kept = !list->whole || !n || (n->kind != SCR_DYN_OBJ && n->kind != SCR_DYN_ARR) || capsule == n;
+    if (!kept) list->why = "the type has no live view";
     scr_dyn_release(capsule);
     return kept;
   }
-  if (!scr_decl_adopt_plain(n, capsule, path, list->lenient)) {
+  if (!scr_decl_adopt_plain(n, capsule, path, list)) {
     scr_dyn_release(capsule);
     return list->lenient && !list->whole;
   }
   if (list->whole && n->rc == SIZE_MAX) {
     /* A node that is never converted in place. */
+    list->why = "it is a constant of the program";
     scr_dyn_release(capsule);
     return false;
   }
@@ -179,7 +203,10 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
     if (seen) {
       bool same = seen->v.typed_ref.ptr == capsule->v.typed_ref.ptr;
       scr_dyn_release(capsule);
-      if (!same && list->whole) return false;
+      if (!same && list->whole) {
+        list->why = "one object is in two places of the value";
+        return false;
+      }
       if (!same && list->lenient) return true;
       if (!same)
         scr_dyn_check_fail(path, "a value that is not also stored elsewhere in this value (scriptc builds a separate native copy for each place)", n);
@@ -197,7 +224,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
       ScrDyn *child = scr_dyn_obj_get(n, name->data, name->len);
       if (!scr_decl_adopt_follows(child)) {
         if (!list->whole || !scr_decl_adopt_identity(child)) continue;
-        if (!scr_decl_adopt_kept(child, ops->get(ptr, i))) {
+        if (!scr_decl_adopt_kept(list, child, ops->get(ptr, i))) {
           if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
           return false;
         }
@@ -219,6 +246,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
       for (size_t i = 0; i < scr_dyn_obj_count(n); i++)
         if (scr_decl_adopt_identity(scr_dyn_obj_value_at(n, i))) held++;
       if (held > paired) {
+        list->why = "it holds an object under a key the type does not list";
         if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
         return false;
       }
@@ -236,6 +264,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
       return false;
     }
     if (list->whole && !(view && view->kind == SCR_DYN_ARR && view->v.arr.len == n->v.arr.len)) {
+      list->why = "its length is not the tuple's";
       scr_dyn_release(view);
       if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
       return false;
@@ -247,6 +276,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
         if (!element || !scr_decl_adopt_follows(child)) {
           if (!list->whole || !scr_decl_adopt_identity(child)) continue;
           if (element && scr_dyn_strict_eq(child, element)) continue;
+          list->why = "the tuple holds a copy of an element";
           scr_dyn_release(view);
           if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
           return false;
@@ -267,7 +297,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
       ScrDyn *child = n->v.arr.items[i];
       if (!scr_decl_adopt_follows(child)) {
         if (!list->whole || !scr_decl_adopt_identity(child)) continue;
-        if (scr_decl_adopt_kept(child, ops->get(ptr, (double)i))) continue;
+        if (scr_decl_adopt_kept(list, child, ops->get(ptr, (double)i))) continue;
         if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
         return false;
       }
@@ -280,6 +310,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
   } else if (list->whole) {
     /* A shape whose children the walk cannot pair with the built value's (a
      * sparse array, a capsule without element or field hooks). */
+    list->why = n->kind == SCR_DYN_ARR ? "it is a sparse list, or the type is not a list" : "the type has no fields";
     if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
     return false;
   }
@@ -288,8 +319,11 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
 }
 
 static void scr_decl_adopt_run(ScrDyn *source, ScrDyn *capsule, bool lenient, bool whole) {
-  ScrDeclAdoptList list = { NULL, 0, 0, lenient, whole };
+  ScrDeclAdoptList list = { NULL, 0, 0, lenient, whole, NULL };
   bool ok = scr_decl_adopt_walk(&list, source, scr_dyn_retain(capsule), NULL, 0);
+  if (!ok && source->rc > 1 && capsule->kind == SCR_DYN_TYPED_REF)
+    scr_dyn_copy_note(source->kind == SCR_DYN_ARR ? "an untyped list" : "an untyped object",
+                      capsule->v.typed_ref.type_key, capsule->v.typed_ref.type_key_len, list.why);
   for (size_t i = 0; i < list.len; i++) {
     ScrDeclAdopt *item = &list.items[i];
     if (ok && item->node->kind != SCR_DYN_TYPED_REF) scr_dyn_decl_become(item->node, item->capsule);

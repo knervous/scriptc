@@ -6,7 +6,9 @@ import { transformExpr } from "../../../ir/traverse.js";
 import { isNodeEsmFile, locOf } from "../../program.js";
 import { dynUndefinedExpr, type Lowerer } from "../lowerer.js";
 import { browserTarget, nativeDyn } from "../../browser-target.js";
-import { lowerAbsenceProbe } from "../lower-exprs.js";
+import { lowerAbsenceProbe, pageClassExit } from "../lower-exprs.js";
+import { completeFuncValueArgs, lowerCheckedCallableValue } from "../lower-calls.js";
+import { checkedDowncast } from "../shared-type-params.js";
 
 /** One optional-chain STEP: `a?.b`, `a?.m(...)`, `a?.[i]` (the token on
  * the member access) and `f?.()` (the token on the call). The receiver
@@ -274,7 +276,7 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
   let keyed: ts.Expression = recvNode;
   while (ts.isParenthesizedExpression(keyed)) keyed = keyed.expression;
   const loweredReceiver = (ts.isElementAccessExpression(keyed) ? lowerAbsenceProbe(lowerer, keyed) : null) ?? lowerer.lowerExpr(recvNode);
-  let receiver = lowerer.runtimeOptionalSourceValue(recvNode, loweredReceiver) ?? loweredReceiver;
+  let receiver = pageClassExit(lowerer, recvNode, lowerer.runtimeOptionalSourceValue(recvNode, loweredReceiver) ?? loweredReceiver);
   // Web host: a page function called with a spread (`callbackRef.current?.(...args)`, a forwarder over a ref React
   // holds): the dynamic call below spreads the compiled rest array, calling the page's function as a dynamic value.
   if (receiver.type.kind === "jsval" && dotNode === expr && ts.isCallExpression(expr) && expr.arguments.some(ts.isSpreadElement) &&
@@ -507,7 +509,14 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
   if (dotNode === expr && ts.isCallExpression(expr)) {
     if (narrowed.kind !== "func") lowerer.badType(recvNode, lowerer.typeOf(recvNode));
     const params = narrowed.params;
-    const args = expr.arguments.map((a, i) => lowerer.lowerExprExpecting(a, params[i]));
+    // A function with a rest parameter takes its arguments packed, as a plain call passes them.
+    const variadic = narrowed.rest === true ? lowerCheckedCallableValue(lowerer, expr, recvRef, loc) : null;
+    if (variadic) {
+      const body = narrowed.ret.kind === "void" ? variadic : lowerer.coerceToExpected(variadic, narrowed.ret);
+      return lowerer.finishOptionalChain(expr, id, receiver, body, loc);
+    }
+    const args = narrowed.restAbi === "typed" ? completeFuncValueArgs(lowerer, expr, narrowed, loc)
+      : expr.arguments.map((a, i) => lowerer.lowerExprExpecting(a, params[i]));
     const body: IrExpr = { kind: "callValue", callee: recvRef, args, type: narrowed.ret, loc };
     return lowerer.finishOptionalChain(expr, id, receiver, body, loc);
   }
@@ -515,7 +524,7 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
   // Member forms: re-dispatch the normal lowering with the receiver node
   // bound to the chain (reads as chainRecv, types as non-nullish).
   const narrowedTs = lowerer.checker.getNonNullableType(lowerer.checker.getTypeAtLocation(recvNode));
-  lowerer.chainRecvByNode.set(recvNode, recvRef);
+  lowerer.chainRecvByNode.set(recvNode, checkedDowncast(lowerer, recvRef, lowerer.mapTypeOf(narrowedTs)));
   lowerer.chainNarrowedType.set(recvNode, narrowedTs);
   lowerer.chainHandled.add(dotNode);
   // A TAIL entry's intermediate steps (`x?.trim()` inside

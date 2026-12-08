@@ -198,6 +198,12 @@ export const dynSignatures = defineLibFnSignatures({
   // This fork's frontend passes the entries only (no `then` reader): one operand, or upstream's two (validate.ts).
   "dyn.promiseAll": { argTypes: [DYN], result: { kind: "promise", inner: DYN } },
   "dyn.promiseAllSettled": { argTypes: [DYN, DYN], result: { kind: "promise", inner: DYN } },
+  "dyn.promiseConstruct": { argTypes: [DYN], result: { kind: "promise", inner: DYN } },
+  "dyn.promiseRace": { argTypes: [DYN, DYN], result: { kind: "promise", inner: DYN } },
+  /** The native page lane with native any: how compiled code reads a value's `then`, registered at program start. Every
+   * resolution and await of an untyped value then adopts thenables, class instances among them. */
+  "dyn.setThenReader": { argTypes: [DYN], result: VOID },
+  "dyn.setConversionReaders": { argTypes: [DYN, DYN, DYN], result: VOID },
   "dyn.promiseAny": { argTypes: [DYN, DYN], result: { kind: "promise", inner: DYN } },
   /** PromiseResolve over one checked-dynamic value: the promise it holds,
    * a promise that adopts a thenable's settlement, or a promise fulfilled
@@ -418,6 +424,8 @@ export const dynSignatures = defineLibFnSignatures({
    * string key as a default data property when absent, answering false
    * (nothing changed) when the bag needs the general defineProperty path. */
   "dyn.bagCreateField": { argTypes: [DYN, STRING], result: BOOL },
+  /** A new property bag, marked as a class instance's: a delete from it sets dyn.bagDeleted's flag (the LLVM lane). */
+  "dyn.classBag": { argTypes: [DYN], result: DYN },
   "dyn.bagSet": { argTypes: [DYN, STRING, DYN, DYN], result: VOID },
   "dyn.objCreate": { argTypes: [DYN], result: DYN },
   // Names a compiled class's prototype object (args[0]) after the class
@@ -501,6 +509,7 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.arrayIteratorAt": { argTypes: [DYN, F64], result: DYN },
 "dyn.arrayIndexSet": { argTypes: [DYN, F64, DYN], result: VOID },
 "dyn.isStringIndex": { argTypes: [DYN, F64], result: BOOL },
+"dyn.isArrayReadIndex": { argTypes: [DYN, F64], result: BOOL },
 "dyn.stringIndexGet": { argTypes: [DYN, F64], result: DYN },
 "dyn.isPageIndexTarget": { argTypes: [DYN], result: BOOL },
 "dyn.pageIndexGet": { argTypes: [DYN, F64], result: DYN },

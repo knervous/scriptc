@@ -481,7 +481,7 @@ export function everyExprChild(
     case "recordGet":
       return expr(node.obj);
     case "recordKeyGet":
-      return expr(node.obj) && expr(node.key);
+      return expr(node.obj) && expr(node.key) && (node.miss === undefined || expr(node.miss));
     case "dynFromJsval":
       return expr(node.value);
     case "dynInvoke":
@@ -1054,6 +1054,7 @@ export function mapExprChildren(
     case "recordKeyGet": {
       a = expr(node.obj);
       b = expr(node.key);
+      if (node.miss !== undefined) return { ...node, obj: a, key: b, miss: expr(node.miss) };
       if (kept2(a, node.obj, b, node.key)) return node;
       return { ...node, obj: a, key: b };
     }

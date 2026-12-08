@@ -38,6 +38,54 @@ scriptw project-gen <entry> [--config scriptw.project-gen.json] [--out <dir>] [-
   5. write             <out>/profile.json, <out>/deps/<package>.json, report.json, project-gen.json (the manifest)
 ```
 
+**A package in place of the entry** (`profile/package-program.ts`, `profile/explore-package.ts`). `project-gen zod` and
+`project-gen ./packages/core` need no program: one is generated in `.scriptw/packages/<name>/program`.
+
+- An installed package is compiled in with its installed dependencies and peers. A package's own directory is read as
+  source; where its entry is not built, `src/` stands in for `dist/`.
+- The page first runs the package's examples: the JavaScript and TypeScript blocks of its README and the `@example`
+  blocks of its sources. A name an example leaves undefined is the export of that name, else the package itself.
+- It then calls the exports, and the methods of what they return, with arguments from a compiled pool and from earlier
+  results. A function that adds coverage is tried more. A call that does not return in time is terminated.
+- Reached this way, with no setup: zod 917 of 1,236 functions, three.js 1,135 of 3,782, yaml 315 of 658. Each run called
+  for under two seconds.
+- `report.json` lists what the calls threw (`exploration.called`). `throws` groups the JavaScript the compiler refused
+  and compiled as a runtime error, for a page program too, and says which of it the run reached.
+- `scriptw migrate` takes a package the same way, with the exports alone as the program.
+
+**The check in a plain build** (`profile/check.ts`). A build without `profile` is surveyed between lowering and code
+generation (compile option `onLowered`), so it costs no second compile: 121 ms at most, on a 16 s compile of three.js.
+
+- It counts the source functions with an untyped parameter or result, and the places the compiler refuses.
+- Limits (`CHECK_LIMITS`): 50 or more untyped functions that are at least half of the program or of its own code, or 10
+  or more refused places. Typed programs have 0 or 1 untyped function; small JavaScript libraries start at about 80.
+- The record is `<build cache>/project-gen/<sha256 of the entry's real path>.json`: whether the check is skipped, and
+  which packages project-gen last ran over.
+- `project-gen --dry-run` prints the counts and writes nothing.
+- A native executable restored from the build cache lowers nothing, so it is not checked.
+
+**Published types** (`profile/published-types.ts`, `migrate/published-rules.ts`). For each package compiled in, the types
+it publishes are compared with what the run saw. `<out>/types.json` has the result.
+
+- The types are the package's own declarations, else its installed `@types` package, else the `@types` package npm has.
+  npm is asked by the package's name. The version is the newest for the installed major and minor, else the newest
+  before it of the same major; deprecated ones (npm's stubs) do not count.
+- A download is checked against npm's hash and kept in the build cache (`types/<name>@<version>`): declaration files
+  only, never in node_modules. A package marked `private`, or published to another registry, is never asked about.
+  Without a network the run goes on and says which packages it has no types for.
+- Functions are matched by name: a module's top-level functions, and methods by their class. Only required `number`,
+  `string` and `boolean` parameters count, and only where every declaration of the function agrees.
+- A parameter the code's own JSDoc types already needs nothing. One the run saw with another type is left out and listed.
+  One it saw with the same type, or did not reach, becomes an `assume` edit (`param-type-published`), checked like every
+  other and kept in the overlay. A package run calls functions with made-up values, so there it overrules nothing.
+- The program's own JavaScript counts too where a declaration file sits beside it (`lib.d.mts` and `lib.mjs`, `.d.cts`
+  and `.cjs`, `.d.ts` and `.js`). What the run saw there is an edit already, so the declarations add the functions it did
+  not reach.
+- A function without a comment gets a JSDoc block. One with a comment keeps it, and gets `/** @type {number} */` at the
+  parameter.
+- The bindings generator finds a package's types the same way (docs/linking.md, `declarations`).
+- `types` (`--types`): `npm` (the default), `installed` (no network) or `off`.
+
 **Config** (`scriptw.project-gen.json`; flags override it, paths relative to the file):
 
 - `entry`, `out` (default `.scriptw/gen` beside the entry);
@@ -128,6 +176,34 @@ they hit, or are cold, are dropped from the profile, and the next compile builds
 --profile <p>` turns stable observations into source edits (JSDoc in JavaScript, annotations in TypeScript), kept
 only when they type-check and lower the compiler's dynamic-site count: the reviewable, permanent form of the profile.
 
+## Hot and cold functions (native)
+
+Native code for an untyped program is large because its fast paths are inline. Most of it hardly runs. A counted run says
+which functions do, and the next build compiles the others for size (`profile/functions.ts`).
+
+1. **Record.** `project-gen --electron --native --record` builds the app with one counter per function, bumped on entry and
+   on every turn of a loop, and opens it to be used. A config's `record.sessions` runs it by itself instead. When the app
+   quits, the runtime writes the counts to `SCRIPTC_PROFILE_OUT` (the page program's and each worker's).
+2. **Decide.** In each run, and in each program of it, the functions that make up 99% of the counts are hot. One counted
+   fewer than 1,000 times in a run is not. The decisions are the `functions` of `<out>/profile.json`: a function's file, its
+   name, its text's hash, and `hot`.
+3. **Build.** `build --profile <out>` (`--target native`) or `project-gen --electron --native --profile <out>`. A cold
+   function gets LLVM's `minsize` and `optsize`, and calls for its reference counting. Class helpers stay as they are.
+
+`smallCode` (`--small`) compiles every function of the program for size without a profile; with one, all but the hot ones.
+It also makes the link smaller:
+
+- **Equal functions become one** on Linux, where clang finds `ld.lld` and `SCRIPTC_LINKER` is not set. Only the program's own functions fold, and of those only the ones whose address it never takes (`--icf=safe`, from
+  the address-significance tables the codegen helper writes). A stack trace the program prints is as before; a native crash
+  report or profiler may name another function with the same code. Nothing folds without lld, for the targets Zig links, or
+  on macOS, whose lld also merges functions that differ in the variables they refer to.
+- **The host built for size**, `native/host/target/small` (`build-electron-host.mjs --small`), where a checkout has it;
+  a note says when it has not. `build-host-pack.mjs --small` builds a host pack that way.
+- **No exported symbols** in a macOS executable with a host.
+
+A function is found by its file and its own text, so it keeps its decision when code around it moves. One the profile does
+not know compiles as without a profile. A wrong profile costs speed or size, never behaviour.
+
 ## Migration assistant: toward strict TypeScript
 
 project-gen is also how a user moves a JavaScript or loosely typed TypeScript codebase toward strict TypeScript that
@@ -151,12 +227,19 @@ After the profile (steps 1–5 above):
    - Every edit is verified as `migrate` verifies its own: the program type-checks with it. Anything else is dropped,
      with the reason.
 7. **Partial build** (`CompileOptions.partial`, `scriptw build --partial`). A refusal (an SC1xxx or SC2xxx diagnostic)
-   fences the innermost function, method or accessor around it: its body throws an error naming the refusal. Outside
+   fences the innermost function, method or accessor around it: its body throws an error naming the refusal. Inside
+   its body, the innermost block around the refusal (an `if` branch, a loop body, a `try` block) is fenced instead, so
+   the function's other paths still run. A refusal
+   in its signature (a parameter or result type that cannot be compiled) then fences the whole function: it takes any
+   arguments, and its class or the function around it stays. Outside
    any function, the top-level statement is fenced: a variable keeps its names without initializers, a class keeps its
    name and throws when constructed, any other statement is dropped. The build then runs again, until it passes.
-   TypeScript errors, toolchain failures and internal errors are never fenced. A fence keeps the file's length and line
-   count (the replacement is padded, or a shorter one is used), so every offset after it still matches the file on
-   disk. `<out>.partial.json` lists the fences. Each module ends in one of these states:
+   The program's own TypeScript errors, toolchain failures and internal errors are never fenced. A TypeScript error that
+   the first round did not report is caused by the fences, and its place is fenced too. For example, a fenced body was
+   the only assignment to a `let` that a closure reads, so the checker narrows the variable to its initializer there.
+   A fence keeps the file's length and line count (the replacement is padded, or a shorter one is used), so every
+   offset after it still matches the file the checker reads: the file on disk, or for a .tsx or .jsx file the text with
+   its JSX rewritten into calls, where that file's refusals and fences are. `<out>.partial.json` lists the fences. Each module ends in one of these states:
    - static: no dynamic sites left;
    - dynamic: it compiles, through the dynamic model;
    - fenced: some declarations are fenced, but the module still builds.

@@ -42,7 +42,9 @@ import type { Lowerer } from "./lowerer.js";
 import { boundIdentifiersOf } from "./lowerer.js";
 import type { FileParts } from "./lower-modules.js";
 import { locOf, resolveImport } from "../program.js";
-import { F64, type IrExpr, type IrStmt, type IrType, STRING, isUnitType } from "../../ir/ir.js";
+import { DYN, F64, STRING, isUnitType, JSVAL, VOID, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { browserTarget, defines, nativeAnyEnabled, nativePageWithoutEngine } from "../browser-target.js";
+import { isSafeToDiscard } from "./expressions/evaluation-safety.js";
 
 /** True when this module declaration produces NO runtime construct at all:
  * ambient (`declare namespace/module`, `declare global`, string-named
@@ -320,6 +322,21 @@ export function nsMemberIdentOf(lowerer: Lowerer, access: ts.PropertyAccessExpre
   return null;
 }
 
+/** The namespace expression of `(await import("./m")).x`, lowered, for its effects: JavaScript evaluates it before the
+ * member, and an `import()` there evaluates the module. Null for a namespace name or a chain of names, which has none. */
+export function nsReceiverEffect(lowerer: Lowerer, access: ts.PropertyAccessExpression): IrExpr | null {
+  const nameChain = (n: ts.Expression): boolean => ts.isIdentifier(n) || (ts.isPropertyAccessExpression(n) && !n.questionDotToken && nameChain(n.expression)) ||
+    ((ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n)) && nameChain(n.expression));
+  if (nameChain(access.expression)) return null;
+  const receiver = lowerer.lowerExpr(access.expression);
+  return isSafeToDiscard(receiver) ? null : receiver;
+}
+
+/** `value` once the namespace expression it was read through has run (nsReceiverEffect). */
+export function afterNsReceiver(receiver: IrExpr | null, value: IrExpr, loc: SrcLoc): IrExpr {
+  return receiver === null ? value : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: receiver, loc }], result: value, type: value.type, loc };
+}
+
 /** The ROOT identifier of a qualifier chain that denotes a user-file
  * AMBIENT namespace (every value declaration an ambient identifier-named
  * ModuleDeclaration outside the stdlib/@types surface), or null. Reads
@@ -354,6 +371,26 @@ export function ambientNsRootOf(lowerer: Lowerer, e: ts.Expression): ts.Identifi
   return root;
 }
 
+/** The type a user-file ambient variable (`declared`: its mapped type, null when it has none) is read at when the page
+ * supplies it, or null when it is not the page's: no browser target, or a typed one outside native any on the native page
+ * lane. There an object type describes the page's value, which stays that value; a scalar is checked. */
+export function pageAmbientType(declared: IrType | null): IrType | null {
+  if (!browserTarget() || declared?.kind === "void") return null;
+  if (declared?.kind === "jsval" || declared?.kind === "dyn" && nativeAnyEnabled()) return declared;
+  if (!nativePageWithoutEngine() || !nativeAnyEnabled()) return null;
+  return declared?.kind === "f64" || declared?.kind === "string" || declared?.kind === "bool" ? declared : DYN;
+}
+
+/** `onmessage = f` on the native page lane, for a variable only a declaration file declares: the write to the page's global. Null
+ * when the name is something else. */
+export function pageGlobalWrite(lowerer: Lowerer, name: ts.Identifier, right: ts.Expression): IrExpr | null {
+  if (!nativePageWithoutEngine()) return null;
+  const sym = lowerer.resolveValueSymbol(name), decls = sym ? lowerer.checker.declarationsOf(sym) : [];
+  if (!decls.some((d) => ts.isVariableDeclaration(d)) || !decls.every((d) => d.getSourceFile().isDeclarationFile)) return null;
+  const loc = locOf(name), page: IrExpr = { kind: "jsOp", op: "globalGet", name: "globalThis", args: [], type: JSVAL, loc };
+  return { kind: "jsOp", op: "setProp", name: name.text, args: [page, lowerer.jsvalIn(lowerer.lowerExpr(right), right)], type: VOID, loc };
+}
+
 /** The ROOT identifier of an expression whose FIRST runtime step is a read
  * Node cannot serve — the `declare const __VERSION__` stance's CHAIN form,
  * widened over every chain shape whose root evaluates first. Three root
@@ -382,9 +419,17 @@ export function ambientNsRootOf(lowerer: Lowerer, e: ts.Expression): ts.Identifi
  * the root's throw, typed by the use site — and never lower the arguments,
  * exactly the order Node dies in. Null for stdlib/@types roots (their own
  * chokepoints stand) and anything declared with a value. */
+/** The dotted name a chain of plain property reads spells (`a.b.c`), or null. */
+function dottedChain(e: ts.Expression): string | null {
+  const parts: string[] = [];
+  while (ts.isPropertyAccessExpression(e) && !e.questionDotToken && ts.isIdentifier(e.name)) { parts.unshift(e.name.text); e = e.expression; }
+  return ts.isIdentifier(e) ? [e.text, ...parts].join(".") : null;
+}
 export function ambientUndefVarRootOf(lowerer: Lowerer, e: ts.Expression): ts.Identifier | null {
   let root: ts.Expression = e;
   for (;;) {
+    // A `define`d name (or a chain under one) reads as its value, not the ambient's ReferenceError.
+    if (defines().size > 0 && defines().has(dottedChain(root) ?? "")) return null;
     if (
       ts.isParenthesizedExpression(root) ||
       ts.isNonNullExpression(root) ||
@@ -435,13 +480,20 @@ export function ambientUndefVarRootOf(lowerer: Lowerer, e: ts.Expression): ts.Id
     if (!sym) return null;
     if (lowerer.trapBindings.has(sym)) return root;
     if (lowerer.isStdlibSymbol(sym)) return null;
-    if (ambientUndefinedFnSymbolOf(lowerer, root) !== null) return root;
+    // Browser target: a name a module declares for itself is the page's own, read (or found absent) where it is used.
+    if (ambientUndefinedFnSymbolOf(lowerer, root) !== null) return browserTarget() ? null : root;
     const decls = lowerer.checker.declarationsOf(sym);
     if (decls.length === 0) return null;
     for (const d of decls) {
       if (!ts.isVariableDeclaration(d) || d.initializer !== undefined) return null;
       if (d.getSourceFile().isDeclarationFile) return null; // lib/@types keep their own fences
       if (!(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Ambient)) return null;
+    }
+    // Browser target: it is the page's own global (`declare const self: DedicatedWorkerGlobalScope` in a worker's module), which
+    // the bare read takes from the engine (a name the page lacks throws there).
+    if (browserTarget()) {
+      const declared = lowerer.mapTypeOf(lowerer.typeOf(root));
+      if (pageAmbientType(declared) || (declared && declared.kind !== "void" && !lowerer.typeNamesUnregisteredClass(declared))) return null;
     }
     return root;
   } finally {

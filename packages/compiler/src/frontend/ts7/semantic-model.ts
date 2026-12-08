@@ -469,8 +469,22 @@ export class SemanticType {
   getTypes(): SemanticType[] | undefined {
     this.project.ensureActive();
     if ((this.flags & (TypeFlags.UnionOrIntersection | TypeFlags.TemplateLiteral)) === 0) return undefined;
-    if (this.constituents === undefined) this.constituents = this.project.fetchTypes(this.id, "getTypesOfType");
+    if (this.constituents === undefined) this.constituents = this.fetchConstituents();
     return this.constituents;
+  }
+  /** The members of a union or intersection. typescript-go panics describing a member that is an empty array literal
+   * typed as a tuple (its copy of the tuple type keeps the tuple flag without the tuple's data). The widened type has
+   * the ordinary tuple in that member's place, so its members answer instead. */
+  private fetchConstituents(): SemanticType[] {
+    try {
+      return this.project.fetchTypes(this.id, "getTypesOfType");
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith("panic:")) throw error;
+      const widened = this.project.requestType("getWidenedType", { type: this.id });
+      if (widened === undefined || widened.id === this.id) throw error;
+      if ((widened.flags & TypeFlags.UnionOrIntersection) === 0) return [widened];
+      return this.project.fetchTypes(widened.id, "getTypesOfType");
+    }
   }
   dispose(): void { this.constituents = undefined; }
   getBaseTypes(): SemanticType[] | undefined {

@@ -22,6 +22,9 @@ const TS5_ISLANDS = [
   // regex spans and syntax errors; its boundary is strings, offsets, and
   // booleans, so no 5.9.3 AST value enters the 7.0.2 program world.
   "packages/compiler/src/library/semantic-source.ts",
+  // project-gen --electron reads an Electron main process's source for the paths it loads its other layers from:
+  // its boundary is strings and line numbers, and the 7.0.2 program never sees its nodes.
+  "packages/compiler/src/electron/electron-gen.ts",
 ];
 
 const ts5Fence = {

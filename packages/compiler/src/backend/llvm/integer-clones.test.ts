@@ -505,8 +505,14 @@ test("record clones read fields in place; worker executables poll and use the th
 
 test("a thread-instanced executable's stack checks read the thread's guard", () => {
   const mod = treeModule(false);
-  for (const threadInstances of [false, true]) {
-    const llvm = emitLlvmModule(mod, { targetTriple: "x86_64-unknown-linux-gnu", threadInstances });
-    expect(llvm).toMatch(threadInstances ? /@scr_stack_guard = external thread_local global/ : /@scr_stack_guard = external global/);
+  for (const targetTriple of ["x86_64-unknown-linux-gnu", "arm64-apple-darwin"]) {
+    for (const threadInstances of [false, true]) {
+      const llvm = emitLlvmModule(mod, { targetTriple, threadInstances });
+      expect(llvm).toContain("@sc_f_count.int(");
+      // One declaration, the integer clones' stack checks included (two that differ are an invalid module).
+      expect(llvm.match(/^@scr_stack_guard = .*$/gm)).toEqual([
+        threadInstances ? "@scr_stack_guard = external thread_local global ptr" : "@scr_stack_guard = external global ptr",
+      ]);
+    }
   }
 });

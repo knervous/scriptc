@@ -21,6 +21,8 @@
     "test:test262:fetch": "node tests/test262/fetch.mjs",
     "test:cache-identity": "node tests/harness/cache-identity.mjs",
     "test:sandbox": "node scripts/sandbox-test.mjs",
+    "gate": "node scripts/gate.mjs",
+    "gate:full": "node scripts/gate.mjs --full",
     "test:sandbox:image": "node scripts/sandbox-image.mjs",
     "test:watch": "vitest",
     "lint": "eslint packages/compiler/src packages/cli/src",

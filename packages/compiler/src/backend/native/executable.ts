@@ -13,6 +13,7 @@ import {
   executableOptimizationLinkerArgs,
   executableStripLinkerArgs,
   windowsSubsystemLinkerArgs,
+  DARWIN_OPTIONAL_SYMBOL_ARGS,
 } from "../targets.js";
 import {
   createDarwinDebugSymbols,
@@ -591,6 +592,7 @@ const RUNTIME_UNITS: readonly RuntimeUnit[] = [
   unitArgs((u) => (u.tlsCa && targetPlatform(u.driver) === "win32" ? ["-lcrypt32"] : [])),
   // Fetch uses the native network, TLS, and HTTP runtime.
   unit((u) => u.nativeFetch, "scr_fetch.c"),
+  unitArgs((u) => (u.nativeFetch && targetPlatform(u.driver) === "darwin" ? [...DARWIN_OPTIONAL_SYMBOL_ARGS] : [])),
   unit(
     (u) => u.opts.nodeIsland === true,
     "scr_node_island.c",

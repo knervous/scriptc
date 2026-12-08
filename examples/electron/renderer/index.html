@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>scriptw in Electron</title>
+<link rel="stylesheet" href="style.css">
+<body>
+  <header>
+    <h1>scriptw in Electron</h1>
+    <p id="env">…</p>
+  </header>
+  <main>
+    <section>
+      <h2>Renderer: the blur, on this window's module Workers</h2>
+      <p>The image lives in this window, so the work runs here: one shared memory, the page's instance and one instance
+        per Worker (<code>startWasmGcThreads</code>). The page is cross-origin isolated by its own scheme's headers.</p>
+      <div class="row"><button data-blur="1">1 worker</button><button data-blur="4">4 workers</button><button data-blur="8">8 workers</button></div>
+      <pre id="blur-out"></pre>
+      <canvas id="canvas" width="1024" height="768"></canvas>
+    </section>
+    <section>
+      <h2>Utility process: the CRC-32, on worker_threads</h2>
+      <p>Background work no window owns runs in a utility process, which shares memory without COOP/COEP. This window
+        reaches it over a MessagePort; the data never crosses, only the answer.</p>
+      <div class="row"><button data-hash="1">1 worker</button><button data-hash="4">4 workers</button><button data-hash="8">8 workers</button></div>
+      <pre id="hash-out"></pre>
+    </section>
+    <p class="frames">Frames drawn while working: <span id="frames">0</span> (this thread stays free)</p>
+  </main>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

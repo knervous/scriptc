@@ -27,7 +27,7 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
     return varRef(local.id, value.type, value.loc);
   };
   let target = expr.left;
-  while (ts.isParenthesizedExpression(target)) target = target.expression;
+  while (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target)) target = target.expression;
   let read: IrExpr;
   let storage: IrType;
   let write: (value: IrExpr) => IrStmt;

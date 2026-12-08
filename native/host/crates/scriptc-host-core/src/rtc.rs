@@ -1128,7 +1128,7 @@ pub fn channel_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String
                         None => return Err(throw("TypeError", "Failed to execute 'send' on 'RTCDataChannel': the data is not a string, a Blob, an ArrayBuffer or a view of one.")),
                     },
                 },
-                Some(other) => (objects::to_display(other).into_bytes(), true),
+                Some(other) => values::source_bytes(other).map_or_else(|| (objects::to_display(other).into_bytes(), true), |bytes| (bytes, false)),
                 None => return Err(throw("TypeError", "Failed to execute 'send' on 'RTCDataChannel': 1 argument required, but only 0 present.")),
             };
             let sent = with_channel(id, |c| {

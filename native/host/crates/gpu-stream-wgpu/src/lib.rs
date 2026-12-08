@@ -177,6 +177,10 @@ pub struct Stats {
     pub draw_list_buckets: u64,
 }
 
+/// The host's painter of element images (DRAW_ELEMENT_IMAGE): each element's id and its destination texture, in queue
+/// order. One call gets a run of consecutive DRAW_ELEMENT_IMAGEs, so the host can render them together.
+pub type ElementPainter = Box<dyn FnMut(&[(u32, wgpu::Texture)]) -> Result<(), String>>;
+
 /// A failed stream. The core was marked lost with `executor: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecError {
@@ -218,12 +222,34 @@ fn fail(link: &dyn CoreLink, message: &str) {
     link.mark_lost(cut(message, MESSAGE_BYTES));
 }
 
+/// Every ticket the commands in `words` take (MAP_READ, WORK_DONE, POP_ERROR_SCOPE: their first argument), completed
+/// as failed with "the core is lost": commands that will never run, because the core was lost before them (the rest
+/// of a failed stream, or a stream a host drops once the core is lost). Their waits fail rather than wait for good, as
+/// the encoder's own calls would have refused had it known. A truncated command ends the walk.
+pub fn fail_tickets(link: &dyn CoreLink, words: &[u32]) {
+    let mut i = 0usize;
+    while let (Some(&op), Some(&n)) = (words.get(i), words.get(i + 1)) {
+        if matches!(op, op::MAP_READ | op::WORK_DONE | op::POP_ERROR_SCOPE) && n >= 1 {
+            if let Some(&t) = words.get(i + 2) {
+                if (t as usize) < TICKETS {
+                    link.complete(t, 1, cut("the core is lost", link.ticket_cap(t)));
+                }
+            }
+        }
+        i += 2 + n as usize;
+    }
+}
+
 /// Uncaptured WebGPU errors so far: a run that reports none drew what it asked for.
 pub static UNCAPTURED_ERRORS: AtomicU32 = AtomicU32::new(0);
 
 /// A WebGPU enum value by its name (the core's tables), through wgpu-types'
 /// WebGPU-name deserializers.
-pub fn parse<T: for<'de> serde::Deserialize<'de>>(name: &str) -> Option<T> {
+pub trait Named: for<'de> serde::Deserialize<'de> {}
+impl<T: for<'de> serde::Deserialize<'de>> Named for T {}
+
+/// See [`Named`].
+pub fn parse<T: Named>(name: &str) -> Option<T> {
     use serde::de::IntoDeserializer;
     let d: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.into_deserializer();
     T::deserialize(d).ok()
@@ -250,7 +276,7 @@ where
 }
 
 /// Mappings whose WebGPU names do not deserialize into the wgpu type directly.
-mod map {
+pub mod map {
     use super::*;
 
     pub fn texture_dimension(s: &str) -> Result<wgpu::TextureDimension, ExecError> {
@@ -360,6 +386,11 @@ pub const LIMITS: [&str; 30] = [
     "maxInterStageShaderVariables", "maxColorAttachments", "maxColorAttachmentBytesPerSample", "maxComputeWorkgroupStorageSize",
     "maxComputeInvocationsPerWorkgroup", "maxComputeWorkgroupSizeY", "maxComputeWorkgroupSizeZ",
 ];
+
+/// `limits` in the table's order (`LIMITS`).
+pub fn limit_values(limits: &wgpu::Limits) -> Vec<f64> {
+    LIMITS.iter().map(|n| limit_value(limits, n)).collect()
+}
 
 fn limit_value(l: &wgpu::Limits, name: &str) -> f64 {
     (match name {
@@ -499,11 +530,13 @@ struct Scene {
     /// The texture the last PRESENT finished, its format and size: what the host composites.
     shown: Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))>,
     presented: u64,
+    /// The page's alpha mode for the surface (CONFIGURE_SURFACE): how a host compositing the texture reads its alpha.
+    alpha: wgpu::CompositeAlphaMode,
 }
 
 impl Scene {
     fn new(width: u32, height: u32) -> Scene {
-        Scene { width, height, config: None, textures: Vec::new(), current: 0, texture_size: (0, 0), shown: None, presented: 0 }
+        Scene { width, height, config: None, textures: Vec::new(), current: 0, texture_size: (0, 0), shown: None, presented: 0, alpha: wgpu::CompositeAlphaMode::Opaque }
     }
 }
 
@@ -516,6 +549,9 @@ pub struct SceneFrame {
     pub format: wgpu::TextureFormat,
     /// PRESENTs so far: the core finished this many frames.
     pub presented: u64,
+    /// The surface's alpha mode as the page configured it (Opaque: the alpha channel is not the canvas's; PreMultiplied
+    /// or PostMultiplied: it is, with color premultiplied or not).
+    pub alpha_mode: wgpu::CompositeAlphaMode,
 }
 
 /// A scene surface's texture as the host reads it: the one the last PRESENT finished, else (before the first) the one
@@ -526,7 +562,7 @@ fn scene_frame(surface: &Surface) -> Option<SceneFrame> {
         Some((t, f, size)) => (t.clone(), *f, *size),
         None => (s.textures.get(s.current)?.clone(), s.config.as_ref()?.0, s.texture_size),
     };
-    Some(SceneFrame { texture, width, height, format, presented: s.presented })
+    Some(SceneFrame { texture, width, height, format, presented: s.presented, alpha_mode: s.alpha })
 }
 
 /// Callback results the next `poll` hands to the core.
@@ -604,6 +640,11 @@ pub struct Executor {
     pipeline_cache: Option<wgpu::PipelineCache>,
     /// Pipelines made so far (the host saves the cache when this moved).
     pipelines_made: u64,
+    /// The host's painter of an element's image into a texture (DRAW_ELEMENT_IMAGE), when it has one.
+    element_painter: Option<ElementPainter>,
+    /// DRAW_ELEMENT_IMAGEs not yet painted: a run of them goes to the painter as one batch before the next op of any
+    /// other kind (and at the stream's end), so the queue sees them in the same order as one at a time.
+    pending_elements: Vec<(u32, wgpu::Texture)>,
     /// Pipelines being compiled on the compile threads (`made_async`), by (render?, id): the ticket their creation
     /// settles, whether it has been completed, and where the pipeline arrives.
     pending: RefCell<HashMap<(bool, u32), PendingPipeline>>,
@@ -622,14 +663,14 @@ pub struct Executor {
 }
 
 /// WRITE_BUFFER through the staging belt (GPU_STREAM_BELT=0 turns it off; read once).
-fn belt_on() -> bool {
+pub fn belt_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("GPU_STREAM_BELT").as_deref() != Ok("0"))
 }
 
 /// The belt's chunk size; a write larger than `BELT_LARGEST` goes through `Queue::write_buffer` (a load's uploads: no
 /// chunk that size is kept).
-const BELT_CHUNK: u64 = 1 << 20;
+pub const BELT_CHUNK: u64 = 1 << 20;
 const BELT_LARGEST: usize = 256 << 10;
 
 /// Whether a WRITE_BUFFER of `len` bytes at `offset` into `buffer` may go through the belt: exactly the writes wgpu's
@@ -638,7 +679,7 @@ const BELT_LARGEST: usize = 256 << 10;
 /// encoder and validated only at the SUBMIT, where an invalid one would invalidate that command buffer and fail the
 /// whole submission (the frame's own command buffer with it), its error raised in the scopes open then. Anything else
 /// goes to `Queue::write_buffer`, which raises its error at once, in the scopes open at the write, as it always did.
-fn belt_takes(buffer: &wgpu::Buffer, offset: u64, len: u64) -> bool {
+pub fn belt_takes(buffer: &wgpu::Buffer, offset: u64, len: u64) -> bool {
     let usage = buffer.usage();
     len > 0
         && len as usize <= BELT_LARGEST
@@ -831,7 +872,7 @@ impl Executor {
             shader_names: Vec::new(), render_pipeline_names: Vec::new(), compute_pipeline_names: Vec::new(), benc_pipes: Vec::new(), bundle_names: Vec::new(),
             scopes: Vec::new(), pops: Default::default(),
             done: Arc::new(Mutex::new(Completions::default())), stats: Stats::default(),
-            pipeline_cache: None, pipelines_made: 0, pending: RefCell::new(HashMap::new()),
+            pipeline_cache: None, pipelines_made: 0, element_painter: None, pending_elements: Vec::new(), pending: RefCell::new(HashMap::new()),
             prof: Box::default(),
             belt: None, uploads: None, scene_buffers: 1, in_flight: Default::default(),
         }
@@ -868,6 +909,28 @@ impl Executor {
     /// creation whose ticket is not settled. A host polling on its own (`poll`) polls while this holds.
     pub fn waiting(&self) -> bool {
         self.in_flight.get() > 0 || !self.pops.borrow().is_empty() || self.pending.borrow().values().any(|p| p.ticket.is_some() && !p.completed)
+    }
+
+    /// The host's painter for DRAW_ELEMENT_IMAGE (HTML-in-Canvas's `drawElementImageToTexture`): called in queue order
+    /// with a run of consecutive ones (each element's id and destination texture), it renders each element's image into
+    /// its texture and submits that work itself, as `queue.writeTexture` lands before the commands submitted after it.
+    /// GPU_ELEMENT_BATCH=0 calls it with one at a time (an A/B in one binary).
+    pub fn set_element_painter(&mut self, painter: ElementPainter) {
+        self.element_painter = Some(painter);
+    }
+
+    /// The pending run of DRAW_ELEMENT_IMAGEs, painted now (before an op that is not one, or at the stream's end).
+    fn paint_elements(&mut self) -> Result<(), ExecError> {
+        if self.pending_elements.is_empty() {
+            return Ok(());
+        }
+        let run = std::mem::take(&mut self.pending_elements);
+        let painter = self.element_painter.as_mut().ok_or(ExecError::State("DRAW_ELEMENT_IMAGE without an element painter (Executor::set_element_painter)"))?;
+        let r = painter(&run).map_err(ExecError::Device);
+        // The vector's storage is kept for the next run.
+        self.pending_elements = run;
+        self.pending_elements.clear();
+        r
     }
 
     /// Pipelines are made through `cache` from now on (a host's cache kept across runs: Vulkan compiles every
@@ -1031,6 +1094,10 @@ impl Executor {
             }
             Poll::Ready(Some(e)) => {
                 let m = e.to_string();
+                // GPU_STREAM_TRACE_ERRORS=1: each error a scope caught, on stderr (the page may not show its text).
+                if std::env::var_os("GPU_STREAM_TRACE_ERRORS").is_some() {
+                    eprintln!("gpu-stream: error scope (ticket {ticket}): {m}");
+                }
                 link.complete(*ticket, 1, cut(if m.is_empty() { "error scope popped without an error message" } else { &m }, link.ticket_cap(*ticket)));
                 false
             }
@@ -1056,20 +1123,26 @@ impl Executor {
 
     /// Execute one flushed stream. `stream` is the command words, `staging` the
     /// upload bytes the commands name. On failure the core is marked lost
-    /// (`executor: <message>`) and the stream stops at the failing command.
+    /// (`executor: <message>`) and the stream stops at the failing command; the tickets of the commands from there on
+    /// fail ([`fail_tickets`]), as they will never run.
     pub fn execute(&mut self, stream: &[u32], staging: &[u8]) -> Result<(), ExecError> {
         self.stats.flushes += 1;
         if profile::recording() {
             profile::record_flush(stream, staging);
         }
         let started = profile::enabled().then(Instant::now);
-        let r = self.run(stream, staging);
+        let mut at = 0usize;
+        let r = self.run(stream, staging, &mut at);
         if let Some(t) = started {
             self.prof.executes += 1;
             self.prof.exec_ns += t.elapsed().as_nanos() as u64;
         }
         if let Err(e) = &r {
+            // A run of element images cut off by the failure is not painted in a later stream.
+            self.pending_elements.clear();
             fail(&*self.link, &format!("executor: {e}"));
+            // The failing command took nothing yet (each takes its ticket last), nor did any after it.
+            fail_tickets(&*self.link, stream.get(at..).unwrap_or(&[]));
         }
         r
     }
@@ -1132,16 +1205,20 @@ impl Executor {
         self.pass.as_mut().ok_or(ExecError::State("no compute pass open"))
     }
 
-    fn run(&mut self, words: &[u32], staging: &[u8]) -> Result<(), ExecError> {
+    /// `at`: where the command being run starts (on a failure, the failing one's).
+    fn run(&mut self, words: &[u32], staging: &[u8], at: &mut usize) -> Result<(), ExecError> {
         // GPU_STREAM_TRACE=1: every op and its first arguments (debugging); read once, not per command.
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let trace = *TRACE.get_or_init(|| std::env::var_os("GPU_STREAM_TRACE").is_some());
+        static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let batch = *BATCH.get_or_init(|| std::env::var("GPU_ELEMENT_BATCH").map_or(true, |v| v != "0"));
         let prof = profile::enabled();
         self.install_made();
         let mut i = 0usize;
         // The command before this one, timed from `last` (GPU_STREAM_PROFILE).
         let mut last: Option<(u32, Instant)> = None;
         while i < words.len() {
+            *at = i;
             let op = words[i];
             if prof {
                 let now = Instant::now();
@@ -1159,6 +1236,9 @@ impl Executor {
             }
             let a = words.get(i + 2..i + 2 + n).ok_or(ExecError::Truncated)?;
             i += 2 + n;
+            if op != op::DRAW_ELEMENT_IMAGE {
+                self.paint_elements()?;
+            }
             self.stats.commands += 1;
             if trace {
                 eprintln!("gpu-stream: op {op} {:?}", &a[..a.len().min(6)]);
@@ -1892,6 +1972,13 @@ impl Executor {
                         self.pass()?.set_bind_group(index, &g, offsets);
                     }
                 }
+                op::DRAW_ELEMENT_IMAGE => {
+                    let tex = get(&self.textures, arg(0)?, "texture")?.clone();
+                    self.pending_elements.push((arg(1)?, tex));
+                    if !batch {
+                        self.paint_elements()?;
+                    }
+                }
                 op::WRITE_TEXTURE => {
                     let tex = get(&self.textures, arg(0)?, "texture")?;
                     let data = bytes(arg(6)?, arg(7)?)?;
@@ -1970,6 +2057,7 @@ impl Executor {
                             // The host samples it; the next ACQUIRE makes it (the last frame shown stays shown meanwhile).
                             s.textures.clear();
                             s.config = Some((format, usage | wgpu::TextureUsages::TEXTURE_BINDING, view_formats));
+                            s.alpha = alpha;
                         }
                         None => return Err(ExecError::State("CONFIGURE_SURFACE without a surface (Executor::set_surface)")),
                     }
@@ -2036,6 +2124,8 @@ impl Executor {
                 other => return Err(ExecError::UnknownOp(other)),
             }
         }
+        *at = words.len();
+        self.paint_elements()?;
         if let Some((o, t)) = last {
             let k = (o as usize).min(profile::OPS - 1);
             self.prof.n[k] += 1;

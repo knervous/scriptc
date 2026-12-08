@@ -276,6 +276,49 @@ There are two requirements, and the package states only the first.
 
 The default output never needs JSPI, threads, `SharedArrayBuffer`, cross-origin isolation, relaxed SIMD or memory64. Those enter only through link configuration or opt-in options.
 
+### 2.1 Electron
+
+An Electron app runs code in several kinds of process, and each is its own realm: the main process (its thread is the UI thread of every window), utility processes (`utilityProcess.fork`), their `worker_threads`, and renderers, sandboxed or with `nodeIntegration`, with their Web Workers.
+
+Electron's Node runs on Chromium's V8, so the WebAssembly support of every process follows Electron's Chromium release, not the Node release in `process.versions.node`. Electron 44.4.3 has Chromium 152, V8 15.2 and Node 24.21. By the Node column above its main process would lack `toResizableBuffer` (Node 26). It has it, as every other process does (probed, below).
+
+From Electron 15 on, each major takes every other Chromium release: Electron N has Chromium 2N + 64. The floors follow from the Chrome column:
+
+| Requirement | Chrome | Electron |
+|---|---|---|
+| WasmGC | 119 | 28 |
+| exnref EH (the baseline) | 137 | 37 |
+| JSPI | 137 | 37 |
+| `Memory.prototype.toResizableBuffer` | 144 | 40 |
+
+`--targets electron>=N` (or `electronN`) is the Chrome target of that Chromium, and it covers every process of the app. `electron>=44` plans no compat variant; `node>=24.15` would plan a fixed byte-view variant that Electron 44's main process does not need. Refusals name the first Electron release with each requirement.
+
+Probed with Electron 44.4.3 on macOS arm64 (`tests/capabilities/electron.mjs`):
+
+| Layer | `process.type` | `process` | Shared memory | `startWasmGcThreads` runs on | WebGPU |
+|---|---|---|---|---|---|
+| main process | `browser` | yes | yes | worker_threads | no |
+| utility process | `utility` | yes | yes | worker_threads | no |
+| worker_thread of the main process | none | yes | yes | worker_threads | no |
+| `ELECTRON_RUN_AS_NODE=1` | none | yes | yes | worker_threads | no |
+| renderer, sandboxed (the default) | none | no | only cross-origin isolated | module Workers | yes |
+| renderer with `nodeIntegration` | `renderer` | yes | only cross-origin isolated | module Workers | yes |
+| a renderer's Web Worker (`nodeIntegrationInWorker`) | `worker` | yes | as its page | module Workers | yes |
+
+- **The lane.** Every layer, renderer Workers included, ran all 40 lane rows (10 probe modules × 4 strings modes), and none was refused. The engine lacked nothing anywhere except shared memory in renderers without cross-origin isolation.
+- **The threads probe.** It runs the blur's threads=shared program on two workers. It gave one result in every layer that can share memory, and was refused, by name, in the others.
+- **A renderer with `nodeIntegration` is a web realm.** It has `process.versions.node`, but the web's cross-origin isolation rules govern its shared memory, and its module loader cannot fetch `node:` builtins.
+  - Before `hostRealm()` (`capabilities.ts`), the runtime took such a renderer for Node. Without COOP/COEP it claimed isolation it did not have. With them, its thread pool imported `node:worker_threads` and failed.
+  - `hostRealm()` tells the two apart by `process.type`. `browser`, `utility` and none are Node realms; `renderer`, `worker` and anything else are web realms.
+- **Cross-origin isolation in a packaged app.**
+  - The app serves itself from a scheme registered with `protocol.registerSchemesAsPrivileged`, with `standard`, `secure`, `supportFetchAPI` and `corsEnabled` set.
+  - That scheme's `protocol.handle` answers with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+  - The renderer, its Workers included, then runs threads=shared modules (probed). Its Content-Security-Policy needs `'wasm-unsafe-eval'`.
+- **No isolation needed outside renderers.** Utility processes and worker_threads share memory without COOP/COEP, so background compute needs neither header.
+- **WebGPU only in renderers.** `navigator.gpu` is there in every renderer and its Workers, isolated or not, and in no Node-flavoured layer, so the kernel lane's GPU path (docs/intrinsics.md) runs only in a window's process.
+- **V8 flags.** `--js-flags` reaches the main process and renderers, not utility processes. With `--no-wasm-lazy-compilation`, `WebAssembly.compile` never settles in Electron 44's Node realms (main process, worker_threads, `ELECTRON_RUN_AS_NODE`).
+- **More.** [benchmarks/intrinsics/ELECTRON.md](../benchmarks/intrinsics/ELECTRON.md) measures where each part of an app runs fastest. [`examples/electron`](../examples/electron/README.md) is a small app laid out that way.
+
 ## 3. Proof by probe
 
 Run from the repository root after building the compiler. Commands and their output, trimmed:
@@ -504,6 +547,7 @@ Current Chromium can't switch features off (§3.1), so the matrix combines lanes
 | Chromium with JS-API entry points deleted by init script (`toResizableBuffer`, `Suspending`/`promising`, `Atomics.waitAsync`, `SharedArrayBuffer`) | the load-time refusals and fallbacks for JS-API capabilities |
 | A pinned older Chrome for Testing (136 for no exnref/JSPI/`toResizableBuffer`; 129 for no string builtins) | wasm-level absence in a real browser |
 | Playwright WebKit and Firefox | Safari's relaxed-SIMD refusal and the compat variant; Firefox's version floor |
+| Electron (current), every process kind (§2.1) | one artifact runs in every layer; which realms are web realms; threads=shared wherever memory can be shared, and a refusal elsewhere |
 
 Each lane runs `tests/capabilities` plus a slice of the differential corpus under each mode it supports. It asserts the same stdout, stderr and exit status across modes: a fallback is exact or it isn't one. `fallbacks` lets a lane assert that it took the path it meant to test, rather than passing by accident on a capable engine.
 
@@ -581,6 +625,7 @@ The Playwright install in this environment has Chromium only. Firefox, WebKit an
   - The variant is emitted from the same IR: the emitter copies before it changes it. It is written as `<out>.compat.wasm` and listed with the preferred one in `<out>.wasm.variants.json`.
   - `compile()` returns `capabilities`, `variants` and `explainCapabilities`.
 - A suspending FFI import with a target lacking JSPI, or with `-jspi`, is a build error (SC3002) naming the targets.
+- `targets` also takes `electron>=N`, the Chrome target of Electron N's Chromium (2N + 64 from Electron 15), for every process of an Electron app (§2.1).
 - The CLI has `--capabilities`, `--targets` and `--explain-capabilities`. `scriptw build` reports every file it wrote.
 - `relaxed-simd` in the list turns `experimentalRelaxedSimd` on. A target without relaxed SIMD (Safari) gets a variant without it.
 - `threads=shared` records the shared-memory and cross-origin-isolation requirements, and without a `wasmLink` of its own builds the module on a shared link memory (§5.7). `threads=auto` without a `wasmLink` is refused; with one, it records the mode only. A link build on a shared memory (`wasmLink.memory.shared`) resolves to `threads=shared` unless it asked for `auto`. JSPI is not part of the key: a module that uses it records `jspi` among its requirements.
@@ -619,6 +664,7 @@ A `threads=shared` build is a module for worker instances (`thread-build.ts`, `t
 
 - **Node lanes:** Node 22, 24, 24 with `--experimental-wasm-rab-integration`, 24 with `--no-experimental-wasm-exnref`, 24 with `--no-experimental-wasm-imported-strings`, and 26.
 - **Browser lanes** (`chromium.mjs`): current Chromium without and with cross-origin isolation and with JS-API entry points deleted; Firefox; WebKit; and pinned Chrome for Testing 136 and 129.
+- **Electron lane** (`electron.mjs`, under `xvfb-run`): the capability lane and the threads probe in each layer of §2.1.
 
 Every lane checks each probe module under each strings mode against one set of goldens (`tests/capabilities/expected.json`). A module whose requirements the engine meets must print exactly the golden. One it does not meet must be refused, naming what is missing.
 
@@ -632,8 +678,9 @@ Run here:
 | Node 24.22.1, no exnref | 4 (the legacy-EH module) | 36 |
 | Node 24.22.1, no imported strings | 27 | 13 |
 | Chromium 158, default / isolated / JS API deleted | all | byte views with `toResizableBuffer` deleted |
+| Electron 44.4.3, 9 layers and the 5 renderers' Workers (macOS arm64) | 40 in each | 0; the threads probe is refused in the 4 realms that are not cross-origin isolated |
 
-**Not run here:** Node 26, Firefox, WebKit and the pinned Chrome for Testing lanes. The workflow defines them; this environment has Node 22 and 24 and Playwright's Chromium only.
+**Not run here:** Node 26, Firefox, WebKit and the pinned Chrome for Testing lanes. The workflow defines them; this environment has Node 22 and 24 and Playwright's Chromium only. The Electron job is defined in the workflow but has not run in CI yet. It ran here on macOS, where Chromium's sandbox works; on Linux CI it passes `--no-sandbox`.
 
 ### 5.9 Intrinsic libraries and the math mode
 

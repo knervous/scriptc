@@ -15,6 +15,17 @@ pnpm test:sandbox              # full gate: ~4m custom image, ~9m cold managed f
 
 The ordinary workspace build does not rebuild packaged native artifacts. When changing native assembly/object emission or runtime-pack selection, install CMake, Ninja, the pinned LLVM 22 development package, and Zig 0.16.0, then run the matching `@scriptc/llvm-<platform>` and `@scriptc/runtime-<platform>` `build:native` scripts explicitly. The macOS full test suite also needs its generated artifacts.
 
+The WasmGC lanes have their own gate, and it is the default check for every compiler change that can reach them:
+
+```bash
+pnpm gate                              # quick: every browser fixture, engine, native and production lanes, dev builds
+pnpm gate --domain records,classes     # a slice while iterating: whole domains, --grep REGEX and fixture names add up
+pnpm gate my-fixture --full            # named fixtures in every lane, dev and release builds
+pnpm gate:full                         # before a release: every lane and build, compiler units, corpus, Mac suites
+```
+
+`node tests/wasmgc-browser/domain-gate.mjs --list-domains` names the domains. Run a slice per change, `pnpm gate` before a change reaches the main branch, and `pnpm gate:full` before a release. A fixture whose known defect is gone fails the gate until its `@known-defect` directive is removed, so the gate stays green on the main branch. `tests/wasmgc-browser/gate.mjs`, the fixture-by-fixture gate, judges the same cases each in its own program; use it only to compare against the domain gate. `tests/wasmgc-browser/GATE-SPEED.md` describes both.
+
 Use focused local tests while iterating, then use `pnpm test:sandbox` whenever a
 full validation gate is required. It loads Sandbox configuration from the
 shell and `.env.local`, runs portable coverage across disposable Linux

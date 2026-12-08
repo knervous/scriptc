@@ -6,7 +6,28 @@ import { locOf } from "../program.js";
 import { classMemberNameOf, classValueRef, exactClassOfReceiver, storedClassValueType, findGenericMethodOn, findMethodOn, type ClassInfo } from "./lower-classes.js";
 import type { Lowerer } from "./lowerer.js";
 import { PoisonError, dynUndefinedExpr, newFnCtx } from "./lowerer.js";
-import { classMethodValue } from "./class-method-values.js";
+import { classMethodValue, methodHasValue } from "./class-method-values.js";
+import { llvmLaneTarget } from "../browser-target.js";
+
+const descriptorHelpers = new WeakMap<Lowerer, Set<string>>();
+/** The descriptor of a prototype's method (or constructor) or accessor: not enumerable, configurable, a method writable too. The
+ * LLVM lane builds it in one function per kind: a program that reflects on its classes defines every member this way. */
+function memberDescriptor(lowerer: Lowerer, kind: "value" | "get" | "set", value: IrExpr, loc: SrcLoc): IrExpr {
+  const literal = (held: IrExpr): IrExpr => ({ kind: "dynObjLit", fields: [{ key: kind, value: held },
+    ...["writable", "configurable"].slice(kind === "value" ? 0 : 1).map((key) => ({ key, value: lowerer.coerceToExpected({ kind: "boolLit", value: true, type: BOOL, loc }, DYN) })),
+  ].map((field) => ({ key: { kind: "strLit", value: field.key, type: STRING, loc }, value: field.value })), type: DYN, loc });
+  if (!llvmLaneTarget()) return literal(lowerer.coerceToExpected(value, DYN));
+  const name = `%prototype.descriptor.${kind}`;
+  const made = descriptorHelpers.get(lowerer) ?? new Set<string>();
+  descriptorHelpers.set(lowerer, made);
+  if (!made.has(name)) {
+    made.add(name);
+    lowerer.shareHelper(name);
+    lowerer.liftedFns.push({ name, params: [{ localId: "value", name: "value", type: DYN }], returnType: DYN, speculativeDispatch: true,
+      locals: [{ id: "value", name: "value", type: DYN, mutable: false }], body: [{ kind: "return", value: literal(varRef("value", DYN, loc)), loc }], loc });
+  }
+  return { kind: "call", callee: name, args: [lowerer.coerceToExpected(value, DYN)], type: DYN, loc };
+}
 
 /** Data added to a top-level class prototype has shared identity and remains
  * separate from instance fields. Allocate lazily so inheritance and module
@@ -73,11 +94,7 @@ export function classPrototypeData(lowerer: Lowerer, info: ClassInfo, loc: SrcLo
       try { compiled = classMethodValue(lowerer, access, info, method, locOf(access)); }
       catch (e) { if (e instanceof PoisonError) continue; throw e; }
       if (!compiled) continue;
-      const descriptor: IrExpr = { kind: "dynObjLit", fields: [
-        { key: { kind: "strLit", value: "value", type: STRING, loc }, value: lowerer.coerceToExpected(compiled, DYN) },
-        { key: { kind: "strLit", value: "writable", type: STRING, loc }, value: lowerer.coerceToExpected({ kind: "boolLit", value: true, type: BOOL, loc }, DYN) },
-        { key: { kind: "strLit", value: "configurable", type: STRING, loc }, value: lowerer.coerceToExpected({ kind: "boolLit", value: true, type: BOOL, loc }, DYN) },
-      ], type: DYN, loc };
+      const descriptor = memberDescriptor(lowerer, "value", compiled, loc);
       const init = helper.body[0]!;
       if (init.kind === "if") init.then.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.defineProperty", args: [value,
         lowerer.coerceToExpected({ kind: "strLit", value: method, type: STRING, loc }, DYN), descriptor], type: DYN, loc }, loc });
@@ -107,6 +124,8 @@ export function reflectClassPrototype(lowerer: Lowerer, info: ClassInfo, loc: Sr
   // Local JavaScript factories initialize captured prototype members on
   // their constructor value, so the shared runtime view is already complete.
   if (info.localClass && info.runtimePrototypeMembers) return prototype;
+  // So is that of a class that declares no method or accessor, on no base or on a base chosen at run time.
+  if (info.localClass && !info.base && !info.decl.members.some((member) => ts.isMethodDeclaration(member) || ts.isAccessor(member))) return prototype;
   if (info.localClass) return refuse("prototype reflection on a function-local class is not supported yet");
   if (info.base && !info.base.builtinError) {
     reflectClassPrototype(lowerer, info.base, loc, info.def.baseValueGlobal
@@ -125,17 +144,10 @@ export function reflectClassPrototype(lowerer: Lowerer, info: ClassInfo, loc: Sr
     !(statement.kind === "exprStmt" &&
       (statement.expr.kind === "libCall" && statement.expr.fn === "dyn.defineProperty" ||
        statement.expr.kind === "call" && statement.expr.callee === "%dyn.class.defineProperty")));
-  const define = (key: IrExpr, fields: { key: string; value: IrExpr }[]): IrStmt => ({ kind: "exprStmt", expr: {
-    kind: "libCall", fn: "dyn.defineProperty", args: [prototype, lowerer.coerceToExpected(key, DYN), {
-      kind: "dynObjLit", fields: [...fields, { key: "configurable", value: { kind: "boolLit" as const, value: true, type: BOOL, loc } }].map((field) => ({
-        key: { kind: "strLit", value: field.key, type: STRING, loc }, value: lowerer.coerceToExpected(field.value, DYN),
-      })), type: DYN, loc,
-    }], type: DYN, loc,
+  const define = (key: IrExpr, kind: "value" | "get" | "set", value: IrExpr): IrStmt => ({ kind: "exprStmt", expr: {
+    kind: "libCall", fn: "dyn.defineProperty", args: [prototype, lowerer.coerceToExpected(key, DYN), memberDescriptor(lowerer, kind, value, loc)], type: DYN, loc,
   }, loc });
-  const writable = { key: "writable", value: { kind: "boolLit", value: true, type: BOOL, loc } as IrExpr };
-  initialization.then.push(define({ kind: "strLit", value: "constructor", type: STRING, loc }, [
-    { key: "value", value: classValueRef(lowerer, info, info.decl) }, writable,
-  ]));
+  initialization.then.push(define({ kind: "strLit", value: "constructor", type: STRING, loc }, "value", classValueRef(lowerer, info, info.decl)));
   const context = newFnCtx(false, null, null, DYN);
   lowerer.fnStack.push(context);
   try {
@@ -145,12 +157,13 @@ export function reflectClassPrototype(lowerer: Lowerer, info: ClassInfo, loc: Sr
       const name = classMemberNameOf(lowerer, member.name);
       if (name === null) return refuse("prototype reflection with an unresolved computed member is not supported yet");
       const method = ts.isMethodDeclaration(member) ? name : `${ts.isGetAccessor(member) ? "get" : "set"}:${name}`;
+      // A generic method with no erased form (a constructor-typed parameter) refuses at run time, as a member that cannot cross does.
+      if (!methodHasValue(lowerer, info, method)) return refuse(`prototype reflection with a generic method that has no erased form is not supported yet (${info.def.name}.${method})`);
       const value = classMethodValue(lowerer, info.decl, info, method, loc);
       if (!value || !lowerer.dynConvertible(value.type)) return refuse(`prototype reflection with a member that cannot cross a checked value boundary is not supported yet (${info.def.name}.${method}${value ? `: ${lowerer.fmt(value.type)}` : ""})`);
       const key: IrExpr = ts.isComputedPropertyName(member.name) ? lowerer.lowerExpr(member.name.expression)
         : { kind: "strLit", value: member.name.text, type: STRING, loc };
-      initialization.then.push(define(key, ts.isMethodDeclaration(member) ? [{ key: "value", value }, writable]
-        : [{ key: ts.isGetAccessor(member) ? "get" : "set", value }]));
+      initialization.then.push(define(key, ts.isMethodDeclaration(member) ? "value" : ts.isGetAccessor(member) ? "get" : "set", value));
     }
   } finally {
     helper.locals.push(...context.locals);

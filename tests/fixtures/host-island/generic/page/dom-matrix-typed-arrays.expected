@@ -1,0 +1,45 @@
+f64 length 16 BYTES_PER_ELEMENT 8
+f32 length 16 BYTES_PER_ELEMENT 4
+byteLength 128 64 byteOffset 0
+typeof object isArray false
+keys 16
+2d f64 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+2d f32 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+3d is2D false f64 0.1,0.2,0.3,0,-0.5,0.3333333333333333,0,0,0,0,1,0,1e+21,-7,2.5,1
+3d f32 0.10000000149011612,0.20000000298023224,0.30000001192092896,0,-0.5,0.3333333432674408,0,0,0,0,1,0,1.0000000200408773e+21,-7,2.5,1
+fround true false true true
+readonly 1,0,0,0,0,1,0,0,0,0,1,0,3,4,0,1 1,0,0,0,0,1,0,0,0,0,1,0,3,4,0,1
+write 99 -1.5 matrix a 1 e 5 other 1 5 again 1 distinct true
+write f32 0.10000000149011612 Infinity matrix b 2
+some true false every true false
+find 5 undefined findIndex 12 -1
+reduce 23 forEach 16 120
+indexOf 2 13 -1 includes true false
+join 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 | 1|2|0|0|3|4|0|0|0|0|1|0|5|6|0|1
+toString 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+at 1 1 5 undefined
+slice 50,6,0,1 source 5 mid 2,0
+fill true 1,7,7,0,3,4,0,0,0,0,1,0,5,6,0,1
+Array.from true 16 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+spread true 16 6
+for of 16 23
+json {"0":1,"1":2,"2":0,"3":0,"4":3,"5":4,"6":0,"7":0,"8":0,"9":0,"10":1,"11":0,"12":5,"13":6,"14":0,"15":1}
+fromFloat64Array matrix3d(1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 1, 0, 5, 6, 0, 1) 2d false
+fromFloat32Array true m41 1.0000000200408773e+21
+new from Array.from matrix3d(1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 1, 0, 5, 6, 0, 1)
+new from array matrix3d(1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 1, 0, 5, 6, 0, 1)
+edited matrix3d(1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 1, 0, 40, -8, 0, 1) source matrix(1, 2, 3, 4, 5, 6)
+roundtrip true is2D false
+odd f64 NaN,-0,0,0,0,1,0,0,0,0,1,0,Infinity,-Infinity,0,1
+odd f32 NaN,-0,0,0,0,1,0,0,0,0,1,0,Infinity,-Infinity,0,1
+odd isFinite 13 nan 1 every false some true isNaN true
+odd search includes NaN true indexOf NaN -1 indexOf Infinity 12 findIndex NaN 0
+odd negative zero true true indexOf -0 1 1/x -Infinity
+odd json [null,0,0,0,0,1,0,0,0,0,1,0,null,null,0,1]
+odd matrix a NaN e Infinity f -Infinity 2d true
+mine matrix(2, 0, 0, 2, 10, 20) 2d true after write e 10 back 2,0,0,0,0,2,0,0,0,0,1,0,10,20,0,1
+mine f32 a 0.5 e 0.10000000149011612 true
+view 16 48 matrix3d(3, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 4, 5, 0, 1) new matrix(3, 0, 0, 0, 0, 3)
+set 0,0,1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+Float64Array.from true 2,3,1,1,4,5,1,1,1,1,2,1,6,7,1,2
+errors short TypeError array TypeError

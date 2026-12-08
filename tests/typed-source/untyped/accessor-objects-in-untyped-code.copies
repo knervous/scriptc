@@ -1,0 +1,2 @@
+copy: record became a separate record: a typed value has one layout
+copy: an untyped object became a separate record: a plain object (this value has a declared accessor property)

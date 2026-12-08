@@ -131,6 +131,8 @@ std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv) {
       Options.RecordProfileBlocks = Value.str();
     else if (Arg == "--split" && Value == "codegen")
       Options.SplitCodegen = true;
+    else if (Arg == "--addrsig" && Value == "table")
+      Options.AddressSignificance = true;
     else if (Arg == "--preserve-symbol")
       Options.PreserveSymbols.push_back(Value.str());
     else
@@ -589,6 +591,7 @@ std::optional<EmitFailure> inspectProfile(const EmitOptions &Options) {
   resetProfileCounts();
   ContextProfile = false;
   setProfileLayout(false);
+  setAddressSignificance(Options.AddressSignificance);
   setExtTspPlacement(false);
   if (Options.ProfileUse.empty())
     return std::nullopt;
@@ -1449,6 +1452,8 @@ compilePartitions(const EmitOptions &Options, const PartitionPlan &Plan,
                                 Options.RelocationModel,
                                 moduleSourceName(Options.SourcePath),
                                 "profile-generate", Options.ProfileGenerate});
+  if (Options.AddressSignificance)
+    Salt = hashParts({Salt, "addrsig"});
   // A profile changes every partition it describes, so its bytes key them.
   if (!Options.ProfileUse.empty()) {
     ErrorOr<std::unique_ptr<MemoryBuffer>> Profile =

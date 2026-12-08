@@ -135,6 +135,10 @@ The program's own code is compiled; each call into the package, and each value i
 
 With packages compiled in, a page program's `any` values are compiled values, as the packages' own are, rather than page values: a program usually types a compiled-in package's values `any` (the package's declarations are not what its JavaScript is compiled from), and as page values each use of them would cross to the page and back. `--no-native-any` (`nativeAny: false` in `compile`) keeps `any` a page value.
 
+A compiled-in package that publishes no types (none of its own, none under `@types`) is typed from its JavaScript. Where those types refuse your code and nothing else does, the place is compiled untyped, so a member that a constructor adds in a way inference misses still works. Your own type errors still stop the build, and so does importing a value the package does not export.
+
+`--native-any` (`nativeAny: true`) asks for compiled `any` values without compiling packages in. It is for a page program with plain JavaScript files. A write to a `@readonly` field, or a global nothing declares, then stops the build only if the project sets `checkJs` or the file says `// @ts-check`. In every build, JavaScript whose values do not fit their types compiles and throws at that place when it runs: in `let a = 1; a = "text"`, the second statement does.
+
 ## Linking with C and other wasm modules
 
 ```console
@@ -169,7 +173,7 @@ Each edit has a level:
 - **exact**: the code means the same, observably. This is the default (`--level exact`).
 - **assume**: the code means the same under an assumption the edit names, and it may tighten static types. Use `--level assume` (or `--migrate assume`) to allow these.
 
-`--measure` (with `--browser` for a page program) also compiles the program before and after the edits and prints the compiler's own count of refusals and dynamic sites, the values the module handles dynamically; that count, not the type check, says whether an edit helped. Every edit is type-checked before it is applied. The program is checked once as written, then again with the edits. An edit that brings an error the program did not have is not applied; an assume edit falls back to its exact form when it has one. Edits keep every line at its number, so diagnostics and stack traces still point at your lines. The check is TypeScript's: an edit can still leave a shape the compiler refuses for its own reasons (for instance `arguments-rest` types the rest array `any[]`, as `arguments` was, which a build without `--browser` has no static representation for). With `--migrate`, the build lists what it applied in `<out>.wasm.migrate.json`; `compile(entry, { migrate: "assume" })` and `migrate(entry, options)` (from `"scriptw"`) do the same from code.
+The program is checked as a build with the same `--browser`, `--compile-packages` and `--native-any` checks it, and one that uses the DOM is read as a page program without `--browser`. The report ends with the errors the program had before any edit, by kind. `--measure` also compiles the program before and after the edits and prints the compiler's own count of refusals and dynamic sites, the values the module handles dynamically; that count, not the type check, says whether an edit helped. Every edit is type-checked before it is applied. The program is checked once as written, then again with the edits. An edit that brings an error the program did not have is not applied; an assume edit falls back to its exact form when it has one. Edits keep every line at its number, so diagnostics and stack traces still point at your lines. The check is TypeScript's: an edit can still leave a shape the compiler refuses for its own reasons (for instance `arguments-rest` types the rest array `any[]`, as `arguments` was, which a build without `--browser` has no static representation for). With `--migrate`, the build lists what it applied in `<out>.wasm.migrate.json`; `compile(entry, { migrate: "assume" })` and `migrate(entry, options)` (from `"scriptw"`) do the same from code.
 
 The rules:
 
@@ -177,6 +181,7 @@ The rules:
 - `param-from-callers`: an untyped (or `any`) parameter of a function that is only ever called directly takes the types its callers pass, literals widened (`area(r)` called with `{ w: 2, h: 3 }` becomes `area(r: { w: number; h: number })`). It is exact when no caller passes `any`, an assume edit when one does: the module then converts that argument with a check. A parameter left untyped makes its whole function body dynamic in the module, so this is often the biggest win. Run `migrate` again after writing: typed functions make their own calls precise.
 - `drop-loose-annotation`: `const k: any = width / 40` becomes `const k = width / 40`, the declaration taking its initializer's type (an assume edit; the type check keeps the annotation where later code stores something else).
 - `evolving-declaration`: `let total;` and `const xs = [];` take the types the code stores into them (`let total: number;`, `const xs: number[] = [];`): for a variable, what its reads see; for an array, what is pushed or stored at an index. TypeScript lets these types change as the code runs, which the module cannot lay out, so it treats them as dynamic: a small stats function went from 106 dynamic sites to 1. Exact unless an `any` value is stored.
+- `catch-any`: in a project that sets `useUnknownInCatchVariables: false`, `catch (e) { log(e.message); }` becomes `catch (e: any) { ... }`, which is how that project already types it. It is exact. The compiler requires the setting on (SC0002): write the edits, then turn it on. A build given `--migrate` needs neither. A catch variable whose reads need no `any` (`log(e)`, `String(e)`) is left alone.
 - `record-literal-keys`: `const w: Record<string, number> = { hp: 1, mp: 0.5 }` becomes `const w = { hp: 1, mp: 0.5 }`, whose fields the module lays out as a typed record: a field read is a load where a string-keyed read is a lookup (about 20 ns against 246). An assume edit; the type check keeps the record type where code reads or adds a key it computes.
 - `object-literal-fields`: an object built by assigning fields after `const o = {}` becomes one literal, the same object made the same way. It is exact when the declared type stays. Dropping a declared `any` (or `{}`, `object`, `Record<string, any>`) so the object takes its literal's type is an assume edit, and it is the one that pays: an object typed `any` is a dynamic bag in the module, every field read a lookup. A three-field object built and read this way took 926 ns compiled before and 6.3 ns after (JavaScript: 1 ns).
 
@@ -195,9 +200,54 @@ $ npx scriptw project-gen src/main.ts --apply write             # or write the e
 - The edits are the migration rules above, plus a type for each parameter the run saw hold one kind of value on every call (`assume` level: a run shows what the program did, not every call it can make). Each is type-checked, and the program's dynamic sites are counted with and without them.
 - `--apply overlay` keeps your files as they are: typed copies go into `<out>/src/`, and `build --profile <out>` uses each copy only while its source is unchanged. `--apply write` edits your files and writes `<out>/applied.patch`; a file with uncommitted changes is left alone unless `--allow-dirty`.
 
+**On a package.** Give `project-gen` or `migrate` an installed package's name, or a directory with a `package.json`, instead of an entry:
+
+```console
+$ npx scriptw project-gen zod          # run its README and @example code, then call its exports
+$ npx scriptw migrate zod --measure    # what the migration rules change in it
+```
+
+The package's dependencies are compiled in with it, and nothing is written into the package. `report.json` in `.scriptw/packages/<name>` lists the code that the compiler refuses and which of it the calls reached.
+
+**The check in every build.** `build` and `run` look at the program before they generate code. When it has 50 or more functions without types and they are at least half of it, or 10 or more places the compiler refuses, they warn that project-gen should come first and print the command. The build goes on.
+
+- `npx scriptw project-gen src/main.ts --dry-run` prints those counts by themselves. No browser runs and nothing is written.
+- `--skip-project-gen`, given once, turns the check off for that program. The choice is kept in the build cache, and each build says in one line that it is off. `--check-project-gen` turns it back on.
+- Builds with `--profile` are not checked. Once project-gen has run over the same packages, the warning is one line.
+
 ### Partial builds
 
 `scriptw build --partial` (`compile(entry, { partial: true })`) does not fail on code the compiler refuses. It fences the smallest function, method or top-level declaration holding each refusal (calling it throws an error naming the refusal), builds the rest, and lists the fences in `<out>.wasm.partial.json`. TypeScript errors still fail the build. project-gen's own builds are partial, so a package with one refused function is still explored, and an overlay keeps the fences.
+
+## Electron apps
+
+`scriptw project-gen --electron` compiles every layer of an Electron app and writes the app to package. The only JavaScript left is generic loaders and scriptw's host runtime:
+
+```
+$ npx scriptw project-gen --electron                  # in the app's directory
+$ npx electron .scriptw/electron                      # run it; package that directory as you would the app
+```
+
+It finds the layers in the main process's source:
+
+- the main process itself;
+- the targets of `utilityProcess.fork(...)` and `new Worker(...)` (worker_threads);
+- each `BrowserWindow`'s `webPreferences.preload`;
+- the `<script src>` entries of each `loadFile(...)` page.
+
+The path to each layer is the string literals of its expression, joined. For example, `join(__dirname, "../preload/index.js")` or `new URL("../worker/index.cjs", import.meta.url)`. That path names where the built app loads the script. Its source is the TypeScript file at the same place relative to the main source, so `worker.js` comes from `worker.ts`. A page may name its entry's source, as a Vite page does (`<script type="module" src="./main.ts">`).
+
+The main source is package.json's `main` when that is TypeScript. Otherwise it is `src/main.ts`, `src/main/index.ts` or `electron/main.ts`; `--main` names it. A config file can list the layers instead, under `"electron": { "layers": [...] }`.
+
+Each layer is a release build of the page program, as `build --browser` makes it:
+
+- **Main process, utility processes and worker threads:** these run in Node realms. Node's globals and builtins and the `electron` module are the host's, as they are to the JavaScript. Each loads beside its `.wasm`. The main process stays an ES module, so Electron waits for it before `ready`, and calls such as `protocol.registerSchemesAsPrivileged` still come first.
+- **Preload:** a sandboxed preload can load no other file, so the module and the runtime are inlined into it.
+- **Page:** a page script cannot fetch a `.wasm` from `file://`, so its module is inlined and the page loads the runtime once. A page whose Content-Security-Policy lacks `'wasm-unsafe-eval'` gets it added; the build says so.
+
+Values cross to Electron's own APIs as plain copies, because Electron's native bindings do not take the proxies compiled arrays and records otherwise cross as.
+
+`<out>/scriptw-electron.json` lists each layer's module and fences, and the JavaScript left: the loaders, the runtime, and npm packages a layer imports but does not compile in. `--compile-packages` compiles packages in; `--host-modules` leaves more to Node's `require`. How fast each layer runs is in benchmarks/intrinsics/ELECTRON.md of the source repository.
 
 ## Capabilities
 

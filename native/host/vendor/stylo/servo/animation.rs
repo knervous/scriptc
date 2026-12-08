@@ -1175,6 +1175,13 @@ impl Transition {
     }
 }
 
+impl Animation {
+    /// [fork] The properties this animation changes (an embedder deciding which elements its compositor animates).
+    pub fn properties_changed(&self) -> &PropertyDeclarationIdSet {
+        &self.properties_changed
+    }
+}
+
 /// Holds the animation state for a particular element.
 #[derive(Debug, Default, MallocSizeOf)]
 pub struct ElementAnimationSet {
@@ -1294,9 +1301,25 @@ impl ElementAnimationSet {
     ) where
         E: TElement,
     {
+        // [fork] `display: none` ends every animation of the element, and none starts while it holds (CSS Animations 1
+        // §3); showing the element again starts them afresh. Was: they ran on, ticked (and restyled) every frame.
+        if new_style.get_box().clone_display().is_none() {
+            for animation in self.animations.iter_mut() {
+                if animation.state != AnimationState::Canceled {
+                    animation.state = AnimationState::Canceled;
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
+
         for animation in self.animations.iter_mut() {
-            if animation.is_cancelled_in_new_style(new_style) {
+            // [fork] Dirty when one is canceled (its name left the style): the element's style is cascaded again
+            // without it in this pass (`process_animations`), as browsers drop it at once. Was: not dirty, so the style
+            // just computed kept the canceled animation's value until something else restyled the element.
+            if animation.state != AnimationState::Canceled && animation.is_cancelled_in_new_style(new_style) {
                 animation.state = AnimationState::Canceled;
+                self.dirty = true;
             }
         }
 
@@ -1603,7 +1626,8 @@ impl ElementAnimationSet {
         }
 
         let mut map = Default::default();
-        for animation in &self.animations {
+        // [fork] Not a canceled one's (another may still run beside it).
+        for animation in self.animations.iter().filter(|a| a.state != AnimationState::Canceled) {
             animation.get_property_declaration_at_time(now, &mut map);
         }
 

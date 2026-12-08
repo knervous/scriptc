@@ -1,0 +1,6 @@
+hit 110,110 DIV#rc
+hit 40,110 DIV#round
+hit 330,120 DIV#rr
+hit 240,50 DIV#rect
+hit 390,120 HTML
+hit 330,165 HTML

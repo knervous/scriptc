@@ -212,7 +212,10 @@ void scr_fetch_install(void);
  * reason phrase, the final URL, the response's headers one "name: value"
  * line each, the decoded body) or fail function it was given. The token
  * stays valid until then. An application offers one by defining
- * scr_host_fetch_transport (weak here: without it, the socket units). */
+ * scr_host_fetch_transport (weak here: without it, the socket units). This
+ * stays a reference on Mach-O too, where the link passes -U for it
+ * (targets.ts): a weak definition here would satisfy the symbol, and ld would
+ * not load the host archive's. */
 typedef void (*ScrFetchHostSettle)(void *token, int status,
                                    const char *status_text,
                                    size_t status_text_len, const char *url,

@@ -584,7 +584,20 @@ static __attribute__((noinline, cold)) ScrStr *scr_str_concat_joined(ScrStr *a, 
   return s;
 }
 
-ScrStr *scr_str_concat(ScrStr *a, ScrStr *b) {
+/* `a + b`. `slack` is for a consuming concatenation (`s = s + b`, whose
+ * result the caller alone will own): a copy from an interned literal starts
+ * with geometric growth room, so an append loop's next step writes in
+ * place instead of copying the whole text a second time. Without it, a
+ * left side that is not the caller's sole reference is copied at its exact
+ * length, since another holder may keep it.
+ *
+ * The body is always inlined: `scr_str_concat`, the one-off concat, must
+ * compile to the exact-size code it had before builders took slack, with the
+ * flag folded away, so that a hot one-off concat (a key or a SKU) pays
+ * nothing for a builder's growth policy. Only the builder's release path,
+ * reached from scr_str_concat_move, carries the slack copy. */
+static inline __attribute__((always_inline)) ScrStr *
+scr_str_concat_impl(ScrStr *a, ScrStr *b, bool slack) {
   if (a->len == 0) return scr_str_retain(b);
   if (b->len == 0) return scr_str_retain(a);
   if (a->len > SIZE_MAX - b->len - sizeof(ScrStr) - 1) scr_oom();
@@ -622,11 +635,14 @@ ScrStr *scr_str_concat(ScrStr *a, ScrStr *b) {
   }
   /* Copy path. Geometric slack keeps uniquely-owned concat chains and the
    * optimized self-assignment handoff amortized when they outgrow capacity.
-   * Aliases and `s = s + s` deliberately arrive with rc > 1 and stay on this
-   * path, preserving string immutability; their sizable replacement results
-   * can still benefit from the spare-block cache above. */
+   * A consuming copy whose left side is an interned literal also takes
+   * slack: it is the first append of a text whose next step would otherwise
+   * copy the result once more. Aliases and `s = s + s` deliberately arrive
+   * with rc > 1 and stay exact, preserving string immutability; their
+   * sizable replacement results can still benefit from the spare-block
+   * cache above. */
   size_t newcap = newlen;
-  if (a->rc == 1) {
+  if (a->rc == 1 || (slack && a->rc == SIZE_MAX)) {
     size_t grown = (size_t)a->cap + (a->cap >> 1) + 16;
     if (grown > newcap) newcap = grown;
   } else if (newlen >= 512 && newlen <= (SIZE_MAX - sizeof(ScrStr) - 1) / 2) {
@@ -641,6 +657,8 @@ ScrStr *scr_str_concat(ScrStr *a, ScrStr *b) {
   s->ascii = ascii;
   return s;
 }
+
+ScrStr *scr_str_concat(ScrStr *a, ScrStr *b) { return scr_str_concat_impl(a, b, false); }
 
 /* Whether some part of a concatenation starts with a lone low surrogate,
  * the only way a seam can complete a pair. A NULL part is a formatted
@@ -676,6 +694,7 @@ static size_t scr_str_first_seam(const ScrStr *out, size_t at, ScrStr *const *pa
  * caller's borrow is its only reference, it has room, and it is not also
  * one of the parts; otherwise copied, with geometric slack when unique. */
 #define SCR_STR_MIXED_MAX 16
+
 static __attribute__((noinline)) ScrStr *
 scr_str_concat_mixed_bytes(ScrStr *head, ScrStr *const *parts, const double *nums, size_t count) {
   if (count > SCR_STR_MIXED_MAX) scr_trap("scriptc: internal error: too many concatenation parts\n");
@@ -892,7 +911,9 @@ static ScrStr *scr_str_grow_owned(ScrStr *a, size_t more) {
 /* The concat of two live strings, then the moved reference's release: every
  * append that is not made in place. */
 static __attribute__((noinline)) ScrStr *scr_str_concat_release(ScrStr *a, ScrStr *b) {
-  ScrStr *r = scr_str_concat(a, b);
+  /* The moved reference is gone after this call, so the copy is a builder
+   * step: it takes growth room for the next append. */
+  ScrStr *r = scr_str_concat_impl(a, b, true);
   scr_str_release(a);
   return r;
 }
@@ -1054,6 +1075,12 @@ ScrStr *scr_str_concat_parts(ScrStr *const *parts, size_t count) {
 
 bool scr_str_eq(ScrStr *a, ScrStr *b) {
   return a == b || (a->len == b->len && scr_key_equal(a->data, b->data, a->len));
+}
+
+int32_t scr_key_index(ScrStr *key, ScrStr *const *names, int32_t count) {
+  for (int32_t i = 0; i < count; i++)
+    if (scr_str_eq(names[i], key)) return i;
+  return -1;
 }
 
 int scr_str_cmp(ScrStr *a, ScrStr *b) {
@@ -2850,6 +2877,15 @@ static ScrStr *scr_str_slice_units(ScrStr *s, ScrSidx *e,
   return r;
 }
 
+/* Node's maximum string length (SCR_STR_MAX_UNITS): every operation in
+ * this unit that can exceed it throws this catchable RangeError instead of
+ * trapping, and returns the empty string generated code never observes (it
+ * polls the pending exception after the call). */
+SCR_COLD static void scr_str_throw_too_long(void) {
+  static const char message[] = "Invalid string length";
+  scr_throw_error_msg(SCR_ERR_RANGE, message, sizeof message - 1);
+}
+
 ScrStr *scr_str_repeat(ScrStr *s, double count) {
   double n = scr_to_integer_or_infinity(count);
   if (n < 0 || (isinf(n) && n > 0)) {
@@ -2864,8 +2900,20 @@ ScrStr *scr_str_repeat(ScrStr *s, double count) {
     return scr_str_empty();
   }
   if (n == 0 || s->len == 0) return scr_str_empty();
-  /* n is a finite non-negative integer here. Reject sizes malloc could not
-   * satisfy anyway before the double→size_t conversion can overflow. */
+  /* n is a finite non-negative integer here. Node's maximum length counts
+   * UTF-16 units, and the result holds n times the source's unit length:
+   * compare against the limit divided by that length (integer division,
+   * exact below 2^29), so no count whose byte product would wrap a 64-bit
+   * size can pass. The byte-size guard below compares a double-rounded
+   * SIZE_MAX bound, which admitted "ab".repeat(2^63): its product wrapped
+   * to zero and the source was copied into a zero-capacity buffer. */
+  const size_t units = scr_str_len16(s);
+  if (units != 0 && n > (double)(SCR_STR_MAX_UNITS / units)) {
+    scr_str_throw_too_long();
+    return scr_str_empty();
+  }
+  /* Unreachable after the unit check: at most SCR_STR_MAX_UNITS units, and a
+   * legal string carries at most three bytes per unit. */
   if (n > (double)((SIZE_MAX - sizeof(ScrStr) - 1) / s->len)) scr_oom();
   size_t total = (size_t)n * s->len;
   ScrStr *r = scr_str_alloc(total, total);
@@ -3544,9 +3592,15 @@ static ScrStr *scr_pad_impl(ScrStr *s, double maxLength, ScrStr *fill,
   double target = scr_to_integer_or_infinity(maxLength);
   size_t len16 = scr_str_len16(s);
   if (!(target > (double)len16) || fill->len == 0) return scr_str_retain(s);
-  /* Reject pad sizes malloc could not satisfy before the double→size_t
-   * conversion can overflow (each unit is at most 3 bytes here: BMP chars
-   * and lone surrogates; astral chars are 4 bytes for 2 units). */
+  /* The target length IS the result's UTF-16 length: past Node's maximum it
+   * throws its catchable RangeError. A large width must not reach the OOM
+   * abort below, which ends the process instead of raising. */
+  if (target > (double)SCR_STR_MAX_UNITS) {
+    scr_str_throw_too_long();
+    return scr_str_empty();
+  }
+  /* Unreachable after the length check (each unit is at most 3 bytes here:
+   * BMP chars and lone surrogates; astral chars are 4 bytes for 2 units). */
   if (target > (double)((SIZE_MAX - sizeof(ScrStr) - 1) / 4)) scr_oom();
   size_t pad16 = (size_t)target - len16;
   size_t fill16 = scr_str_len16(fill);
@@ -4437,8 +4491,19 @@ ScrStr *scr_str_decode_uri_component(ScrStr *s) {
  * entirely inside it compare exactly as Node does: canonical decomposition
  * and mark reordering, then primaries (letters before case and accents:
  * "a" < "B"), secondaries (accents), tertiaries (case). A string with any
- * other code point falls back to code-point order (the documented limit;
+ * other code point compares as the host's Intl.Collator says; a program
+ * without a host falls back to code-point order (the documented limit;
  * `scriptc coverage` reports such literals as SC6003). */
+bool (*scr_host_locale_compare)(ScrStr *a, ScrStr *b, const void *locales, const void *options, double *out);
+
+/* Two strings with different bytes, one of them outside the table. */
+static double scr_coll_outside(ScrStr *a, ScrStr *b) {
+  double order;
+  if (scr_host_locale_compare && scr_host_locale_compare(a, b, NULL, NULL, &order)) return order;
+  int c = scr_str_cmp(a, b);
+  return c < 0 ? -1 : c > 0 ? 1 : 0;
+}
+
 typedef struct {
   ScrCollElem *e;
   size_t n, cap;
@@ -4880,9 +4945,9 @@ static __attribute__((noinline)) double scr_coll_compare_lists(const ScrCollAsci
                                                                ScrStr *b) {
   if (scr_coll_same_bytes(a, b)) return 0;
   int scan_a = scr_coll_scan(a);
-  if (scan_a == 2) return scr_str_cmp(a, b) < 0 ? -1 : 1; /* bytes differ (checked above) */
+  if (scan_a == 2) return scr_coll_outside(a, b);
   int scan_b = scr_coll_scan(b);
-  if (scan_b == 2) return scr_str_cmp(a, b) < 0 ? -1 : 1;
+  if (scan_b == 2) return scr_coll_outside(a, b);
   if (scan_a == 0 && scan_b == 0) {
     int r = scr_coll_primary(table, a, b);
     if (r != 0) return (double)r;
@@ -4895,16 +4960,15 @@ static __attribute__((noinline)) double scr_coll_compare_lists(const ScrCollAsci
   ea.cap = sizeof ea.inline_buf / sizeof ea.inline_buf[0];
   eb.e = eb.inline_buf;
   eb.cap = sizeof eb.inline_buf / sizeof eb.inline_buf[0];
-  int r = 0;
+  double r = 0;
   if (scr_coll_elements(a, &ea) && scr_coll_elements(b, &eb)) {
     for (int level = 0; level < 3 && r == 0; level++) r = scr_coll_level(&ea, &eb, level);
   } else {
-    int c = scr_str_cmp(a, b);
-    r = c < 0 ? -1 : c > 0 ? 1 : 0;
+    r = scr_coll_outside(a, b);
   }
   if (ea.e != ea.inline_buf) free(ea.e);
   if (eb.e != eb.inline_buf) free(eb.e);
-  return (double)r;
+  return r;
 }
 
 /* Equal bytes have equal elements at every level, so each path checks for
@@ -4928,4 +4992,78 @@ double scr_str_locale_compare(ScrStr *a, ScrStr *b) {
     return (double)r;
   }
   return scr_coll_compare_lists(table, a, b);
+}
+
+static void scr_coll_buf_init(ScrCollBuf *b) {
+  b->n = 0;
+  b->e = b->inline_buf;
+  b->cap = sizeof b->inline_buf / sizeof b->inline_buf[0];
+}
+
+static void scr_coll_buf_free(ScrCollBuf *b) {
+  if (b->e != b->inline_buf) free(b->e);
+}
+
+/* `numeric: true`: each run of ASCII digits becomes its value. Leading
+ * zeros go, and the run is "0" (a number sorts where the digits do), then
+ * how many digits are left, then the digits, so a longer number is larger
+ * and equal numbers have equal elements. (Every other element with a digit's
+ * primary, a superscript's say, has another tertiary weight: no number.) */
+static void scr_coll_numbers(const ScrCollAscii *table, const ScrCollBuf *in, ScrCollBuf *out) {
+  if (3 * in->n > out->cap) {
+    out->e = malloc(3 * in->n * sizeof *out->e);
+    if (!out->e) scr_oom();
+    out->cap = 3 * in->n;
+  }
+  const ScrCollAscii zero = table['0'];
+  const ScrCollElem *e = in->e;
+  size_t n = 0, i = 0;
+#define SCR_COLL_DIGIT(x) ((x).p >= zero.p && (x).p <= table['9'].p && (x).s == zero.s && (x).t == zero.t)
+  while (i < in->n) {
+    if (!SCR_COLL_DIGIT(e[i])) {
+      out->e[n++] = e[i++];
+      continue;
+    }
+    size_t end = i;
+    while (end < in->n && SCR_COLL_DIGIT(e[end])) end++;
+    while (i + 1 < end && e[i].p == zero.p) i++;
+    size_t digits = end - i;
+    out->e[n++] = (ScrCollElem){zero.p, zero.s, zero.t, 0};
+    out->e[n++] = (ScrCollElem){digits < 0xffff ? (uint16_t)digits : 0xffff, zero.s, zero.t, 0};
+    while (i < end) out->e[n++] = e[i++];
+  }
+#undef SCR_COLL_DIGIT
+  out->n = n;
+}
+
+/* a.localeCompare(b, <English or no locale>, { numeric, sensitivity }):
+ * `options` is 1 for numeric plus 2 for each level that counts (2 "base",
+ * 4 "accent", 6 "variant"). The same repertoire and fallback as above. */
+double scr_str_locale_compare_with(ScrStr *a, ScrStr *b, double options) {
+  int levels = (int)options >> 1;
+  bool numeric = ((int)options & 1) != 0;
+  if (!numeric && levels >= 3) return scr_str_locale_compare(a, b);
+  if (a == b || scr_coll_same_bytes(a, b)) return 0;
+  const ScrCollAscii *table = scr_coll_ascii();
+  ScrCollBuf ea, eb;
+  scr_coll_buf_init(&ea);
+  scr_coll_buf_init(&eb);
+  int r = 0;
+  if (!scr_coll_elements(a, &ea) || !scr_coll_elements(b, &eb)) {
+    r = scr_str_cmp(a, b) < 0 ? -1 : 1;
+  } else if (numeric) {
+    ScrCollBuf na, nb;
+    scr_coll_buf_init(&na);
+    scr_coll_buf_init(&nb);
+    scr_coll_numbers(table, &ea, &na);
+    scr_coll_numbers(table, &eb, &nb);
+    for (int level = 0; level < levels && r == 0; level++) r = scr_coll_level(&na, &nb, level);
+    scr_coll_buf_free(&na);
+    scr_coll_buf_free(&nb);
+  } else {
+    for (int level = 0; level < levels && r == 0; level++) r = scr_coll_level(&ea, &eb, level);
+  }
+  scr_coll_buf_free(&ea);
+  scr_coll_buf_free(&eb);
+  return (double)r;
 }

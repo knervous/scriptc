@@ -88,6 +88,10 @@ typedef struct ScrBytes {
    * value that held this view (see scr_dyn_trace_v). In padding, so the
    * offsets compiled code uses hold. */
   bool properties_traced;
+  /* An owner over memory the host lent (scr_host_alias_buffer: a WebAssembly.Memory's buffer), which the host may
+   * detach (scr_bytes_alias_detach); its views are recorded for that. In padding, so the offsets compiled code uses
+   * hold. */
+  bool host_alias;
 #if SIZE_MAX > UINT32_MAX
   uint16_t held_hi; /* bits 32-47 of the counted storage, in padding */
 #endif
@@ -200,6 +204,12 @@ void scr_worker_piece_enter(int (*entry)(uint32_t root));
 bool scr_shared_array_buffer_is(const ScrDyn *);
 bool scr_buffer_storage_is(const ScrDyn *);
 ScrBytes *scr_bytes_from_external(void *data, size_t length);
+/* An owner over the host's memory (`length` bytes at `data`), which the host may detach: a WebAssembly.Memory's buffer
+ * (scr_host_alias_buffer). Not transferable. +1. */
+ScrBytes *scr_bytes_host_alias(void *data, size_t length);
+/* Detaches such an owner: its length and every view's become 0, as a grown WebAssembly.Memory's old buffer's do. The
+ * storage itself stays the host's (never freed here). */
+void scr_bytes_alias_detach(ScrBytes *owner);
 ScrDyn *scr_ffi_memory_module(ScrDyn *catalog);
 ScrDyn *scr_ffi_argument(ScrDyn *value, ScrStr *type);
 

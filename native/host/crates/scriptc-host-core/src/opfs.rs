@@ -367,12 +367,12 @@ fn data_bytes(v: &Value) -> Result<Vec<u8>, Value> {
             if let Some(b) = objects::blob_of(*r) {
                 return Ok(b.bytes.to_vec());
             }
-            if let Some((_, b)) = values::bytes_of(*r) {
+            if let Some(b) = values::source_bytes(v) {
                 return Ok(b);
             }
             Err(values::new_error("TypeError", "Failed to execute 'write' on 'FileSystemWritableFileStream': The provided value is not of type '(ArrayBuffer or ArrayBufferView or Blob or USVString or WriteParams)'."))
         }
-        _ => Ok(objects::to_display(v).into_bytes()),
+        _ => Ok(values::source_bytes(v).unwrap_or_else(|| objects::to_display(v).into_bytes())),
     }
 }
 

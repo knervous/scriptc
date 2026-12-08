@@ -20,6 +20,7 @@
  * Choices are deterministic for a seed. */
 import { ChromePage } from "./chrome.js";
 import type { BrowserSetting } from "./browser.js";
+import { PACKAGE_SCRIPT, explorePackage } from "./explore-package.js";
 
 export interface ProfileDump { sites: number; data: number[] }
 
@@ -35,11 +36,15 @@ export interface ExploreOptions {
   headed?: boolean;
   /** Which browser (browser.ts): "auto" (default), "pinned", or a binary's path. */
   browser?: BrowserSetting;
+  /** The page holds a package's program (package-program.ts): its examples run and its exports are called. */
+  package?: boolean;
   log?: (line: string) => void;
 }
 
 export interface ExploreStep { action: string; target: string; gain: number; coverage: number }
-export interface ExploreResult { browser: string; actions: number; coverage: number; startCoverage: number; ms: number; steps: ExploreStep[]; dump: ProfileDump; stopped: "saturated" | "budget" | "no-candidates"; errors: string[] }
+/** What a package run called: its functions and examples, the errors they threw most, and the calls stopped for time. */
+export interface PackageCalls { targets: number; examples: number; errors: [string, number][]; terminated: string[] }
+export interface ExploreResult { called?: PackageCalls; browser: string; actions: number; coverage: number; startCoverage: number; ms: number; steps: ExploreStep[]; dump: ProfileDump; stopped: "saturated" | "budget" | "no-candidates"; errors: string[] }
 
 /** Runs in every document before its scripts: notes listener targets and keys, keeps the page in place, and defines
  * the exploration loop. */
@@ -151,7 +156,7 @@ export async function explorePage(opts: ExploreOptions): Promise<ExploreResult> 
   const page = await ChromePage.launch({ ...(opts.headed ? { headed: true } : {}), ...(opts.browser ? { browser: opts.browser } : {}) });
   log(`explore: ${page.browser.path} (${page.browser.version ?? "version unknown"}, ${page.browser.source})`);
   try {
-    await page.addInitScript(PAGE_SCRIPT);
+    await page.addInitScript(opts.package ? PACKAGE_SCRIPT : PAGE_SCRIPT);
     await page.goto(opts.url);
     // The program instantiates asynchronously: wait for its counters.
     const until = Date.now() + 30000;
@@ -159,9 +164,9 @@ export async function explorePage(opts: ExploreOptions): Promise<ExploreResult> 
       if (Date.now() > until) throw new Error(`the page never started the program${page.errors.length ? `: ${page.errors[0]!.text}` : ""}`);
       await new Promise((r) => setTimeout(r, 25));
     }
-    const run = await page.evaluate<Omit<ExploreResult, "dump" | "errors" | "browser">>(
+    const run = opts.package ? await explorePackage(page, { budgetMs: opts.budgetMs ?? 30000, seed: opts.seed ?? 1, log }) : await page.evaluate<Omit<ExploreResult, "dump" | "errors" | "browser">>(
       `globalThis.__scriptwExplore.run(${JSON.stringify({ budgetMs: opts.budgetMs ?? 30000, idle: opts.idle ?? 12, repeats: opts.repeats ?? 3, seed: opts.seed ?? 1 })})`);
-    for (const s of run.steps) log(`explore: ${s.action} ${s.target} +${s.gain} (${s.coverage})`);
+    if (!opts.package) for (const s of run.steps) log(`explore: ${s.action} ${s.target} +${s.gain} (${s.coverage})`);
     const dump = await page.evaluate<ProfileDump>("globalThis.__scriptwProfile.dump()");
     const errors = page.errors.map((e) => e.text);
     if (errors.length) log(`explore: ${errors.length} page error(s): ${errors.slice(0, 3).join(" || ")}`);

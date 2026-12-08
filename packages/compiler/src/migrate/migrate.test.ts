@@ -182,3 +182,89 @@ test("evolving-declaration: `let x;` takes the types its reads see; `const a = [
     expect(written).toContain("let unread;");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("compile({ migrate }) checks the edits under the build's own settings, and lists them when the build is refused", async () => {
+  const { compile } = await import("../index.js");
+  const dir = mkdtempSync(join(tmpdir(), "scriptc-migrate-"));
+  try {
+    // `screen` is this project's own: its tsconfig names no DOM library, and the build keeps that (projectLib).
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { lib: ["ES2022"], types: [], strict: true, module: "ESNext", moduleResolution: "bundler" } }));
+    writeFileSync(join(dir, "m.ts"), "declare global { var screen: { scale: number } }\nexport function f(): number { return arguments.length; }\nexport const refused: unknown = eval(\"1\");\n");
+    const out = join(dir, "m.wasm");
+    for (const projectLib of [true, false]) {
+      const result = await compile(join(dir, "m.ts"), { outputKind: "wasmgc", browser: true, outPath: out, migrate: "exact", projectLib } as never) as { ok: boolean };
+      const list = JSON.parse(readFileSync(`${out}.migrate.json`, "utf8")) as { applied: { rule: string }[]; diagnosticsBefore: number };
+      expect(result.ok).toBe(false);
+      expect(list.applied.map((e) => e.rule)).toEqual(["arguments-rest"]);
+      expect(list.diagnosticsBefore > 0).toBe(!projectLib);
+      rmSync(`${out}.migrate.json`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test("a typed rule's edit lands where it belongs in a file whose imports and decorators the frontend rewrites", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scriptc-migrate-"));
+  try {
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, module: "ESNext", moduleResolution: "bundler", target: "ES2022", experimentalDecorators: true } }));
+    writeFileSync(join(dir, "t.ts"), "export interface Row { n: number }\nexport class Unused {}\n");
+    const source = "import { Row, Unused } from \"./t\";\nfunction dep(target: unknown, key: string | undefined, index: number): void {}\nclass A { constructor(@dep readonly row: Row) {} }\n" +
+      "export function f(a: A): string {\n  const out = [];\n  out.push(String(a.row.n));\n  return out.join();\n}\nconsole.log(f(new A({ n: 1 })), {} as Unused);\n";
+    writeFileSync(join(dir, "m.ts"), source);
+    const plan = planMigration(join(dir, "m.ts"), { rules: ["evolving-declaration"] });
+    expect(plan.dropped).toEqual([]);
+    expect(applyEdits(source, plan.kept)).toBe(source.replace("const out = []", "const out: string[] = []"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test("catch-any: a read catch variable is annotated, when the project's own settings type it any", () => {
+  const source = [
+    "export function f(g: () => void): string {",
+    "  try { g(); } catch (e) { return e.message; }",
+    "  try { g(); } catch ({ message }) { return message; }",
+    "  try { g(); } catch (e) { return String({ e: 1 }.e); }",
+    "  try { g(); } catch (e: unknown) { return String(e); }",
+    "  try { g(); } catch (e) { return String(e); }",
+    "  try { g(); } catch { return \"\"; }",
+    "  return \"\";",
+    "}",
+    "",
+  ].join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "scriptc-migrate-"));
+  try {
+    const main = join(dir, "m.ts");
+    writeFileSync(main, source);
+    const plan = (options: object) => {
+      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "bundler", target: "ES2022", ...options } }));
+      return planMigration(main, { rules: ["catch-any"] }).kept.map((e) => `${e.line}:${e.level}:${e.text}`);
+    };
+    expect(plan({ strict: true, useUnknownInCatchVariables: false })).toEqual(["2:exact:: any", "3:exact:: any"]);
+    expect(plan({ strict: false })).toHaveLength(2);
+    expect(plan({ strict: true })).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test("a build with the edits applied takes useUnknownInCatchVariables: false; one without them is told of the rule", async () => {
+  const { compile } = await import("../index.js");
+  const dir = mkdtempSync(join(tmpdir(), "scriptc-migrate-"));
+  try {
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "bundler", target: "ES2022", strict: true, useUnknownInCatchVariables: false } }));
+    writeFileSync(join(dir, "m.ts"), "try { JSON.parse(\"{\"); } catch (e) { console.log(typeof e.message); }\n");
+    const build = (options: object) => compile(join(dir, "m.ts"), { outputKind: "wasmgc", browser: true, outDir: dir, outPath: join(dir, "m.wasm"), ...options } as never) as Promise<{ ok: boolean; diagnostics: { code: string; hint?: string }[] }>;
+    const edited = await build({ migrate: "exact" });
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const plain = await build({});
+    expect(plain.ok).toBe(false);
+    expect(plain.diagnostics.find((d) => d.code === "SC0002")?.hint).toContain("--rules catch-any");
+    // project-gen's own builds read the sources as the project checks them, and a build given its overlay has the edits.
+    const { setCatchSetting } = await import("../frontend/program.js"), { writeOverlay } = await import("../profile/overlay.js");
+    setCatchSetting("project");
+    try { expect(await build({ partial: true })).toMatchObject({ ok: true, partial: [] }); } finally { setCatchSetting("refused"); }
+    const plan = planMigration(join(dir, "m.ts")), base = readFileSync(join(dir, "m.ts"), "utf8"), out = join(dir, "gen");
+    expect(plan).toMatchObject({ catchesAnnotated: true, kept: [{ rule: "catch-any" }] });
+    const overlay = (annotated: boolean) => writeOverlay(out, dir, new Map([[join(dir, "m.ts"), { base, text: applyEdits(base, plan.kept), edits: 1, fences: 0 }]]), annotated);
+    overlay(plan.catchesAnnotated);
+    expect(await build({ profile: out })).toMatchObject({ ok: true, overlay: { stale: [] } });
+    overlay(false);
+    expect((await build({ profile: out })).ok).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);

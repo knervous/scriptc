@@ -3,8 +3,8 @@
  * the native compiler; this module only obtains their source ASTs. */
 import * as syntax from "./npm-static-declaration-syntax.js";
 import { nodeFrontendServices } from "./services-node.js";
-import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticOverloadRewrite, NpmStaticRuntimeClassTarget } from "./npm-static-declaration-syntax.js";
-export type { NpmStaticDeclarationFunctions, NpmStaticOverloadParameter, NpmStaticOverloadSignature, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticOverloadRewrite, NpmStaticRuntimeClassTarget } from "./npm-static-declaration-syntax.js";
+import type { NpmStaticDeclarationFunctions, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticDeclarationTypes, NpmStaticOverloadRewrite, NpmStaticRuntimeClassTarget } from "./npm-static-declaration-syntax.js";
+export type { NpmStaticDeclarationFunctions, NpmStaticDeclarationType, NpmStaticDeclarationTypes, NpmStaticOverloadParameter, NpmStaticOverloadSignature, NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticOverloadRewrite, NpmStaticRuntimeClassTarget } from "./npm-static-declaration-syntax.js";
 
 export function applyNpmStaticNullableClassFields(path: string, source: string): NpmStaticOverloadRewrite | null {
   return syntax.applyNpmStaticNullableClassFields(nodeFrontendServices().parse(path, source, "js"), source);
@@ -52,3 +52,9 @@ export function applyNpmStaticDeclarationFunctions(path: string, source: string,
   if (declarations.size === 0) return null;
   return syntax.applyNpmStaticDeclarationFunctions(nodeFrontendServices().parse(path, source, "js"), source, declarations);
 }
+
+export function parseNpmStaticDeclarationTypes(path: string, source: string): NpmStaticDeclarationTypes {
+  return syntax.parseNpmStaticDeclarationTypes(nodeFrontendServices().parse(path, source, "ts"));
+}
+
+export const npmStaticDeclarationTypedefs = syntax.npmStaticDeclarationTypedefs;

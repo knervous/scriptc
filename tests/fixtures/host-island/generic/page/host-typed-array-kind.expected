@@ -1,0 +1,22 @@
+f64 Float64Array true Float32Array false constructor true
+f32 Float64Array false Float32Array true constructor true
+readonly true
+tag [object Float64Array] [object Float32Array]
+isView true true
+buffer 128 64 ArrayBuffer true
+buffer bytes 0,0,0,0,0,0,240,63
+buffer alias 5 9
+map true 2,4,0,0,6,8,0,0,0,0,2,0,10,12,0,2
+map f32 true 1.100000023841858 0.10000000149011612
+filter true 8 1,2,3,4,1,5,6,1
+slice true
+subarray true 2 50,6 byteOffset 96 source 50
+json subarray {"m":{"0":0.10000000149011612,"1":0.20000000298023224,"2":0.30000001192092896}}
+entries 0:1 1:2 4:3 5:4 10:1 12:5 13:6 15:1
+keys 16 values 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+copy true 4,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+copy f32 0.10000000149011612,0.20000000298023224,0.30000001192092896
+bound 16 NaN,-0,0,0,0,1,0,0,0,0,1,0,Infinity,-Infinity,0,1
+bound finite 13 every false some true
+bound search true -1 1 true
+statics fromFloat64Array f32 TypeError fromFloat32Array f64 TypeError host f32 TypeError

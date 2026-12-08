@@ -219,39 +219,64 @@ void scr_record_freeze_view(const void *record, ScrDyn *view) {
 
 
 /* ── numeric keys on compiled dyn values (dyn.isArrayIndex & co) ──────────
- * The class index dispatchers' fast tests: a compiled dyn array with an integer index below its length (a store: at
- * most its length), a typed array with an integer index in i32 range, a string with an integer index below its
- * UTF-16 length. The accessors read and write exactly as the ToString(index) key path does. */
+ * The class index dispatchers' fast tests: a compiled dyn array with an integer index below its length (a store: at most
+ * its length; isArrayReadIndex: a typed list held as an untyped value below its length too, and an array whose prototype
+ * is Array's own, which has no elements, past its end), a typed
+ * array with an integer index in i32 range, a string with an integer index below its UTF-16 length. The accessors read and write
+ * exactly as the ToString(index) key path does, without making the string. */
 static double scr_dyn_native_utf16_len(const ScrDyn *value) { return scr_str_utf16_len(value->v.str); }
 
-enum { SCR_NATIVE_INDEX_ARRAY = 0, SCR_NATIVE_INDEX_ARRAY_STORE = 1, SCR_NATIVE_INDEX_TYPED = 2, SCR_NATIVE_INDEX_STRING = 3 };
+enum { SCR_NATIVE_INDEX_ARRAY = 0, SCR_NATIVE_INDEX_ARRAY_STORE = 1, SCR_NATIVE_INDEX_TYPED = 2, SCR_NATIVE_INDEX_STRING = 3, SCR_NATIVE_INDEX_ARRAY_READ = 4 };
 
 bool scr_dyn_native_index_test(const ScrDyn *value, double index, int test) {
   if (!value || !(index >= 0) || floor(index) != index) return false;
   switch (test) {
   case SCR_NATIVE_INDEX_ARRAY: return value->kind == SCR_DYN_ARR && index < (double)value->v.arr.len;
   case SCR_NATIVE_INDEX_ARRAY_STORE: return value->kind == SCR_DYN_ARR && index <= (double)value->v.arr.len;
-  case SCR_NATIVE_INDEX_TYPED: return value->kind == SCR_DYN_BYTES && index < 2147483648.0;
+  /* A DataView has no elements: its numeric keys are named properties. */
+  case SCR_NATIVE_INDEX_TYPED: return value->kind == SCR_DYN_BYTES && !value->v.bytes->is_data_view && index < 2147483648.0;
   case SCR_NATIVE_INDEX_STRING: return value->kind == SCR_DYN_STR && index < scr_dyn_native_utf16_len(value);
+  case SCR_NATIVE_INDEX_ARRAY_READ:
+    if (value->kind == SCR_DYN_TYPED_REF) return index < scr_dyn_arr_len(value);
+    return value->kind == SCR_DYN_ARR && (index < (double)value->v.arr.len || (!value->prototype && index < 4294967295.0));
   default: return false;
   }
 }
 
 /* arr[index] of a compiled dyn array (the test passed): the element, a hole or past the end reading as the key
- * path does. +1. */
+ * path does. A list that a loop's body handed to typed code is a typed list's capsule by now. +1. */
 ScrDyn *scr_dyn_native_array_index_get(const ScrDyn *array, double index) {
-  if (!array || array->kind != SCR_DYN_ARR) scr_trap("scriptc: dyn.arrayIndexGet of a non-array\n");
+  if (!array || (array->kind != SCR_DYN_ARR && array->kind != SCR_DYN_TYPED_REF)) scr_trap("scriptc: dyn.arrayIndexGet of a non-array\n");
   return scr_dyn_arr_at(array, index);
 }
 
-/* arr[index] = value through the ToString(index) key write (growth, holes, frozen and sealed arrays). Borrows. */
+/* arr[index] = value (the test passed): growth, holes, frozen and sealed arrays as in the key write. Borrows. */
 void scr_dyn_native_array_index_set(ScrDyn *array, double index, ScrDyn *value) {
   if (!array || array->kind != SCR_DYN_ARR) scr_trap("scriptc: dyn.arrayIndexSet of a non-array\n");
-  char text[32];
-  int length = snprintf(text, sizeof text, "%.0f", index);
-  ScrStr *key = scr_str_new(text, (size_t)length);
-  scr_dyn_key_set(array, key, value);
-  scr_str_release(key);
+  scr_dyn_arr_index_set(array, (size_t)index, value);
+}
+
+/* typed[index] and string[index] (the test passed). +1. */
+ScrDyn *scr_dyn_native_element_get(const ScrDyn *value, double index) {
+  if (!value || (value->kind != SCR_DYN_STR && value->kind != SCR_DYN_BYTES)) scr_trap("scriptc: dyn.typedArrayIndexGet of another value\n");
+  ScrDyn *element = value->kind == SCR_DYN_STR ? scr_dyn_string_index_get(value, index) : scr_dyn_bytes_index_get(value, index);
+  return element ? element : scr_dyn_retain(scr_dyn_undefined());
+}
+
+/* typed[index] = value (the test passed): the value is converted even when the index is past the end, which then stores
+ * nothing. Borrows. */
+void scr_dyn_native_typed_index_set(ScrDyn *value, double index, ScrDyn *stored) {
+  if (!value || value->kind != SCR_DYN_BYTES) scr_trap("scriptc: dyn.typedArrayIndexSet of another value\n");
+  ScrBytes *bytes = value->v.bytes;
+#ifdef SCR_JS_OBJECT_MODEL
+  if (scr_bytes_elem_is_bigint(bytes->elem)) {
+    scr_bytes_set_bigint(bytes, index, stored);
+    return;
+  }
+#endif
+  double number;
+  if (!scr_dyn_number_coerce_js(stored, &number)) return;
+  if (index < (double)bytes->len) scr_bytes_set(bytes, index, number);
 }
 
 /* ── new Map(iterable) / new Set(iterable) on untyped values (dyn.newCollection) ──

@@ -51,6 +51,8 @@ export const BASE_RUNTIME_SOURCES = [
   "scr_arena.c",
   "scr_itable.c",
   "scr_slots.c",
+  // Weak id tables (the weak intrinsic library); it links only into programs that use them.
+  "scr_weak_ids.c",
   // Parallel loops (@scriptc/experimental); it links only into programs that call them.
   "scr_parallel.c",
   "scr_alloc.c",
@@ -527,14 +529,11 @@ export function variantsFor(source) {
     // default object, byte for byte.
     withJsObjectModel(variants);
   }
-  variants.push({ id: "dynamic", when: { dynamic: true }, defines: ["SCR_DYNAMIC"] });
-  if (source === "scr_bytes.c") {
-    variants.push({
-      id: "dynamic-text-decoder-legacy",
-      when: { dynamic: true, textDecoderLegacy: true },
-      defines: ["SCR_DYNAMIC", "SCR_TEXT_DECODER_LEGACY"],
-    });
-  }
+  // These three read no SCR_DYNAMIC. A dynamic build of theirs would only compete with the builds above, and win (the
+  // selector takes the variant with the most conditions, then the first by name): a dynamic program that reads `f.call`
+  // as a value got undefined from scr_json.c.
+  if (!["scr_json.c", "scr_bytes.c", "scr_async.c"].includes(source))
+    variants.push({ id: "dynamic", when: { dynamic: true }, defines: ["SCR_DYNAMIC"] });
   // util.isDeepStrictEqual's ArrayBuffer and SharedArrayBuffer arm asks the
   // mutable-buffers registry whether either side is detached, and Node throws
   // V8's construct TypeError when both report length 0 (scr_util_compare.c).

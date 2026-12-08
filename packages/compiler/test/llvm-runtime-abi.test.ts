@@ -136,7 +136,8 @@ function splitParams(argsText: string): string[] {
   return out;
 }
 
-const FORK_API_HEADERS = ["scr_js.h", "scr_dyn_native.h"];
+// scr_fields.h: the class field tables, which only scr_json.c includes; compiled programs call its view entry points.
+const FORK_API_HEADERS = ["scr_js.h", "scr_dyn_native.h", "scr_fields.h"];
 
 /** scr_runtime.h holds no declarations of its own: it includes the runtime's
  * module headers in dependency order. The public API is the text of that

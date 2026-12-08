@@ -24,11 +24,11 @@ for (const part of pair) {
 // An array's runtime length cannot determine a fixed tuple's positions.
 const copy = [...(["a", 1] as (string | number)[])] as [string, number];
 
-// The arity constant folds only off side-effect-free receivers.
-function mk(): [string, number] {
-  return ["z", 9];
+// A missing element has no length to read.
+function mk(): [string, number][] {
+  return [["z", 9]];
 }
-console.log(mk().length);
+console.log(mk()[0].length);
 
 // join on ref-element arrays: JS would recursively toString — dishonest.
 const recs: { id: number }[] = [{ id: 1 }];

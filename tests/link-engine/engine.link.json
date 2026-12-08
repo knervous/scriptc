@@ -1,0 +1,8 @@
+{
+  "imports": {
+    "probeCollect": { "module": "probe", "name": "collect" },
+    "probeProcessBytes": { "module": "probe", "name": "processBytes" }
+  },
+  "memory": { "module": "env", "name": "memory", "shared": true },
+  "allocator": { "module": "engine", "alloc": "lib_alloc", "free": "lib_free" }
+}

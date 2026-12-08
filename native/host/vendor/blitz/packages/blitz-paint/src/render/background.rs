@@ -489,14 +489,45 @@ impl ElementCx<'_, '_> {
             frame_h - bg_size.height as f32,
         );
 
-        let transform = base_transform
-            * kurbo::Affine::translate((
-                origin_rect.x0 + bg_pos.x * self.scale,
-                origin_rect.y0 + bg_pos.y * self.scale,
-            ))
-            * viewport;
-
-        anyrender_svg::render_svg_tree(scene, &svg.tree, transform);
+        // An SVG repeats as a gradient does, in explicit tiles: there is no image brush to repeat.
+        let clip_rect = if self.layer_is_fixed(layer) {
+            origin_rect
+        } else {
+            self.box_rect(layer.clip)
+        };
+        let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+        let x = gradient_axis_tiling(
+            *repeat_x,
+            origin_rect.x0,
+            origin_rect.width(),
+            clip_rect.x0,
+            clip_rect.width(),
+            bg_pos.x * self.scale,
+            bg_size.width * self.scale,
+        );
+        let y = gradient_axis_tiling(
+            *repeat_y,
+            origin_rect.y0,
+            origin_rect.height(),
+            clip_rect.y0,
+            clip_rect.height(),
+            bg_pos.y * self.scale,
+            bg_size.height * self.scale,
+        );
+        // A pattern of very many tiles would cost a tree each: it draws its first one only.
+        let many = x.count as u64 * y.count as u64 > MAX_SVG_TILES;
+        let (columns, rows) = if many { (1, 1) } else { (x.count, y.count) };
+        for row in 0..rows {
+            for column in 0..columns {
+                let transform = base_transform
+                    * kurbo::Affine::translate((
+                        x.translate + column as f64 * x.stride,
+                        y.translate + row as f64 * y.stride,
+                    ))
+                    * viewport;
+                anyrender_svg::render_svg_tree(scene, &svg.tree, transform);
+            }
+        }
     }
 
     fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
@@ -921,6 +952,10 @@ fn raster_axis_tiling(
         },
     }
 }
+
+/// Tiles of a repeating SVG background drawn one tree each.
+#[cfg(feature = "svg")]
+const MAX_SVG_TILES: u64 = 4096;
 
 /// Per-axis placement and tiling for a gradient layer. Unlike raster images,
 /// gradients cannot rely on brush repetition, so `Repeat`/`Round` also produce

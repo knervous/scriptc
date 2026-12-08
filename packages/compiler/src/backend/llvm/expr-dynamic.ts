@@ -9,6 +9,7 @@ import {
 import { borrowableInputs, emitBorrowedInput, emitBorrowedInputs } from "./borrowed-inputs.js";
 import { preservesDynTest } from "./checked-value-lifetimes.js";
 import { typedRefConstructor } from "./shapes.js";
+import { classCapsuleBoxer, owningBoxer } from "./class-capsules.js";
 import { bindLiveArrayOps } from "./expr-stream-bridges.js";
 /* Focused LLVM expression emission extracted from emitter.ts. */
 import { InternalCompilerError } from "../../errors.js";
@@ -39,6 +40,7 @@ import { jsImmediates } from "./jsword.js";
 import { jsIcLiteralKey } from "../../ir/js-ic.js";
 import {
   ARRAY_PROTOTYPE_MEMBER_NAMES,
+  primitiveMethodRead,
   DYN_BUFFER_METHODS,
   isProtoKeyLiteral,
 } from "../../ir/runtime-features.js";
@@ -73,10 +75,13 @@ export function emitDynamicExpr(
   const B = host.B;
   switch (e.kind) {
     case "dynFrom": {
+      if (host.keyRunAccess?.at === e) return host.own({ name: host.keyRunAccess.emit(""), type: e.type });
       // Static value → fresh dyn tree (+1) through the interned per-type
       // converter; the operand stays borrowed (frame-released as usual).
       // Bare unit literals (an `undefined`/`null` stored under an
       // `unknown` index signature) are the dyn unit values directly.
+      const literal = host.dynLiteral(e.value);
+      if (literal !== null) return host.own({ name: literal, type: e.type });
       if (e.value.kind === "unitLit") {
         const t = B.tmp();
         if (e.value.unit === "undefined") {
@@ -111,6 +116,14 @@ export function emitDynamicExpr(
         }
         if (!streamTypedRefEligible(v.type) && !isDynTypedRefType(v.type)) {
           throw new InternalCompilerError(`llvm emitter bug: live dyn ref of ${typeKey(v.type)}`);
+        }
+        const boxer = classCapsuleBoxer(host, v.type);
+        if (boxer !== null) {
+          const capsule = B.tmp();
+          const moved = host.ownsTemp(v);
+          B.line(`${capsule} = call ptr ${moved ? owningBoxer(host, v.type, boxer) : boxer}(ptr ${v.name})`);
+          if (moved) host.toHeap(v);
+          return host.own({ name: capsule, type: e.type });
         }
         const key = typeKey(v.type);
         const adapter = host.liveDynRefAdapter(v.type);
@@ -159,6 +172,13 @@ export function emitDynamicExpr(
           B.line(`call void @scr_dyn_function_set_length(ptr ${t}, i32 ${e.fnLength})`);
         }
         return host.own({ name: t, type: e.type });
+      }
+      if (v.type.kind === "string" && host.ownsTemp(v)) {
+        host.declare(`declare ptr @scr_dyn_take_str(ptr)`);
+        const taken = B.tmp();
+        B.line(`${taken} = call ptr @scr_dyn_take_str(ptr ${v.name})`);
+        host.toHeap(v);
+        return host.own({ name: taken, type: e.type });
       }
       const conv = host.dyn.toDynHelper(v.type);
       const valTy = host.llType(v.type);
@@ -839,6 +859,12 @@ export function emitDynamicExpr(
         B.line(
           `${result} = phi ptr [ ${prototypeJoin.member}, %${prototypeJoin.from} ], [ ${read}, %${readEnd} ]`,
         );
+      } else if (e.key.kind === "strLit" && primitiveMethodRead(e.key.value)) {
+        host.declare(`declare ptr @scr_dyn_inherited_read(ptr, ptr, ptr)`);
+        result = B.tmp();
+        B.line(
+          `${result} = call ptr @scr_dyn_inherited_read(ptr ${d.name}, ptr ${k.name}, ptr ${t})`,
+        );
       }
       const out = host.own({ name: result, type: e.type });
       host.emitPendingCheck();
@@ -937,6 +963,10 @@ export function emitDynamicExpr(
         host.declare(`declare zeroext i1 @scr_dyn_is_class_capsule(ptr)`);
         test = B.tmp();
         B.line(`${test} = call zeroext i1 @scr_dyn_is_class_capsule(ptr ${d.name})`);
+      } else if (e.test === "plainObject") {
+        // A plain dyn object, no class instance (those cross as TYPED_REF capsules), array, function or page value.
+        test = B.tmp();
+        B.line(`${test} = icmp eq i32 ${host.dynKind(d.name)}, ${DYN_KIND.OBJ}`);
       } else if (e.test === "truthy") {
         host.declare(`declare zeroext i1 @scr_dyn_truthy(ptr)`);
         test = B.tmp();
@@ -973,6 +1003,21 @@ export function emitDynamicExpr(
         B.startBlock(lj);
         test = B.tmp();
         B.line(`${test} = load i1, ptr ${slot}`);
+        if (e.test === "errorInstance") {
+          // No native Error: an instance whose class took Error as its base at run time.
+          const lInherited = B.newLabel("dts.i");
+          const le = B.newLabel("dts.e");
+          B.condBr(test, le, lInherited);
+          B.startBlock(lInherited);
+          host.declare(`declare zeroext i1 @scr_dyn_is_inherited_error(ptr)`);
+          const inherited = B.tmp();
+          B.line(`${inherited} = call zeroext i1 @scr_dyn_is_inherited_error(ptr ${d.name})`);
+          B.line(`store i1 ${inherited}, ptr ${slot}`);
+          B.br(le);
+          B.startBlock(le);
+          test = B.tmp();
+          B.line(`${test} = load i1, ptr ${slot}`);
+        }
       } else {
         const kd = host.dynKind(d.name);
         const oneOf = (kinds: number[]): string => {

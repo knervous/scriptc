@@ -118,6 +118,9 @@ mod shaders;
 pub mod util;
 #[cfg(feature = "wgpu")]
 mod wgpu_engine;
+/// [fork] Each recording's GPU time handed to a host, under the label the calling thread set ([`gpu_time::label`]).
+#[cfg(feature = "wgpu")]
+pub use wgpu_engine::gpu_time;
 
 pub mod low_level {
     //! Utilities which can be used to create an alternative Vello renderer to [`Renderer`][crate::Renderer].

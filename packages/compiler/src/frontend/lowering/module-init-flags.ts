@@ -14,6 +14,7 @@
  * by source location: the IR built for a reference to the class outside its own body (construction, the class value,
  * `instanceof`, a static member) checks the flag. Compiler-generated dispatch that names the class keeps working unchecked. */
 import { BOOL, STRING, VOID, type IrExpr, type IrFunction, type IrModule, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { recordsEvaluationError } from "../../ir/initializer-bindings.js";
 import { everyStmt, mapExprChildren, mapStmtChildren } from "../../ir/traverse.js";
 
 interface Flag {
@@ -92,17 +93,25 @@ function markDeclaration(fn: IrFunction, id: string, flag: Flag): void {
     }
     return mapStmtChildren(s, (e) => e, stmt);
   };
-  const body: IrStmt[] = [];
-  for (const s of fn.body) {
-    const out = stmt(s);
-    body.push(out);
-    // A declaration that stores inside an expression: the flag follows its statement.
-    if (!done && !everyStmt(out, { expr: (e) => !(e.kind === "assignExpr" && e.localId === id), stmt: () => true })) {
-      done = true;
-      body.push(setFlag(flag, s.loc));
+  const marked = (list: readonly IrStmt[]): IrStmt[] => {
+    const body: IrStmt[] = [];
+    for (const s of list) {
+      // The whole module behind its recorded evaluation error (lower-modules.ts rememberEvaluationError).
+      if (s.kind === "tryCatch" && recordsEvaluationError(s)) {
+        body.push({ ...s, tryBody: marked(s.tryBody) });
+        continue;
+      }
+      const out = stmt(s);
+      body.push(out);
+      // A declaration that stores inside an expression: the flag follows its statement.
+      if (!done && !everyStmt(out, { expr: (e) => !(e.kind === "assignExpr" && e.localId === id), stmt: () => true })) {
+        done = true;
+        body.push(setFlag(flag, s.loc));
+      }
     }
-  }
-  fn.body = body;
+    return body;
+  };
+  fn.body = marked(fn.body);
 }
 
 function rewriteFunction(fn: IrFunction, flags: ReadonlyMap<string, Flag>, own: readonly string[]): void {

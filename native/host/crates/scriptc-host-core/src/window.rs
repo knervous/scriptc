@@ -14,9 +14,11 @@
 //! a layer's scene attach gave one, its drawing buffer sizing the scene), the document over it
 //! (premultiplied alpha), presented. Closing the window (or `window.close()`) ends the page: its timers and frames are
 //! dropped, so the program's loop ends. SCRIPTC_HOST_CAPTURE=<path.png> writes the last frame before `window.close()`
-//! closes it; SCRIPTC_HOST_INJECT=click:<x>,<y>@<frame> posts a left click (an NSEvent down + up) at CSS px (x, y)
+//! closes it; SCRIPTC_HOST_INJECT=click:<x>,<y>@<frame> posts a left click (an NSEvent down + up) at CSS px (x, y) (`ctrlclick:` holds Control)
 //! when that many frames have been presented (a probe's synthetic click through the real input path); `key:<c>@<frame>`
-//! and `resize:<w>x<h>@<frame>` likewise; `clicktext:<text>@<frame>` clicks the element showing that text (case-insensitive); `@<n>ms` instead of `@<frame>` fires after n milliseconds (a page that presents only when it changes never advances its frame count); `down:<c>@<frame>` and `up:<c>@<frame>` hold and release a key (a letter, a digit, or Escape/Tab/Space/Enter); `capture@<frame>` writes SCRIPTC_HOST_CAPTURE then, the window left open. SCRIPTC_HOST_TRACE=1 prints each frame's callback, paint and acquire times, and whether it presented.
+//! and `resize:<w>x<h>@<frame>` likewise; `clicktext:<text>@<frame>` clicks the element showing that text (case-insensitive); `ldown:<x>,<y>`,
+//! `move:<x>,<y>` (a drag while the button is down) and `lup:<x>,<y>`; `rdown:<x>,<y>` and `rup:<x>,<y>` (the right button); `wheel:<x>,<y>,<notches>` (positive: toward the user);
+//! `chord:<mods>+<key>` (`chord:Cmd+z`, `chord:Shift+ArrowRight`); `key:` and `chord:` take named keys (`Backspace`, `F12`); `@<n>ms` instead of `@<frame>` fires after n milliseconds (a page that presents only when it changes never advances its frame count); `down:<c>@<frame>` and `up:<c>@<frame>` hold and release a key (a letter, a digit, or Escape/Tab/Space/Enter); `capture@<frame>` writes SCRIPTC_HOST_CAPTURE then, the window left open; `front@<frame>` and `back@<frame>` order the window before or behind every other app's, the focus left alone (what a covered window does). SCRIPTC_HOST_BACKGROUND=1 opens the window behind every other, without a Dock icon (a test beside someone's work). SCRIPTC_HOST_FRAMES=timer draws sixty frames a second from a timer, also in a covered window; SCRIPTC_HOST_GPU_TIMES=1 prints the GPU time of the page's WebGPU passes per frame (web_gpu/times.rs). SCRIPTC_HOST_CANVAS_LAYER=0 has the document paint every WebGPU canvas (for comparing). SCRIPTC_HOST_TRACE=1 prints each frame's callback, paint and acquire times, and whether it presented.
 
 /// The window's composite, on every platform with a window: the program's scene opaque, the document over it
 /// (premultiplied alpha), each a full-target triangle sampling its texture; and the PNG a capture writes.
@@ -254,7 +256,7 @@ mod mac {
     use std::collections::VecDeque;
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
     use std::time::Instant;
 
     use gpu_stream_wgpu::wgpu;
@@ -293,6 +295,7 @@ mod mac {
     const RIGHT_DRAGGED: usize = 7;
     const KEY_DOWN: usize = 10;
     const KEY_UP: usize = 11;
+    const FLAGS_CHANGED: usize = 12;
     const APP_DEFINED: usize = 15;
     const SCROLL: usize = 22;
     const OTHER_DOWN: usize = 25;
@@ -303,6 +306,9 @@ mod mac {
 
     /// The application-defined event's subtype a wake() posts (another thread asks the main loop to turn).
     const WAKE_SUBTYPE: i16 = 0x5c5d;
+
+    /// The left button is down by injection (`ldown:`).
+    static INJECTED_DOWN: AtomicUsize = AtomicUsize::new(0);
 
     /// The display link's last refresh, and whether its wake-up event is still in the queue.
     static VSYNC: Mutex<Option<Instant>> = Mutex::new(None);
@@ -342,10 +348,20 @@ mod mac {
     #[derive(Clone)]
     enum Injected {
         Click(f64, f64),
+        /// The same with Control held, which asks for the context menu.
+        ControlClick(f64, f64),
         /// A click at the centre of the smallest element whose text contains this (case-insensitive), when it shows.
         ClickText(String),
+        /// The answer to the next drop-down's menu (select_element.rs).
+        Choose(usize),
         /// A key press (down and up): its characters and macOS virtual key code.
         Key(String, u16),
+        /// A key pressed with modifiers held: its characters, key code and NSEvent's modifier flags.
+        Chord(String, u16, usize),
+        /// A mouse event of this NSEvent type at (x, y): the left or right button down or up, or a move.
+        Mouse(usize, f64, f64),
+        /// The wheel turned at (x, y) by notches, handed to the page directly (AppKit makes no scroll event for a window).
+        Wheel(f64, f64, f64),
         /// A key held (`down:<c>`) or released (`up:<c>`): its characters, key code and whether it goes down.
         KeyHeld(String, u16, bool),
         /// The content resized to (w, h) points (as a user's drag would).
@@ -354,6 +370,8 @@ mod mac {
         Capture,
         /// The document's markup written beside SCRIPTC_HOST_CAPTURE (`<capture>.html`): which layers are up.
         Dump,
+        /// The window ordered before every other app's (true) or behind them, the focus left where it is.
+        Order(bool),
     }
 
     struct Win {
@@ -376,6 +394,8 @@ mod mac {
         input: VecDeque<Input>,
         compositor: Compositor,
         overlay: Option<(wgpu::Texture, u32, u32)>,
+        /// What the document paints over the canvas the window composites (web_gpu/canvas.rs), while there is one.
+        over_canvas: Option<wgpu::Texture>,
         /// The document's painter on this window's device (blitz-ui gpu_paint), until it fails or <PREFIX>UI_CPU=1;
         /// taken out while it paints.
         ui_gpu: Option<blitz_ui::gpu_paint::GpuUiPainter>,
@@ -384,6 +404,12 @@ mod mac {
         /// Where a frame composites while the layer has no drawable (the display asleep or off): captures and the
         /// injected input's frame count go on, nothing is shown.
         offscreen: Option<wgpu::Texture>,
+        /// When the last composite went offscreen: the screen is owed a frame, tried again ([`owed`]) though nothing
+        /// changes, or the window would show its old picture (at a start behind another window, none) until something did.
+        unpresented: Option<Instant>,
+        /// Since when there has been no surface texture, and whether the log says so: a window that is just coming up has
+        /// none for its first frame, which is not worth a line.
+        hidden: Option<(Instant, bool)>,
         /// Something may have changed since the last composite.
         dirty: bool,
         scene_presented: u64,
@@ -494,8 +520,10 @@ mod mac {
     unsafe fn open(w: f64, h: f64) -> Result<Win, String> {
         unsafe {
             let app: Id = msg_send![class!(NSApplication), sharedApplication];
-            // Regular: a Dock icon and a key window (keyboard input), as an app.
-            let _: bool = msg_send![app, setActivationPolicy: 0isize];
+            // Regular: a Dock icon and a key window (keyboard input), as an app. SCRIPTC_HOST_BACKGROUND=1, a test run beside
+            // someone's work: no Dock icon, and the window opens behind every other.
+            let background = std::env::var("SCRIPTC_HOST_BACKGROUND").is_ok_and(|v| v == "1");
+            let _: bool = msg_send![app, setActivationPolicy: isize::from(background)];
             let _: () = msg_send![app, finishLaunching];
             APP.store(app, Ordering::Release);
             *MAIN_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::modules::waker());
@@ -515,8 +543,12 @@ mod mac {
             let layer: Id = msg_send![class!(CAMetalLayer), new];
             let _: () = msg_send![view, setLayer: layer];
             let _: () = msg_send![view, setWantsLayer: true];
-            let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
-            let _: () = msg_send![window, orderFrontRegardless];
+            if background {
+                let _: () = msg_send![window, orderBack: std::ptr::null_mut::<AnyObject>()];
+            } else {
+                let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+                let _: () = msg_send![window, orderFrontRegardless];
+            }
             // The scale of the screen the window is on, now that it is on one.
             let scale: f64 = msg_send![window, backingScaleFactor];
             let _: () = msg_send![layer, setContentsScale: scale];
@@ -567,7 +599,10 @@ mod mac {
 
             let mut display_link: *mut c_void = std::ptr::null_mut();
             let mut refresh_ms = 1000.0 / 60.0;
-            if CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link) == 0 && !display_link.is_null() {
+            if std::env::var("SCRIPTC_HOST_FRAMES").as_deref() == Ok("timer") {
+                crate::timers::REFRESH_US.store((refresh_ms * 1000.0) as u64, std::sync::atomic::Ordering::Relaxed);
+                std::thread::spawn(frames_by_timer);
+            } else if CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link) == 0 && !display_link.is_null() {
                 CVDisplayLinkSetOutputCallback(display_link, Some(on_vsync), std::ptr::null_mut());
                 CVDisplayLinkStart(display_link);
                 let period = CVDisplayLinkGetActualOutputVideoRefreshPeriod(display_link);
@@ -610,12 +645,45 @@ mod mac {
                     if what.trim() == "dump" {
                         return Some((Injected::Dump, frame));
                     }
+                    if matches!(what.trim(), "front" | "back") {
+                        return Some((Injected::Order(what.trim() == "front"), frame));
+                    }
                     if let Some(text) = what.strip_prefix("clicktext:") {
                         return Some((Injected::ClickText(text.trim().to_string()), frame));
                     }
-                    if let Some(xy) = what.strip_prefix("click:") {
-                        let (x, y) = xy.split_once(',')?;
-                        return Some((Injected::Click(x.trim().parse().ok()?, y.trim().parse().ok()?), frame));
+                    if let Some(index) = what.strip_prefix("choose:") {
+                        return Some((Injected::Choose(index.trim().parse().ok()?), frame));
+                    }
+                    for (prefix, click) in [("click:", Injected::Click as fn(f64, f64) -> Injected), ("ctrlclick:", Injected::ControlClick)] {
+                        if let Some(xy) = what.strip_prefix(prefix) {
+                            let (x, y) = xy.split_once(',')?;
+                            return Some((click(x.trim().parse().ok()?, y.trim().parse().ok()?), frame));
+                        }
+                    }
+                    for (prefix, kind) in [("ldown:", LEFT_DOWN), ("lup:", LEFT_UP), ("rdown:", RIGHT_DOWN), ("rup:", RIGHT_UP), ("move:", MOVED)] {
+                        if let Some((x, y)) = what.strip_prefix(prefix).and_then(|xy| xy.split_once(',')) {
+                            return Some((Injected::Mouse(kind, x.trim().parse().ok()?, y.trim().parse().ok()?), frame));
+                        }
+                    }
+                    if let Some(rest) = what.strip_prefix("wheel:") {
+                        let n: Vec<f64> = rest.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                        let [x, y, notches] = n[..] else { return None };
+                        return Some((Injected::Wheel(x, y, notches), frame));
+                    }
+                    if let Some(chord) = what.strip_prefix("chord:") {
+                        let (held, key) = chord.trim().rsplit_once('+')?;
+                        let flags = held.split('+').try_fold(0usize, |flags, m| match m.to_ascii_lowercase().as_str() {
+                            "shift" => Some(flags | 1 << 17),
+                            "ctrl" | "control" => Some(flags | 1 << 18),
+                            "alt" | "option" => Some(flags | 1 << 19),
+                            "cmd" | "meta" => Some(flags | 1 << 20),
+                            _ => None,
+                        })?;
+                        let (chars, code) = named_key(key).or_else(|| {
+                            let c = key.chars().next()?;
+                            Some((c.to_string(), key_code_of(c)?))
+                        })?;
+                        return Some((Injected::Chord(chars, code, flags), frame));
                     }
                     if let Some(size) = what.strip_prefix("resize:") {
                         let (w, h) = size.split_once('x')?;
@@ -665,9 +733,12 @@ mod mac {
                 input: VecDeque::new(),
                 compositor,
                 overlay: None,
+                over_canvas: None,
                 ui_gpu: None,
                 ui_cpu: crate::config::var("UI_CPU").as_deref() == Ok("1"),
                 offscreen: None,
+                unpresented: None,
+                hidden: None,
                 dirty: true,
                 scene_presented: 0,
                 frames: 0,
@@ -680,6 +751,22 @@ mod mac {
                 opened: Instant::now(),
                 paint_ms: Vec::new(),
             })
+        }
+    }
+
+    /// SCRIPTC_HOST_FRAMES=timer (a test's): sixty refreshes a second from a thread of our own, so a window that is
+    /// covered, whose display link the system slows to a few hertz, draws its frames as one in view does.
+    fn frames_by_timer() {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+        }
+        const USER_INTERACTIVE: u32 = 0x21;
+        let (start, mut n) = (Instant::now(), 0u32);
+        unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
+        while !APP.load(Ordering::Acquire).is_null() {
+            n += 1;
+            std::thread::sleep((start + std::time::Duration::from_secs(1) * n / 60).saturating_duration_since(Instant::now()));
+            unsafe { on_vsync(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
         }
     }
 
@@ -827,6 +914,19 @@ mod mac {
             let event_window: Id = msg_send![event, window];
             let flags: usize = msg_send![event, modifierFlags];
             match kind {
+                // A modifier key alone: its press or release is a change of the flags.
+                FLAGS_CHANGED if event_window == window => {
+                    let key_code: u16 = msg_send![event, keyCode];
+                    let bit = match key_code {
+                        56 | 60 => 17,
+                        59 | 62 => 18,
+                        58 | 61 => 19,
+                        55 | 54 => 20,
+                        _ => return,
+                    };
+                    let (key, code) = key_names(key_code, "");
+                    push(Input::Key { down: flags & (1 << bit) != 0, key, code, mods: mods(flags), repeat: false });
+                }
                 KEY_DOWN | KEY_UP if event_window == window => {
                     let key_code: u16 = msg_send![event, keyCode];
                     let m = mods(flags);
@@ -844,13 +944,25 @@ mod mac {
                     let (x, y) = (p.x, height - p.y);
                     let inside = x >= 0.0 && y >= 0.0 && y <= height;
                     let number: isize = msg_send![event, buttonNumber];
-                    // AppKit's 0 left, 1 right, 2 middle; the DOM's 0 main, 1 auxiliary, 2 secondary.
+                    // AppKit's 0 left, 1 right, 2 middle; the DOM's 0 main, 1 auxiliary, 2 secondary. An injected right
+                    // press has no number.
                     let button = match number {
+                        _ if matches!(kind, RIGHT_DOWN | RIGHT_UP) => 2,
                         1 => 2,
                         2 => 1,
                         n => n as i16,
                     };
                     let pressed: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+                    // An injected press holds no button of the real mouse.
+                    let pressed = pressed | INJECTED_DOWN.load(Ordering::Relaxed);
+                    // Its own button as the event says, which an injected click has nowhere else.
+                    let pressed = match kind {
+                        LEFT_DOWN => pressed | 1,
+                        LEFT_UP => pressed & !1,
+                        RIGHT_DOWN => pressed | 2,
+                        RIGHT_UP => pressed & !2,
+                        _ => pressed,
+                    };
                     let buttons = ((pressed & 1) | ((pressed & 2) << 0) | (pressed & 4)) as u16;
                     let m = mods(flags);
                     let kind = match kind {
@@ -910,9 +1022,18 @@ mod mac {
             120 => named("F2"),
             99 => named("F3"),
             118 => named("F4"),
+            96 => named("F5"),
+            97 => named("F6"),
+            98 => named("F7"),
+            100 => named("F8"),
+            101 => named("F9"),
+            109 => named("F10"),
+            103 => named("F11"),
+            111 => named("F12"),
             _ => None,
         }
-        .unwrap_or_else(|| if chars.is_empty() { "Unidentified".into() } else { chars.to_string() });
+        // AppKit's characters for the keys without any (F13, Help) are private ones: no text.
+        .unwrap_or_else(|| if chars.is_empty() || chars.starts_with(|c| ('\u{f700}'..='\u{f8ff}').contains(&c)) { "Unidentified".into() } else { chars.to_string() });
         const LETTERS: &[(u16, &str)] = &[
             (0, "KeyA"), (11, "KeyB"), (8, "KeyC"), (2, "KeyD"), (14, "KeyE"), (3, "KeyF"), (5, "KeyG"), (4, "KeyH"), (34, "KeyI"),
             (38, "KeyJ"), (40, "KeyK"), (37, "KeyL"), (46, "KeyM"), (45, "KeyN"), (31, "KeyO"), (35, "KeyP"), (12, "KeyQ"), (15, "KeyR"),
@@ -924,6 +1045,7 @@ mod mac {
             (58, "AltLeft"), (61, "AltRight"), (55, "MetaLeft"), (54, "MetaRight"), (57, "CapsLock"), (27, "Minus"), (24, "Equal"),
             (33, "BracketLeft"), (30, "BracketRight"), (42, "Backslash"), (41, "Semicolon"), (39, "Quote"), (50, "Backquote"),
             (43, "Comma"), (47, "Period"), (44, "Slash"), (122, "F1"), (120, "F2"), (99, "F3"), (118, "F4"),
+            (96, "F5"), (97, "F6"), (98, "F7"), (100, "F8"), (101, "F9"), (109, "F10"), (103, "F11"), (111, "F12"),
         ];
         let code = LETTERS.iter().find(|(c, _)| *c == code).map_or("Unidentified", |(_, n)| n).to_string();
         (key, code)
@@ -1077,6 +1199,18 @@ mod mac {
             );
         }
         timers::clear_all();
+        // The layer hears the window close, as on Windows (window_windows.rs).
+        crate::layer::get().closed();
+    }
+
+    /// A frame that could not be presented is due another try: the window shows on the screen again (a covered window,
+    /// or any while the display sleeps, does not), ten times a second at most.
+    fn owed(w: &Win) -> bool {
+        const VISIBLE: usize = 1 << 1; // NSWindowOcclusionStateVisible
+        w.unpresented.is_some_and(|at| at.elapsed().as_millis() >= 100) && {
+            let state: usize = unsafe { msg_send![w.window, occlusionState] };
+            state & VISIBLE != 0
+        }
     }
 
     fn render(callbacks_ran: bool) {
@@ -1124,6 +1258,28 @@ mod mac {
         })
     }
 
+    /// The texture for what the document paints over the window's canvas, like `overlay`, and whether it is new.
+    fn over_canvas(overlay: &wgpu::Texture) -> (Option<wgpu::Texture>, bool) {
+        WIN.with(|w| {
+            let mut w = w.borrow_mut();
+            let Some(w) = w.as_mut() else { return (None, false) };
+            let new = w.over_canvas.as_ref().is_none_or(|t| t.size() != overlay.size());
+            if new {
+                w.over_canvas = Some(w.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scriptc-host document over the canvas"),
+                    size: overlay.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: overlay.format(),
+                    usage: overlay.usage(),
+                    view_formats: &[],
+                }));
+            }
+            (w.over_canvas.clone(), new)
+        })
+    }
+
     fn render_into(callbacks_ran: bool, capture: Option<String>) {
         // The attached canvas sizes the layer's scene (its drawing buffer) and places it (its box),
         // composites it.
@@ -1137,12 +1293,13 @@ mod mac {
             }
         }
         crate::modules::deliver_loads();
-        let document_changed = dom::take_dirty();
+        let canvases = crate::web_gpu::canvas::present();
+        let document_changed = dom::take_dirty() || canvases.document;
         let go = WIN.with(|w| {
             let mut w = w.borrow_mut();
             let Some(w) = w.as_mut() else { return false };
             let scene_new = scene.as_ref().is_some_and(|s| s.presented != w.scene_presented);
-            w.dirty || document_changed || scene_new || callbacks_ran || capture.is_some()
+            w.dirty || document_changed || canvases.layer || scene_new || callbacks_ran || capture.is_some() || owed(w)
         });
         if !go {
             return;
@@ -1157,23 +1314,38 @@ mod mac {
         let t = Instant::now();
         // On the GPU the document paints straight into the overlay (only what changed); on the CPU it comes back as
         // pixels to upload.
+        let mut canvas_layer = None;
         let (rgba, gpu_painted) = match gpu_ui(pw, ph) {
             Some((mut painter, overlay, fresh)) => {
+                crate::web_gpu::canvas::register(&mut painter);
+                let (layer, other) = crate::web_gpu::canvas::layer(scene.is_none());
+                let (over, new_over) = if layer.is_some() { over_canvas(&overlay) } else { (None, false) };
+                canvas_layer = layer.zip(over);
                 let now = crate::timers::now_ms() / 1000.0;
                 let painted = crate::dom::with_document_quiet(|doc| {
                     if fresh {
                         doc.track_paint_damage(true);
                     }
-                    if !(changed || fresh || doc.is_animating()) {
+                    if !(changed || fresh || other || doc.is_animating()) {
                         return false;
                     }
-                    let (damage, _) = painter.paint_damage(doc, &overlay, scale as f32, now, fresh);
+                    let full = fresh || other || new_over;
+                    let (damage, _) = match &mut canvas_layer {
+                        Some((l, over)) => painter.paint_damage_around(doc, &overlay, over, &l.image, l.opaque, &mut l.layer, scale as f32, now, full),
+                        None => painter.paint_damage(doc, &overlay, scale as f32, now, full),
+                    };
                     !matches!(damage, blitz_ui::PaintDamage::None)
                 });
                 // What painting itself marked (layout's own reads) is in this paint.
                 dom::take_dirty();
+                if let Some((l, _)) = &canvas_layer {
+                    crate::web_gpu::canvas::placed(l.layer);
+                }
                 WIN.with(|w| {
                     if let Some(w) = w.borrow_mut().as_mut() {
+                        if canvas_layer.is_none() {
+                            w.over_canvas = None;
+                        }
                         w.ui_gpu = Some(painter);
                     }
                 });
@@ -1194,10 +1366,21 @@ mod mac {
             }
             let t_acquire = Instant::now();
             let frame = match w.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
+                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                    if w.unpresented.take().is_some() {
+                        if matches!(w.hidden.take(), Some((_, true))) {
+                            eprintln!("scriptc-host window: the surface is back: presenting again");
+                        }
+                        w.offscreen = None;
+                    }
+                    Some(f)
+                }
                 other => {
-                    if w.offscreen.is_none() {
-                        eprintln!("scriptc-host window: no surface texture (the display asleep?): composing offscreen until there is");
+                    w.unpresented = Some(Instant::now());
+                    let (since, said) = *w.hidden.get_or_insert((Instant::now(), false));
+                    if !said && since.elapsed().as_secs_f64() >= 1.0 {
+                        eprintln!("scriptc-host window: no surface texture for a second (the display asleep, or the window covered?): composing offscreen until there is");
+                        w.hidden = Some((since, true));
                     }
                     // A stale surface is configured again at once; an occluded one (the display asleep, the window
                     // covered) comes back as it was, so it is configured once a second at most: each frame cost 14 ms.
@@ -1268,6 +1451,7 @@ mod mac {
             };
             let scene_group = scene.as_ref().map(|s| bind(&s.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(s.format.remove_srgb_suffix()), ..Default::default() })));
             let overlay_group = bind(&overlay.create_view(&Default::default()));
+            let layered = canvas_layer.as_ref().and_then(|(l, over)| Some((l.layer.place?, l.opaque, bind(&l.texture.create_view(&Default::default())), bind(&over.create_view(&Default::default())))));
             let mut encoder = w.device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1300,6 +1484,18 @@ mod mac {
                 pass.set_pipeline(if gpu_painted.is_some() { &w.compositor.over_straight } else { &w.compositor.over });
                 pass.set_bind_group(0, &overlay_group, &[]);
                 pass.draw(0..3, 0..1);
+                if let Some((place, opaque, canvas, over)) = &layered {
+                    let (rect, cut) = (place.rect, place.cut);
+                    pass.set_scissor_rect(cut.x0 as u32, cut.y0 as u32, cut.width() as u32, cut.height() as u32);
+                    pass.set_viewport(rect.x0 as f32, rect.y0 as f32, rect.width() as f32, rect.height() as f32, 0.0, 1.0);
+                    pass.set_pipeline(if *opaque { &w.compositor.opaque } else { &w.compositor.over_straight });
+                    pass.set_bind_group(0, canvas, &[]);
+                    pass.draw(0..3, 0..1);
+                    pass.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
+                    pass.set_pipeline(&w.compositor.over_straight);
+                    pass.set_bind_group(0, over, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
             let readback = capture.as_ref().filter(|_| texture.usage().contains(wgpu::TextureUsages::COPY_SRC)).map(|_| {
                 let row = (pw * 4).div_ceil(256) * 256;
@@ -1348,12 +1544,30 @@ mod mac {
     fn run_due(window: Id, view: Id, height: f64, due: Vec<Injected>) {
         for i in due {
             match i {
-                Injected::Click(x, y) => unsafe { post_click(window, view, height, x, y) },
+                Injected::Click(x, y) => unsafe { post_click(window, view, height, 0, x, y) },
+                Injected::ControlClick(x, y) => unsafe { post_click(window, view, height, 1 << 18, x, y) },
                 Injected::ClickText(text) => match dom::text_center(&text) {
-                    Some((x, y)) => unsafe { post_click(window, view, height, x, y) },
+                    Some((x, y)) => unsafe { post_click(window, view, height, 0, x, y) },
                     None => eprintln!("scriptc-host window: no element with the text {text:?} to click"),
                 },
-                Injected::Key(chars, code) => unsafe { post_key(window, &chars, code) },
+                Injected::Choose(index) => dom::select_element::choose_next(index),
+                Injected::Mouse(kind, x, y) => unsafe {
+                    let down = INJECTED_DOWN.load(Ordering::Relaxed);
+                    post_mouse(window, view, height, if kind == MOVED && down & 1 != 0 { LEFT_DRAGGED } else { kind }, 0, x, y);
+                    match kind {
+                        LEFT_DOWN => INJECTED_DOWN.fetch_or(1, Ordering::Relaxed),
+                        LEFT_UP => INJECTED_DOWN.fetch_and(!1, Ordering::Relaxed),
+                        RIGHT_DOWN => INJECTED_DOWN.fetch_or(2, Ordering::Relaxed),
+                        RIGHT_UP => INJECTED_DOWN.fetch_and(!2, Ordering::Relaxed),
+                        _ => 0,
+                    };
+                },
+                Injected::Wheel(x, y, notches) => {
+                    push(Input::Pointer { kind: PointerKind::Wheel { dx: 0.0, dy: notches * 100.0 }, x, y, button: 0, buttons: 0, mods: mods(0), touch: None });
+                    eprintln!("scriptc-host window: a wheel of {notches} notches at ({x}, {y})");
+                }
+                Injected::Chord(chars, code, flags) => unsafe { post_key(window, &chars, code, flags) },
+                Injected::Key(chars, code) => unsafe { post_key(window, &chars, code, 0) },
                 Injected::KeyHeld(chars, code, down) => unsafe { post_key_edge(window, &chars, code, down) },
                 Injected::Resize(w, h) => unsafe {
                     let _: () = msg_send![window, setContentSize: NSSize::new(w, h)];
@@ -1364,6 +1578,13 @@ mod mac {
                         render_into(true, Some(path));
                     }
                 }
+                Injected::Order(front) => unsafe {
+                    if front {
+                        let _: () = msg_send![window, orderFrontRegardless];
+                    } else {
+                        let _: () = msg_send![window, orderBack: std::ptr::null_mut::<AnyObject>()];
+                    }
+                },
                 Injected::Dump => {
                     if let Ok(path) = std::env::var("SCRIPTC_HOST_CAPTURE") {
                         let path = format!("{path}.html");
@@ -1375,6 +1596,53 @@ mod mac {
                 }
             }
         }
+    }
+
+    /// The option the user chose in a menu, by its place.
+    static CHOSEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+    extern "C-unwind" fn chose(_this: &AnyObject, _cmd: objc2::runtime::Sel, item: Id) {
+        let tag: isize = unsafe { msg_send![item, tag] };
+        CHOSEN.store(tag, Ordering::Relaxed);
+    }
+
+    /// The system's menu over a drop-down at `[x, y, width, height]` (CSS px), the selected option's line on it: the
+    /// option chosen, once the menu is closed.
+    pub fn choose_from_menu(lines: &[dom::select_element::Line], selected: Option<usize>, [x, y, width, height]: [f64; 4]) -> Option<usize> {
+        let (view, below) = WIN.with(|w| w.borrow().as_ref().map(|w| (w.view, w.points.1 - y)))?;
+        objc2::rc::autoreleasepool(|_| unsafe {
+            static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let target = *TARGET.get_or_init(|| {
+                let mut class = objc2::runtime::ClassBuilder::new(c"ScriptcMenuTarget", class!(NSObject)).expect("the menu's target class");
+                class.add_method(objc2::sel!(choose:), chose as extern "C-unwind" fn(_, _, _));
+                let target: Id = msg_send![class.register(), new];
+                target as usize
+            }) as Id;
+            let menu: Id = msg_send![class!(NSMenu), new];
+            let _: () = msg_send![menu, setAutoenablesItems: false];
+            let _: () = msg_send![menu, setMinimumWidth: width];
+            let mut over: Id = std::ptr::null_mut();
+            for line in lines {
+                let (title, none) = (ns_string(&line.label), ns_string(""));
+                let item: Id = msg_send![class!(NSMenuItem), alloc];
+                let item: Id = msg_send![item, initWithTitle: &*title, action: objc2::sel!(choose:), keyEquivalent: &*none];
+                let _: () = msg_send![item, setTarget: target];
+                let _: () = msg_send![item, setEnabled: line.enabled];
+                let _: () = msg_send![item, setTag: isize::try_from(line.index).unwrap_or(-1)];
+                if !line.heading && Some(line.index) == selected {
+                    let _: () = msg_send![item, setState: 1isize];
+                    over = item;
+                }
+                let _: () = msg_send![menu, addItem: item];
+                let _: () = msg_send![item, release];
+            }
+            CHOSEN.store(-1, Ordering::Relaxed);
+            // The line's middle on the control's.
+            let location = NSPoint::new(x, below - (height - 22.0) / 2.0);
+            let _: bool = msg_send![menu, popUpMenuPositioningItem: over, atLocation: location, inView: view];
+            let _: () = msg_send![menu, release];
+            usize::try_from(CHOSEN.load(Ordering::Relaxed)).ok()
+        })
     }
 
     /// The virtual key code of a letter or digit (a US layout), the reverse of [`key_names`]' table.
@@ -1391,6 +1659,20 @@ mod mac {
             "Tab" => ("\t", 48),
             "Space" => (" ", 49),
             "Enter" => ("\r", 36),
+            "Backspace" => ("\u{7f}", 51),
+            "Delete" => ("", 117),
+            "ArrowLeft" => ("", 123),
+            "ArrowRight" => ("", 124),
+            "ArrowDown" => ("", 125),
+            "ArrowUp" => ("", 126),
+            "Home" => ("", 115),
+            "End" => ("", 119),
+            "PageUp" => ("", 116),
+            "PageDown" => ("", 121),
+            "F1" => ("", 122),
+            "F2" => ("", 120),
+            "F8" => ("", 100),
+            "F12" => ("", 111),
             _ => return None,
         };
         Some((chars.to_string(), code))
@@ -1412,13 +1694,13 @@ mod mac {
     }
 
     /// A key press posted to the window's event queue (down, then up).
-    unsafe fn post_key(window: Id, chars: &str, code: u16) {
+    unsafe fn post_key(window: Id, chars: &str, code: u16, flags: usize) {
         unsafe {
             let app = APP.load(Ordering::Acquire);
             let number: isize = msg_send![window, windowNumber];
             let s = ns_string(chars);
             for kind in [KEY_DOWN, KEY_UP] {
-                let event: Id = msg_send![class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0), modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code];
+                let event: Id = msg_send![class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0), modifierFlags: flags, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code];
                 if !event.is_null() {
                     let _: () = msg_send![app, postEvent: event, atStart: false];
                 }
@@ -1428,19 +1710,32 @@ mod mac {
     }
 
     /// A left click at CSS px (x, y): a mouse down and up posted to the window's event queue (the real input path).
-    unsafe fn post_click(window: Id, view: Id, height: f64, x: f64, y: f64) {
+    unsafe fn post_click(window: Id, view: Id, height: f64, flags: usize, x: f64, y: f64) {
+        unsafe {
+            post_mouse(window, view, height, LEFT_DOWN, flags, x, y);
+            post_mouse(window, view, height, LEFT_UP, flags, x, y);
+        }
+    }
+
+    /// One mouse event at CSS px (x, y), posted to the window's event queue.
+    unsafe fn post_mouse(window: Id, view: Id, height: f64, kind: usize, flags: usize, x: f64, y: f64) {
         unsafe {
             let app = APP.load(Ordering::Acquire);
             let in_view = NSPoint::new(x, height - y);
             let at: NSPoint = msg_send![view, convertPoint: in_view, toView: std::ptr::null_mut::<AnyObject>()];
             let number: isize = msg_send![window, windowNumber];
-            for kind in [LEFT_DOWN, LEFT_UP] {
-                let event: Id = msg_send![class!(NSEvent), mouseEventWithType: kind, location: at, modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), eventNumber: 0isize, clickCount: 1isize, pressure: 1.0f32];
-                if !event.is_null() {
-                    let _: () = msg_send![app, postEvent: event, atStart: false];
-                }
+            let event: Id = msg_send![class!(NSEvent), mouseEventWithType: kind, location: at, modifierFlags: flags, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), eventNumber: 0isize, clickCount: 1isize, pressure: 1.0f32];
+            if !event.is_null() {
+                let _: () = msg_send![app, postEvent: event, atStart: false];
             }
-            eprintln!("scriptc-host window: posted a click at ({x}, {y})");
+            let what = match kind {
+                LEFT_DOWN => "press",
+                LEFT_UP => "release",
+                RIGHT_DOWN => "right press",
+                RIGHT_UP => "right release",
+                _ => "move",
+            };
+            eprintln!("scriptc-host window: posted a {what} at ({x}, {y})");
         }
     }
 

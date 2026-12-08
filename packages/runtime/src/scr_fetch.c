@@ -963,19 +963,27 @@ static bool sf_signal_set(void *ptr, const char *key, size_t len,
  * installs the table selects (handleProps implies jsObjectModel); a program
  * that links this unit without the table — a library built from a fetch-using
  * module — resolves the reference weakly to NULL and reports release to no
- * one. */
+ * one. Mach-O refuses an undefined weak reference in an executable, so Apple
+ * gets weak definitions that answer NULL; scr_json.c's replace them. */
 #ifdef SCR_THREAD_INSTANCES
 /* A thread-instanced runtime keeps the pointer thread-local, and a weak
  * thread-local reference cannot resolve to NULL on COFF (the TLS offset's
  * SECREL relocation refuses an absent symbol): the pointer is read through
  * scr_json.c's accessor, a weak function reference instead. */
 const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks_now(void) __attribute__((weak));
+#if defined(__APPLE__)
+const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks_now(void) { return NULL; }
+#endif
 static void sf_notify_released(const void *handle) {
   const ScrDynHandlePropsHooks *hooks = scr_dyn_handle_props_hooks_now ? scr_dyn_handle_props_hooks_now() : NULL;
   if (hooks && hooks->released) hooks->released(handle);
 }
 #else
+#if defined(__APPLE__)
+__attribute__((weak)) SCR_TL const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks = NULL;
+#else
 extern SCR_TL const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks __attribute__((weak));
+#endif
 static void sf_notify_released(const void *handle) {
   /* An unresolved weak reference has address 0: test it before reading. */
   if (&scr_dyn_handle_props_hooks && scr_dyn_handle_props_hooks && scr_dyn_handle_props_hooks->released)

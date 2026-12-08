@@ -1,0 +1,11 @@
+{
+  "name": "scriptw-electron-example",
+  "private": true,
+  "description": "scriptw's compiled modules in the layers of an Electron app that run them fastest",
+  "main": "main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "electron .",
+    "smoke": "electron . --smoke"
+  }
+}

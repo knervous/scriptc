@@ -5,7 +5,7 @@ import type { IrFunction, IrStmt, IrType } from "../../ir/ir.js";
 import { locOf } from "../program.js";
 import { npmStaticPackageOfPath } from "../npm-static.js";
 import type { Lowerer } from "./lowerer.js";
-import { exactClassOfReceiver, findMethodOn, findGenericMethodOn, type ClassInfo } from "./lower-classes.js";
+import { exactClassOfReceiver, findMethodOn, findStaticOn, findGenericMethodOn, type ClassInfo } from "./lower-classes.js";
 import { classPrototypeData } from "./class-prototypes.js";
 import { bindingNeverReassigned } from "./lower-calls.js";
 
@@ -49,6 +49,9 @@ export class DeferredModuleInitializers {
       if (info && info.decl?.getSourceFile() === statement.getSourceFile() &&
           info.decl.getStart() < statement.getStart() && !info.localClass && !info.classDecorators &&
           !info.generic && !info.callableBase && !info.mixinInstance && !info.def.runtime) {
+        // A declared static field is a module global: its reads name the global, not the class, so nothing would demand
+        // the write (`class A { static n = 1 } A.n = 5; A.n` read 1).
+        if (!prototype && findStaticOn(lowerer, info, left.name.text)?.field) return null;
         if (!classWriteIsUnobserved(lowerer, info, statement)) return null;
         for (let current: ClassInfo | null = info; current; current = current.base) {
           if (current.methods.has(`set:${left.name.text}`) || current.staticMethods?.has(`set:${left.name.text}`)) return null;

@@ -3,7 +3,7 @@
 // with `counter` one of two counter names): the access dispatches on the key's value over those fields, each field
 // read and written as itself. The declared fields may have differing types (`number` beside `number | undefined`).
 import * as ts from "../ts7/adapter.js";
-import { BOOL, STRING, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, isUnitType, STRING, typeEquals, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 
 /** The field names `keyNode`'s type spells, when it is a string literal or a union of them, every one a declared field
@@ -12,6 +12,13 @@ export function literalKeyNames(lowerer: Lowerer, keyNode: ts.Expression, shapeI
   const shape = lowerer.shapes.get(shapeId);
   if (!shape || shape.indexValue || shape.tuple) return null;
   const type = lowerer.typeOf(keyNode);
+  // `keyof T` in a generic instance that binds T to a closed record: every field of that record.
+  if (type.isIndexType()) {
+    const target = type.getTarget(), of = target === undefined ? null : lowerer.mapTypeOf(target);
+    const keys = of?.kind === "record" ? lowerer.shapes.get(of.shapeId) : undefined;
+    if (!keys || keys.indexValue || keys.tuple || keys.fields.length === 0) return null;
+    return keys.fields.every((k) => shape.fields.some((f) => f.name === k.name)) ? keys.fields.map((k) => k.name) : null;
+  }
   const names: string[] = [];
   for (const part of ts.constituentTypes(type)) {
     if (!part.isStringLiteralType()) return null;
@@ -39,12 +46,26 @@ export function literalKeyRead(lowerer: Lowerer, node: ts.Node, receiver: IrExpr
   return result;
 }
 
+/** `value` as a field's type. A value read through `keyof T` has the arms of every field: the field takes its own, and
+ * another field's throws a TypeError. */
+function fieldValue(lowerer: Lowerer, node: ts.Node, value: IrExpr, type: IrType): IrExpr {
+  const from = value.type.kind === "union" && !typeEquals(value.type, type) ? lowerer.unions.get(value.type.unionId) : undefined;
+  if (!from || value.type.kind !== "union") return lowerer.coerceInto(node, value, type);
+  const own = type.kind === "union" ? lowerer.unions.get(type.unionId)?.arms ?? [] : [type];
+  if (!own.every((arm) => isUnitType(arm) || from.arms.some((a) => typeEquals(a, arm)))) return lowerer.coerceInto(node, value, type);
+  const loc = value.loc;
+  const others = new Set(from.arms.flatMap((arm, tag) => own.some((a) => typeEquals(a, arm)) ? [] : [tag]));
+  const helper = type.kind === "union" ? lowerer.unionRetagHelper(value.type.unionId, type.unionId, loc, others)
+    : lowerer.narrowedArmHelper(value.type.unionId, type, loc);
+  return helper ? { kind: "call", callee: helper, args: [value], type, loc } : lowerer.coerceInto(node, value, type);
+}
+
 /** The write: the field the key names takes `value`, converted to its own type. */
 export function literalKeyWrite(lowerer: Lowerer, node: ts.Node, receiver: IrExpr, key: IrExpr, shapeId: string, names: readonly string[], value: IrExpr, loc: SrcLoc): IrStmt {
   const shape = lowerer.shapes.get(shapeId)!;
   const fieldWrite = (name: string): IrStmt => {
     const field = shape.fields.find((f) => f.name === name)!;
-    return { kind: "recordSet", obj: { ...receiver }, shapeId, field: name, value: lowerer.coerceInto(node, { ...value }, field.type), loc };
+    return { kind: "recordSet", obj: { ...receiver }, shapeId, field: name, value: fieldValue(lowerer, node, { ...value }, field.type), loc };
   };
   let stmt: IrStmt = fieldWrite(names[names.length - 1]!);
   for (let i = names.length - 2; i >= 0; i--) {

@@ -134,7 +134,6 @@ describe("LLVM runtime RC symbols", () => {
       "declare void @scr_arr_release(ptr)",
       "declare void @scr_cyc_on_release(ptr)",
       "declare void @scr_dyn_release(ptr)",
-      "declare void @scr_dyn_release_survivor(ptr)",
       "declare void @scr_map_release(ptr)",
       "declare void @scr_str_release(ptr)",
       "declare void @scr_union_release(ptr)",
@@ -150,15 +149,13 @@ describe("LLVM runtime RC symbols", () => {
     expect(releaseSym(host, { kind: "union", unionId: "u0" } as never)).toBe("@scr_union_release");
     const array = { kind: "array", elem: { kind: "string" } } as never;
     expect(retainSym(host, array)).toBe("@scr_arr_retain_v");
-    // The dyn fast path buffers surviving values by kind, as scr_dyn_release does.
     const ir = emitInlineRcHelpers(host).join("\n");
-    expect(ir).toContain("call void @scr_dyn_release_survivor(ptr %o)");
-    // Every kind that can be a candidate takes one path; scalars stay inline.
-    expect(ir).toContain(
-      "switch i32 %kind, label %done [ i32 4, label %candidate i32 5, label %candidate i32 8, label %candidate i32 9, label %candidate i32 12, label %candidate i32 13, label %candidate ]",
-    );
-    // Values not yet buffered ask the runtime, which decides per value.
-    expect(ir).toMatch(/br i1 %cqueued, label %done, label %survivor/);
+    // Scalars are marked acyclic in their header, so no site asks for the
+    // kind. The last reference and values not yet buffered share one call:
+    // the runtime decides per value.
+    expect(ir).not.toContain("switch i32 %kind");
+    expect(ir.match(/call void @scr_dyn_release\(ptr %o\)/g)).toHaveLength(1);
+    expect(ir).toMatch(/%runtime = or i1 %last, %candidate\n  br i1 %runtime, label %slow, label %dec/);
     // The runtime buffers dyn candidates, so the dyn helper has no inline append.
     const dynHelper = ir.slice(
       ir.indexOf("@sc_rc_release_dyn("),
@@ -247,7 +244,7 @@ describe("LLVM runtime RC symbols", () => {
       "@scr_cyc_buffers = external global { [3 x { ptr, i64, i64, i64 }], i64, i64 }",
     );
     expect(decls).toContain("@scr_cyc_live = external global i64");
-    // The dyn release buffers through scr_dyn_release_survivor, so a module
+    // The dyn release buffers through scr_dyn_release, so a module
     // whose only headered release is dyn's has no append helper.
     for (const mode of [true, "release"] as const) {
       const dyn = emit(mode, {}, "dyn");

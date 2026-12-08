@@ -36,6 +36,8 @@ export class BlockBuilder {
   excCellInvariant = false;
   /** The entry-block load of the active exception cell, once requested. */
   excCell: string | null = null;
+  /** The thread's state block (emitter.ts threadState), once a test in this function has asked for it. */
+  threadState: string | null = null;
   /** Function epilogue shared by normal and exceptional returns. */
   returnEpilogue: string | null = null;
   /** Temps known to hold immortal values (temp names are only unique
@@ -47,6 +49,8 @@ export class BlockBuilder {
   /** Loops of the IR function enclosing the lines being emitted; inline dyn
    * releases inside one carry LOOP_SITE (shapes.ts limitInlineReleases). */
   loopDepth = 0;
+  /** Whether the function has had a loop of its own. */
+  hasLoop = false;
   /** Calls emitted now carry `nomerge`: LLVM leaves each where it is instead
    * of sinking it into a block it shares with matching calls of other paths
    * (the shared release blocks of throw sites, emit-function.ts). */
@@ -84,6 +88,23 @@ export class BlockBuilder {
       const call = this.unmergedCalls && s.startsWith("call ") ? `${s} nomerge` : s;
       const marked = this.loopDepth > 0 && s.startsWith(DYN_RELEASE_CALL) ? call + LOOP_SITE : call;
       this.cur.lines.push(`  ${this.withDebugLocation(marked)}`);
+    }
+  }
+
+  /** Appends IR rendered by the allocation helpers (llvm/alloc.ts): a line
+   * that starts with a block label opens that block, a `br` ends the
+   * current one, and everything else is an instruction of the open block. */
+  rendered(lines: readonly string[]): void {
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (s === "") continue;
+      const label = /^[A-Za-z$._][A-Za-z0-9$._-]*:/.exec(s);
+      if (label !== null) {
+        this.startBlock(s.slice(0, s.indexOf(":")));
+        continue;
+      }
+      if (s.startsWith("br ")) this.terminate(s);
+      else this.line(s);
     }
   }
 

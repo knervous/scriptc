@@ -199,6 +199,13 @@ impl ComputedValues {
             || self.get_effects().mix_blend_mode != MixBlendMode::Normal
             || self.get_svg().clip_path != ClipPath::None
             || self.get_box().isolation == Isolation::Isolate
+            // [fork] will-change of a property that creates a stacking context creates one (CSS Will Change 1 §2), so a
+            // change of it rebuilds the stacking contexts.
+            || self.get_box().will_change.bits.intersects(
+                crate::values::specified::box_::WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
+                    | crate::values::specified::box_::WillChangeBits::TRANSFORM
+                    | crate::values::specified::box_::WillChangeBits::OPACITY,
+            )
     }
 }
 

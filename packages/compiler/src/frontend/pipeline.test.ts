@@ -1,17 +1,19 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, expect, test, vi } from "vitest";
 import { runFrontend, type ProgramLoader } from "./pipeline.js";
 import * as program from "./program.js";
+import { closeSourceParser, parseSourceFile } from "./ts7/source-parser-node.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 
 const opened: ReturnType<ProgramLoader>[] = [];
 const preflight = vi.spyOn(program, "checkPreflight");
 afterEach(() => { opened.length = 0; preflight.mockReset(); });
+afterAll(closeSourceParser);
 
 const loader: ProgramLoader = () => {
   // Resource-ownership tests inject only the load fields the orchestration
   // reads. Real program loading and native execution have integration tests.
   const load = {
-    entry: { fileName: "/main.ts", text: "", statements: [] },
+    entry: parseSourceFile("/main.ts", "", "ts"),
     moduleOrder: [],
     dispose: vi.fn(),
   } as unknown as ReturnType<ProgramLoader>;

@@ -1,0 +1,409 @@
+# attributes.js
+true true 3 onclick t a undefined null
+id,title,onclick true true
+xlink:href,href,xlink,http://www.w3.org/1999/xlink,javascript:1 | href,href,,,b | viewBox,viewBox,,,0 xlink:href,href,viewBox
+removeAttributeNode function
+getAttributeNode function
+getAttributeNames function
+attributes function
+cloneNode function
+remove function
+nextSibling function
+childNodes function
+parentNode function
+shadowRoot function
+<p id="a" title="t">one</p> <a href="b" viewBox="0"></a>
+c c true
+<a href="b" viewBox="0"></a>
+# box-shadow.js
+rgb(255, 0, 0) 1px 0px 0px 0px inset
+# canvas.js
+0,0,0,0 51,102,153,255 51,102,153,255 0,0,0,0 #336699
+153,51,76,255 rgba(255, 0, 0, 0.5)
+rgba(255, 0, 0, 0.5)
+0,0,0,0 51,102,153,255
+0,255,0,255 0,0,0,0 0,0,0,0
+0,0,0,255 0,0,0,255 0,0,0,0 rgba(255, 0, 0, 0.5)
+3 24 255,0,0,255 1,2,3,255 0,0,0,0
+10 10 16px Menlo
+0,0,0,0 #000000 true null
+# collator.js
+words 0 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+files 0 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: 
+words 1 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+files 1 "" "1" "9" "10" "a1b9" "a1b10" "file" "file 1" "file_1" "file-1" "file1" "file2" "file02" "File2" "file10" "x.9.11" "x.10.2" ties: file02
+words 2 "äpfel" "Äpfel" "apfel" "Apfel" "apple" "Apple" "côte" "coté" "cote" "côté" "öl" "Ol" "oz" "résumé" "resume" "Resume" "résume" "ß" "ss" "SS" "st" "über" "uber" "Uber" "zebra" "Zebra" ties: Äpfel,apfel,Apfel,Apple,coté,cote,côté,Ol,resume,Resume,résume,ss,SS,uber,Uber,Zebra
+files 2 "" "1" "9" "10" "a1b9" "a1b10" "file" "file 1" "file_1" "file-1" "file1" "file2" "File2" "file02" "file10" "x.9.11" "x.10.2" ties: File2,file02
+words 3 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: Apfel,Äpfel,Apple,Resume,SS,Uber,Zebra
+files 3 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: File2
+words 4 "äpfel" "apfel" "Äpfel" "Apfel" "apple" "Apple" "côte" "coté" "cote" "côté" "öl" "Ol" "oz" "résumé" "resume" "résume" "Resume" "ß" "ss" "SS" "st" "über" "uber" "Uber" "zebra" "Zebra" ties: apfel,Apfel,coté,cote,côté,resume,résume,ss,uber
+files 4 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: 
+words 5 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+files 5 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: 
+words 6 "Apfel" "apfel" "Äpfel" "äpfel" "Apple" "apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "Resume" "resume" "résume" "résumé" "SS" "ss" "ß" "st" "Uber" "uber" "über" "Zebra" "zebra" ties: 
+files 6 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "File2" "file2" "x.10.2" "x.9.11" ties: 
+words 7 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+files 7 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: 
+words 8 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+files 8 "" "1" "10" "9" "a1b10" "a1b9" "file" "file02" "file1" "file-1" "file_1" "file 1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: file-1,file_1,file 1
+scripts "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words de "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts de "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words de-DE "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts de-DE "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words de-u-co-phonebk "äpfel" "Äpfel" "apfel" "Apfel" "apple" "Apple" "cote" "coté" "côte" "côté" "öl" "Ol" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts de-u-co-phonebk "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words de-AT "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts de-AT "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words sv "apfel" "Apfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" "äpfel" "Äpfel" "öl" ties: 
+scripts sv "👍" "😀" "$" "€" "½" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Ångström" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words da "Apfel" "apfel" "Apple" "apple" "cote" "coté" "côte" "côté" "Ol" "oz" "Resume" "resume" "résume" "résumé" "SS" "ss" "ß" "st" "Uber" "uber" "über" "Zebra" "zebra" "Äpfel" "äpfel" "öl" ties: 
+scripts da "👍" "😀" "$" "€" "½" "ǆ" "é" "é" "fi" "ﬁ" "I" "i" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "Z" "z" "Zürich" "Ångström" "Άλφα" "ωμέγα" "Ёлка" "ель" "Привет" "привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words es "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts es "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "nz" "ñandú" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words fr "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts fr "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words fr-CA "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "côte" "coté" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts fr-CA "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words lt "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts lt "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words cs "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts cs "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words tr "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "oz" "öl" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts tr "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "ı" "I" "i" "İ" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words ja "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts ja "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "あ" "ア" "中国" "日本" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" ties: é,q,ア
+words zh "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "coté" "cote" "côté" "côte" "Ol" "öl" "oz" "résumé" "résume" "resume" "Resume" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts zh "👍" "😀" "$" "€" "½" "日本" "中国" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" ties: é,q
+words ru "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts ru "👍" "😀" "$" "€" "½" "Ёлка" "ель" "привет" "Привет" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words en-u-kn "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts en-u-kn "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words en-u-kf-upper "Apfel" "apfel" "Äpfel" "äpfel" "Apple" "apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "Resume" "resume" "résume" "résumé" "SS" "ss" "ß" "st" "Uber" "uber" "über" "Zebra" "zebra" ties: 
+scripts en-u-kf-upper "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "I" "i" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "Z" "z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "Привет" "привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words xx,de "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts xx,de "👍" "😀" "$" "€" "½" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "กา" "ไก่" "한국" "あ" "ア" "中国" "日本" ties: é,q
+words th "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
+scripts th "👍" "😀" "$" "€" "½" "กา" "ไก่" "Ångström" "ǆ" "é" "é" "fi" "ﬁ" "i" "I" "İ" "ı" "Łódź" "Lz" "ñandú" "nz" "​q" "q" "z" "Z" "Zürich" "Άλφα" "ωμέγα" "Ёлка" "ель" "привет" "Привет" "שלום" "مرحبا" "한국" "あ" "ア" "中国" "日本" ties: é,q
+search "äpfel" "Äpfel" "apfel" "Apfel" "apple" "Apple" "côte" "coté" "cote" "côté" "öl" "Ol" "oz" "résumé" "resume" "Resume" "résume" "ß" "ss" "SS" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: Äpfel,Apfel,Apple,coté,cote,côté,resume,Resume,résume,ss,SS,Uber,Zebra
+resolved en-US sort variant false default false false
+resolved de sort variant false default false false
+resolved de sort base false default true false
+resolved en-u-kn sort variant false default true false
+resolved en sort variant true default false upper
+resolved sv search variant false default false false
+resolved th sort variant true default false false
+resolved de sort variant false default false false
+resolved de-u-co-phonebk sort variant false phonebk false false
+resolved en-u-kf-upper-kn-false sort variant false default false upper
+refused RangeErrortrue RangeErrortrue RangeErrortrue RangeErrortrue
+bound -1 1 0 1 0 function function
+toSorted a,ä,b TypeErrorfalse
+called -1
+localeCompare apfel Apfel äpfel Äpfel apple Apple cote coté côte côté Ol öl oz resume Resume résume résumé ss SS ß st uber Uber über zebra Zebra
+scripts 👍 😀 $ € ½ Ångström ǆ é é fi ﬁ i I İ ı Łódź Lz ñandú nz ​q q z Z Zürich Άλφα ωμέγα Ёлка ель привет Привет שלום مرحبا กา ไก่ 한국 あ ア 中国 日本
+with options  1 9 10 a1b9 a1b10 file file 1 file_1 file-1 file1 file2 file02 File2 file10 x.9.11 x.10.2 apfel Apfel apple Apple cote coté côte côté Ol oz resume Resume résume résumé ss SS ß st uber Uber über zebra Zebra äpfel Äpfel öl 0 RangeErrortrue
+typed 0 1 -1
+many true
+# custom-elements.js
+object function undefined
+function
+function
+# define-property.js
+7
+7 7
+1 7
+42 number true
+2
+# elements-in-fields.js
+node DIV
+call field 1
+fired
+fire undefined
+getter 1
+keys _on,domNode,_size,onDid
+missing undefined
+has true
+# exec-command.js
+cut true, COPY true, selectAll true, undo true, redo true, paste false, nope false
+enabled false,false,false,true
+caret false,false,true false 0
+all true 0 9
+other false false
+# fitted-rows.js
+fitted row 2 2
+fitted row in a block 2 2
+fitted row that wraps 1 4
+fitted row with a width 3 2
+fitted text-wrap 2 1
+fitted optical size true
+# floats.js
+floats block left:2px box:2+40 1:2+20 2:22+20
+floats block right:2px box:377+40 1:377+20 2:397+20
+floats block left:2px;display:inline-block box:2+40 1:2+20 2:22+20
+floats flex left:2px box:2+40 1:2+20 2:22+20
+floats flex right:2px box:377+40 1:377+20 2:397+20
+floats flex left:2px;display:inline-block box:2+40 1:2+20 2:22+20
+floats inline-block box:0+40 1:0+20 2:20+20
+floats float box:0+40 1:0+20 2:20+20
+floats flex item box:0+40 1:0+20 2:20+20
+floats little room box:0+30 1:0+20 2:0+20
+floats clear box:0+35 1:0+20 2:0+30 3:30+5
+floats text area field:0+19 rest:19+400
+# geometry.js
+10 20 100 40 40 true
+1 28 20
+true true true
+class,style,data-q,aria-label 1 y
+# listener-removal.js
+1 plain 1
+2 options false 1
+3 untyped 1
+4 class 1
+5 class inline 1
+6 window capture 1
+<p>a</p>
+7 mixed 1
+8 named 1
+9 bound 1
+# lists.js
+1 2
+2 2
+3 2
+4 a,b
+5 2 2
+6 2 3
+7 1
+from a,b
+from map a,b
+spread 2
+of ab
+forEach 0a1b
+classes x,y2
+entries 2
+nbsp <li>a&nbsp;b &amp; &lt;c&gt;</li>160
+# made-documents.js
+9 #document BODY HTML true 3
+true true false
+BODY,P,#text,B,#comment,IMG,A,#text
+<p id="a">one <!-- c --></p><img src="data:,x"><a href="javascript:1">l</a>
+P,A A
+<i>x</i> true function
+11 2 0 <td>1</td><u>2</u>
+2 1 true
+11 3 0
+# messages.js
+message a function DataCloneError true
+message a getter that throws RangeError true
+# mouse-offsets.js
+false 60 90 25 45
+true 60 90 13 23
+1 3 9 4 true
+null
+# page-lists.js
+page flat ["2","3","1"]
+page flatMap ["2",0,"3",0,"1",0]
+page sort ["3","2","1"]
+page splice [["2"],2]
+page last 1
+page findLast "3"
+page right "132"
+page with [9,"3","1"]
+page rev ["1","3","2"]
+page fill ["2",0,0]
+apply ["t-3-2-3-1","r-3-2-3-1","-3-2-3-1","-3-2-3-1"]
+# parsed-documents.js
+"|<p>a</p>|||"
+"<style>b{}</style>|<p>b</p>|||"
+"|<p>c</p>|||"
+"|<u>d</u> |||"
+"<title>t</title>|e|k|t|de"
+"||||"
+"|f|||"
+"<template><i>g</i></template>|h|||"
+"|i|||"
+true true true
+# press-cancelled.js
+# promise-lists.js
+all 3
+# prototypes.js
+cloneNode:B nextSibling:I childNodes:list 1 parentNode:DIV shadowRoot:null nodeType:1 remove:undefined missing:null 1 function true true false true true true
+# right-press.js
+# scrolled-texts.js
+20000 20000
+400 800000
+799980 799980
+0
+# shadow-dom.js
+null TypeError: Failed to execute 'attachShadow' on 'Element': 1 argument required, but only 0 present. TypeError: Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value 'half' is not a valid enum value of type ShadowRootMode.
+true true true false [object ShadowRoot] 11 #document-fragment open true
+NotSupportedError: Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree. NotSupportedError: Failed to execute 'attachShadow' on 'Element': This element does not support attachShadow undefined NotSupportedError: Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.
+2 true true true null null true true
+1 true <b id="light">light</b> light true 0 0
+null null 0 1 2 null
+true true true true false true false
+null true true true true 1
+rgb(9, 8, 7) rgb(0, 0, 255) 0px 15px 1px 4px
+rgb(0, 128, 0) rgb(5, 5, 5) rgb(0, 0, 250) rgb(250, 250, 250)
+rgb(9, 8, 7) rgb(0, 0, 255) 0px 15px 2px 4px
+rgb(200, 200, 200) rgb(0, 0, 255) 0px 15px 1px 4px
+rgb(9, 8, 7) rgb(0, 0, 255) 0px 15px normal 4px
+rgb(9, 8, 7) rgb(0, 0, 255) 0px 15px normal 5px
+rgb(0, 130, 0)
+rgb(255, 0, 0) 0px
+2px 3px 0px
+621 1 80 20 false 60
+true true true true true
+one DIV shadow-host BODY | shadow-host BODY
+outside: document focusout pressed-field from shadow-outside 3, document focusin shadow-outside from pressed-field 3
+into the root: document focusout shadow-outside from shadow-host 3, one focusin one from shadow-outside 2, root focusin one from shadow-outside 3, shadow-host focusin shadow-host from shadow-outside 2, document focusin shadow-host from shadow-outside 3
+shadow-host one 3px true
+inside the root: one focusout one from two 2, root focusout one from two 3, root focusin two from one 3
+shadow-host two
+out of the root: root focusout two from shadow-outside 3, shadow-host focusout shadow-host from shadow-outside 2, document focusout shadow-host from shadow-outside 3, document focusin shadow-outside from shadow-host 3
+shadow-outside null
+not composed: one plain one 2, root plain one 3
+composed: shadow-host far shadow-host 2, one far one 2, root far one 3, shadow-host far shadow-host 2, document far shadow-host 3, window far shadow-host 3
+one DIV root shadow-host DIV BODY HTML document window | true shadow-host 0
+not bubbling: shadow-host still shadow-host 2
+null
+related inside: one far one from two 2, root far one from two 3
+related outside: shadow-host far shadow-host from shadow-outside 2, one far one from shadow-outside 2, root far one from shadow-outside 3, shadow-host far shadow-host from shadow-outside 2, document far shadow-host from shadow-outside 3, window far shadow-host from shadow-outside 3
+closed inside 7 hidden
+closed DIV BODY HTML document window true
+null closed true true
+false true
+false true
+20 rgb(0, 0, 255) null 1
+# style.js
+a --k: 1;
+b color: red; --k: 1;
+c --k: 1;
+d --k: 1;
+e <div style=""></div>function
+outline solid 1px rgb(1, 2, 3)
+0px 7px 0px
+# svg-background.js
+repeat-x
+# text-and-events.js
+"a b c\n\nd\ne f\ng\ni  j\nk"
+one<br>two  three<br><br>four "one\ntwo three\n\nfour"
+<div style="color: red; --k: 1;"></div> <div style="color: red; --k: 1;"></div> true
+<div style=""></div>
+1true
+5 2 true false true
+# timers.js
+timers number number true
+# unhandled.js
+# untyped-new.js
+<p>one</p> https://a.example/b/c?d=1 7 q
+true
+instance true false false,false,false,false,false,false,false,false,false
+builtins true false true false
+true
+names Array HTMLElement DOMParser
+# user-agent.js
+agent  AppleWebKit/# (KHTML, like Gecko) untyped-page/# Chrome/# Electron/# Safari/# true
+# user-timing.js
+object function function object number function function function
+1
+# window-members.js
+codicon-x\:1 \31 a \- -\32  a\ b\1  object
+true false true
+32 true
+capture,once,bubble,capture,bubble
+process undefined none true process is not defined
+window true Window
+# workers.js
+worker kind true false function Worker
+1 "true 2"
+2 2
+3 [1,2]
+4 [{"actions":[1]},{"actions":[2]}]
+5 [1,2]
+6 2
+7 3
+8 [1,2]
+9 2
+10 2
+11 [1]
+12 2
+13 [1]
+14 [1]
+15 [1]
+all [[1,2,{"a":1}],3]
+same object true
+settled ["fulfilled1","rejectedno"]
+race 1
+any 4
+all threw TypeError: bad true
+all of 5 true
+page promises ["hi",3]
+voids "2undefined"
+unhandled: the page goes on
+timers global,window 2
+message worker shared true true true
+message worker cycle true true
+message worker part false {"n":3,"next":{"n":4,"next":null}} undefined undefined
+message worker bytes 0 1,2,250 1 0.5,0
+message worker lines 6 first,x,y,bé世😀,c,end true 5,1,1,5,1,3
+message worker odd 6 u undefined NaN true null 12 boolean
+message worker map 2 5 one,2 true 2 true
+message worker set 3 2 true 2
+message worker date 4 1234567890123 true NaN
+message worker buffer 5 3 5,6,7
+message worker read {"now":"got"}
+message port shared true true true
+message port cycle true true
+message port part false {"n":3,"next":{"n":4,"next":null}} undefined undefined
+message port bytes 0 1,2,250 1 0.5,0
+message port lines 5 a,x,y,c,end true 1,1,1,1,3
+message port odd 6 u undefined NaN true null 12 boolean
+message port map 2 5 one,2 true 2 true
+message port set 3 2 true 2
+message port date 4 1234567890123 true NaN
+message port buffer 5 3 5,6,7
+message port read {"now":"got"}
+worker DataCloneError true
+worker {"started":"start","scope":["undefined","undefined","undefined","function","DedicatedWorkerGlobalScope"]}
+worker {"id":1,"value":6.5,"kind":"answer"} Object false
+worker {"id":2,"value":["x","y","inner"],"kind":"answer"} Object false
+worker {"id":3,"value":"TypeError","kind":"answer"} Object false
+press cancelled pointerdown 0 pressed-field
+press cancelled pointerup 0 pressed-field
+press cancelled click 1 pressed-field
+press with-focus pointerdown 0 pressed-field
+press with-focus pointerup 0 pressed-field
+press with-focus click 1 pressed-field
+press cancelled pointerdown 0 pressed-field
+press cancelled pointermove 0 pressed-field
+press plain pointermove 0 pressed-field
+press plain pointerup 0 pressed-field
+press plain pointerdown 0 pressed-field
+press plain mousedown 1 pressed-field
+press plain pointerup 0 
+press plain mouseup 1 
+press plain click 1 
+press plain pointerdown 0 
+press plain mousedown 2 
+press plain pointerup 0 
+press plain mouseup 2 
+press plain click 2 
+press plain dblclick 2 
+shadow root pointerdown two 9 BODY null 69 9
+shadow document pointerdown shadow-host 9 BODY null 69 29
+shadow root mousedown two 9 BODY null 69 9
+shadow document mousedown shadow-host 9 BODY null 69 29
+shadow root click two 9 shadow-host two 66 9
+shadow document click shadow-host 9 shadow-host two 69 29
+right pointerdown 2 2 0 false 520 true shadow-host
+right mousedown 2 2 1 false 520 true shadow-host
+right contextmenu 2 2 0 false 520 true 
+right pointerup 2 0 0 false 520 true 
+right mouseup 2 0 1 false 520 true 
+right auxclick 2 0 1 false 520 true 
+right pointerdown 0 1 0 true 530 true 
+right mousedown 0 1 1 true 530 true 
+right contextmenu 0 1 0 true 530 true 
+right pointerup 0 0 0 true 530 true 
+right mouseup 0 0 1 true 530 true 

@@ -898,7 +898,7 @@ async function build() {
       package: packageManifest.name,
       version: packageManifest.version,
       target: matrix.target,
-      runtime_abi: { version: 52, marker: "scr_runtime_abi_v52" },
+      runtime_abi: { version: 5203, marker: "scr_runtime_abi_v5203" },
       // The host island's ABI (scr_host_island.h), when the matrix carries
       // its units: the compiler refuses a host pack of another version.
       ...(matrix.runtime_units.some((unit) => unit.source === "scr_host_island.c")

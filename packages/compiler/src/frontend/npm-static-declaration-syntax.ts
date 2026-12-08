@@ -49,11 +49,17 @@ export interface NpmStaticOverloadRewrite {
 /** TypeScript truncates JSDoc inner/instance namepaths (`Owner~Item`,
  * `Owner#Item`) to Owner. That unrelated nominal type must not dictate a
  * native layout. Keep the unresolved atom checked, preserving containers,
- * string literal types, executable source and every diagnostic offset. */
+ * string literal types, executable source and every diagnostic offset.
+ * A `@typedef {Object} Owner~Item` declares a type named Owner the same way, which takes the class Owner's place in the
+ * module's exports. It becomes `Owner$Item`. */
 export function applyNpmStaticJsDocNamepaths(sourceFile: ts.SourceFile, source: string): string | null {
-  const replacements = new Map<number, number>();
+  const replacements = new Map<number, number>(), separators = new Set<number>();
   const visit = (node: ts.Node): void => {
     for (const doc of node.jsDoc ?? []) for (const tag of doc.tags ?? []) {
+      if ((tag.kind === ts.SyntaxKind.JSDocTypedefTag || tag.kind === ts.SyntaxKind.JSDocCallbackTag) && tag.name !== undefined) {
+        const end = tag.name.getEnd();
+        if (/^[#~][$A-Z_a-z]/.test(source.slice(end, end + 2))) separators.add(end);
+      }
       const expression = tag.typeExpression;
       if (expression?.kind !== ts.SyntaxKind.JSDocTypeExpression) continue;
       const start = expression.getStart(sourceFile);
@@ -79,11 +85,12 @@ export function applyNpmStaticJsDocNamepaths(sourceFile: ts.SourceFile, source: 
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  if (replacements.size === 0) return null;
+  if (replacements.size === 0 && separators.size === 0) return null;
   let text = source;
   for (const [offset, length] of replacements) {
     text = text.slice(0, offset) + "*" + " ".repeat(length - 1) + text.slice(offset + length);
   }
+  for (const offset of separators) text = `${text.slice(0, offset)}$${text.slice(offset + 1)}`;
   return text;
 }
 
@@ -1296,4 +1303,221 @@ export function applyNpmStaticDeclarationFunctions(
     text,
     insertions: inserts.sort((a, b) => a.offset - b.offset).map((insert) => ({ offset: insert.offset, length: insert.text.length })),
   };
+}
+
+/** One type a declaration file declares, respelled as a JSDoc `@typedef` the runtime JavaScript can carry. */
+export interface NpmStaticDeclarationType {
+  /** The comment, `/** … @typedef {…} Name *\/`. */
+  readonly comment: string;
+  /** The other declared types it names. */
+  readonly deps: readonly string[];
+  /** Those of them imported from the package's other declaration files, each with its specifier. */
+  readonly imports: ReadonlyMap<string, string>;
+  /** Whether the file exports it. */
+  readonly exported: boolean;
+}
+
+/** Name -> its typedef, or null when the name cannot be carried (declared twice, or naming something a typedef cannot
+ * reach: another package's type, a value, a `typeof` or `import()` type). */
+export type NpmStaticDeclarationTypes = ReadonlyMap<string, NpmStaticDeclarationType | null>;
+
+/** A type's source text with its comments removed and its lines joined, or null when it holds what a JSDoc comment
+ * cannot (a template literal type, or a closing comment token in a string literal type). */
+function typedefText(text: string): string | null {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "`") return null;
+    if (ch === '"' || ch === "'") {
+      const end = text.indexOf(ch, i + 1);
+      if (end === -1) return null;
+      out += text.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end === -1) return null;
+      out += " ";
+      i = end + 1;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i + 2);
+      out += " ";
+      i = end === -1 ? text.length : end - 1;
+      continue;
+    }
+    out += ch;
+  }
+  if (out.includes("*/")) return null;
+  return out.replace(/\s*\n\s*/g, " ").trim();
+}
+
+function moduleExportNameText(name: ts.Node | undefined): string | null {
+  return name !== undefined && ts.isIdentifier(name) ? name.text : null;
+}
+
+/** The type aliases and interfaces a declaration file declares at its top level, each as the `@typedef` comment that
+ * gives JavaScript the same type. --npm-static hides the package's declarations from the checker, which then types
+ * the package from its JavaScript, where a type-only export (`export type { IconNode }`) does not exist; the runtime
+ * entry carries these comments instead (setNpmStaticDeclarationTypes), and a JavaScript module's top-level typedefs
+ * are its type exports. Generic declarations carry their parameters as `@template`. */
+export function parseNpmStaticDeclarationTypes(sourceFile: ts.SourceFile): NpmStaticDeclarationTypes {
+  const types = new Map<string, NpmStaticDeclarationType | null>();
+  const declared = new Map<string, ts.TypeAliasDeclaration | ts.InterfaceDeclaration | null>();
+  const unreachable = new Set<string>();
+  const siblings = new Map<string, string>(); // imported name -> the package's own file that declares it
+  const exportedNames = new Map<string, string>(); // exported name -> local name
+  for (const statement of sourceFile.statements) {
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
+      const name = statement.name.text;
+      declared.set(name, declared.has(name) ? null : statement);
+      if (hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) exportedNames.set(name, name);
+      continue;
+    }
+    if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (clause?.name !== undefined) unreachable.add(clause.name.text);
+      const bindings = clause?.namedBindings;
+      if (bindings !== undefined && ts.isNamespaceImport(bindings)) unreachable.add(bindings.name.text);
+      else if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        const from = ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : "";
+        for (const element of bindings.elements) {
+          if (/^\.\.?\//.test(from) && element.propertyName === undefined) siblings.set(element.name.text, from);
+          else unreachable.add(element.name.text);
+        }
+      }
+      continue;
+    }
+    if (ts.isImportEqualsDeclaration(statement)) {
+      unreachable.add(statement.name.text);
+      continue;
+    }
+    if (ts.isExportDeclaration(statement) && statement.moduleSpecifier === undefined && statement.exportClause !== undefined &&
+        ts.isNamedExports(statement.exportClause)) {
+      for (const element of statement.exportClause.elements) {
+        const exported = moduleExportNameText(element.name);
+        const local = moduleExportNameText(element.propertyName ?? element.name);
+        if (exported !== null && local !== null) exportedNames.set(exported, local);
+      }
+      continue;
+    }
+    // Values, classes, enums and namespaces: a typedef cannot name them.
+    const named = (statement as { name?: ts.Node }).name;
+    if (named !== undefined && ts.isIdentifier(named)) unreachable.add(named.text);
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name)) unreachable.add(declaration.name.text);
+      }
+    }
+  }
+  const entryOf = (node: ts.TypeAliasDeclaration | ts.InterfaceDeclaration, name: string, exported: boolean): NpmStaticDeclarationType | null => {
+    if (unreachable.has(node.name.text)) return null;
+    const params = new Set((node.typeParameters ?? []).map((parameter) => parameter.name.text));
+    const deps = new Set<string>();
+    const imports = new Map<string, string>();
+    let ok = true;
+    const walk = (child: ts.Node): void => {
+      if (!ok) return;
+      if (ts.isTypeQueryNode(child) || ts.isImportTypeNode(child)) {
+        ok = false;
+        return;
+      }
+      if (ts.isTypeReferenceNode(child) || ts.isExpressionWithTypeArguments(child)) {
+        let head: ts.Node = ts.isTypeReferenceNode(child) ? child.typeName : child.expression;
+        while (ts.isQualifiedName(head)) head = head.left;
+        while (ts.isPropertyAccessExpression(head)) head = head.expression;
+        if (ts.isIdentifier(head) && !params.has(head.text)) {
+          if (unreachable.has(head.text)) {
+            ok = false;
+            return;
+          }
+          const from = siblings.get(head.text);
+          if (from !== undefined) imports.set(head.text, from);
+          if (from !== undefined || declared.has(head.text)) deps.add(head.text);
+        }
+      }
+      ts.forEachChild(child, walk);
+    };
+    const templates: string[] = [];
+    for (const parameter of node.typeParameters ?? []) {
+      walk(parameter);
+      const constraint = parameter.constraint === undefined ? null : typedefText(parameter.constraint.getText(sourceFile));
+      const fallback = parameter.defaultType === undefined ? null : typedefText(parameter.defaultType.getText(sourceFile));
+      if ((parameter.constraint !== undefined && constraint === null) || (parameter.defaultType !== undefined && fallback === null)) return null;
+      const id = parameter.name.text;
+      templates.push(`@template ${constraint === null ? "" : `{${constraint}} `}${fallback === null ? id : `[${id}=${fallback}]`}`);
+    }
+    let body: string | null;
+    if (ts.isTypeAliasDeclaration(node)) {
+      walk(node.type);
+      body = typedefText(node.type.getText(sourceFile));
+    } else {
+      // An empty interface is an augmentation point (filled elsewhere), not `{}`.
+      if (node.members.length === 0) return null;
+      const parts: string[] = [];
+      for (const clause of node.heritageClauses ?? []) {
+        for (const heritage of clause.types) {
+          walk(heritage);
+          const text = typedefText(heritage.getText(sourceFile));
+          if (text === null) return null;
+          parts.push(text);
+        }
+      }
+      for (const member of node.members) walk(member);
+      const open = sourceFile.text.indexOf("{", node.heritageClauses?.at(-1)?.end ?? node.typeParameters?.at(-1)?.end ?? node.name.end);
+      const members = open === -1 ? null : typedefText(sourceFile.text.slice(open, node.end));
+      if (members === null) return null;
+      parts.push(members);
+      body = parts.join(" & ");
+    }
+    if (!ok || body === null) return null;
+    deps.delete(name);
+    const lines = [...templates, `@typedef {${body}} ${name}`];
+    return { comment: `/**\n${lines.map((line) => ` * ${line}`).join("\n")}\n */`, deps: [...deps], imports, exported };
+  };
+  for (const [name, node] of declared) {
+    types.set(name, node === null ? null : entryOf(node, name, exportedNames.get(name) === name));
+  }
+  // `export { Local as Exported }`: the exported name is a typedef of the local one.
+  for (const [exported, local] of exportedNames) {
+    if (exported === local || !declared.has(local)) continue;
+    const node = declared.get(local);
+    types.set(exported, types.has(exported) || node === null || node === undefined || (node.typeParameters?.length ?? 0) !== 0
+      ? null
+      : { comment: `/** @typedef {${local}} ${exported} */`, deps: [local], imports: new Map(), exported: true });
+  }
+  return types;
+}
+
+/** The typedef comments for a package's declared types to append to its runtime entry: every exported type and the
+ * declared types it names, leaving out any that cannot all be carried or that `runtimeSource` already declares as a
+ * type (a class or its own typedef of that name). */
+export function npmStaticDeclarationTypedefs(types: NpmStaticDeclarationTypes, runtimeSource: string): string {
+  const carried = new Map<string, boolean>();
+  const declaredInRuntime = (name: string): boolean =>
+    new RegExp(`\\bclass\\s+${name}\\b|@(?:typedef|callback)\\b[^\\n]*\\b${name}\\b`).test(runtimeSource);
+  const canCarry = (name: string): boolean => {
+    const hit = carried.get(name);
+    if (hit !== undefined) return hit;
+    carried.set(name, true); // a cycle carries
+    const entry = types.get(name);
+    const ok = entry !== undefined && entry !== null && !declaredInRuntime(name) && entry.deps.every(canCarry);
+    carried.set(name, ok);
+    return ok;
+  };
+  const out: string[] = [];
+  const emitted = new Set<string>();
+  const emit = (name: string): void => {
+    if (emitted.has(name)) return;
+    emitted.add(name);
+    const entry = types.get(name)!;
+    for (const dep of entry.deps) emit(dep);
+    out.push(entry.comment);
+  };
+  for (const [name, entry] of types) {
+    if (entry?.exported === true && canCarry(name)) emit(name);
+  }
+  return out.length === 0 ? "" : `\n${out.join("\n")}\n`;
 }

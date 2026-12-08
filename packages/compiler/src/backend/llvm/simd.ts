@@ -16,7 +16,7 @@ import type { IrExpr, IrFunction, IrIntrinsicModule, IrModule, IrStmt, IrType, S
 import { intrinsicMemberName, intrinsicModule, isIntrinsicMember } from "../../ir/intrinsic-libraries.js";
 import { everyExprChild, everyModuleNode, everyStmtChild, everyTypeChild } from "../../ir/traverse.js";
 import type { LlValue, LlvmEmitterContext } from "./expr-context.js";
-import { emitBytesData, emitBytesHeaderLength } from "./expr-bytes.js";
+import { emitBytesData, emitBytesHeaderLength, emitStoredNumber, emitVectorIndex } from "./expr-bytes.js";
 import { LlvmUnsupportedError } from "./unsupported.js";
 
 export const V128_T: IrType = { kind: "v128" };
@@ -171,7 +171,9 @@ export function emitSimdCall(host: LlvmEmitterContext, e: IrExpr & { kind: "call
   const view = (x: string, as: Vec): string => (as === "i64" ? x : op(`bitcast ${LL} ${x} to ${VEC[as]}`));
   const pack = (x: string, from: Vec): LlValue => ({ name: from === "i64" ? x : op(`bitcast ${VEC[from]} ${x} to ${LL}`), type: V128_T });
   const arg = (i: number): string => host.emitExpr(e.args[i]!).name;
-  const num = (i: number): string => arg(i);
+  // A lane holds a number as Float64Array storage does: an undefined (the reserved undefined NaN) is an ordinary NaN. f32's
+  // rounding makes it one by itself.
+  const num = (i: number): string => (cls === "f64x2" ? emitStoredNumber(host, arg(i), e.args[i]!) : arg(i));
   const int = (i: number): string => { const x = host.emitExpr(e.args[i]!); return host.emitToUint32(x.name, e.args[i]!, x.uint32); };
   const laneOf = (i: number): number => (e.args[i] as IrExpr & { value: number }).value;
   const f32 = (d: string) => op(`fptrunc double ${d} to float`);
@@ -306,17 +308,14 @@ function memory(host: LlvmEmitterContext, e: IrExpr & { kind: "call" }, method: 
   const store = method.startsWith("store");
   // The receiver is read borrowed, as an element access reads it: no retain for the access.
   const recv = host.emitReadReceiver(e.args[0]!).name;
-  const index = host.emitExpr(e.args[1]!).name;
+  const indexValue = host.emitExpr(e.args[1]!), index = indexValue.name;
   const value = store ? host.emitExpr(e.args[2]!).name : null;
   const sz = host.sizeType;
   const len = emitBytesHeaderLength(host, recv);
   const data = emitBytesData(host, recv);
-  const lenD = op(`uitofp ${sz} ${len} to double`);
-  host.declare("declare i64 @llvm.fptosi.sat.i64.f64(double)");
-  const k = op(`call i64 @llvm.fptosi.sat.i64.f64(double ${index})`);
-  const integral = op(`fcmp oeq double ${op(`sitofp i64 ${k} to double`)}, ${index}`);
-  const inRange = op(`and i1 ${op(`fcmp oge double ${index}, 0.0`)}, ${op(`fcmp ole double ${op(`fadd double ${index}, ${count}.0`)}, ${lenD}`)}`);
-  const fast = op(`and i1 ${integral}, ${inRange}`);
+  const wideLen = sz === "i64" ? len : op(`zext ${sz} ${len} to i64`);
+  const { at: k, integral, ok } = emitVectorIndex(host, indexValue, e.args[1]!);
+  const fast = op(`and i1 ${ok}, ${op(`icmp sle i64 ${op(`add i64 ${k}, ${count}`)}, ${wideLen}`)}`);
   const vty = `<${count} x ${el.ty}>`;
   const kk = sz === "i64" ? k : op(`trunc i64 ${k} to ${sz}`);
   const fastL = B.newLabel("simd.fast"), slowL = B.newLabel("simd.slow"), done = B.newLabel("simd.done");
@@ -341,8 +340,9 @@ function memory(host: LlvmEmitterContext, e: IrExpr & { kind: "call" }, method: 
   B.br(done);
   B.startBlock(slowL);
   // Lane i is element index + i when that is an integer in [0, length).
+  const lenD = op(`uitofp ${sz} ${len} to double`);
   const valid = (i: number): string =>
-    op(`and i1 ${integral}, ${op(`and i1 ${op(`fcmp oge double ${op(`fadd double ${index}, ${i}.0`)}, 0.0`)}, ${op(`fcmp olt double ${op(`fadd double ${index}, ${i}.0`)}, ${lenD}`)}`)}`);
+    op(`and i1 ${integral ?? "true"}, ${op(`and i1 ${op(`fcmp oge double ${op(`fadd double ${index}, ${i}.0`)}, 0.0`)}, ${op(`fcmp olt double ${op(`fadd double ${index}, ${i}.0`)}, ${lenD}`)}`)}`);
   let slowV = "";
   if (value !== null) {
     const xs = lanesOf(value);
@@ -359,7 +359,7 @@ function memory(host: LlvmEmitterContext, e: IrExpr & { kind: "call" }, method: 
   } else {
     // No element when the length is 0; otherwise each lane loads a clamped element and keeps it only when in range.
     const lanes: string[] = [];
-    const last = op(`sub i64 ${sz === "i64" ? len : op(`zext ${sz} ${len} to i64`)}, 1`);
+    const last = op(`sub i64 ${wideLen}, 1`);
     const empty = op(`icmp slt i64 ${last}, 0`);
     const someL = B.newLabel("simd.some"), joinL = B.newLabel("simd.join");
     const noneEnd = B.currentLabel();

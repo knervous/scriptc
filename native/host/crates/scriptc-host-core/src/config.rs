@@ -103,3 +103,8 @@ pub fn local_dir() -> Option<PathBuf> {
 pub fn caches_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches").join(get().app_name))
 }
+
+/// Whether this is a scripted run (a test), beside which the machine's user may be working.
+pub fn scripted() -> bool {
+    ["SCRIPTC_HOST_INJECT", "SCRIPTC_HOST_CAPTURE", "SCRIPTC_HOST_BACKGROUND"].iter().any(|v| std::env::var_os(v).is_some())
+}

@@ -1,6 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import type { WindowsSubsystem } from "./backend/targets.js";
 import type { NativeLinkInfo } from "./backend/native-link-info.js";
+import type { EarlyExecutableNativeFeatures } from "./executable/executable-cache.js";
 import type { ScrDiagnostic } from "./diagnostics/diagnostic.js";
 import type { CoverageInput } from "./coverage/report.js";
 import type { WasmOptReceipt } from "./backend/wasmgc/emitter.js";
@@ -8,6 +9,7 @@ import type { CapabilityRequest, CapabilityUses, Requirement, ResolvedCapabiliti
 import type { TargetCpu } from "./backend/target-cpu.js";
 import type { IrModule } from "./ir/ir.js";
 import type { ObjectUnit } from "./link/module-tag.js";
+import type { HostCallCheck } from "./frontend/browser-target.js";
 
 export type CompileOutputKind = "ir" | "wasmgc" | "llvm" | "asm" | "obj" | "exe";
 
@@ -66,7 +68,7 @@ export interface CompileBaseOptions {
    * "full"): that set. "quickjs": no host island; the engine island links as before. */
   host?: "auto" | "full" | "generic" | "ui" | "headless" | "offline" | "quickjs" | (string & {});
   /** With `host: "auto"`: host services to add ("audio") or remove ("-rtc") on top of what the program reaches
-   * (window, gpu, audio, net, rtc; SCRIPTC_HOST_FEATURES). A removed service is absent for the program. */
+   * (window, gpu, audio, net, rtc, wasm; SCRIPTC_HOST_FEATURES). A removed service is absent for the program. */
   hostFeatures?: readonly string[];
   /** Print the chosen host set and why on stderr (SCRIPTC_EXPLAIN_HOST=1). */
   explainHost?: boolean;
@@ -74,16 +76,40 @@ export interface CompileBaseOptions {
   hostLib?: string;
   /** Link arguments that follow `hostLib` (frameworks, system libraries; SCRIPTC_HOST_LINK_ARGS). */
   hostLinkArgs?: readonly string[];
+  /** The same host as `hostLib` built with its `wasm` service (WebAssembly on wasmtime): linked in its place when the
+   * program reaches `WebAssembly` (backend/host-features.ts), so a program that never does links no wasmtime. */
+  hostLibWasm?: string;
+  /** The same host built with its `net` and `wasm` services: linked in place of both when the program can reach the
+   * network (a fetch whose URL the source does not show to be relative or of the app's own scheme, XMLHttpRequest). */
+  hostLibNet?: string;
+  /** WebAssembly with its JIT: a program that reaches `WebAssembly` links the host pack's `wasm-jit` set (Cranelift,
+   * about 8 MB more) instead of `wasm`, so modules no precompiled file matches compile at run time. With `hostLib`, name
+   * the JIT build as `hostLibWasm` instead. */
+  wasmJit?: boolean;
   /** What the executable lane links. "executable", the default. "android-main" (SCRIPTC_TARGET=aarch64-linux-android
    * only): one shared library, `libmain.so`, whose exported `main` an Android Activity calls (backend/android-main.ts). */
   nativeOutput?: "executable" | "android-main";
   /** Browser target: specifiers (or prefixes) the page keeps as JavaScript and
    * supplies through instantiateWasmGc({ modules }), e.g. ["@app/engine"]. */
   hostModules?: readonly string[];
+  /** Browser target: the module runs in a Node realm (Electron's main, preload and utility processes, worker_threads,
+   * Node): @types/node's globals (`process`, `Buffer`, timers) are the host's values, read through the engine, and every
+   * Node builtin module (`node:fs`, `path`, ...) is a host module, supplied through instantiateWasmGc({ modules }). */
+  nodeHost?: boolean;
+  /** nodeHost on the LLVM lane: where Node's builtin modules come from. "host" (the default) has the host serve each, as
+   * on WasmGC. "native" compiles them against scriptw's own Node library, as the Node target does: `fs`, `crypto`,
+   * `child_process` and the rest run in the program, with no host call. A builtin named in hostModules still comes from
+   * the host, and so do @types/node's globals (`process`). WasmGC has no Node library and refuses "native". */
+  nodeBuiltins?: "host" | "native";
   /** Typed host modules (HOST_IMPORT_ABI section 7): the specifier schemes whose ambient `declare module "<scheme>:<name>"`
    * declarations compile as typed wasm imports, without the colon (`["host"]` admits `host:fetch`). Unset, the default:
    * every scheme except `node:`. A specifier of another scheme stays on the untyped page-module path (island.import). */
   hostModuleSchemes?: readonly string[];
+  /** Calls a native host serves only for some arguments, checked at build time (a native page program: `browser` on
+   * the LLVM lane). A call of a method named `method` that the package `module` declares is refused (SC2020, with the
+   * check's `message` and `hint`) unless its first argument is a string literal that `source` (a regular expression's
+   * source) matches. The Electron generator checks `executeJavaScript` this way. */
+  hostCallChecks?: readonly HostCallCheck[];
   /** WasmGC output: transforms applied, in order, to the emitted module and its sidecars before anything is written
    * (WasmGcTransform). A build's own post-processing (renaming, string or section rewriting, a custom optimizer) plugs in
    * here. None by default: the output is exactly what the emitter produced. The receipts and the release manifest
@@ -110,8 +136,13 @@ export interface CompileBaseOptions {
    * dispatcher's first two classes. Writes <outPath>.class-sites.json naming the mode and profile. */
   experimentalClassSites?: string;
   /** Internal (scriptw project-gen): build the program with observation points (ir/profile-record.ts) and write its site
-   * table to <outPath>.profile-sites.json. */
+   * table to <outPath>.profile-sites.json. A native build counts its functions instead (profile/functions.ts): the program
+   * writes the counts to SCRIPTC_PROFILE_OUT when it ends. */
   profileRecord?: boolean;
+  /** Internal: the directory a native record build names its source files from (default: the entry's). */
+  profileRoot?: string;
+  /** Internal (compile() sets it from `profile`): the profile.json whose cold functions a native build compiles for size. */
+  functionProfile?: string;
   /** A `scriptw project-gen` output directory (docs/profile-pipeline.md): what running the program showed, for the
    * build to guard typed paths on. */
   profile?: string;
@@ -130,10 +161,12 @@ export interface CompileBaseOptions {
   experimentalJsSpecializeCoverage?: number;
   /** Bundler-style constant definitions, as esbuild's and Vite's `define`:
    * each key a free dotted name (`process.env.NODE_ENV`, `__DEV__`), each
-   * value the JSON text of a string, number, boolean or null
-   * (`'"production"'`). A read of the name whose root is not a program
-   * binding compiles as that literal, so libraries' NODE_ENV branches fold
-   * as their bundled form does. Off by default (the oracle is Node, where
+   * value JSON text (`'"production"'`, `'{"commit":"abc"}'`). A read of the
+   * name whose root is not a program binding (undeclared, or declared only
+   * ambiently: a declaration file, `declare const`) compiles as that value,
+   * so libraries' NODE_ENV branches fold as their bundled form does; an
+   * object or array is JSON.parse of its text, checked into the type the
+   * name is declared with. Off by default (the oracle is Node, where
    * `process.env.NODE_ENV` is whatever the environment holds). */
   define?: Readonly<Record<string, string>>;
   /** Extra package resolution conditions, as Vite's `resolve.conditions`
@@ -313,6 +346,9 @@ export interface CompileBaseOptions {
    * compile error, so a program with a few unlowered TypeScript statements can run and be measured. Release builds
    * ignore it: every refusal still fails them. */
   experimentalTsFences?: boolean;
+  /** Native page programs under `experimentalTsNativeAny`: TypeScript that typed lowering refuses runs untyped instead, as
+   * the same JavaScript would, and lists and plain objects stay one object where untyped code hands them to typed code. */
+  experimentalTsUntyped?: boolean;
   /** WasmGC lanes: JavaScript's undefined reaching a slot declared `number` or `string` is held there (the reserved
    * undefined NaN, the null string) instead of trapping. On by default; false (or SCRIPTC_NO_UNDEFINED_SLOTS=1) turns
    * it off. */
@@ -326,6 +362,10 @@ export interface CompileBaseOptions {
    * every other caller reaches through an entry check on the arguments (frontend/lowering/checked-jsdoc.ts). Every
    * other JSDoc type is a description, as under SCRIPTC_JS_SPECULATIVE_TYPES=1. Also SCRIPTC_WASMGC_CHECKED_JSDOC=1. */
   experimentalCheckedJsdoc?: boolean;
+  /** Browser target: check the program against the libraries its tsconfig's `lib` names (itself or through `extends`),
+   * in place of ESNext and the DOM. A class that implements `Map<K, V>` or `Set<T>` as an older ES version declares them
+   * is an error against ESNext, which adds members to both. Off by default. */
+  projectLib?: boolean;
   /** Native-host builds (docs/HOST_IMPORT_ABI.md §5/§7): page nodes arrive as the host's
    * handle struct; compiled-value tests treat it as a page value. */
   hostHandles?: boolean;
@@ -338,6 +378,28 @@ export interface CompileBaseOptions {
    * matching `[from, to]` applies (`/` separators; a `from` with a drive letter matches without regard to case).
    * Compile-time diagnostics are unchanged. Ignored where stripSourceSites leaves no path. */
   sourcePathPrefixMap?: readonly (readonly [string, string])[];
+  /** The folder that source paths in runtime text (stack frames, refusal and fence messages, module names) are relative
+   * to: `node_modules/pkg/index.js`, `src/main.ts`. A file outside it shows as `external-<hash>/` and its path from the
+   * folder around its package. `import.meta.url` and asset URLs keep `sourcePathPrefixMap`'s paths. Default: for a native
+   * build with `optimization: "release"` and no `sourcePathPrefixMap`, the repository around the entry (the nearest folder
+   * with a `.git`, else with a package.json, else the entry's own), so an executable does not name its developer's
+   * folders; otherwise, and with `false`, the text has the paths `sourcePathPrefixMap` gives. */
+  sourceTextRoot?: string | false;
+  /** The tsconfig whose options, `types` and declaration files (`include`) the program takes, instead of the one nearest
+   * the entry. A native page program's worker modules compile under the page program's config this way (their own
+   * directory's config may be another project's, or a solution-style file with no options). */
+  projectConfig?: string;
+  /** Called with the refusals a JavaScript file's statements put off until run time (each throws where it runs), once the
+   * program is lowered. A partial build calls it for every round. */
+  onDeferred?: (deferred: readonly ScrDiagnostic[]) => void;
+  /** Native page programs that hold an app's pages and its Node side in one program (an Electron app): the files whose
+   * modules see Node's `process`. In every module none of them reaches, `process` is a page's: `typeof process` is
+   * "undefined" and reading it throws (process.env stays, as bundlers replace it). Absent: every module sees it. */
+  processModules?: readonly string[];
+  /** The same programs: which modules call Node's fetch (no CORS check, as in Node), which the host serves as
+   * `scriptcNodeFetch`: those the `from` files reach and the `except` files do not. A module both reach calls the page's
+   * fetch, which the host checks. Absent: every module calls the page's. */
+  nodeFetchModules?: { readonly from: readonly string[]; readonly except: readonly string[] };
   /** WasmGC output: also write `<out>.map`, a source map from the module's code to the original sources (statement
    * locations and calls), and a `sourceMappingURL` custom section naming it. Off by default: the module is then
    * byte-identical to a build without the option. Environment: SCRIPTC_WASMGC_SOURCE_MAP=1. `sources` are the file
@@ -403,12 +465,19 @@ export interface CompileBaseOptions {
    * IR can exceed V8's longest string as JSON; compileProgramObjects partitions it in memory. With `outputKind:
    * "wasmgc"`: the module as the WasmGC lane lowers it is handed here and nothing is emitted (migration measures). */
   objectIrSink?: (mod: IrModule) => void;
+  /** Called with the lowered program before code generation, which then goes on (the project-gen check, profile/check.ts).
+   * A build restored from the build cache lowers nothing and does not call it. */
+  onLowered?: (mod: IrModule) => void;
   /** LLVM is the production code generator. */
   backend?: "llvm";
   /** Native optimization posture. Release is the shipped -O2 default; dev
    * uses -O0, source line tables, and stable multi-TU object caching for
    * large LLVM programs. Darwin executables include an adjacent .dSYM. */
   optimization?: "release" | "dev";
+  /** A native release build whose program functions are compiled for size (LLVM's minsize, and reference counting as
+   * calls): a large untyped program is about a quarter smaller, and its hot loops about a quarter slower. With a `profile`
+   * that has counted functions, the hot ones stay fast. */
+  smallCode?: boolean;
   /** Remove symbol/debug payload from an executable at link time. */
   strip?: boolean;
   /** Compile the program's code for an x86-64 microarchitecture level: the code may use the instructions of that
@@ -461,8 +530,13 @@ export interface CompileBaseOptions {
   /** LLVM lane, a page program's executable (`browser`): its page-style worker pieces, as `compile()` builds them
    * (frontend/page-worker-pieces.ts): each a privatized program object with its entry, registered with the host before
    * main and linked beside the program. Absent: `compile()` finds the program's worker modules and builds them; an
-   * empty list builds none. */
-  workerPieces?: readonly { name: string; entry: string; object: string }[];
+   * empty list builds none. `features` is what the piece needs from the link (its artifact's `linkFeatures`). */
+  workerPieces?: readonly {
+    name: string;
+    entry: string;
+    object: string;
+    features?: EarlyExecutableNativeFeatures;
+  }[];
 }
 
 /** Executable compile options. This remains the compatibility type for the
@@ -519,7 +593,13 @@ export type CompileArtifact =
     }
   | { kind: "llvm"; path: string }
   | { kind: "asm"; path: string }
-  | { kind: "obj"; path: string; nativeLinkInfo?: NativeLinkInfo }
+  | {
+      kind: "obj";
+      path: string;
+      nativeLinkInfo?: NativeLinkInfo;
+      /** A worker piece's link needs, which its page program's link adds (`workerPieces`). */
+      linkFeatures?: EarlyExecutableNativeFeatures;
+    }
   | {
       kind: "exe";
       path: string;
@@ -534,8 +614,14 @@ export type CompileFailure = {
   sourceTexts: Map<string, string>;
 };
 
+/** The files a native page program (`browser` on the LLVM lane) reaches by URL, absolute and sorted: every asset-URL
+ * import (`./x.png?url`) and each WebAssembly module `new URL("./x.wasm", import.meta.url)` names. The program names them
+ * by their mapped file: URLs (`sourcePathPrefixMap`), which the native host reads under its document root, so whoever
+ * installs the executable ships each at its mapped path there. Omitted when there are none. */
+type ProgramAssets = { assets?: readonly string[] };
+
 export type CompileSourceResult =
-  | { ok: true; artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }> }
+  | ({ ok: true; artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }> } & ProgramAssets)
   | CompileFailure;
 
 /** Historical executable result shape retained for source compatibility. */
@@ -552,7 +638,7 @@ export type CompileResult =
 
 export type CompileExecutableResult =
   /** The generated LLVM source is retained beside the executable. */
-  | (Extract<CompileResult, { ok: true }> & {
+  | (Extract<CompileResult, { ok: true }> & ProgramAssets & {
       artifact: Extract<CompileArtifact, { kind: "exe" }>;
     })
   | CompileFailure;
@@ -612,3 +698,7 @@ export interface AnalyzeResult {
   coverage: CoverageInput;
   sourceTexts: Map<string, string>;
 }
+
+/** A build-time check of a host method's calls (CompileBaseOptions.hostCallChecks), declared in
+ * frontend/browser-target.ts beside the state that holds the checks. */
+export type { HostCallCheck };

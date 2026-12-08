@@ -33,7 +33,7 @@ import {
   type RuntimePackSelection,
 } from "./runtime-pack.js";
 import type { NativeLinkPlan } from "./link-plan.js";
-import { inputsWithoutLld, lldLinkerArgs, resolveCommandFile, resolvedLldFile } from "./lld.js";
+import { foldingLinkerArgs, inputsWithoutLld, lldLinkerArgs, resolveCommandFile, resolvedLldFile } from "./lld.js";
 import { hugeTextLinkerArgs, rewriteHugeTextExecutable } from "./huge-text.js";
 import { systemLibraryLinkerArgs } from "./link-plan-core.js";
 import {
@@ -441,8 +441,9 @@ export async function linkNativeExecutable(
   try {
     const staged = await stageRuntimePackArtifacts(plan.runtimePack);
     stagedRoot = staged.root;
-    // Linux links with lld when the default driver finds it.
-    const lld = explicitLinker === undefined ? lldLinkerArgs(plan.target.platform, linker) : [];
+    // Linux links with lld when the default driver finds it, and folds a program compiled for size.
+    const folding = plan.small === true && explicitLinker === undefined ? foldingLinkerArgs(plan.target) : [];
+    const lld = folding.length !== 0 ? folding : explicitLinker === undefined ? lldLinkerArgs(plan.target.platform, linker) : [];
     const zig = explicitLinker === undefined && plan.target.defaultLinker === "zig";
     const startupOrder = await startupOrderingFile(plan, privateOutRoot);
     const linkArgs = (withLld: boolean): string[] => {

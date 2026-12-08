@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { typedRefConstructor } from "./shapes.js";
+import { classCapsuleBoxer, numberedClass } from "./class-capsules.js";
 /* Focused LLVM expression emission extracted from emitter.ts. */
 import { InternalCompilerError } from "../../errors.js";
 import { streamRooted, streamTypedRefEligible, undefinedArmTag } from "../../ir/analysis.js";
@@ -26,6 +27,7 @@ import {
   type IrClassDef,
 } from "../../ir/ir.js";
 import { mangleFunction, mangleGlobal, mangleRecordStruct } from "../mangle.js";
+import { boxedUndefined, DYN_KIND, skipIfUnsetUntyped, unsetIsUndefined } from "./dyn.js";
 import { BlockBuilder } from "./blocks.js";
 import {
   type LlClassMeta,
@@ -49,10 +51,12 @@ import {
   type ShapeHost,
 } from "./shapes.js";
 import type { LlvmEmitterContext, LlStreamTypedRefAdapter } from "./expr-context.js";
+import { fieldEntries, plainSlot, tableRef } from "./field-tables.js";
 import { inlineFieldTail } from "./inline-arrays.js";
 import type { NullableRefField } from "./nullable-fields.js";
 import { emitUnionPeek, emitUnionTag } from "./union-repr.js";
-import { inlineUnionCopyLines } from "./inline-unions.js";
+import { inlineUnionCopyLines, storeInlineUnion, unionBoxBits } from "./inline-unions.js";
+import { nativeDyn } from "../../frontend/browser-target.js";
 import { recordMayKeepSource } from "./record-sources.js";
 import { emitPerKeyOrder } from "./key-orders.js";
 import { emitLinkedRecordBranches } from "./walkers.js";
@@ -253,13 +257,25 @@ export function streamTypedRefCommitAdapter(
       );
     }
     const commit = `${snapshot}_commit`;
+    if (bagClassViewFromTable(host, meta) && classViewFields(meta).every((field) => plainSlot(host, meta, field) !== null)) {
+      host.declare(`declare void @scr_dyn_bag_class_commit(ptr, ptr, ptr)`);
+      host.resolveThunkDefs.push(
+        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${typeKey(t)}`,
+        `entry:`,
+        `  tail call void @scr_dyn_bag_class_commit(ptr %target, ptr %d, ptr @${snapshot}_bops)`,
+        `  ret void`,
+        `}`,
+        ``,
+      );
+      return `@${commit}`;
+    }
     host.declare(`declare ptr @scr_dyn_obj_get(ptr, ptr, ${host.sizeType})`);
     host.declare(`declare ptr @scr_dyn_undefined()`);
     const lines = [
       `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${typeKey(t)}`,
       `entry:`,
     ];
-    if (meta.hierarchy && meta.children.length) {
+    if (viewsDerived(host, meta)) {
       lines.push(
         ...classPreLines(
           meta,
@@ -542,10 +558,12 @@ export function streamTypedRefCommitAdapter(
         );
       });
       const { index } = classFieldIndex(meta, DYN_CLASS_PROPERTIES);
+      if (meta.def.tracksOwnFields) host.declare(`declare void @scr_dyn_class_bag_replaced(ptr, ptr)`);
       lines.push(
         `  %bag_ptr = getelementptr inbounds %${classStructSym(t.className)}, ptr %target, i64 0, i32 ${index}`,
         `  %bag_old = load ptr, ptr %bag_ptr`,
         `  store ptr %bag, ptr %bag_ptr`,
+        ...(meta.def.tracksOwnFields ? [`  call void @scr_dyn_class_bag_replaced(ptr %bag, ptr %bag_old)`] : []),
         `  call void @scr_dyn_release_v(ptr %bag_old)`,
       );
     }
@@ -701,6 +719,12 @@ export function liveDynUnionRefAdapter(
     B.startBlock(armLabels[index]!);
     const payload = emitUnionPeek(B, nullable, "%u");
     const boxed = B.tmp();
+    const boxer = classCapsuleBoxer(host, arm);
+    if (boxer !== null) {
+      B.line(`${boxed} = call ptr ${boxer}(ptr ${payload})`);
+      B.terminate(`ret ptr ${boxed}`);
+      return;
+    }
     B.line(
       `${boxed} = call ptr ${typedRefConstructor(host.shapeHost, arm)}(ptr ${payload}, ptr ${rc.retain}, ptr ${rc.release}, ptr ${host.cstr(armKey)}, ${host.sizeType} ${Buffer.byteLength(armKey, "utf8")}, ptr @${adapter.snapshot}, ptr ${adapter.commit})`,
     );
@@ -853,6 +877,11 @@ export function streamTypedRefBoxValue(
     B.line(`${boxed} = call ptr @${host.dyn.toDynHelper(t)}(${valueTy} ${value})`);
     return boxed;
   }
+  const boxer = classCapsuleBoxer(host, t);
+  if (boxer !== null) {
+    B.line(`${boxed} = call ptr ${boxer}(ptr ${value})`);
+    return boxed;
+  }
   const nested = host.liveDynRefAdapter(t);
   const rc = vAdapters(host.shapeHost, t);
   const key = typeKey(t);
@@ -903,7 +932,7 @@ export function streamTypedRefMaterializeAdapter(
   // class view ops are published first.
   const opsMeta = isDynTypedRefType(t) ? host.classMeta.get(t.className) : undefined;
   if (opsMeta && liveClassOpsEligible(opsMeta)) adapter.classOps = `@${snapshot}_cops`;
-  else if (opsMeta && liveBagClassOpsEligible(opsMeta)) adapter.bagClassOps = `@${snapshot}_bops`;
+  else if (opsMeta && liveBagClassOpsEligible(host, opsMeta)) adapter.bagClassOps = `@${snapshot}_bops`;
   adapter.commit = `@${snapshot}_commit`;
   adapter.commit = host.streamTypedRefCommitAdapter(t, snapshot);
   const B = new BlockBuilder();
@@ -921,9 +950,22 @@ export function streamTypedRefMaterializeAdapter(
     }
     if (adapter.classOps !== undefined) liveClassOps(host, snapshot, meta);
     if (adapter.bagClassOps !== undefined) liveBagClassOps(host, snapshot, meta, t);
+    if (bagClassViewFromTable(host, meta)) {
+      host.declare(`declare ptr @scr_dyn_bag_class_view(ptr, ptr)`);
+      host.resolveThunkDefs.push(
+        `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize live stream value ${key}`,
+        `entry:`,
+        `  %view = tail call ptr @scr_dyn_bag_class_view(ptr %p, ptr ${adapter.bagClassOps!})`,
+        `  ret ptr %view`,
+        `}`,
+        ``,
+      );
+      host.journal?.built();
+      return adapter;
+    }
     // Every class below a stream class whose view is the runtime's alone
     // has that same view.
-    if (streamView === null && meta.hierarchy && meta.children.length) {
+    if (streamView === null && viewsDerived(host, meta)) {
       const pre = B.tmp();
       for (const line of classPreLines(meta, classStructSym(t.className), "%p", pre, host.sizeType))
         B.line(line.trimStart());
@@ -966,14 +1008,8 @@ export function streamTypedRefMaterializeAdapter(
     if (meta.def.tracksOwnFields) {
       host.declare(`declare ptr @scr_dyn_copy_property_descriptors(ptr, ptr)`);
       host.declare(`declare void @scr_dyn_release_v(ptr)`);
-      const { index } = classFieldIndex(meta, DYN_CLASS_PROPERTIES);
-      const slot = B.tmp(),
-        bag = B.tmp(),
+      const bag = instanceBag(host, B, meta, t),
         copied = B.tmp();
-      B.line(
-        `${slot} = getelementptr inbounds %${classStructSym(t.className)}, ptr %p, i64 0, i32 ${index}`,
-      );
-      B.line(`${bag} = load ptr, ptr ${slot}`);
       B.line(`${copied} = call ptr @scr_dyn_copy_property_descriptors(ptr ${out}, ptr ${bag})`);
       B.line(`call void @scr_dyn_release_v(ptr ${copied})`);
     }
@@ -1322,7 +1358,7 @@ export function streamTypedRefMaterializeAdapter(
           const undefinedTag = undefinedArmTag(field.type, host.unionsById);
           let skip: string | null = null;
           if (undefinedTag >= 0 && field.type.kind === "union") {
-            const absent = host.fieldAbsentTestIn(B, fieldValue, field.type.unionId);
+            const absent = host.fieldAbsentTestIn(B, fieldValue, field.type.unionId, true);
             skip = B.newLabel("live.record.absent");
             const set = B.newLabel("live.record.set");
             B.condBr(absent, skip, set);
@@ -1337,12 +1373,14 @@ export function streamTypedRefMaterializeAdapter(
             B.startBlock(set);
           }
           const boxed = host.streamTypedRefBoxValue(B, field.type, fieldValue);
+          const unset = skipIfUnsetUntyped(host.sizeType, B, field.type, boxed);
           B.line(
             `call void @scr_dyn_obj_set(ptr ${out}, ptr ${host.cstr(field.name)}, ${host.sizeType} ${Buffer.byteLength(field.name, "utf8")}, ptr ${boxed})`,
           );
-          if (skip !== null) {
-            B.br(skip);
-            B.startBlock(skip);
+          for (const label of [unset, skip]) {
+            if (label === null) continue;
+            B.br(label);
+            B.startBlock(label);
           }
         }
       });
@@ -1501,7 +1539,7 @@ function runtimeStreamViewAlone(host: LlvmEmitterContext, meta: LlClassMeta): bo
     meta.def.fields.length === 0 &&
     (meta.def.symbolFields?.length ?? 0) === 0 &&
     !liveClassOpsEligible(meta) &&
-    !liveBagClassOpsEligible(meta) &&
+    !liveBagClassOpsEligible(host, meta) &&
     meta.children.every((child) => runtimeStreamViewAlone(host, child))
   );
 }
@@ -1649,7 +1687,8 @@ function liveRecordOps(
     .filter(
       ({ field }) =>
         (field.type.kind === "union" && undefinedArmTag(field.type, host.unionsById) >= 0) ||
-        (field.optional === true && field.type.kind === "dyn"),
+        (field.optional === true && field.type.kind === "dyn") ||
+        unsetIsUndefined(field.type),
     );
   const hasLabels = optional.map(() => H.newLabel("live.record.has"));
   const always = H.newLabel("live.record.always");
@@ -1663,7 +1702,11 @@ function liveRecordOps(
     const value = loadField(H, field);
     let absent: string;
     if (field.type.kind === "union") {
-      absent = host.fieldAbsentTestIn(H, value, field.type.unionId);
+      absent = host.fieldAbsentTestIn(H, value, field.type.unionId, true);
+    } else if (unsetIsUndefined(field.type)) {
+      const boxed = host.streamTypedRefBoxValue(H, field.type, value);
+      absent = boxedUndefined(host.sizeType, H, boxed);
+      H.line(`call void ${releaseSym(host.shapeHost, { kind: "dyn" })}(ptr ${boxed})`);
     } else {
       absent = H.tmp();
       H.line(`${absent} = icmp eq ptr ${value}, ${host.dynAbsentRef()}`);
@@ -1709,7 +1752,7 @@ function liveRecordOps(
     ...setDefs,
     `@${names} = internal constant [${fields.length} x ptr] [${literals.join(", ")}]`,
     // Mutable: the runtime fills the key-array slot on first use.
-    `@${ops} = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr } { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"} }`,
+    `@${ops} = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8 } { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"}, i8 ${nativeDyn() ? 1 : 0} }`,
     ``,
   );
 }
@@ -1738,7 +1781,7 @@ function liveRecordSet(
   fields.forEach((field, position) => {
     S.startBlock(labels[position]!);
     const inline = host.inlineUnions.record(field.type);
-    if (inline) {
+    if (inline && !nativeDyn()) {
       S.br(refuse);
       return;
     }
@@ -1777,7 +1820,11 @@ function liveRecordSet(
       stored = S.tmp();
       S.line(`${stored} = zext i1 ${next} to i8`);
     }
-    if (isRefCounted(field.type)) {
+    if (inline) {
+      const { tag, bits } = unionBoxBits(S, next, next);
+      storeInlineUnion(S, fieldPtr, tag, bits);
+      S.line(`call void ${releaseSym(host.shapeHost, field.type)}(ptr ${next})`);
+    } else if (isRefCounted(field.type)) {
       const old = S.tmp();
       S.line(`${old} = load ptr, ptr ${fieldPtr}`);
       S.line(`store ptr ${stored}, ptr ${fieldPtr} ; takes ownership`);
@@ -1822,9 +1869,15 @@ function liveRecordOrderSelect(
     B.render(),
     `}`,
     ``,
-    `@${snapshot}_rops = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr } { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null }`,
+    `@${snapshot}_rops = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8 } { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null, i8 0 }`,
     ``,
   );
+}
+
+/** Whether a capsule of the class can hold an instance of a class below it, whose own view it then has. Where instances are
+ * boxed under their own class (class-capsules.ts) none does. */
+function viewsDerived(host: LlvmEmitterContext, meta: LlClassMeta): boolean {
+  return meta.hierarchy && meta.children.length > 0 && numberedClass(host, { kind: "object", className: meta.def.name }) === null;
 }
 
 /** Compiled classes whose instance views have no prototype object. Runtime
@@ -1856,7 +1909,7 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
   const literals = members.map((name) => `ptr ${host.internLiteral(name)}`);
   const descendants = (current: LlClassMeta): LlClassMeta[] =>
     current.children.flatMap((child) => [child, ...descendants(child)]);
-  const subclasses = meta.hierarchy ? descendants(meta).filter(liveClassOpsEligible) : [];
+  const subclasses = viewsDerived(host, meta) ? descendants(meta).filter(liveClassOpsEligible) : [];
   let exact = "null";
   if (subclasses.length > 0) {
     exact = `@${snapshot}_cexact`;
@@ -1947,9 +2000,10 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
       ``,
     );
   }
+  const ownBag = meta.def.tracksOwnFields === true && meta.root.def.name !== "%Error" && meta.def.fields.some((field) => field.name === DYN_CLASS_PROPERTIES);
   host.resolveThunkDefs.push(
     `@${names} = internal constant [${members.length} x ptr] [${literals.join(", ")}]`,
-    `@${ops} = internal constant { ptr, ${host.sizeType}, ptr, ptr, ptr, ${host.sizeType}, ptr, ptr } { ptr ${exact}, ${host.sizeType} ${members.length}, ptr @${names}, ptr ${className}, ptr ${stringTag}, ${host.sizeType} ${accessors.length}, ptr ${accessorNames}, ptr ${accessorGet} }`,
+    `@${ops} = internal constant { ptr, ${host.sizeType}, ptr, ptr, ptr, ${host.sizeType}, ptr, ptr, ${host.sizeType} } { ptr ${exact}, ${host.sizeType} ${members.length}, ptr @${names}, ptr ${className}, ptr ${stringTag}, ${host.sizeType} ${accessors.length}, ptr ${accessorNames}, ptr ${accessorGet}, ${host.sizeType} ${ownBag ? 1 : 0} }`,
     ``,
   );
 }
@@ -2023,11 +2077,49 @@ function classViewFields(meta: LlClassMeta): LlClassMeta["def"]["fields"] {
   );
 }
 
+/** Whether an instance of the class can be without its property bag until something asks for it. */
+function bagOnDemand(host: LlvmEmitterContext, meta: LlClassMeta): boolean {
+  return meta.root.def.name !== "%Error" && host.fnByName.has("%dyn.class.fieldNamed") && host.fnByName.has("%dyn.class.properties");
+}
+
+/** The property bag of instance `%p` of a class that tracks its fields (borrowed). An instance nothing has asked about yet has
+ * none, though it has the fields its construction defines: the program's own bag function gives it one
+ * (class-dynamic-dispatch.ts constructedFieldOrder). */
+function instanceBag(host: LlvmEmitterContext, B: BlockBuilder, meta: LlClassMeta, t: Extract<IrType, { kind: "object" }>): string {
+  const slot = B.tmp(),
+    bag = B.tmp();
+  B.line(
+    `${slot} = getelementptr inbounds %${classStructSym(t.className)}, ptr %p, i64 0, i32 ${classFieldIndex(meta, DYN_CLASS_PROPERTIES).index}`,
+  );
+  B.line(`${bag} = load ptr, ptr ${slot}`);
+  if (!bagOnDemand(host, meta)) return bag;
+  const kindp = B.tmp(),
+    kind = B.tmp(),
+    none = B.tmp(),
+    out = B.tmp(),
+    made = B.tmp();
+  const create = B.newLabel("bag.new"),
+    done = B.newLabel("bag.ok");
+  B.line(`${kindp} = getelementptr inbounds i8, ptr ${bag}, i64 8 ; ->kind`);
+  B.line(`${kind} = load i32, ptr ${kindp}`);
+  B.line(`${none} = icmp eq i32 ${kind}, ${DYN_KIND.UNDEF}`);
+  B.condBr(none, create, done);
+  B.startBlock(create);
+  host.declare(`declare void @scr_dyn_release_v(ptr)`);
+  const boxed = host.streamTypedRefBoxValue(B, t, "%p");
+  B.line(`${made} = call ptr @${mangleFunction("%dyn.class.properties")}(ptr ${boxed})`);
+  B.line(`call void @scr_dyn_release_v(ptr ${made})`);
+  B.br(done);
+  B.startBlock(done);
+  B.line(`${out} = load ptr, ptr ${slot}`);
+  return out;
+}
+
 /** Classes whose instance views the materializer builds from the property
  * bag and the prototype data alone (see liveBagClassOps): JavaScript classes
  * tracking their own fields, outside the Error and runtime families, with no
  * subclass whose view another materializer builds. */
-function liveBagClassOpsEligible(meta: LlClassMeta): boolean {
+function liveBagClassOpsEligible(host: LlvmEmitterContext, meta: LlClassMeta): boolean {
   return (
     meta.def.tracksOwnFields === true &&
     (meta.def.prototypeDataHelper !== undefined ||
@@ -2035,7 +2127,7 @@ function liveBagClassOpsEligible(meta: LlClassMeta): boolean {
     !meta.def.runtime &&
     !meta.root.def.runtime &&
     meta.root.def.name !== "%Error" &&
-    !(meta.hierarchy && meta.children.length > 0) &&
+    !viewsDerived(host, meta) &&
     meta.def.fields.some((field) => field.name === DYN_CLASS_PROPERTIES) &&
     !meta.def.fields.some(
       (field) =>
@@ -2045,73 +2137,58 @@ function liveBagClassOpsEligible(meta: LlClassMeta): boolean {
   );
 }
 
-/** The hooks of a bag-tracked class instance capsule
- * (ScrDynTypedBagClassOps). The materializer gives the instance's view
- * exactly the bag's string-keyed properties, the values of the declared
- * fields among them from their native slots, and the prototype these hooks
- * return, so a method call resolves without building the view. */
+/** Whether the runtime builds the class's view from its table alone (scr_dyn_bag_class_view): its properties are the bag's
+ * and its fields have string keys. */
+function bagClassViewFromTable(host: LlvmEmitterContext, meta: LlClassMeta): boolean {
+  return (
+    liveBagClassOpsEligible(host, meta) &&
+    (meta.def.symbolFields?.length ?? 0) === 0 &&
+    meta.def.fields.every((field) => inlineFieldTail(host, meta.def.name, field.name) === undefined)
+  );
+}
+
+/** The table of a bag-tracked class (ScrDynTypedBagClassOps). The
+ * instance's view has exactly the bag's string-keyed properties, the values
+ * of the declared fields among them from their native slots, and the
+ * prototype the table names, so a method call resolves without building the
+ * view. */
 function liveBagClassOps(
   host: LlvmEmitterContext,
   snapshot: string,
   meta: LlClassMeta,
   t: Extract<IrType, { kind: "object" }>,
 ): void {
-  const struct = classStructSym(t.className);
-  const bag = new BlockBuilder();
-  const slot = bag.tmp(),
-    value = bag.tmp();
-  bag.line(
-    `${slot} = getelementptr inbounds %${struct}, ptr %p, i64 0, i32 ${classFieldIndex(meta, DYN_CLASS_PROPERTIES).index}`,
-  );
-  bag.line(`${value} = load ptr, ptr ${slot}`);
-  bag.terminate(`ret ptr ${value}`);
-  const proto = new BlockBuilder();
-  const prototype = proto.tmp();
-  if (meta.def.instancePrototypeHelper) {
-    const receiver = proto.tmp();
-    proto.line(`${receiver} = call ptr ${vAdapters(host.shapeHost, t).retain}(ptr %p)`);
-    proto.line(
-      `${prototype} = call ptr @${mangleFunction(meta.def.instancePrototypeHelper)}(ptr ${receiver})`,
-    );
-  } else proto.line(`${prototype} = call ptr @${mangleFunction(meta.def.prototypeDataHelper!)}()`);
-  proto.terminate(`ret ptr ${prototype}`);
-  // Field `%i` of the view's field list, as the materializer boxes it.
-  const fields = classViewFields(meta);
-  const get = new BlockBuilder();
-  const cases = fields.map((_, i) => get.newLabel(`field.${i}`));
-  const none = get.newLabel("field.none");
-  get.terminate(
-    `switch ${host.sizeType} %i, label %${none} [ ${cases.map((label, i) => `${host.sizeType} ${i}, label %${label}`).join(" ")} ]`,
-  );
-  fields.forEach((field, i) => {
-    get.startBlock(cases[i]!);
-    const { boxed, nullable, fieldValue } = classFieldDynValue(host, get, meta, t, field);
+  const table = `${snapshot}_bops`;
+  let box: string | null = null;
+  if (bagOnDemand(host, meta)) {
+    box = classCapsuleBoxer(host, t);
+    if (box === null) {
+      box = `@${snapshot}_box`;
+      const B = new BlockBuilder();
+      B.terminate(`ret ptr ${host.streamTypedRefBoxValue(B, t, "%p")}`);
+      host.resolveThunkDefs.push(`define internal ptr ${box}(ptr %p) ${FN_ATTRS} { ; box a ${meta.def.name}`, B.render(), `}`, ``);
+    }
+  }
+  const prototype = meta.def.instancePrototypeHelper ?? meta.def.prototypeDataHelper!;
+  const entries = fieldEntries(host, table, meta, classViewFields(meta), (B, field) => {
+    const { boxed, nullable, fieldValue } = classFieldDynValue(host, B, meta, t, field);
     if (nullable) {
       host.declare(`declare void @scr_union_release(ptr)`);
-      get.line(`call void @scr_union_release(ptr ${fieldValue})`);
+      B.line(`call void @scr_union_release(ptr ${fieldValue})`);
     }
-    get.terminate(`ret ptr ${boxed}`);
+    B.terminate(`ret ptr ${boxed}`);
   });
-  get.startBlock(none);
-  get.terminate(`ret ptr null`);
-  const names = fields.map((field) => `ptr ${host.internLiteral(field.name)}`);
+  const header = [
+    tableRef(host, table, box),
+    tableRef(host, table, box === null ? null : `@${mangleFunction("%dyn.class.properties")}`),
+    tableRef(host, table, meta.def.instancePrototypeHelper ? vAdapters(host.shapeHost, t).retain : null),
+    tableRef(host, table, `@${mangleFunction(prototype)}`),
+    `i32 ptrtoint (ptr getelementptr (%${classStructSym(t.className)}, ptr null, i64 0, i32 ${classFieldIndex(meta, DYN_CLASS_PROPERTIES).index}) to i32)`,
+    `i32 ${entries.length}`,
+  ];
+  const list = `[${entries.length} x { i32, i32, i32 }]`;
   host.resolveThunkDefs.push(
-    `define internal ptr @${snapshot}_field(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; view field of ${meta.def.name}`,
-    get.render(),
-    `}`,
-    ``,
-    `@${snapshot}_fnames = internal constant [${names.length} x ptr] ${names.length ? `[${names.join(", ")}]` : "zeroinitializer"}`,
-  );
-  host.resolveThunkDefs.push(
-    `define internal ptr @${snapshot}_bag(ptr %p) ${FN_ATTRS} { ; property bag of ${meta.def.name}`,
-    bag.render(),
-    `}`,
-    ``,
-    `define internal ptr @${snapshot}_proto(ptr %p) ${FN_ATTRS} { ; view prototype of ${meta.def.name}`,
-    proto.render(),
-    `}`,
-    ``,
-    `@${snapshot}_bops = internal constant { ptr, ptr, ${host.sizeType}, ptr, ptr } { ptr @${snapshot}_bag, ptr @${snapshot}_proto, ${host.sizeType} ${fields.length}, ptr @${snapshot}_fnames, ptr @${snapshot}_field }`,
+    `@${table} = internal constant { i32, i32, i32, i32, i32, i32, ${list} } { ${header.join(", ")}, ${list} ${entries.length ? `[${entries.join(", ")}]` : "zeroinitializer"} }, align 4 ; ${llvmCommentText(meta.def.name)}`,
     ``,
   );
 }
@@ -2219,6 +2296,13 @@ export function streamFromArrayAdapter(
         B.startBlock(armLabels[i]!);
         const payload = emitUnionPeek(B, elemNullable, value);
         const armBoxed = B.tmp();
+        const boxer = classCapsuleBoxer(host, arm);
+        if (boxer !== null) {
+          B.line(`${armBoxed} = call ptr ${boxer}(ptr ${payload})`);
+          B.line(`store ptr ${armBoxed}, ptr ${boxedSlot}`);
+          B.br(join);
+          return;
+        }
         B.line(
           `${armBoxed} = call ptr ${typedRefConstructor(host.shapeHost, arm)}(ptr ${payload}, ptr ${rc.retain}, ptr ${rc.release}, ptr ${host.cstr(armKey)}, ${host.sizeType} ${Buffer.byteLength(armKey, "utf8")}, ptr @${armSnapshot}, ptr ${armCommit})`,
         );
@@ -2242,6 +2326,9 @@ export function streamFromArrayAdapter(
       boxed = B.tmp();
       B.line(`${boxed} = load ptr, ptr ${boxedSlot}`);
     }
+  } else if (typedRef && classCapsuleBoxer(host, elem) !== null) {
+    boxed = B.tmp();
+    B.line(`${boxed} = call ptr ${classCapsuleBoxer(host, elem)}(ptr ${value})`);
   } else if (typedRef) {
     boxed = B.tmp();
     const rc = vAdapters(host.shapeHost, elem);

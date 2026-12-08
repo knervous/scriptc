@@ -80,6 +80,9 @@ pub mod op {
     pub const CREATE_DRAW_LIST: u32 = 50; // id
     pub const SET_DRAW_LIST: u32 = 51; // id bucket_count staging_off len (DRAW_LIST_BUCKET_WORDS words per bucket)
     pub const DRAW_LIST: u32 = 52; // id (in a render pass, not a bundle)
+    // HTML-in-Canvas: an element's rendering into a texture, in queue order (GPUQueue.drawElementImageToTexture). The
+    // element is the host's id for it; an executor with no element painter refuses the op.
+    pub const DRAW_ELEMENT_IMAGE: u32 = 53; // texture element
 }
 
 /// Handle kinds (the executor keeps one table per kind).

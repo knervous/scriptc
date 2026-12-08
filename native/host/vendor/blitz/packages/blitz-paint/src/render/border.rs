@@ -614,6 +614,27 @@ impl ElementCx<'_, '_> {
 
         let path = match style {
             BorderStyle::None | BorderStyle::Hidden => return,
+            // [fork] `outline-offset`: a ring that far from the border box (inside it when negative), its corners the
+            // border's, as much rounder or sharper.
+            _ if outline.outline_offset.0 != 0 => {
+                let width = self.frame.outline_width;
+                let out = outline.outline_offset.to_f64_px() * self.scale + width / 2.0;
+                let ring = self.frame.border_box.inflate(out, out);
+                if ring.width() <= 0.0 || ring.height() <= 0.0 {
+                    return;
+                }
+                let radius = |r: Vec2| if r.x == 0.0 { 0.0 } else { (r.x + out).max(0.0) };
+                let radii = &self.frame.border_radii;
+                let radii = kurbo::RoundedRectRadii::new(
+                    radius(radii.top_left),
+                    radius(radii.top_right),
+                    radius(radii.bottom_right),
+                    radius(radii.bottom_left),
+                );
+                let ring = kurbo::RoundedRect::from_rect(ring, radii);
+                scene.stroke(&Stroke::new(width).with_join(Join::Miter), self.transform, color, None, &ring);
+                return;
+            }
             BorderStyle::Solid => self.frame.outline(),
 
             // TODO: Implement other border styles

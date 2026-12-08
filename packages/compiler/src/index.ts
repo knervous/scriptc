@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { migrationManifest, planMigration, sourceRewriteFor, type MigrationLevel } from "./migrate/engine.js";
-import { getSourceRewrite, setSourceRewrite } from "./frontend/program.js";
+import { migrationManifest, planMigration, sourceRewriteFor, type MigrationLevel, type MigrationOptions, type MigrationPlan } from "./migrate/engine.js";
+import { getCatchSetting, getSourceRewrite, setCatchSetting, setSourceRewrite, sourceRewriteIdentity, withSyntaxRewritten } from "./frontend/program.js";
 import type { PartialFence } from "./partial/partial.js";
 import { writeFileSync as writeMigrationManifest } from "node:fs";
 import { staticPlainSiteProfile } from "./backend/wasmgc/static-plain-sites.js";
@@ -9,8 +9,10 @@ import { analyzeKernels } from "./backend/wgsl/analysis.js";
 import { intrinsicModule } from "./ir/intrinsic-libraries.js";
 import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
-import { pageWorkerPieces } from "./frontend/page-worker-pieces.js";
-import { setBatchRoots, setBrowserTarget, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setTsFences, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc } from "./frontend/browser-target.js";
+import { pageProgramConfig, pageWorkerPieces } from "./frontend/page-worker-pieces.js";
+import { programAssets, recordProgramAsset, resetProgramAssets } from "./frontend/program-assets.js";
+import { type DefinedValue, setBatchRoots, setBrowserTarget, setHostCallChecks, setProcessModules, setNodeFetchModules, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setNodeHost, setNodeBuiltinsNative, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setTsFences, setTsUntyped, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setSourceTextRoot, llvmLaneTarget, setProjectConfig, setDeferredSink, setProjectLib, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc, setPageEngine } from "./frontend/browser-target.js";
+import { repositoryAround } from "./source-root.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
 import { prepareExecutableModule } from "./executable/prepare.js";
@@ -23,7 +25,7 @@ export type { CompileOutputKind, CompileBaseOptions, CompileOptions, CompileSour
 import { compilePackedLibrary } from "./backend/library-pack.js";
 import { InternalCompilerError } from "./errors.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { clearCcCaches, configuredTargetPlatform, type NativeArtifactDependency } from "./backend/native-toolchain.js";
 import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache } from "./backend/build-cache.js";
@@ -48,6 +50,7 @@ import type { NativeLinkFeatures } from "./backend/native-link-info.js";
 import { createNativeLinkInfo } from "./backend/native-link-info.js";
 import { RuntimePackError } from "./backend/runtime-pack.js";
 import { createNativeLinkPlan } from "./backend/link-plan.js";
+import { foldingLinkerArgs } from "./backend/lld.js";
 import {
   executableLinkerEnvironmentFingerprint,
   linkNativeExecutable,
@@ -68,10 +71,11 @@ import {
 } from "./library/sidecar.js";
 import { type IrModule, type SrcLoc } from "./ir/ir.js";
 import { moduleFetchesNatively, moduleRuntimeFeatures } from "./ir/runtime-features.js";
-import { hostReach } from "./backend/host-features.js";
+import { hostReach, mergeHostReach } from "./backend/host-features.js";
 import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
 import { profileRecordPass, VALUE_KINDS } from "./ir/profile-record.js";
+import { coldFunctions, countFunctions, type FunctionDecision } from "./profile/functions.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
 import { intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
@@ -266,11 +270,14 @@ export function analyze(entryPath: string, opts: AnalyzeOptions = {}): AnalyzeRe
   setLlvmLane(false);
   setWasmGcLane(false);
   setHostModules([]);
+  setNodeHost(browser && (opts as { nodeHost?: boolean }).nodeHost === true);
+  setNodeBuiltinsNative((opts as { nodeBuiltins?: string }).nodeBuiltins === "native");
   setHostModuleSchemes(undefined);
   setNativeDyn(browser && opts.dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && (opts as { experimentalPageBuffersStayPage?: boolean }).experimentalPageBuffersStayPage === true);
   setTsFences((opts as { experimentalTsFences?: boolean }).experimentalTsFences === true && (opts as { release?: boolean }).release !== true);
+  setTsUntyped((opts as { experimentalTsUntyped?: boolean }).experimentalTsUntyped === true);
   setUndefinedSlots((opts as { experimentalUndefinedSlots?: boolean }).experimentalUndefinedSlots !== false);
   setCheckedJsdoc(browser && checkedJsdocRequested(opts as { experimentalCheckedJsdoc?: boolean }));
   setInterfaceClassArms(opts.interfaceClassArms ?? browser);
@@ -284,6 +291,7 @@ const nodeFrontend: FrontendFactory = (entry, npmStatic, externalTypes, libraryN
 
 /** The whole pipeline: load → preflight → lower → validate → emit LLVM → link. */
 function clearCompileSessionCaches(): void {
+  resetProgramAssets();
   clearResolveCaches();
   clearCcCaches();
   clearSidecarCaches();
@@ -328,7 +336,12 @@ async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions)
   if (found.length === 0) return null;
   const dir = join(opts.outDir, ".scriptc-worker-pieces");
   await mkdir(dir, { recursive: true });
-  const pieces: { name: string; entry: string; object: string }[] = [];
+  // Each worker module compiles under the page program's config: the paths, types and options its imports were
+  // written against, whatever config sits nearest the worker's own file.
+  const projectConfigFile = opts.projectConfig ?? pageProgramConfig(entryPath);
+  const pieces: { name: string; entry: string; object: string; features?: EarlyExecutableNativeFeatures }[] = [];
+  const failed: CompileRequestResult[] = [];
+  const pieceAssets: string[] = [];
   for (const piece of found) {
     const object = join(dir, `${piece.name}.o`);
     const r = await compile(piece.source, {
@@ -339,21 +352,86 @@ async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions)
       nativeEntry: { symbol: piece.entry, runsLoop: false },
       threadInstances: true,
       workerPieces: [],
+      ...(projectConfigFile ? { projectConfig: projectConfigFile } : {}),
     } as CompileRequestOptions);
-    if (!r.ok) return r;
-    pieces.push({ name: piece.name, entry: piece.entry, object });
+    if (!r.ok) failed.push(r);
+    else {
+      const features = r.artifact.kind === "obj" ? r.artifact.linkFeatures : undefined;
+      pieces.push({ name: piece.name, entry: piece.entry, object, ...(features === undefined ? {} : { features }) });
+      pieceAssets.push(...((r as { assets?: readonly string[] }).assets ?? []));
+    }
   }
-  return compile(entryPath, { ...opts, threadInstances: true, workerPieces: pieces });
+  if (failed.length === 0) {
+    const page = await compile(entryPath, { ...opts, threadInstances: true, workerPieces: pieces });
+    // The files the workers reach by URL ship with the page program's (frontend/program-assets.ts).
+    const assets = [...new Set([...pieceAssets, ...((page as { assets?: readonly string[] }).assets ?? [])])].sort();
+    if (page.ok && assets.length > 0) Object.assign(page, { assets });
+    return page;
+  }
+  // A piece that does not compile fails the build. Every piece was tried, and the page program is checked as far as
+  // its LLVM IR (nothing to link), so one build reports every refusal at once (a partial build fences them in one
+  // round). The check runs on the LLVM lane, as the executable's build does: the lane decides what the page program's
+  // modules lower to (and which declaration twins its checker reads), so a check on another lane would report refusals
+  // the build does not have and miss ones it does.
+  const page = await compile(entryPath, {
+    ...(opts as CompileBaseOptions),
+    outputKind: "llvm",
+    outDir: dir,
+    outPath: join(dir, "page-program.ll"),
+    threadInstances: true,
+    workerPieces: [],
+  } as CompileRequestOptions);
+  const [first, ...rest] = [...failed, page].filter((r): r is Extract<CompileRequestResult, { ok: false }> => !r.ok);
+  if (first === undefined) throw new Error("buildWorkerPieces: a worker piece failed without a failed result");
+  const sourceTexts = new Map<string, string>();
+  for (const r of [first, ...rest]) for (const [file, text] of r.sourceTexts) sourceTexts.set(file, text);
+  return { ...first, diagnostics: [first, ...rest].flatMap((r) => r.diagnostics), sourceTexts };
 }
+
+export { readFunctionCounts, writeFunctionProfile } from "./profile/functions.js";
 
 /** scriptw project-gen (profile/project-gen.ts) with the record build compiled here: the config's compile options, a
  * dev build (exploring needs no optimizer), and the observation points. */
 export async function runProjectGen(config: import("./profile/project-gen.js").ProjectGenConfig, opts: { force?: boolean; log?: (line: string) => void } = {}) {
   const { projectGen } = await import("./profile/project-gen.js");
-  return projectGen(config, async (entry, outPath, options) => {
+  // The libraries the project's tsconfig names, as tsc checks it: its classes may implement an older Map or Set.
+  config = { ...config, compile: { projectLib: true, ...config.compile } };
+  let listed = false;
+  const run = projectGen(config, async (entry, outPath, options) => {
     const r = await compile(entry, { outputKind: "wasmgc", browser: true, dynModel: "native", conditions: ["wasmgc"], ...options,
       profileRecord: true, release: false, optimization: "dev", outPath, outDir: join(dirname(outPath), "gen") } as CompileRequestOptions);
-    return { ok: r.ok, ...(r.ok ? {} : { message: r.diagnostics.slice(0, 3).map((d) => d.message).join("; ") }), ...((r as { partial?: PartialFence[] }).partial ? { fences: (r as { partial?: PartialFence[] }).partial } : {}) };
+    listed = !r.ok;
+    return { ok: r.ok, ...(r.ok ? {} : { message: r.diagnostics.slice(0, 3).map((d) => d.message).join("; ") }), ...((r as { partial?: PartialFence[] }).partial ? { fences: (r as { partial?: PartialFence[] }).partial } : {}),
+      refusals: (r as { partialRefusals?: readonly ScrDiagnostic[] }).partialRefusals ?? (r.ok ? [] : r.diagnostics) };
+  }, opts);
+  // A build no longer asks for project-gen once it ran, or listed the refusals it could not build around.
+  const ran = async (): Promise<void> => {
+    const { noteProjectGenRan } = await import("./profile/check.js");
+    const npmStatic = config.compile?.["npmStatic"];
+    await noteProjectGenRan(config.entry, config.out ?? join(dirname(resolve(config.entry)), ".scriptw", "gen"), Array.isArray(npmStatic) ? npmStatic as string[] : []);
+  };
+  try { const result = await run; await ran(); return result; } catch (e) { if (listed) await ran(); throw e; }
+}
+
+/** project-gen --electron (electron/electron-gen.ts): every layer of an Electron app compiled, and the app to package
+ * written with generic loaders. Each layer builds as a release browser build (Node realms with the Node host realm). */
+export async function runElectronGen(config: import("./electron/electron-gen.js").ElectronGenConfig, opts: { log?: (line: string) => void } = {}) {
+  const { electronGen } = await import("./electron/electron-gen.js");
+  return electronGen(config, async (entry, outPath, options) => {
+    const r = await compile(entry, { conditions: ["wasmgc"], ...options, outPath, outDir: dirname(outPath) } as CompileRequestOptions);
+    return { ok: r.ok, ...(r.ok ? {} : { message: r.diagnostics.slice(0, 3).map((d) => `${d.code ? `${d.code} ` : ""}${d.message}`).join("; ") }), ...((r as { partial?: PartialFence[] }).partial ? { fences: (r as { partial?: PartialFence[] }).partial } : {}) };
+  }, opts);
+}
+
+/** project-gen --electron --native (electron/electron-native.ts): the whole app compiled into one executable on the
+ * native Electron host (the LLVM backend), its pages on the host's Blitz document. */
+export async function runElectronNativeGen(config: import("./electron/electron-native.js").ElectronNativeConfig, opts: { log?: (line: string) => void } = {}) {
+  const { electronNativeGen } = await import("./electron/electron-native.js");
+  return electronNativeGen(config, async (entry, outPath, options) => {
+    const r = await compile(entry, { conditions: ["wasmgc"], ...options, outPath, outDir: dirname(outPath) } as CompileRequestOptions);
+    if (!r.ok) return { ok: false, message: r.diagnostics.slice(0, 3).map((d) => `${d.code ? `${d.code} ` : ""}${d.message}${d.loc?.file ? ` (${d.loc.file})` : ""}`).join("; ") };
+    const { binaryPath, assets, partial } = r as { binaryPath?: string; assets?: readonly string[]; partial?: PartialFence[] };
+    return { ok: true, ...(binaryPath ? { binaryPath } : {}), ...(assets ? { assets } : {}), ...(partial ? { fences: partial } : {}) };
   }, opts);
 }
 
@@ -362,15 +440,19 @@ export async function runProjectGen(config: import("./profile/project-gen.js").P
  * read and the stale ones (sources edited since). */
 async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions, profileDir: string): Promise<CompileRequestResult> {
   const { readOverlay } = await import("./profile/overlay.js");
-  const { profile: _profile, ...rest } = opts as CompileRequestOptions & { profile?: string };
+  const { profile: _profile, ...others } = opts as CompileRequestOptions & { profile?: string };
+  const functionProfile = join(resolve(profileDir), "profile.json");
+  const rest = existsSync(functionProfile) ? { ...others, functionProfile } : others;
   const overlay = readOverlay(profileDir);
   if (overlay === null) return compile(entryPath, rest as CompileRequestOptions);
-  const outer = getSourceRewrite();
+  const outer = getSourceRewrite(), outerIdentity = sourceRewriteIdentity();
   setSourceRewrite(outer ? (path, text) => { const t = outer(path, text) ?? text; return overlay.rewrite(path, t) ?? (t === text ? undefined : t); } : overlay.rewrite);
+  const catches = getCatchSetting();
+  if (overlay.catchesAnnotated) setCatchSetting("annotated");
   try {
     const result = await compile(entryPath, rest as CompileRequestOptions);
     return Object.assign(result, { overlay: { used: [...overlay.used].sort(), stale: [...overlay.stale].sort() } });
-  } finally { setSourceRewrite(outer); }
+  } finally { setSourceRewrite(outer, outerIdentity); setCatchSetting(catches); }
 }
 
 /** compile() as a partial build (CompileOptions.partial, partial/partial.ts): a refusal fences the smallest function or
@@ -379,33 +461,60 @@ async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions
 async function compilePartial(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
   const { buildPartial } = await import("./partial/partial.js");
   const { partial: _partial, ...rest } = opts as CompileRequestOptions & { partial?: boolean };
-  const outer = getSourceRewrite();
-  const read = (path: string): string => { const raw = readFileSync(path, "utf8"); return outer?.(path, raw) ?? raw; };
+  const outer = getSourceRewrite(), outerIdentity = sourceRewriteIdentity();
+  // The text the checker reads, which the refusals' offsets point into: a .tsx file's JSX is rewritten into calls (with
+  // an import before its first line), so its offsets are not the file's on disk, and its fences go into that text.
+  const read = (path: string): string => { const raw = readFileSync(path, "utf8"); return withSyntaxRewritten(path, outer?.(path, raw) ?? raw); };
   try {
-    const { result, fences, rounds, texts } = await buildPartial(async (rewrite) => {
-      setSourceRewrite(rewrite ? (path, text) => rewrite(path, text) ?? outer?.(path, text) : outer);
+    const { result, fences, rounds, texts, refusals } = await buildPartial(async (rewrite, fenced) => {
+      if (rewrite) setSourceRewrite((path, text) => rewrite(path, text) ?? outer?.(path, text), textIdentity([outerIdentity, ...[...fenced].flat()]));
+      else setSourceRewrite(outer, outerIdentity);
       return compile(entryPath, rest as CompileRequestOptions) as Promise<CompileRequestResult & { ok: boolean; diagnostics?: ScrDiagnostic[] }>;
     }, read);
     const outPath = (opts as { outPath?: string }).outPath;
     if (outPath !== undefined && result.ok) writeMigrationManifest(`${outPath}.partial.json`, JSON.stringify({ rounds, fences }, null, 1) + "\n");
     // partialSources: each fenced file's text as compiled (internal; project-gen's overlay copies them).
-    return Object.assign(result, { partial: fences, partialSources: texts });
-  } finally { setSourceRewrite(outer); }
+    // partialRefusals: what the program as written was refused for (internal; project-gen's refusals.json).
+    return Object.assign(result, { partial: fences, partialSources: texts, partialRefusals: refusals });
+  } finally { setSourceRewrite(outer, outerIdentity); }
 }
+
+const textIdentity = (parts: readonly string[]): string => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 /** compile() with the migration rules as a preprocessor (CompileOptions.migrate): plan and verify the edits, compile with
  * them applied through the checker's file shadow, and record them beside the output. */
 async function compileMigrated(entryPath: string, opts: CompileRequestOptions, level: MigrationLevel): Promise<CompileRequestResult> {
   const npmStatic = (opts as { npmStatic?: readonly string[] | "auto" }).npmStatic;
+  // The edits are checked as the build checks the program: its target, its libraries, its host modules.
+  const settings = await compileProgram(entryPath, opts, true);
+  if (!settings.ok) return settings;
   const plan = planMigration(entryPath, { level, ...(Array.isArray(npmStatic) ? { npmStatic } : {}) });
-  setSourceRewrite(plan.kept.length ? sourceRewriteFor(plan.kept) : null);
+  setSourceRewrite(plan.kept.length ? sourceRewriteFor(plan.kept) : null, textIdentity([JSON.stringify(plan.kept)]));
+  const catches = getCatchSetting();
+  if (plan.catchesAnnotated) setCatchSetting("annotated");
   try {
     const { migrate: _level, ...rest } = opts as CompileRequestOptions & { migrate?: MigrationLevel };
     const result = await compile(entryPath, rest as CompileRequestOptions);
     const outPath = (opts as { outPath?: string }).outPath;
-    if (outPath !== undefined && result.ok) writeMigrationManifest(`${outPath}.migrate.json`, JSON.stringify(migrationManifest(plan, level), null, 1) + "\n");
+    // (A refused build's list too: it says which edits the refusals are left after.)
+    if (outPath !== undefined) writeMigrationManifest(`${outPath}.migrate.json`, JSON.stringify(migrationManifest(plan, level), null, 1) + "\n");
     return result;
-  } finally { setSourceRewrite(null); }
+  } finally { setSourceRewrite(null); setCatchSetting(catches); }
+}
+
+/** The migration rules' plan for `entryPath`, checked as a build with `opts` checks the program (its target, its libraries,
+ * its compiled-in packages). A program that uses the DOM and was not said to be a page program is read as one; `browser` in
+ * the answer says which it was. */
+export async function planBuildMigration(entryPath: string, rules: Omit<MigrationOptions, "npmStatic">, opts: CompileRequestOptions): Promise<MigrationPlan & { browser: boolean }> {
+  const npmStatic = (opts as { npmStatic?: readonly string[] | "auto" }).npmStatic;
+  const planAs = async (browser: boolean): Promise<MigrationPlan & { browser: boolean }> => {
+    const settings = await compileProgram(entryPath, { ...opts, outputKind: "wasmgc", outDir: ".", ...(browser ? { browser: true, dynModel: (opts as { dynModel?: string }).dynModel ?? "native", projectLib: true } : { experimentalTsNativeAny: false }) } as CompileRequestOptions, true);
+    if (!settings.ok) throw new Error(settings.diagnostics.map((d) => d.message).join("; "));
+    return { ...planMigration(entryPath, { ...rules, ...(Array.isArray(npmStatic) ? { npmStatic } : {}) }), browser };
+  };
+  const asked = (opts as { browser?: boolean }).browser;
+  const plan = await planAs(asked === true);
+  return asked === undefined && plan.before?.groups.some((g) => /compiler option to include 'dom'/.test(g.example)) ? planAs(true) : plan;
 }
 
 export function compile(
@@ -418,6 +527,7 @@ export function compile(
 ): Promise<CompileExecutableResult>;
 export function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult>;
 export async function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
+  if (opts.smallCode === true && opts.outputKind === "wasmgc") return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "smallCode is for native builds", entryPath)], sourceTexts: new Map() };
   {
     const profileDir = (opts as { profile?: string }).profile;
     if (profileDir !== undefined) return compileWithOverlay(entryPath, opts, profileDir);
@@ -432,6 +542,16 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     if (pieced !== null) return pieced;
   }
   clearCompileSessionCaches();
+  const result = await compileProgram(entryPath, opts);
+  // A native page program's files reached by URL (frontend/program-assets.ts), which ship beside the executable.
+  const assets = programAssets();
+  if (result.ok && assets.length > 0) Object.assign(result, { assets });
+  return result;
+}
+
+/** compile() for one program: its options checked, then lowered and emitted (or restored from the build cache).
+ * `settingsOnly` stops once the options are checked and in force: the frontend then reads the program as this build would. */
+async function compileProgram(entryPath: string, opts: CompileRequestOptions, settingsOnly = false): Promise<CompileRequestResult> {
   // threads=shared without a link contract of its own (docs/capabilities.md §4.4): the module imports a shared
   // env.memory that every worker's instance runs on, and the entry's exported functions are the calls a host makes on
   // each worker (thread-build.ts). threads=auto needs the single-threaded consumer variant (§4.3), which is not built yet.
@@ -453,16 +573,30 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     setLlvmLane(kind === undefined || kind === "exe" || kind === "obj" || kind === "llvm" || kind === "asm");
     setWasmGcLane(kind === "wasmgc");
   }
+  setPageEngine(opts.host === "quickjs");
   setHostModules((opts as { hostModules?: readonly string[] }).hostModules ?? []);
+  setHostCallChecks(opts.hostCallChecks ?? []);
+  setNodeHost(browser && (opts as { nodeHost?: boolean }).nodeHost === true);
+  setNodeBuiltinsNative((opts as { nodeBuiltins?: string }).nodeBuiltins === "native");
   setNativeDyn(browser && (opts as { dynModel?: string }).dynModel === "native");
   setNativeAny(browser && opts.dynModel === "native" && opts.experimentalTsNativeAny === true);
   setPageBuffersStayPage(browser && opts.dynModel === "native" && opts.experimentalPageBuffersStayPage === true);
   setTsFences((opts as { experimentalTsFences?: boolean }).experimentalTsFences === true && (opts as { release?: boolean }).release !== true);
+  setTsUntyped((opts as { experimentalTsUntyped?: boolean }).experimentalTsUntyped === true);
   setUndefinedSlots(opts.experimentalUndefinedSlots !== false);
   setCheckedJsdoc(browser && checkedJsdocRequested(opts));
   setHostHandles(browser && opts.dynModel === "native" && opts.hostHandles === true);
   setStripSourceSites(opts.stripSourceSites === true);
   setSourcePathPrefixMap(opts.sourcePathPrefixMap ?? []);
+  setSourceTextRoot(opts.sourceTextRoot === false ? null
+    : opts.sourceTextRoot !== undefined ? resolve(opts.sourceTextRoot)
+      : llvmLaneTarget() && opts.optimization !== "dev" && opts.sourcePathPrefixMap === undefined ? repositoryAround(entryPath) : null,
+  (folder) => existsSync(join(folder, "package.json")));
+  setProjectLib(opts.projectLib === true);
+  setDeferredSink(opts.onDeferred ?? null);
+  setProcessModules(opts.processModules ?? null);
+  setNodeFetchModules(opts.nodeFetchModules ?? null);
+  setProjectConfig(opts.projectConfig === undefined ? null : resolve(opts.projectConfig));
   setStrictHostModules(opts.strictHostModules === true);
   setHostModuleSchemes(opts.hostModuleSchemes);
   // Class arms are the WasmGC lanes' structural-type model (browser or not): without them a class instance entering a
@@ -475,14 +609,14 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
     && !(opts as { wasmLink?: WasmGcLink }).wasmLink?.sharedRuntime)
     opts = { ...opts, experimentalJsConstructorStructs: true };
   {
-    // define: validated up front (a free dotted name to a JSON literal).
-    const table = new Map<string, string | number | boolean | null>();
+    // define: validated up front (a free dotted name to a JSON value; an object or array is kept as its text).
+    const table = new Map<string, DefinedValue>();
     for (const [key, text] of Object.entries(opts.define ?? {})) {
       let value: unknown;
       try { value = JSON.parse(text); } catch { value = undefined; }
-      if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(key) || !(value === null || ["string", "number", "boolean"].includes(typeof value)))
-        return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", `define: '${key}' must be a dotted name mapped to the JSON text of a string, number, boolean or null`, entryPath)], sourceTexts: new Map() };
-      table.set(key, value as string | number | boolean | null);
+      if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(key) || value === undefined)
+        return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", `define: '${key}' must be a dotted name mapped to JSON text`, entryPath)], sourceTexts: new Map() };
+      table.set(key, value !== null && typeof value === "object" ? { json: JSON.stringify(value) } : value as string | number | boolean | null);
     }
     setDefines(table);
   }
@@ -492,6 +626,9 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   // An object (outputKind "ir" with objectUnit), or IR handed to an in-process emitter (objectIrSink), is WasmGC output too.
   // SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY=1: the LLVM lane takes native-any too (the native host island experiment).
   const llvmNativeAny = process.env["SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY"] === "1" && (opts.outputKind === "obj" || opts.outputKind === "exe" || opts.outputKind === "llvm" || opts.outputKind === undefined);
+  if ((opts as { nodeBuiltins?: string }).nodeBuiltins === "native" && (opts as { outputKind?: string }).outputKind === "wasmgc") {
+    return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "nodeBuiltins \"native\" needs the LLVM lane: WasmGC has no Node library, so a WasmGC Node realm takes its builtins from the host", entryPath)], sourceTexts: new Map() };
+  }
   if (opts.experimentalTsNativeAny && !llvmNativeAny && (!browser || opts.dynModel !== "native" || (opts.outputKind !== "wasmgc" && !(opts.outputKind === "ir" && (opts.objectUnit || opts.objectIrSink)))))
     return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalTsNativeAny requires browser native WasmGC", entryPath)], sourceTexts: new Map() };
   if (opts.experimentalOpaquePageExpandos && (!browser || opts.dynModel !== "native" || opts.outputKind !== "wasmgc"))
@@ -569,6 +706,7 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   }
   setBatchRoots(process.env.SCRIPTC_SHARE_TS7_HOST === "1" ? (opts as { batchRoots?: readonly string[] }).batchRoots ?? null : null);
   if (browser) opts = { ...opts, dynamic: true };
+  if (settingsOnly) return { ok: true } as CompileRequestResult;
   const frontendInputs = new FrontendInputTracker();
   return frontendInputs.run(() => compileTracked(entryPath, opts, frontendInputs));
 }
@@ -616,13 +754,34 @@ function executableNativeFeatures(
   };
 }
 
+/** A page program's link features with those of its worker pieces: one link serves the program and the pieces beside
+ * it, so a runtime unit or a host service that only a worker reaches links too. */
+function withWorkerPieceFeatures(
+  program: EarlyExecutableNativeFeatures,
+  pieces: readonly { features?: EarlyExecutableNativeFeatures }[],
+): EarlyExecutableNativeFeatures {
+  const merged = { ...program };
+  for (const { features } of pieces) {
+    if (features === undefined) continue;
+    const { backend: _backend, optimization: _optimization, hostReach: reach, ...link } = features;
+    for (const name of Object.keys(link) as (keyof NativeLinkFeatures)[]) {
+      if (link[name] === true) merged[name] = true;
+    }
+    if (reach !== undefined) merged.hostReach = merged.hostReach === undefined ? reach : mergeHostReach(merged.hostReach, reach);
+  }
+  return merged;
+}
+
 /** The host options of a compile (host-island.ts). */
 function hostLinkOptions(opts: CompileRequestOptions): HostLinkOptions {
   return {
     ...(opts.host === undefined ? {} : { host: opts.host }),
     ...(opts.hostLib === undefined ? {} : { hostLib: opts.hostLib }),
+    ...(opts.hostLibWasm === undefined ? {} : { hostLibWasm: opts.hostLibWasm }),
+    ...(opts.hostLibNet === undefined ? {} : { hostLibNet: opts.hostLibNet }),
     ...(opts.hostLinkArgs === undefined ? {} : { hostLinkArgs: opts.hostLinkArgs }),
     ...(opts.hostFeatures === undefined ? {} : { hostFeatures: opts.hostFeatures }),
+    ...(opts.wasmJit === true ? { wasmJit: true } : {}),
     ...(opts.explainHost === true ? { explainHost: true } : {}),
   };
 }
@@ -637,6 +796,26 @@ function linkFeatureOptions(features: EarlyExecutableNativeFeatures): NativeLink
  * (and for textual output, which shows that code): sanitizer attributes,
  * the low allocator window, inline refcount fast paths for optimized
  * builds, the start-up section and the x86-64-v3 copies of --cpu-dispatch. */
+/** What a native build does with its functions' profile (profile/functions.ts): counts them, or compiles the cold ones for
+ * size (`smallCode`: all but the hot ones). A profile without `functions` (a page's types) changes nothing here. */
+function nativeFunctionProfile(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: ReadonlyMap<string, string>): { module: IrModule; options: Partial<LlvmTargetOptions> } {
+  const texts = new Map<string, string | undefined>();
+  const textOf = (file: string): string | undefined => {
+    if (!texts.has(file)) { let t = sourceTexts.get(file); try { t ??= readFileSync(file, "utf8"); } catch { /* a generated module */ } texts.set(file, t); }
+    return texts.get(file);
+  };
+  const from = (root: string) => (file: string): string => relative(root, file).split(sep).join("/");
+  if (opts.profileRecord === true) {
+    const root = resolve(opts.profileRoot ?? dirname(resolve(entryPath))), counted = countFunctions(mod, textOf, from(root));
+    return { module: counted.module, options: { countedFunctions: { program: from(root)(resolve(entryPath)), functions: counted.functions } } };
+  }
+  if (opts.optimization === "dev") return { module: mod, options: {} };
+  const profile = opts.functionProfile === undefined ? {} : JSON.parse(readFileSync(opts.functionProfile, "utf8")) as { root?: string; functions?: FunctionDecision[] };
+  if (profile.functions === undefined && opts.smallCode !== true) return { module: mod, options: {} };
+  const root = resolve(dirname(opts.functionProfile ?? entryPath), profile.root ?? ".");
+  return { module: mod, options: { coldFunctions: coldFunctions(mod, profile.functions ?? [], textOf, from(root), opts.smallCode === true) } };
+}
+
 function nativeEmissionOptions(
   opts: CompileRequestOptions,
   buildPlatform: string,
@@ -667,6 +846,7 @@ async function compileExecutableNative(
   programPartitions: readonly string[] = [],
   host: HostLinkOptions = {},
   androidMain = false,
+  small = false,
 ): Promise<void> {
   const programIsObject = /\.(?:o|obj)$/.test(llvmPath);
   const codegenTarget = programIsObject && !sanitize
@@ -695,12 +875,13 @@ async function compileExecutableNative(
       ffi,
       optimization: features.optimization ?? "release",
       ...(strip ? { strip: true } : {}),
+      ...(small && features.optimization !== "dev" ? { small: true } : {}),
       ...(windowsSubsystem === undefined ? {} : { windowsSubsystem }),
       programObjectDependencies,
       host: reach === undefined ? host : { ...host, reach },
     });
     const cacheableLinker =
-      onArtifactReady !== undefined && ffi === null && platformLinkerSupportsPersistentCache(
+      onArtifactReady !== undefined && ffi === null && !(small && runtimePackTarget.platform === "darwin") && platformLinkerSupportsPersistentCache(
         process.env,
         runtimePackTarget,
       );
@@ -797,6 +978,7 @@ async function emitNativeProgramObject(
       sourcePath: entryPath,
       optimization: opts.optimization === "dev" ? "0" : "2",
       ...(opts.sanitize === undefined ? {} : { sanitize: opts.sanitize }),
+      ...(foldsEqualFunctions(opts) ? { addressSignificance: true } : {}),
       partitions,
     });
     return {
@@ -809,6 +991,12 @@ async function emitNativeProgramObject(
     await removeNativeProgramObject(linkPath, nativePartitionPaths(linkPath, partitions).slice(1));
     throw error;
   }
+}
+
+/** Whether the program's link folds equal functions (lld.ts), which needs its objects' address-significance tables. */
+function foldsEqualFunctions(opts: CompileRequestOptions): boolean {
+  const target = opts.smallCode === true && opts.optimization !== "dev" ? nativeCodegenTarget() : null;
+  return target !== null && foldingLinkerArgs(target).length !== 0;
 }
 
 function usesPrecompiledRuntimePack(
@@ -845,6 +1033,7 @@ async function prepareExecutableInput(
   const prepared = prepareExecutableModule(entryPath, opts, ffi, buildPlatform, nodeFrontend, timing);
   if (!prepared.ok) return prepared;
   const { mod, sourceTexts } = prepared;
+  opts.onLowered?.(mod);
 
   const stem = basename(entryPath).replace(/\.(ts|mts|cts|js|mjs|cjs)$/, "");
   const defaultSourcePaths = {
@@ -912,10 +1101,12 @@ async function prepareExecutableInput(
   if (outputKind === "wasmgc" && opts.emitIr && opts.outPath) await writeFile(`${opts.outPath}.ir`, serializeModule(mod, true));
   if (outputKind === "wasmgc") return emitWasmGcArtifacts(mod, opts, entryPath, sourceTexts, profileSites);
 
+  const functions = nativeFunctionProfile(mod, opts, entryPath, sourceTexts);
   if (outputKind === "llvm" || outputKind === "asm" || outputKind === "obj") {
     let llvm: string | readonly string[];
     try {
-      llvm = emitLlvmModuleSource(mod, {
+      llvm = emitLlvmModuleSource(functions.module, {
+        ...functions.options,
         targetTriple: process.env["SCRIPTC_TARGET"] ?? "",
         ...debugOptions,
         pointerBits: buildPlatform === "wasi" ? 32 : 64,
@@ -925,6 +1116,10 @@ async function prepareExecutableInput(
         // the pending flag, since their link may not add an unwinder.
         unwindAbi: buildPlatform === "linux" && outputKind !== "obj",
         runtimeAbiMarker: outputKind === "obj",
+        // The island the executable would link (a worker piece's object links beside its page program's).
+        ...(linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) })
+          ? { hostIsland: true, ...(opts.experimentalTsNativeAny === true ? { untypedProgram: true } : {}) }
+          : {}),
         ...(opts.nativeEntry !== undefined ? { nativeEntry: opts.nativeEntry } : {}),
         ...(opts.threadInstances === true ? { threadInstances: true } : {}),
         ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0 ? { workerPieces: opts.workerPieces.map(({ name, entry }) => ({ name, entry })) } : {}),
@@ -946,6 +1141,7 @@ async function prepareExecutableInput(
           sourcePath: entryPath,
           optimization: opts.optimization === "dev" ? "0" : "2",
           ...(opts.sanitize === undefined ? {} : { sanitize: opts.sanitize }),
+          ...(outputKind === "obj" && foldsEqualFunctions(opts) ? { addressSignificance: true } : {}),
           // A worker piece (a thread-instanced object with an entry) links beside other programs: only its entry
           // stays global.
           ...(outputKind === "obj" && opts.threadInstances === true && opts.nativeEntry !== undefined
@@ -979,12 +1175,25 @@ async function prepareExecutableInput(
               "llvm",
               opts.dynamic ?? false,
               opts.optimization ?? "release",
+              // The island the object was emitted for (above), so its link adds the same one.
+              linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
             ),
             ffi,
             optimization: opts.optimization ?? "release",
           }),
         },
       };
+    }
+    if (outputKind === "obj" && opts.threadInstances === true && opts.nativeEntry !== undefined) {
+      // A worker piece: the page program's link adds what the piece reaches (withWorkerPieceFeatures).
+      const linkFeatures = executableNativeFeatures(
+        mod,
+        "llvm",
+        opts.dynamic ?? false,
+        opts.optimization ?? "release",
+        linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
+      );
+      return { ok: true, artifact: { kind: "obj", path: opts.outPath, linkFeatures } };
     }
     return { ok: true, artifact: { kind: outputKind, path: opts.outPath } };
   }
@@ -995,7 +1204,8 @@ async function prepareExecutableInput(
   const useRuntimePack = opts.nativeProgramObject === true || usesPrecompiledRuntimePack(opts, backend);
   let llvmSource: string | readonly string[];
   try {
-    llvmSource = emitLlvmModuleSource(mod, {
+    llvmSource = emitLlvmModuleSource(functions.module, {
+      ...functions.options,
       targetTriple: process.env["SCRIPTC_TARGET"] ?? "",
       ...debugOptions,
       pointerBits: buildPlatform === "wasi" ? 32 : 64,
@@ -1003,7 +1213,7 @@ async function prepareExecutableInput(
       runtimeAbiMarker: useRuntimePack,
       ...nativeEmissionOptions(opts, buildPlatform),
       ...(linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) })
-        ? { hostIsland: true }
+        ? { hostIsland: true, ...(opts.experimentalTsNativeAny === true ? { untypedProgram: true } : {}) }
         : {}),
       unwindAbi: buildPlatform === "linux",
       ...(opts.nativeEntry !== undefined ? { nativeEntry: opts.nativeEntry } : {}),
@@ -1025,12 +1235,15 @@ async function prepareExecutableInput(
   }
 
   const nativeFeatures = {
-    ...executableNativeFeatures(
-      mod,
-      backend,
-      opts.dynamic ?? false,
-      opts.optimization ?? "release",
-      linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
+    ...withWorkerPieceFeatures(
+      executableNativeFeatures(
+        mod,
+        backend,
+        opts.dynamic ?? false,
+        opts.optimization ?? "release",
+        linksHostIsland({ browser: opts.browser === true, callsHost: moduleCallsHost(mod), ...hostLinkOptions(opts) }),
+      ),
+      opts.workerPieces ?? [],
     ),
     // A thread-instanced executable links the pack's thread-* runtime objects (SCR_THREAD_INSTANCES).
     ...(opts.threadInstances === true ? { threadInstances: true } : {}),
@@ -1250,6 +1463,8 @@ async function compileTracked(
       ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0
         ? { workerPieces: await workerPiecesIdentity(opts.workerPieces) }
         : opts.threadInstances === true ? { workerPieces: "thread-instances" } : {}),
+      ...(opts.profileRecord === true ? { functionProfile: `record:${opts.profileRoot ?? ""}` }
+        : opts.functionProfile !== undefined || opts.smallCode === true ? { functionProfile: `${opts.smallCode === true ? "size:" : ""}${opts.functionProfile === undefined ? "" : textIdentity([readFileSync(opts.functionProfile, "utf8")])}` } : {}),
       npmStatic: opts.npmStatic ?? null,
       ffiProfile:
         opts.ffiProfilePath === undefined || ffiProfileBytes === null
@@ -1259,7 +1474,7 @@ async function compileTracked(
         opts.nativeProgramObject === true
           ? "helper-object"
           : helperObjectRoute ? "runtime-pack" : "driver-tu"
-      }${opts.cpuDispatch === true ? ":cpu-dispatch" : ""}${opts.targetCpu === undefined || opts.targetCpu === "baseline" ? "" : `:cpu-${opts.targetCpu}`}${opts.nativeOutput === "android-main" ? ":android-main" : ""}`,
+      }${opts.cpuDispatch === true ? ":cpu-dispatch" : ""}${opts.targetCpu === undefined || opts.targetCpu === "baseline" ? "" : `:cpu-${opts.targetCpu}`}${opts.nativeOutput === "android-main" ? ":android-main" : ""}${laneCacheIdentity(opts)}`,
     compiler: [
         helperObjectRoute
           ? resolvePlatformLinker(process.env, nativeCodegenTarget()?.defaultLinker)
@@ -1276,6 +1491,8 @@ async function compileTracked(
     : await readEarlyExecutableCache(cacheRoot, earlyCacheOptions);
   if (earlyHit !== null) {
     timing("executable-cache-hit");
+    // The files the program reaches by URL, as the build that wrote the entry recorded them (compile() lists them).
+    for (const asset of earlyHit.assets) recordProgramAsset(asset);
     if (earlyCacheOptions === null) {
       throw new InternalCompilerError("executable cache hit without executable cache options");
     }
@@ -1349,6 +1566,7 @@ async function compileTracked(
         [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
         hostLinkOptions(opts),
         opts.nativeOutput === "android-main",
+        opts.smallCode === true,
       );
       if (nativeProgramObject !== null && opts.nativeProgramObject === true) {
         await rename(nativeProgramObject.linkPath, nativeProgramObject.artifactPath);
@@ -1436,6 +1654,7 @@ async function compileTracked(
           executableRestored: true,
           nativeDependencies: dependencies,
           frontend: frontendInputs.snapshot(),
+          assets: programAssets(),
           ...(irPath === undefined ? {} : { irPath }),
         });
         publishedExecutable = true;
@@ -1443,6 +1662,7 @@ async function compileTracked(
       [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
       hostLinkOptions(opts),
       opts.nativeOutput === "android-main",
+      opts.smallCode === true,
     );
     timing("native-link");
     if (nativeProgramObject !== null && opts.nativeProgramObject === true) {
@@ -1476,6 +1696,7 @@ async function compileTracked(
       native: nativeFeatures,
       executableRestored: false,
       frontend: frontendInputs.snapshot(),
+      assets: programAssets(),
       ...(irPath === undefined ? {} : { irPath }),
     }).catch(() => undefined);
   }
@@ -1703,6 +1924,7 @@ export async function compileLibrary(opts: CompileLibraryOptions): Promise<Compi
   // A library is always native LLVM code: lower for that lane (native threads exist there, so the Atomics surface
   // lowers to real atomics), whatever an earlier compile in this process left set.
   setBrowserTarget(false);
+  setNativeAny(false);
   setCheckedJsdoc(false);
   setLlvmLane(true);
   setWasmGcLane(false);
@@ -2236,6 +2458,16 @@ function classSitesOption(opts: CompileRequestOptions, entryPath: string): strin
  * GC_DISCOVERY.md, wave 9 w9-gc-floor): one allocation for objects of up to five
  * properties. A shared runtime keeps 0 (dyn:obj's layout is its ABI). */
 export const DEFAULT_DYN_INLINE_SLOTS = 5;
+/** The options that change what a source compiles to beyond the ones the executable cache names itself (a page program's
+ * lane, the modules it finds, its replaced names): the same entry built another way is another executable. */
+const LANE_OPTIONS = ["browser", "dynModel", "nodeHost", "nodeBuiltins", "hostModules", "define", "conditions", "partial", "projectConfig", "projectLib",
+  "migrate", "sourcePathPrefixMap", "sourceTextRoot", "experimentalTsNativeAny", "experimentalUndefinedSlots", "processModules", "nodeFetchModules"] as const;
+function laneCacheIdentity(opts: object): string {
+  const values = LANE_OPTIONS.map((name) => (opts as Record<string, unknown>)[name] ?? null);
+  values.push(sourceRewriteIdentity() || null);
+  return values.every((value) => value === null) ? "" : `:lane-${createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 16)}`;
+}
+
 /** The inline-slot count a compile uses: the option when given (0 turns it off), else the default. */
 function dynInlineSlots(opts: CompileRequestOptions): number {
   if (opts.experimentalDynInlineSlots !== undefined) return opts.experimentalDynInlineSlots;

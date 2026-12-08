@@ -1,0 +1,7 @@
+hit 170,70 DIV#slider
+hit 70,70 HTML
+hit 270,70 HTML
+hit 170,190 DIV#mover
+hit 70,190 HTML
+hit 270,190 HTML
+clicks #slider page #mover

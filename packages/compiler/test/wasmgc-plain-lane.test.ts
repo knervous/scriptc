@@ -76,6 +76,20 @@ describe("plain WasmGC lane matches Node", () => {
   }
 });
 
+test("TextDecoder.decode runs where the decoder refuses resizable buffers, as a browser's does", async () => {
+  const decode = TextDecoder.prototype.decode;
+  TextDecoder.prototype.decode = function (this: TextDecoder, ...args: Parameters<typeof decode>) {
+    const buffer = (ArrayBuffer.isView(args[0]) ? args[0].buffer : args[0]) as { resizable?: boolean } | undefined;
+    if (buffer?.resizable === true) throw new TypeError("The provided ArrayBuffer value must not be resizable");
+    return decode.apply(this, args);
+  };
+  try {
+    expect((await runPlain(join(repoRoot, "packages/compiler/test/fixtures/wasmgc-plain/text-decoder-growable.ts"))).stdout).toBe("\u00e9t\u00e9 t\n");
+  } finally {
+    TextDecoder.prototype.decode = decode;
+  }
+});
+
 describe("class arms on the LLVM lane", () => {
   const entry = join(repoRoot, programs[0]!);
   test("stay opt-in: the width copy still declines a method-satisfied interface", async () => {

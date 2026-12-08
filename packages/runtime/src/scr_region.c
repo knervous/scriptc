@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Counted lifetime regions (@scriptc/experimental LifetimeRegion): the
  * allocator, the region table and the release check for ProgramLifetime
  * instances. The emitted half (llvm/regions.ts) inlines the allocation fast
@@ -895,6 +896,7 @@ static void scr_rgn_walk_dyn(ScrRgnWalk *w, ScrDyn *d) {
     break;
   default: break; /* scalars, strings, bytes; handles and promises are not walked */
   }
+  if (scr_dyn_is_leaf(d)) return;
   scr_rgn_enter(w, d->prototype, SCR_RGN_W_DYN, NULL);
   scr_rgn_enter(w, d->symbol_properties, SCR_RGN_W_DYN, NULL);
   scr_rgn_enter(w, d->symbol_keys, SCR_RGN_W_DYN, NULL);

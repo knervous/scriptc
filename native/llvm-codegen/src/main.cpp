@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 #include "diagnostics.h"
 #include "emit.h"
 #include "profile.h"
@@ -63,7 +64,7 @@ int version(int Argc, char **Argv) {
       // that also run against older helpers.
       {"features", json::Array{"runtime-unit-profile", "profile-functions",
                                 "runtime-unit-optional-bitcode",
-                                "partition-jobs"}},
+                                "partition-jobs", "address-significance"}},
   };
   outs() << formatv("{0}\n", json::Value(std::move(Response)));
   return 0;

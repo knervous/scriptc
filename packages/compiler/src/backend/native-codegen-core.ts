@@ -85,6 +85,13 @@ export interface NativeCodegenJobsOptions {
   unoptimized?: boolean;
 }
 
+/** SCRIPTC_CODEGEN_JOBS=<n>: at most n partitions at once, on a machine other work shares. It limits the threads only;
+ * the partitions, and so the executable, stay the same. */
+function codegenJobLimit(): number {
+  const limit = Number(process.env["SCRIPTC_CODEGEN_JOBS"]);
+  return Number.isInteger(limit) && limit > 0 ? limit : Number.POSITIVE_INFINITY;
+}
+
 /** The partitions one build compiles at once: its partitions, the host's
  * hardware threads, or as many lanes as the memory available for code
  * generation can give that much peak each, whichever is fewest. A module
@@ -114,7 +121,7 @@ export function nativeCodegenJobs(
     MIN_LANE_BYTES,
   );
   const fit = Math.floor((availableBytes * CODEGEN_MEMORY_SHARE) / laneBytes);
-  return Math.max(1, Math.min(parallelism, fit));
+  return Math.max(1, Math.min(parallelism, fit, codegenJobLimit()));
 }
 
 export interface NativeBuildPartitionsOptions {
@@ -298,6 +305,8 @@ export interface NativeCodegenVersion {
   supported_targets: string[];
   default_target: string;
   data_layout: string;
+  /** Options added within one protocol version; absent from helpers older than the list. */
+  features?: string[];
 }
 
 export function validateNativeCodegenVersion(

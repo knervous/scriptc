@@ -9,7 +9,7 @@ import type { IrExpr, IrIntrinsicModule, IrModule } from "./ir.js";
  * module naming another library or a newer version still compiles, from its
  * own bodies. */
 export const INTRINSIC_LIBRARIES: Readonly<Record<string, number>> = {
-  int: 1, math: 1, layout: 1, f16: 1, atomics: 1, simd: 1, math3d: 1, kernel: 1,
+  int: 1, math: 1, layout: 1, f16: 1, atomics: 1, simd: 1, math3d: 1, kernel: 1, weak: 1,
 };
 
 const PRAGMA = /@scriptc-intrinsics\s+([a-z][a-z0-9-]*)\/(\d+)\b/;
@@ -118,4 +118,16 @@ export function loweredIntrinsicCall(lib: IrIntrinsicModule | null, callee: stri
   if (!lib || !isIntrinsicMember(lib, callee)) return null;
   const kinds = loweredMemberKinds(lib.library, intrinsicMemberName(lib, callee));
   return kinds ? plainIntrinsicArgs(kinds, args) : null;
+}
+
+/* ── the weak library ── */
+
+const WEAK_IDS = ["weakOpen", "weakHold", "weakHas", "weakFind", "weakDead", "weakSize"] as const;
+/** The weak library's primitives. Both backends lower every call: the bodies keep their objects, so running one would
+ * leak. Generic members are one function per class (`weakHold<...>`). */
+export type WeakIdsMember = (typeof WEAK_IDS)[number];
+export function weakIdsMember(lib: IrIntrinsicModule | null, callee: string): WeakIdsMember | null {
+  if (!lib || !isIntrinsicMember(lib, callee)) return null;
+  const name = /^\w+/.exec(intrinsicMemberName(lib, callee))?.[0];
+  return WEAK_IDS.find((member) => member === name) ?? null;
 }

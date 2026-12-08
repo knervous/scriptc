@@ -1,0 +1,11 @@
+{
+  "ffi_format": 6,
+  "functions": [
+    { "name": "spansKeep", "symbol": "spans_keep", "params": ["retained-bytes"], "returns": "void" },
+    { "name": "spansKeptSum", "symbol": "spans_kept_sum", "params": [], "returns": "u32" },
+    { "name": "spansTable", "symbol": "spans_table", "params": [], "returns": "shared-bytes" },
+    { "name": "spansTableSum", "symbol": "spans_table_sum", "params": [], "returns": "u32" },
+    { "name": "spansTableSet", "symbol": "spans_table_set", "params": ["u32", "u32"], "returns": "void" }
+  ],
+  "libraries": ["./build/libspans.a"]
+}

@@ -24,9 +24,11 @@ export function lowerPageWorkerNew(lowerer: Lowerer, expr: ts.NewExpression): Ir
   if (!browserTarget() || !llvmLaneTarget()) return null;
   if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "Worker") return null;
   const symbol = lowerer.checker.getSymbolAtLocation(expr.expression);
-  // The lib's Worker (the DOM's), not one the program declares or imports.
+  // The lib's Worker (the DOM's), not one the program declares or imports. A package's types may add to its interface
+  // (Vite's do: `declare global { interface Worker {} }`).
   const declarations = symbol ? lowerer.checker.declarationsOf(symbol) : [];
-  if (declarations.length === 0 || !declarations.every((d) => isDomLibFile(d.getSourceFile().fileName) || lowerer.isStdlibFile(d.getSourceFile()))) return null;
+  const isLib = (d: ts.Node): boolean => isDomLibFile(d.getSourceFile().fileName) || lowerer.isStdlibFile(d.getSourceFile());
+  if (!declarations.some(isLib) || !declarations.every((d) => isLib(d) || ts.isInterfaceDeclaration(d))) return null;
   const args = expr.arguments ?? [];
   if (args.length === 0 || args.some(ts.isSpreadElement)) return null;
   const spec = pageWorkerSpecifier(args[0]!);

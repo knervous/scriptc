@@ -65,11 +65,15 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Where the HTTP cache lives: <PREFIX>HTTP_CACHE, else the platform's cache directory for the app (Android: the
-/// app's files directory, which is HOME there).
+/// Where the HTTP cache lives: <PREFIX>HTTP_CACHE, else `Cache` in the folder a layer keeps the page's storage in (an
+/// Electron app's userData, as Chromium has it), else the platform's cache directory for the app (Android: the app's
+/// files directory, which is HOME there).
 pub fn cache_dir() -> PathBuf {
     if let Some(dir) = crate::config::var_os("HTTP_CACHE") {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = crate::layer::get().data_dir() {
+        return dir.join("Cache");
     }
     let app = crate::config::get().app_name;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -84,27 +88,69 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// The process's HTTP client (cached, with the cookie jar).
+/// Which client a request goes through: they share the cache, and the cookie jar where they have one.
 #[cfg(feature = "net")]
-pub fn client() -> &'static ClientWithMiddleware {
-    static CLIENT: OnceLock<ClientWithMiddleware> = OnceLock::new();
-    CLIENT.get_or_init(|| {
+#[derive(Clone, Copy)]
+enum Through {
+    /// Cookies and redirects, as [`redirect_policy`] has them.
+    Whole,
+    /// Redirects, and neither cookies, nor the cache, nor a second try (Node's fetch).
+    Bare,
+    /// One hop: a redirect is the answer (cors.rs follows it); with or without cookies.
+    Hop { cookies: bool },
+}
+
+/// The process's cookies. `cross_site`: to every server the page is another site (an Electron app's, which no server
+/// serves), so a cookie is kept only with `SameSite=None; Secure`, as Chromium keeps them.
+#[cfg(feature = "net")]
+struct Cookies {
+    jar: reqwest::cookie::Jar,
+    cross_site: bool,
+}
+
+#[cfg(feature = "net")]
+impl reqwest::cookie::CookieStore for Cookies {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &http::HeaderValue>, url: &url::Url) {
+        let mut kept = headers.filter(|h| {
+            let text = h.to_str().unwrap_or_default().to_ascii_lowercase();
+            let has = |what: &str| text.split(';').skip(1).any(|part| part.split_whitespace().collect::<String>() == what);
+            !self.cross_site || (has("samesite=none") && has("secure"))
+        });
+        self.jar.set_cookies(&mut kept, url);
+    }
+
+    fn cookies(&self, url: &url::Url) -> Option<http::HeaderValue> {
+        self.jar.cookies(url)
+    }
+}
+
+/// The process's HTTP clients (cached, with the cookie jar).
+#[cfg(feature = "net")]
+fn client(through: Through) -> &'static ClientWithMiddleware {
+    static CLIENTS: [OnceLock<ClientWithMiddleware>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static JAR: OnceLock<std::sync::Arc<Cookies>> = OnceLock::new();
+    static CACHE: OnceLock<CACacheManager> = OnceLock::new();
+    let at = match through {
+        Through::Whole => 0,
+        Through::Hop { cookies: true } => 1,
+        Through::Hop { cookies: false } => 2,
+        Through::Bare => 3,
+    };
+    CLIENTS[at].get_or_init(|| {
         let layer = crate::layer::get();
-        let inner = reqwest::Client::builder()
-            .cookie_store(true)
-            .user_agent(layer.net_user_agent())
-            .redirect(redirect_policy())
-            .build()
-            .expect("net: build the HTTP client");
-        let builder = ClientBuilder::new(inner);
-        if crate::config::var("HTTP_CACHE").as_deref() == Ok("off") {
+        let mut inner = reqwest::Client::builder().redirect(if matches!(through, Through::Whole | Through::Bare) { redirect_policy() } else { reqwest::redirect::Policy::none() });
+        if matches!(through, Through::Whole | Through::Hop { cookies: true }) {
+            inner = inner.cookie_provider(JAR.get_or_init(|| std::sync::Arc::new(Cookies { jar: Default::default(), cross_site: layer.page_rules().is_some() })).clone());
+        }
+        let builder = ClientBuilder::new(inner.build().expect("net: build the HTTP client"));
+        if matches!(through, Through::Bare) || crate::config::var("HTTP_CACHE").as_deref() == Ok("off") {
             return layer.net_middleware(builder).build();
         }
         // The cache first, the layer's middleware below it: only what goes to the network passes it.
         layer
             .net_middleware(builder.with(Cache(HttpCache {
                 mode: CacheMode::Default,
-                manager: CACacheManager::new(cache_dir(), true),
+                manager: CACHE.get_or_init(|| CACacheManager::new(cache_dir(), true)).clone(),
                 options: HttpCacheOptions {
                     cache_key: Some(std::sync::Arc::new(|parts: &http::request::Parts| crate::layer::get().net_cache_key(parts.method.as_str(), &parts.uri.to_string()))),
                     // A private cache, as a browser's is: one user's, so a `private` response is kept too.
@@ -166,19 +212,43 @@ pub fn remote_for(root: &std::path::Path, path: &std::path::Path, query: Option<
 /// One request, read in full. Blocks the calling thread (a host worker, never a runtime thread).
 #[cfg(feature = "net")]
 pub fn request(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, cache: CacheMode) -> Result<Response, String> {
+    send(method, url, headers, body, cache, Through::Whole)
+}
+
+/// Node's request, read in full: redirects are followed, and it has no cookies, no cache and no second try.
+#[cfg(feature = "net")]
+pub fn request_bare(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Response, String> {
+    send(method, url, headers, body, CacheMode::NoStore, Through::Bare)
+}
+
+/// One hop of a page's checked request (cors.rs), sent once: a redirect is the answer, and cookies go and are kept only
+/// with `cookies`.
+#[cfg(feature = "net")]
+pub fn request_hop(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, cache: CacheMode, cookies: bool) -> Result<Response, String> {
+    send(method, url, headers, body, cache, Through::Hop { cookies })
+}
+
+#[cfg(feature = "net")]
+fn send(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, cache: CacheMode, through: Through) -> Result<Response, String> {
     let fail = |e: &dyn std::fmt::Display| redact(&format!("fetch {url}: {e}"));
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| fail(&e))?;
     // A GET or HEAD that failed on the way (a connection error, a timeout) or that the CDN answered 502, 503 or 504 (a
     // gateway that timed out reading storage) is tried again, twice, after 300 ms and 1.2 s: a texture lost to one
     // timeout otherwise stays missing for the session.
-    let idempotent = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
+    let idempotent = matches!(through, Through::Whole) && (method == reqwest::Method::GET || method == reqwest::Method::HEAD);
     // For the trace: when the request started (wall clock, ms) and how long its headers and its body took.
     let started = std::time::Instant::now();
     let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     runtime().block_on(async {
         let mut attempt = 0u32;
         let response = loop {
-            let mut builder = client().request(method.clone(), url).with_extension(cache);
+            let mut builder = client(through).request(method.clone(), url).with_extension(cache);
+            // The layer's, as it is now: an app may change it between requests. A header of the request's own wins.
+            if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                && let Ok(agent) = http::HeaderValue::from_str(&crate::layer::get().net_user_agent())
+            {
+                builder = builder.header(http::header::USER_AGENT, agent);
+            }
             for (name, value) in headers {
                 builder = builder.header(name, value);
             }
@@ -223,4 +293,14 @@ pub fn request(method: &str, url: &str, headers: &[(String, String)], body: Vec<
 #[cfg(not(feature = "net"))]
 pub fn request(_method: &str, url: &str, _headers: &[(String, String)], _body: Vec<u8>, _cache: CacheMode) -> Result<Response, String> {
     Err(redact(&format!("fetch {url}: this host was built without the network (its `net` feature)")))
+}
+
+#[cfg(not(feature = "net"))]
+pub fn request_bare(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Response, String> {
+    request(method, url, headers, body, CacheMode::NoStore)
+}
+
+#[cfg(not(feature = "net"))]
+pub fn request_hop(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, cache: CacheMode, _cookies: bool) -> Result<Response, String> {
+    request(method, url, headers, body, cache)
 }

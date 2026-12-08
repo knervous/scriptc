@@ -21,6 +21,8 @@ import type { ProfileSiteInfo } from "../ir/profile-record.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import { renderAssistantReport, type AssistantReport, type ModuleState } from "./report-html.js";
 import { writeOverlay } from "./overlay.js";
+import { packageOfPath as pkgOf } from "./packages.js";
+import type { ObservedParam } from "../migrate/profile-rules.js";
 
 export interface AssistOptions {
   /** The migration level: "exact" (the default) keeps the program's meaning; "assume" also takes edits that keep it
@@ -45,6 +47,9 @@ export interface AssistInput {
   texts: Map<string, string>;
   /** The decided profiles (profile.json and deps/*.json). */
   profiles: { scope: string; sites: { file: string; fn: string; name?: string; param?: string; kind: string; kinds?: string[]; type?: string }[]; unreached: string[] }[];
+  /** Parameters typed by what a compiled-in package publishes, or by the declaration file beside a local module
+   * (migrate/published-rules.ts). */
+  published?: ObservedParam[];
   exploration: AssistantReport["exploration"];
   steps: AssistantReport["steps"];
   ms: { record: number; explore: number };
@@ -62,7 +67,6 @@ interface Measured {
 }
 
 const slash = (p: string): string => p.split(sep).join("/");
-const pkgOf = (p: string): string | null => { const m = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(p); return m ? m[1]! : null; };
 
 /** Where an offset in a file belongs: the module (for a bundle, the module esbuild marked before it) and its package. */
 function moduleResolver(file: string, text: string, root: string): (at: number) => { module: string; pkg: string | null } {
@@ -118,7 +122,7 @@ async function measure(entry: string, compileOptions: Record<string, unknown>, r
 }
 
 /** Opens a file in the default browser, detached (the run does not wait for it). */
-function openInBrowser(file: string): void {
+export function openInBrowser(file: string): void {
   const [cmd, args] = process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
   try { spawn(cmd, args as string[], { detached: true, stdio: "ignore" }).on("error", () => {}).unref(); } catch { /* no browser: the path is logged */ }
 }
@@ -159,6 +163,8 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   // Types from the run: the program's parameters that always saw one primitive kind (not the dependencies').
   const { profileParamEdits } = await import("../migrate/profile-rules.js");
   const fromRun = profileParamEdits(root, input.profiles.filter((p) => p.scope === "program").flatMap((p) => p.sites as never[]), disk);
+  // And the packages' own, from their published types, with what the declaration files beside local JavaScript add.
+  fromRun.push(...profileParamEdits(root, input.published ?? [], disk, true));
   const plan = planMigration(entry, { level, extraEdits: fromRun, ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}) });
   const msEdits = Date.now() - tEdits;
   log(`project-gen: ${plan.kept.length} typed edit${plan.kept.length === 1 ? "" : "s"} kept, ${plan.dropped.length} dropped (${plan.checks} type checks, ${msEdits} ms)`);
@@ -216,7 +222,7 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
     const fencesIn = (f: string) => after.fences.filter((x) => resolve(x.file) === f).length;
     for (const f of new Set([...editsOf.keys(), ...[...after.sources.keys()].map((x) => resolve(x))]))
       copies.set(f, { base: disk(f), text: after.sources.get(f) ?? edited(f), edits: editsOf.get(f)?.length ?? 0, fences: fencesIn(f) });
-    applied.overlay = writeOverlay(out, root, copies).map((p) => slash(relative(out, p)));
+    applied.overlay = writeOverlay(out, root, copies, plan.catchesAnnotated).map((p) => slash(relative(out, p)));
     written.push(...applied.overlay.map((p) => join(out, p)));
   } else {
     // This run's output directory holds no overlay unless asked for one.

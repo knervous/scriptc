@@ -209,6 +209,12 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
       const missing = params.slice(e.args.length).map((t) => lowerer.unassignedSlotInit(t, e.loc));
       if (missing.every((m): m is IrExpr => m !== null)) e.args = [...e.args, ...missing];
     }
+    // A function type drops a parameter of type void (`listener(e)` in an Emitter<void>): so does the call, when reading
+    // the argument has no effect.
+    if (e.args.length > params.length) {
+      const kept = e.args.filter((a) => !(a.kind === "varRef" || a.kind === "unitLit") || !(isUnitType(a.type) || lowerer.unitOnlyElem(a.type)));
+      if (kept.length === params.length) e.args = kept;
+    }
     if (e.args.length !== params.length) {
       fence(
         lowerer,

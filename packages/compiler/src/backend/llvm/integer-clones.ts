@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { type IntegerRanges, withinInt32 } from "../../ir/integer-ranges.js";
 import type { IrExpr, IrFunction, IrLocal, IrModule, IrStmt, IrType } from "../../ir/ir.js";
 import { mangleFunction } from "../mangle.js";
@@ -89,10 +90,11 @@ const POLL_INTERVAL = 64;
 
 /** The stack guard and the termination word, declared as the emitter's
  * ordinary stack checks and polls declare them: process-wide in programs
- * without workers, per thread in ELF worker executables (the only worker
- * programs with clones). */
-export function stackGuardDecl(workers: boolean): string {
-  return `@scr_stack_guard = external ${workers ? "thread_local " : ""}global ptr`;
+ * without threads, per thread where the runtime defines it so (worker
+ * executables and thread-instanced builds: the emitter's
+ * stackGuardThreadLocal, which one module's two declarations must share). */
+export function stackGuardDecl(threadLocal: boolean): string {
+  return `@scr_stack_guard = external ${threadLocal ? "thread_local " : ""}global ptr`;
 }
 const EXC_FLAG_DECL = "@scr_exc_flag = external thread_local(localexec) global i32, align 4";
 
@@ -491,9 +493,11 @@ export interface IntegerCloneHost {
   pendingTestLines(dest: string): string[];
   /** The records clones read (the same oracle findIntegerClones used). */
   readonly cloneReferences: CloneReferences | undefined;
-  /** An ELF worker executable: the stack guard is per thread, and clones
-   * poll the thread's pending word, which a stop request also sets. */
+  /** An ELF worker executable: clones poll the thread's pending word,
+   * which a stop request also sets. */
   readonly executableTls: boolean;
+  /** The stack guard is per thread (the emitter's stackGuardThreadLocal). */
+  readonly stackGuardThreadLocal: boolean;
 }
 
 interface NumValue {
@@ -910,7 +914,7 @@ class CloneEmitter {
     host.declare(`declare ptr @llvm.stacksave.p0()`);
     host.declare(`declare i1 @llvm.expect.i1(i1, i1)`);
     host.declare(`declare void @scr_stack_overflow()`);
-    host.declare(stackGuardDecl(host.executableTls));
+    host.declare(stackGuardDecl(host.stackGuardThreadLocal));
     const sp = B.tmp();
     const guard = B.tmp();
     const low = B.tmp();
@@ -940,7 +944,7 @@ class CloneEmitter {
    * continuing at the overflow block past the guard. */
   private consumeFrame(): void {
     const { B } = this;
-    this.host.declare(stackGuardDecl(this.host.executableTls));
+    this.host.declare(stackGuardDecl(this.host.stackGuardThreadLocal));
     const depth = B.tmp();
     const next = B.tmp();
     const guardPtr = B.tmp();

@@ -1,0 +1,503 @@
+{
+  "app": "qoi",
+  "timeKey": "time",
+  "machine": {
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "cpu": "Apple M2 Pro",
+    "node": "v26.7.0",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "v8": "15.2.124.28-electron.0",
+    "electronNode": "24.21.0",
+    "date": "2026-12-06T07:15:18.656Z",
+    "runs": 3,
+    "hidden": true,
+    "jsFlags": "--no-liftoff"
+  },
+  "results": [
+    "qoi bytes 553732 of 1048576 encoded 4085297757 round trip exact"
+  ],
+  "lanes": {
+    "js": {
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 20.8,
+          "runs": [
+            21.8,
+            20.8,
+            20.7
+          ],
+          "times": {
+            "time.encode": 11.8,
+            "time.decode": 9.2,
+            "time": 20.8
+          },
+          "match": true,
+          "wallMs": 102.79266600000119
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 22,
+          "runs": [
+            22.5,
+            21.9,
+            22
+          ],
+          "times": {
+            "time.encode": 12.4,
+            "time.decode": 9.7,
+            "time": 22
+          },
+          "match": true,
+          "wallMs": 423.53033300000243
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 21.7,
+          "runs": [
+            21.3,
+            21.7,
+            22.2
+          ],
+          "times": {
+            "time.encode": 12.1,
+            "time.decode": 9.6,
+            "time": 21.7
+          },
+          "match": true,
+          "wallMs": 31.658125000001746
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 21.7,
+          "runs": [
+            21.6,
+            21.7,
+            21.8
+          ],
+          "times": {
+            "time.encode": 12.2,
+            "time.decode": 9.6,
+            "time": 21.7
+          },
+          "match": true,
+          "wallMs": 127.34112499999901
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 22.1,
+          "runs": [
+            21.7,
+            22.1,
+            22.4
+          ],
+          "times": {
+            "time.encode": 12.2,
+            "time.decode": 9.9,
+            "time": 22.1
+          },
+          "match": true,
+          "wallMs": 67.5055410000059
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 20.3,
+          "runs": [
+            20.1,
+            20.3,
+            20.4
+          ],
+          "times": {
+            "time.encode": 11.2,
+            "time.decode": 9.1,
+            "time": 20.3
+          },
+          "match": true,
+          "wallMs": 154.3162089999969
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 20.4,
+          "runs": [
+            19.7,
+            20.7,
+            20.4
+          ],
+          "times": {
+            "time.encode": 11.2,
+            "time.decode": 9.2,
+            "time": 20.4
+          },
+          "match": true,
+          "wallMs": 162.05945800000336
+        }
+      }
+    },
+    "js+fallback": {
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 22.7,
+          "runs": [
+            24.9,
+            22.1,
+            22.7
+          ],
+          "times": {
+            "time.encode": 12.9,
+            "time.decode": 9.8,
+            "time": 22.7
+          },
+          "match": true,
+          "wallMs": 101.36062500000116
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 22.7,
+          "runs": [
+            22.8,
+            22.7,
+            22.2
+          ],
+          "times": {
+            "time.encode": 12.7,
+            "time.decode": 9.9,
+            "time": 22.7
+          },
+          "match": true,
+          "wallMs": 402.15387499999633
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 22.4,
+          "runs": [
+            21.7,
+            22.4,
+            24.2
+          ],
+          "times": {
+            "time.encode": 12.6,
+            "time.decode": 9.8,
+            "time": 22.4
+          },
+          "match": true,
+          "wallMs": 31.659750000000713
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 22.5,
+          "runs": [
+            21.8,
+            22.5,
+            22.7
+          ],
+          "times": {
+            "time.encode": 12.6,
+            "time.decode": 9.7,
+            "time": 22.5
+          },
+          "match": true,
+          "wallMs": 133.19337500000256
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 21.9,
+          "runs": [
+            21.6,
+            22.5,
+            21.9
+          ],
+          "times": {
+            "time.encode": 12.3,
+            "time.decode": 9.6,
+            "time": 21.9
+          },
+          "match": true,
+          "wallMs": 67.54004200000782
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 20.3,
+          "runs": [
+            20.3,
+            20.3,
+            20.7
+          ],
+          "times": {
+            "time.encode": 11.4,
+            "time.decode": 9,
+            "time": 20.3
+          },
+          "match": true,
+          "wallMs": 146.3896670000031
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 20.8,
+          "runs": [
+            20.3,
+            20.8,
+            20.9
+          ],
+          "times": {
+            "time.encode": 11.6,
+            "time.decode": 9.2,
+            "time": 20.8
+          },
+          "match": true,
+          "wallMs": 166.9930000000022
+        }
+      }
+    },
+    "wasmgc-base": {
+      "bytes": 21868,
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 28.8,
+          "runs": [
+            29.4,
+            28.7,
+            28.8
+          ],
+          "times": {
+            "time.encode": 19.2,
+            "time.decode": 9.5,
+            "time": 28.8
+          },
+          "match": true,
+          "instantiateMs": 3.896000000000001,
+          "wallMs": 99.50933300000179
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 34.5,
+          "runs": [
+            36.3,
+            34.5,
+            33.9
+          ],
+          "times": {
+            "time.encode": 22.5,
+            "time.decode": 12,
+            "time": 34.5
+          },
+          "match": true,
+          "instantiateMs": 3.748083000000001,
+          "wallMs": 146.905958000003
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 34.3,
+          "runs": [
+            33.7,
+            34.3,
+            34.3
+          ],
+          "times": {
+            "time.encode": 22.6,
+            "time.decode": 11.7,
+            "time": 34.3
+          },
+          "match": true,
+          "instantiateMs": 5.099625000002561,
+          "wallMs": 61.39091699999699
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 28.6,
+          "runs": [
+            28.6,
+            28.9,
+            28.5
+          ],
+          "times": {
+            "time.encode": 19.1,
+            "time.decode": 9.5,
+            "time": 28.6
+          },
+          "match": true,
+          "instantiateMs": 3.5447079999999964,
+          "wallMs": 128.76950000000215
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 22.5,
+          "runs": [
+            22.5,
+            22.8,
+            22.4
+          ],
+          "times": {
+            "time.encode": 15.6,
+            "time.decode": 7,
+            "time": 22.5
+          },
+          "match": true,
+          "instantiateMs": 3.144584000008763,
+          "wallMs": 67.04783399999906
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 33.7,
+          "runs": [
+            33.7,
+            33.6,
+            33.9
+          ],
+          "times": {
+            "time.encode": 22.2,
+            "time.decode": 11.6,
+            "time": 33.7
+          },
+          "match": true,
+          "instantiateMs": 3.974999964237213,
+          "wallMs": 212.61545900000056
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 33.8,
+          "runs": [
+            33.4,
+            33.8,
+            34
+          ],
+          "times": {
+            "time.encode": 22.2,
+            "time.decode": 11.5,
+            "time": 33.8
+          },
+          "match": true,
+          "instantiateMs": 4,
+          "wallMs": 216.50624999999127
+        }
+      }
+    },
+    "wasmgc": {
+      "bytes": 20170,
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 24.4,
+          "runs": [
+            24.6,
+            24.1,
+            24.4
+          ],
+          "times": {
+            "time.encode": 15.6,
+            "time.decode": 8.8,
+            "time": 24.4
+          },
+          "match": true,
+          "instantiateMs": 3.7827079999999995,
+          "wallMs": 96.028916999996
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 24.3,
+          "runs": [
+            24.3,
+            24.6,
+            23.9
+          ],
+          "times": {
+            "time.encode": 15.8,
+            "time.decode": 8.7,
+            "time": 24.3
+          },
+          "match": true,
+          "instantiateMs": 3.706249999999997,
+          "wallMs": 140.33958300000086
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 23.3,
+          "runs": [
+            23.4,
+            23.3,
+            23.3
+          ],
+          "times": {
+            "time.encode": 15.2,
+            "time.decode": 8.2,
+            "time": 23.3
+          },
+          "match": true,
+          "instantiateMs": 4.99474999999984,
+          "wallMs": 49.903292000000874
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 24.3,
+          "runs": [
+            24,
+            24.3,
+            24.4
+          ],
+          "times": {
+            "time.encode": 15.4,
+            "time.decode": 8.8,
+            "time": 24.3
+          },
+          "match": true,
+          "instantiateMs": 3.566084,
+          "wallMs": 123.26616699999977
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 14.1,
+          "runs": [
+            14.3,
+            14.1,
+            14.1
+          ],
+          "times": {
+            "time.encode": 10,
+            "time.decode": 4.2,
+            "time": 14.1
+          },
+          "match": true,
+          "instantiateMs": 3.2637919999979204,
+          "wallMs": 57.49562499999956
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 23.4,
+          "runs": [
+            23.2,
+            23.4,
+            23.7
+          ],
+          "times": {
+            "time.encode": 15.2,
+            "time.decode": 8.2,
+            "time": 23.4
+          },
+          "match": true,
+          "instantiateMs": 3.909999966621399,
+          "wallMs": 149.175792
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 23.5,
+          "runs": [
+            23.5,
+            23.4,
+            24
+          ],
+          "times": {
+            "time.encode": 15.4,
+            "time.decode": 8.2,
+            "time": 23.5
+          },
+          "match": true,
+          "instantiateMs": 3.8449999690055847,
+          "wallMs": 210.9092920000112
+        }
+      }
+    }
+  }
+}

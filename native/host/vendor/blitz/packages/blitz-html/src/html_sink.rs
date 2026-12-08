@@ -54,6 +54,8 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// The document's quirks mode.
     pub quirks_mode: Cell<QuirksMode>,
     pub is_xml: bool,
+    /// The node standing for the document (None: the mutator's own document).
+    pub document: Option<NodeId>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -71,7 +73,33 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
+            document: None,
         }
+    }
+
+    /// Parse a whole HTML document under `document`, a detached node that stands for one
+    /// (a `DOMParser`'s): `<html>`, `<head>` and `<body>` become its tree.
+    pub fn parse_document_under<'a, 'd>(
+        mutr: &'a mut DocumentMutator<'d>,
+        document: NodeId,
+        html: &str,
+    ) {
+        let mut sink = DocumentHtmlParser::new(mutr);
+        sink.document = Some(document);
+        let opts = ParseOpts {
+            tokenizer: TokenizerOpts::default(),
+            tree_builder: TreeBuilderOpts {
+                exact_errors: false,
+                scripting_enabled: false,
+                iframe_srcdoc: false,
+                drop_doctype: true,
+                quirks_mode: QuirksMode::NoQuirks,
+            },
+        };
+        html5ever::parse_document(sink, opts)
+            .from_utf8()
+            .read_from(&mut html.as_bytes())
+            .unwrap();
     }
 
     /// Detects documents without an XML or DOCTYPE declaration whose root `<html>` element
@@ -190,7 +218,8 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
     }
 
     fn get_document(&self) -> Self::Handle {
-        self.document_mutator.borrow().doc.root_node().id
+        self.document
+            .unwrap_or_else(|| self.document_mutator.borrow().doc.root_node().id)
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {

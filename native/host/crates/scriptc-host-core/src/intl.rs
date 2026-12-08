@@ -9,11 +9,14 @@
 //! - `new Intl.PluralRules(locales, { type })` and `select(n)`: cardinal (en, de: `one` for an integer 1, else
 //!   `other`) and ordinal (en: `one`/`two`/`few`/`other`; de: `other`);
 //! - `new Intl.ListFormat(locales, { type, style })` and `format(list)`: conjunction, disjunction and unit lists, long
-//!   style (en `a, b, and c`; de `a, b und c`).
+//!   style (en `a, b, and c`; de `a, b und c`);
+//! - `new Intl.Collator(locales, options)`, `compare(a, b)` and `resolvedOptions()`, for every locale the operating
+//!   system has (collate.rs).
 //!
-//! `resolvedOptions()` answers `{ locale }`. Everything else (currency and percent styles, compact notation, other
+//! The formatters' `resolvedOptions()` answers `{ locale }`. Everything else (currency and percent styles, compact notation, other
 //! locales' data) is not answered.
 
+use crate::collate::{Collator, collator};
 use crate::objects::{self, Value};
 
 /// The two locales with data here; anything else is English.
@@ -44,6 +47,7 @@ pub enum Formatter {
     Number { lang: Lang, min_fraction: usize, max_fraction: usize, grouping: bool },
     Plural { lang: Lang, ordinal: bool },
     List { lang: Lang, kind: ListType },
+    Collator(std::rc::Rc<Collator>),
 }
 
 /// `Intl.<name>`: the constructor's builtin name, for the ones answered here.
@@ -52,6 +56,7 @@ pub fn namespace_get(name: &str) -> Option<&'static str> {
         "NumberFormat" => Some("Intl.NumberFormat"),
         "PluralRules" => Some("Intl.PluralRules"),
         "ListFormat" => Some("Intl.ListFormat"),
+        "Collator" => Some("Intl.Collator"),
         _ => None,
     }
 }
@@ -73,7 +78,7 @@ fn lang_of(locales: Option<&Value>) -> Lang {
 }
 
 /// An option's value from the options bag, if it has one.
-fn option(options: Option<&Value>, name: &str) -> Option<Value> {
+pub(crate) fn option(options: Option<&Value>, name: &str) -> Option<Value> {
     let Some(Value::Object(r)) = options else { return None };
     match objects::get(*r, name) {
         Ok(Value::Undefined) | Err(_) => None,
@@ -118,6 +123,7 @@ pub fn construct(name: &str, args: &[Value]) -> Result<Formatter, String> {
             };
             Ok(Formatter::List { lang, kind })
         }
+        "Intl.Collator" => Ok(Formatter::Collator(collator(args.first(), options)?)),
         _ => Err(format!("{name} is not a constructor")),
     }
 }
@@ -126,12 +132,21 @@ pub fn has_method(f: &Formatter, name: &str) -> bool {
     match f {
         Formatter::Number { .. } | Formatter::List { .. } => matches!(name, "format" | "resolvedOptions"),
         Formatter::Plural { .. } => matches!(name, "select" | "resolvedOptions"),
+        Formatter::Collator(_) => matches!(name, "compare" | "resolvedOptions"),
     }
 }
 
 pub fn call(f: &Formatter, name: &str, args: &[Value]) -> Result<Value, String> {
     let lang = match f {
         Formatter::Number { lang, .. } | Formatter::Plural { lang, .. } | Formatter::List { lang, .. } => *lang,
+        Formatter::Collator(c) => {
+            let text = |i: usize| args.get(i).map_or_else(|| "undefined".to_string(), objects::to_display);
+            return match name {
+                "compare" => Ok(Value::Number(c.compare(&text(0), &text(1))?)),
+                "resolvedOptions" => c.resolved_options(),
+                _ => Err(format!("{name} is not a function")),
+            };
+        }
     };
     match (f, name) {
         (_, "resolvedOptions") => {

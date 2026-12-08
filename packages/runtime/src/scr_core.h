@@ -60,6 +60,17 @@ void arc4random_buf(void *buf, size_t n);
 #else
 #define SCR_TL
 #endif
+/* Darwin thread-instanced executables: reading a thread-local variable calls
+ * its TLV thunk, so the state that hot paths touch (ScrThreadState, scr_rc.h)
+ * is one block per thread, found through a pthread thread-specific-data slot
+ * at this byte offset from the thread pointer, as Go and the workers' stack
+ * guard below find theirs. 0 where the layout differs: every read then asks
+ * pthread_getspecific (scr_thread_state_claim). */
+#if defined(SCR_THREAD_INSTANCES) && !defined(SCR_WORKERS) && !defined(SCR_LIB) && \
+    defined(__APPLE__) && defined(__aarch64__)
+#define SCR_THREAD_SLOT 1
+extern uintptr_t scr_thread_slot;
+#endif
 
 /* Entry points that only run when a JS exception is being raised. noinline
  * keeps the throw machinery out of every caller: the LLVM helper never
@@ -92,7 +103,7 @@ void scr_init(void);
 /* Program objects emitted by the bundled LLVM helper reference this symbol.
  * Its versioned spelling makes a mismatched manual runtime link fail before
  * the program can start. */
-void scr_runtime_abi_v52(void);
+void scr_runtime_abi_v5203(void);
 void scr_runtime_workers_v8(void);
 
 /* ── the trap funnel (scr_console.c; scr_library.c under -DSCR_LIB) ──────
@@ -418,6 +429,11 @@ void scr_thread_leave(void);
 /* Also used by ordinary event-loop builds, where this always returns true. */
 bool scr_context_is_main(void);
 
+/* Provided by the native host (scriptc-host-core's workers.rs), not the
+ * runtime: an executable that links worker pieces registers each one before
+ * main with its name, its entry and the runtime's scr_thread_leave. */
+void scr_host_register_worker(const char *name, int (*entry)(int, char **), void (*leave)(void));
+
 /* Whether the calling thread frees what the program still holds when its
  * script ends: module globals, the final cycle collection, collector
  * buffers. Worker threads do (a later thread reuses their arena), and so
@@ -473,6 +489,10 @@ static inline uint64_t scr_compact_ref_address(uint32_t ref) {
 #define SCR_STACK_GUARD_TSD 1
 extern uintptr_t scr_stack_guard_tsd;
 uintptr_t scr_stack_guard_get(void);
+void scr_stack_guard_set(uintptr_t guard);
+#define SCR_STACK_GUARD_SET(guard) scr_stack_guard_set(guard)
+#elif defined(SCR_THREAD_SLOT)
+/* The guard is in the thread's ScrThreadState too, where emitted entry checks read it. */
 void scr_stack_guard_set(uintptr_t guard);
 #define SCR_STACK_GUARD_SET(guard) scr_stack_guard_set(guard)
 #else

@@ -1,0 +1,4 @@
+getBoundingClientRect function function -
+width number number true
+tagName string string true
+nothingHere undefined undefined true

@@ -1,0 +1,1711 @@
+{
+ "lit-defect-record-literal-order": {
+  "lanes": [
+   "*"
+  ],
+  "why": "its Record<Res, number> literal sets the key order of every literal of that type in the program, so lit-map-set prints other keys beside it (compiler defect, GATE-SPEED.md)"
+ },
+ "long-call-chains": {
+  "lanes": [
+   "*"
+  ],
+  "why": "compiles in about 18 s alone and adds about 34 s to a domain's compile (its domain without it: 4 s), so it costs least alone (GATE-SPEED.md)"
+ },
+ "dyn-class-prototype-call-receivers": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "an untyped `o.scale(x)` on a class whose `scale` is prototype data refuses at run time once any class of the program has a field named `scale` (js-number-reads-untyped-receivers has one): a compiler defect, GATE-SPEED.md"
+ },
+ "dyn-class-later-boxed-method-call": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "the same defect as dyn-class-prototype-call-receivers: its `o.scale(4)` refuses beside a class with a `scale` field (js-number-reads-after-bag-delete has one)"
+ },
+ "host-handles-json-circular": {
+  "lanes": [
+   "native-any",
+   "native-sim"
+  ],
+  "why": "V8's circular-JSON message names the constructor of a compiled class instance, and a class declared in an imported module (not the entry) reaches JavaScript as Object: a compiler defect, GATE-SPEED.md"
+ },
+ "reflect-get-class-instance": {
+  "lanes": [
+   "engine"
+  ],
+  "why": "in the engine lane a Reflect.get on an untyped class instance lists the keys of every class of the program, and a program that also has a class with a function-typed field does not compile (marshalling classval to JavaScript): a compiler limitation, GATE-SPEED.md"
+ },
+ "npm-cjs-module-wrapper": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "loaded through import(), as a domain entry loads its cases, the compiled program throws \"the export 'add' has no value untyped code can hold\" for its statically compiled CommonJS package; as the entry or through a static import it runs as Node does (compiler defect, GATE-SPEED.md)"
+ },
+ "npm-cjs-module-object": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "loaded through import(), as a domain entry loads its cases, its CommonJS namespace becomes a first-class value, which the compiler refuses (\"namespace objects as first-class values are not supported yet\"); it compiles as the entry"
+ },
+ "typed-array-bounds-versions": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $toInt32, $toInt32.cold, fill and 1 more"
+ },
+ "typed-array-pop-untyped": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $arr.hole.arr<rec:r#>, $arr.reserve.arr<rec:r#>, $arr.set.arr<rec:r#> and 3 more"
+ },
+ "typed-array-reverse-untyped": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $arr.reserve.arr<rec:r#>, $arr.set.arr<rec:r#>, $arr.state.arr<rec:r#>"
+ },
+ "class-unassigned-field": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $inline.out.u#"
+ },
+ "generic-this-parameter": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:first%#"
+ },
+ "upstream-missing-read-narrowed-storage-trimmed": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $inline.in.u#, $inline.out.u#"
+ },
+ "atom-string-params": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): tone.nativeNumber"
+ },
+ "capture-values": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): hoisted, misc"
+ },
+ "rt-optional-number-locals": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): pair.nativeNumber"
+ },
+ "ts-pure-scalar": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): argument, composed, square"
+ },
+ "nullish-index-read-fallback": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): chained, loose"
+ },
+ "numeric-call-specialization": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): depth.nativeNumber, flag.nativeNumber, i32:sideEffect.nativeNumber and 6 more"
+ },
+ "numeric-named-props-element": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:key.nativeNumber"
+ },
+ "optional-chain-tail-presence": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $inline.in.u#, $inline.out.u#"
+ },
+ "tu-nullable-dyn": {
+  "lanes": [
+   "engine"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine): $shape.rootKids.set"
+ },
+ "dyn-namespace-has": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 4 more"
+ },
+ "dyn-namespace-identity": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 4 more"
+ },
+ "dyn-namespace-keys": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 4 more"
+ },
+ "dyn-namespace-live": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 5 more"
+ },
+ "dyn-namespace-local": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 6 more"
+ },
+ "dyn-namespace-proto-tag": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 4 more"
+ },
+ "dyn-namespace-sealed": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 4 more"
+ },
+ "dyn-namespace-typeof": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $fast.fromBool, $fnval.get.%ns.object.#.get0, $fnval.get.%ns.object.#.get1 and 5 more"
+ },
+ "typed-array-store-pairs": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): blend, chain, waves"
+ },
+ "codegen-i32-call-abi": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:opt.nativeNumber, i32:scaleUp.nativeNumber"
+ },
+ "upstream-generic-optional-returns": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:at%#, i32:either%#, i32:second%# and 1 more"
+ },
+ "interface-class-arms-generic-binding": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:parse%#"
+ },
+ "class-exposed-field-declare-redeclare": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $inline.out.u#"
+ },
+ "upstream-constructor-returns-instance": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:build%#"
+ },
+ "generic-typed-array-store": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:fill%#"
+ },
+ "r4-switch-dispatch": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): t"
+ },
+ "rt-int-induction": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): counters"
+ },
+ "npm-page-ref-keyed-call": {
+  "lanes": [
+   "engine"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine): $promise.toJs.void"
+ },
+ "i32-loop-clones": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): lookups, negZero, pairs and 4 more"
+ },
+ "page-iterable-spread-records": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): $arr.reserve.arr<rec:r#>, $arr.set.arr<rec:r#>, $arr.state.arr<rec:r#>"
+ },
+ "page-ref-interface-write": {
+  "lanes": [
+   "engine",
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native): $shape.rootKids.set"
+ },
+ "union-field-write-optional-view": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): stamp"
+ },
+ "lit-mixed-unions": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:choose%#"
+ },
+ "lit-params-returns": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:withDefault.nativeNumber, turn.nativeNumber"
+ },
+ "record-keyed-delete-undefined": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): i32:compileStyle.nativeNumber"
+ },
+ "union-number-container-store": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): toArray"
+ },
+ "string-index-callee-of-callback": {
+  "lanes": [
+   "engine",
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, engine, native, native-any, production): kind.nativeNumber"
+ },
+ "array-buffer-byte-length": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.arrLit.#, host.js.construct_#, host.js.get_# and 2 more"
+ },
+ "buffer-source-union": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:writeBuffer.nativeNumber"
+ },
+ "spread-before-args": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:%M.constructor"
+ },
+ "async-return-page-promise": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.get_#"
+ },
+ "promise-adopts-promise-dyn-inner": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:withLock%#"
+ },
+ "promise-resolve-no-argument": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "then-handler-wider-union": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "upstream-missing-element-async-lambda": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "class-arrow-field-this-capture": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $inline.out.u#"
+ },
+ "stdlib-iterable-param": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:pick.nativeNumber"
+ },
+ "class-view-collections": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): add"
+ },
+ "inline-scalar-fields-classes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $inline.in.u#, $inline.num.d"
+ },
+ "plain-any-error-subclass": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): i32:%HttpError.constructor, i32:%NotFound.constructor"
+ },
+ "global-collection-ctor-typed": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.global.Map, host.js.sameValueZero"
+ },
+ "ts-any-direct-callbacks-holes": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $obj.getAt, $obj.resolve"
+ },
+ "generator-delegation-forwarding": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.getAt, $obj.resolve"
+ },
+ "generator-forof-delegate": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.getAt, $obj.resolve"
+ },
+ "generator-nested-untyped": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.getAt, $obj.resolve"
+ },
+ "generator-optional-string-return": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.getAt, $obj.resolve"
+ },
+ "s-yield-star-typed-next-channel": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $obj.getAt, $obj.resolve"
+ },
+ "npm-page-ref-async-null": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "libs-array-buffer": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $box.i32, host.js.arrLit.#, host.js.construct_# and 5 more"
+ },
+ "libs-delete-value": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize"
+ },
+ "libs-freeze-array": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "libs-instance-constructor": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $hit.index.set.array, %B.toString, %num.dyn.class.property.#%num"
+ },
+ "libs-tostring-user": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %Odd.toString, %Plain.toString, %dyn.class.call.#.slow.cold"
+ },
+ "libs-unary-plus": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "host-handles-clock-report": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $jsInvoke0"
+ },
+ "host-handles-typeof-member": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $arr.items, $dyn.arr.push, $dyn.fnProps and 23 more"
+ },
+ "host-handles-typeof-member-dyn": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production, native-sim): $dyn.unhole, $fnval.get.%builtin.Object.assign, $fnval.get.%builtin.value.dyn.defineProperty.# and 19 more"
+ },
+ "host-handles-web-equivalence": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production, native-sim): $page.delete3"
+ },
+ "page-callee-spread-non-iterable-host-handles": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $dyn.fnProps, $dyn.unhole, $fnval.get.%builtin.Object.assign and 21 more"
+ },
+ "audit-nullish-messages": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "page-nullable-opaque": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:%Entity.constructor"
+ },
+ "optional-call-rest-params": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): add"
+ },
+ "r5-typed-record-list": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "tu-element-instanceof": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %Circle.name, %Shape.name, %Square.name"
+ },
+ "js-default-param-fn-value": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "js-promise-typed-settle": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.async.moduleDone"
+ },
+ "js-page-buffer-array-write": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "collection-ctor-identity": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "dyn-typed-array-generic-ops": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $mem.free, $page.entry.$mem.free"
+ },
+ "js-class-defined-props-redefine": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.bagGet.focus, $dyn.bagGet.mount, $dyn.bagGet.zoom and 1 more"
+ },
+ "js-class-instanceof": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $shadow.get.Shape.sides"
+ },
+ "js-for-in-inherited": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "js-number-or-undefined-reads": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $hit.index.set.array"
+ },
+ "js-symbol-computed-read": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.filter.fn.%fn.#"
+ },
+ "r4-map-mutation": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.forEach.fn.%fn.#"
+ },
+ "dyn-class-field-delete-own-reads": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %Cell.sum, %Tall.span"
+ },
+ "dyn-class-number-shadow-writes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %Fixed.area"
+ },
+ "dyn-class-own-shadow-bag": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "js-class-defined-config-construction": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyncheck.cls:Twice, %dyn.class.cast:Twice, %dyn.class.properties:_5b_22Twice_22_2c_22Twice_22_5d"
+ },
+ "js-class-defined-config-page": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.bagGet.mark, $dyn.bagGet.pin"
+ },
+ "n3-arrays": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.every.fn.%fn.#, $arr.filter.fn.%fn.#, $arr.find.fn.%fn.# and 4 more"
+ },
+ "var-hoisting-early-array-uses": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.reduce.fn.%fn.#"
+ },
+ "define-generic-descriptor": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "dyn-typed-array-alias": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed"
+ },
+ "js-class-defined-config-descriptors": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.bagGet.rank"
+ },
+ "js-class-defined-config-subclass-redefines": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyncheck.cls:Root, %dyn.class.cast:Root, %dyn.class.properties:_5b_22Root_22_2c_22Root_22_5d"
+ },
+ "js-ctor-cache-across-call": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize"
+ },
+ "js-function-delete": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $box.num, %num.dyn.class.property.#%num"
+ },
+ "array-iterator-values": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "typed-array-untyped-unshift-shift": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "abstract-tostring-error-subclass": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any): i32:%Broken.constructor"
+ },
+ "catch-any-name-message": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:%AppError.constructor"
+ },
+ "class-engine-collections": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $cls.toJs.Node2, $dyn.facadeExports, $dyn.fromJs and 12 more"
+ },
+ "class-extends-page-constructor": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any): $box.num, %num.dyn.class.property.#%num"
+ },
+ "generic-base-subclass-arg": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:draw%#"
+ },
+ "instanceof-any-hosts": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $tcoll.is"
+ },
+ "r5-class-bridge": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any): i32:%Shape.constructor"
+ },
+ "r5-class-reflect": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any): i32:%Base.constructor"
+ },
+ "silent-plain-holes-proto": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): %dyn.class.property.#.slow.cold"
+ },
+ "weakmap-compiled-keys": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $cls.toJs.Box, $dyn.construct.fixed, $obj.noteSize and 2 more"
+ },
+ "class-dynamic-key-any": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $class.has, $dyn.objectProtoHas, $dyn.strAtom and 1 more"
+ },
+ "class-extends-generic-call-arg": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:draw%#"
+ },
+ "dyncheck-union-class-arms": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %CapturedPipeline.tag, %PendingPipeline.tag, %union.call.# and 1 more"
+ },
+ "stdlib-iterable-scalars": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "global-collection-ctor": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $tcoll.is"
+ },
+ "npm-assign-hasown": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "npm-decorated-es2022": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.callMethod.#, host.js.global.globalThis"
+ },
+ "npm-record-literal-methods": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "npm-setter-only-override": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "page-buffer-detached-stays": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.global.DataView_#"
+ },
+ "page-buffer-mapped-range-stays": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.global.DataView_#"
+ },
+ "page-buffer-stays-page": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): host.js.global.DataView_#"
+ },
+ "ts-native-any": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): $tcoll.is"
+ },
+ "union-unit-field-read": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $box.i32, $fast.fromNum, $undef.js.fromNum and 5 more"
+ },
+ "object-freeze-union-arms": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): scalar"
+ },
+ "tu-nullable-refs": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:desc%#"
+ },
+ "union-many-class-arms": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): i32:make%#"
+ },
+ "error-ctor-values": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production, native-sim): $MapProto.get, $SetProto.get, $errproto.RangeError.get and 3 more"
+ },
+ "error-prototypes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production, native-sim): $MapProto.get, $SetProto.get, $arrayProto.get and 26 more"
+ },
+ "reflect-value": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production, native-sim): $fnval.get.%builtin.Object.assign, $fnval.get.%builtin.value.dyn.defineProperty.#, $fnval.get.%builtin.value.dyn.defineProps.# and 18 more"
+ },
+ "corpus-forin-primitives": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.strAtom"
+ },
+ "dyn-typed-array-identity": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.grow"
+ },
+ "js-array-dyn-count": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.every.fn.%fn.#"
+ },
+ "js-condition-skippable-operand": {
+  "lanes": [
+   "native",
+   "native-any"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any): $obj.grow"
+ },
+ "js-function-own-props": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "dyn-class-typed-locals": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "dyn-known-closure-call": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "dyn-method-spread-args": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.filter.fn.%fn.#"
+ },
+ "dyn-record-view-identity-safe": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $cls.toJs.World, $dyn.facadeExports, $dyn.toJs and 10 more"
+ },
+ "dyn-symbol-key-lookalikes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $arr.filter.fn.%fn.#, $arr.find.fn.%fn.#, $arr.forEach.fn.%fn.#"
+ },
+ "js-class-callback-probes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %Gauge.tick, %Meter.tick"
+ },
+ "js-class-constructed-fields": {
+  "lanes": [
+   "native"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native): %dyn.class.protoCall.#"
+ },
+ "js-class-weak-keys": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $obj.setIC.chain"
+ },
+ "js-page-delete": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $page.delete3, host.js.delete3"
+ },
+ "dyn-in-unseen-keys": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize"
+ },
+ "dyn-literal-setter-number-writes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): %fn.#_level%num, %num.dyn.class.property.#%num"
+ },
+ "dyn-typed-array-alias-buffer": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed"
+ },
+ "error-ctor-identity": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "js-class-defined-props-writes": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.bagGet.fixed, $dyn.bagGet.level, $dyn.bagGet.unit and 1 more"
+ },
+ "js-tuple-identity": {
+  "lanes": [
+   "native",
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native, native-any, production): $dyn.index.set.near.%dyn.class.index.set"
+ },
+ "post-message-transfer-compiled-buffer": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $mem.free, $page.entry.$mem.free"
+ },
+ "catch-any-flow": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): i32:%AppError.constructor"
+ },
+ "primitive-method-reads-with-classes": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.bagGet.padStart, $dyn.bagGet.startsWith, $dyn.bagGet.toFixed and 2 more"
+ },
+ "inline-scalar-fields-dyn": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "rt-record-any-copy-ok": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): once"
+ },
+ "iter-dyn-close": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): counting.nativeNumber"
+ },
+ "npm-flatmap-split-groups": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "npm-frozen-object-keys": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "npm-spread-untyped-call": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.reduce.fn.%fn.#"
+ },
+ "regex-match-dyn-own-props": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "s-array-ctor-value": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $MapProto.get, $SetProto.get, $arrayProto.get and 27 more"
+ },
+ "s-object-ctor-value": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $MapProto.get, $SetProto.get, $arrayProto.get and 24 more"
+ },
+ "dyn-regex-instanceof": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.isRegex"
+ },
+ "js-class-defined-config-warm": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "unknown-any-arrays": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $hit.index.set.append, $hit.index.set.array"
+ },
+ "defect-dyn-numeric-let-write": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): %num.dyn.class.property.#%num"
+ },
+ "error-cause-web": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "dyn-class-property-plain-receiver": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.flag, $arr.map.fn.read"
+ },
+ "js-array-from-sources": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $class.has, $dyn.construct.fixed, $dyn.hasKey and 20 more"
+ },
+ "weak-collections-web": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "array-guard-typed-reads": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "typed-array-from-untyped": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "class-method-shadow-literal": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): i32:%Box.constructor, i32:%NumBox.constructor"
+ },
+ "s-builtin-ctors-protos": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $fnval.get.%builtin.Array.from, $fnval.get.%builtin.Array.isArray, $fnval.get.%builtin.Array.of"
+ },
+ "s-function-proto": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $fnval.get.%builtin.Function.ctor, $fnval.get.%builtin.Object.assign, $fnval.get.%builtin.value.dyn.defineProperty.# and 20 more"
+ },
+ "urlsearchparams-compiled": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $MapProto.get, $SetProto.get, $fnval.get.%builtin.Object.assign and 20 more"
+ },
+ "generic-recursive-record": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): i32:enqueue%#"
+ },
+ "iter-dyn-gen-return": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $hit.shadow.param, $obj.grow"
+ },
+ "iter-dyn-helpers": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "iter-dyn-patched-prototypes": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "host-handles-array-named-props": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.fnProps, $fnval.get.%builtin.Object.assign, $fnval.get.%builtin.value.dyn.defineProperty.# and 19 more"
+ },
+ "host-handles-construct-compiled": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $arrayProto.get, $dyn.construct.fixed, $fnval.get.%builtin.Array.from and 25 more"
+ },
+ "host-handles-construct-nullish": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-island-ops": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-json-dyn": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed, $fnval.get.%builtin.Object.assign, $fnval.get.%builtin.value.dyn.defineProperty.# and 19 more"
+ },
+ "host-handles-json-wrappers": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.construct.fixed"
+ },
+ "host-handles-own-keys-page": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-page-values": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-page-values-js": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed, $dyn.strAtom"
+ },
+ "host-handles-reflect-booleans": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-regex-match-dyn-own-props": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $arr.map.fn.%fn.#"
+ },
+ "host-handles-regex-match-value": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $arr.map.fn.%fn.#"
+ },
+ "host-handles-symbol-keys-compiled": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $dyn.construct.fixed"
+ },
+ "host-handles-symbol-members-compiled": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $fnval.get.%builtin.Array.from, $fnval.get.%builtin.Array.isArray, $fnval.get.%builtin.Array.of and 22 more"
+ },
+ "host-string-values": {
+  "lanes": [
+   "native-any",
+   "production",
+   "native-sim"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production, native-sim): $arr.filter.fn.%fn.#"
+ },
+ "page-iterable-spread": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "r6-jsval-truthy": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.filter.fn.%fn.#"
+ },
+ "ts-any-tuple-identity": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "dyn-ref-writes": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): i32:%Dev.constructor"
+ },
+ "js-namespace-reexport-chain": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): host.async.moduleDone"
+ },
+ "js-number-array-literals": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#, $arr.reduce.fn.%fn.#"
+ },
+ "untyped-list-reads": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $obj.grow"
+ },
+ "dyn-map-trailing-holes": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $arr.map.fn.%fn.#"
+ },
+ "js-page-object-keys": {
+  "lanes": [
+   "native-any",
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, native-any, production): $dyn.construct.fixed, $obj.noteSize, $obj.sizedSlots"
+ },
+ "class-expando-dynamic-write": {
+  "lanes": [
+   "production"
+  ],
+  "why": "enters alone compiled functions its domain program does not (domain-hits.mjs, production): $obj.grow"
+ }
+}

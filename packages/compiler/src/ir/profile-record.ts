@@ -7,8 +7,8 @@
  * - operand: each untyped operand of a dynamic operator (`+`, arithmetic, bitwise, comparison).
  *
  * A site is `prof.enter(k)` (a statement) or `prof.note(k, v)`, which records the kind of v and answers v unchanged, so
- * a wrapped operand is evaluated once, in its place. Only authored functions get sites (a source name or an own
- * prototype, with a location): the compiler's own helpers are not the program's types. Closures are functions here
+ * a wrapped operand is evaluated once, in its place. Only authored functions get sites (a source name, an own prototype
+ * or a class of the program, with a location): the compiler's own helpers are not the program's types. Closures are functions here
  * too: a callback's parameters are observed where it runs, whoever made it. */
 import { DYN, VOID, type IrExpr, type IrFunction, type IrModule, type IrStmt, type SrcLoc } from "./ir.js";
 import { transformStmtList } from "./traverse.js";
@@ -32,17 +32,27 @@ export interface ProfileSiteInfo {
 const OPERATORS = new Set(["dyn.add", "dyn.arithmetic", "dyn.bitwise", "dyn.compare"]);
 const num = (value: number, loc: SrcLoc): IrExpr => ({ kind: "numLit", value, type: { kind: "f64" }, loc } as IrExpr);
 
-/** Whether a function is the program's own (not a compiler helper). */
-export function authored(f: IrFunction): boolean {
-  return !!f.loc?.file && (f.sourceName !== undefined || f.ownsPrototype === true);
+/** The program's own functions (not the compiler's helpers) and what each is called: a function by its source name, a
+ * class's constructor, method or accessor as `Class.member` (its IR name is `%<class>.<member>`). Undefined for a helper. */
+export function authoredNames(mod: IrModule): (f: IrFunction) => string | undefined {
+  const classes = new Map((mod.classes ?? []).map((c) => [c.name, c.jsName ?? c.name]));
+  return (f) => {
+    if (!f.loc?.file) return undefined;
+    if (f.sourceName !== undefined || f.ownsPrototype === true) return f.sourceName ?? f.name;
+    const dot = f.name.startsWith("%") && f.loc.end > f.loc.start ? f.name.lastIndexOf(".") : -1;
+    const owner = dot < 0 ? undefined : classes.get(f.name.slice(1, dot));
+    return owner === undefined ? undefined : `${owner}.${f.name.slice(dot + 1).replace(/^(get|set|static):/, "$1 ")}`;
+  };
 }
 
 export function profileRecordPass(mod: IrModule): { module: IrModule; sites: ProfileSiteInfo[] } {
   const sites: ProfileSiteInfo[] = [];
   const site = (info: ProfileSiteInfo): number => { sites.push(info); return sites.length - 1; };
+  const nameOf = authoredNames(mod);
   const functions = mod.functions.map((f) => {
-    if (!authored(f)) return f;
-    const base = { fn: f.name, ...(f.sourceName ? { name: f.sourceName } : {}) };
+    const name = nameOf(f);
+    if (name === undefined) return f;
+    const base = { fn: f.name, ...(name && name !== f.name ? { name } : {}) };
     const at = (loc: SrcLoc | undefined) => ({ file: (loc ?? f.loc!).file, start: (loc ?? f.loc!).start, end: (loc ?? f.loc!).end });
     const note = (k: number, value: IrExpr): IrExpr => ({ kind: "libCall", fn: "prof.note", args: [num(k, value.loc ?? f.loc!), value], type: value.type, loc: value.loc ?? f.loc! } as IrExpr);
     const prologue: IrStmt[] = [{ kind: "exprStmt", expr: { kind: "libCall", fn: "prof.enter", args: [num(site({ kind: "entry", ...base, ...at(f.loc) }), f.loc!)], type: VOID, loc: f.loc! } as IrExpr, loc: f.loc! }];

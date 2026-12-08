@@ -50,6 +50,9 @@ interface EarlyExecutableCacheStamp {
   };
   nativeDependencies: NativeArtifactDependency[] | null;
   native: EarlyExecutableNativeFeatures;
+  /** The files the program reaches by URL (frontend/program-assets.ts), which a restored build lists as a fresh one
+   * does. A stamp without the list (written before it was kept) is a miss. */
+  assets: string[];
   integrity: string;
 }
 
@@ -74,6 +77,8 @@ export interface EarlyExecutableCacheOptions {
   /** A thread-instanced executable with page-style worker pieces (index.ts buildWorkerPieces): each piece's name and
    * its privatized object's digest. Omitted for every other build, which keeps its key. */
   workerPieces?: string;
+  /** A counted build, or the profile whose cold functions are compiled for size. */
+  functionProfile?: string;
   npmStatic: readonly string[] | "auto" | null;
   /** Raw manifest identity: path and bytes. Native archives remain under the
    * stricter native cache's independent dependency validation. */
@@ -117,10 +122,14 @@ export interface EarlyExecutableCacheHit {
   executableRestored: boolean;
   native: EarlyExecutableNativeFeatures;
   frontend: FrontendInputSnapshot;
+  /** The files the program reaches by URL, as the build that wrote the entry recorded them. */
+  assets: string[];
 }
 
-export interface EarlyExecutableCachePublish extends EarlyExecutableCacheHit {
+export interface EarlyExecutableCachePublish extends Omit<EarlyExecutableCacheHit, "assets"> {
   nativeDependencies?: NativeArtifactDependency[];
+  /** Omitted: the program reaches no files by URL. */
+  assets?: readonly string[];
 }
 
 const BOOLEAN_NATIVE_KEYS = [
@@ -186,6 +195,7 @@ function cacheKey(options: EarlyExecutableCacheOptions): string {
     ...(options.windowsSubsystem === "gui" ? ["windows-subsystem-gui"] : []),
     ...(options.host === undefined ? [] : [`host:${options.host}`]),
     ...(options.workerPieces === undefined ? [] : [`worker-pieces:${options.workerPieces}`]),
+    ...(options.functionProfile === undefined ? [] : [`function-profile:${options.functionProfile}`]),
     options.npmStatic === null
       ? "<npm-static-off>"
       : options.npmStatic === "auto"
@@ -217,6 +227,7 @@ function routeKey(options: Omit<EarlyExecutableRouteOptions, "nativeEnvironment"
   if (options.windowsSubsystem === "gui") hash.update("windows-subsystem-gui\0");
   if (options.host !== undefined) hash.update(`host:${options.host}\0`);
   if (options.workerPieces !== undefined) hash.update(`worker-pieces:${options.workerPieces}\0`);
+  if (options.functionProfile !== undefined) hash.update(`function-profile:${options.functionProfile}\0`);
   hash
     .update(options.npmStatic === null
       ? "<npm-static-off>"
@@ -372,6 +383,7 @@ async function readExecutableCache(
       (stamp.files.executable === null) !== (stamp.nativeDependencies === null) ||
       (stamp.nativeDependencies !== null && !Array.isArray(stamp.nativeDependencies)) ||
       (stamp.files.ir !== null) !== options.emitIr ||
+      !Array.isArray(stamp.assets) || !stamp.assets.every((a) => typeof a === "string") ||
       stampIntegrity(unsigned) !== integrity ||
       !frontendInputsStillMatch(
         validateRoute === undefined ? stamp.frontend : routedFrontendCandidate(stamp.frontend),
@@ -463,6 +475,7 @@ async function readExecutableCache(
       native: stamp.native,
       executableRestored,
       frontend: stamp.frontend,
+      assets: stamp.assets,
       ...(ir === null ? {} : { irPath: paths.irPath }),
     };
   } catch {
@@ -629,6 +642,7 @@ export async function publishEarlyExecutableCache(
       files: { translationUnit, ir, executable, ...(debugSymbols === undefined ? {} : { debugSymbols }) },
       nativeDependencies: executable === null ? null : result.nativeDependencies!,
       native: result.native,
+      assets: [...(result.assets ?? [])],
     };
     const stamp: EarlyExecutableCacheStamp = { ...unsigned, integrity: stampIntegrity(unsigned) };
     await writeFile(join(stage, "stamp.json"), `${JSON.stringify(stamp)}\n`, { mode: 0o600 });

@@ -1,0 +1,1 @@
+{ "compilerOptions": { "strict": true, "allowJs": true, "target": "ES2024", "module": "nodenext", "moduleResolution": "nodenext", "types": [], "noEmit": true } }

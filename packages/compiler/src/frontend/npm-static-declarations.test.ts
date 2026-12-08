@@ -7,10 +7,12 @@ import {
   applyNpmStaticJsDocNamepaths,
   applyNpmStaticNullableClassFields,
   npmStaticDeclarationReexports,
+  npmStaticDeclarationTypedefs,
   npmStaticRuntimeClassTargets,
   parseNpmStaticDeclarationFunctions,
   parseNpmStaticDeclarationProperties,
   parseNpmStaticDeclarationOverloads,
+  parseNpmStaticDeclarationTypes,
 } from "./npm-static-declarations.js";
 
 describe("npm-static JSDoc namepaths", () => {
@@ -38,6 +40,19 @@ describe("npm-static JSDoc namepaths", () => {
       const values = {};`;
     const text = applyNpmStaticJsDocNamepaths("index.js", source);
     expect(text).toBe(source.replaceAll("Outer.Inner~Value", "*                "));
+  });
+
+  test("keeps a typedef from declaring its owner's name", () => {
+    const source = `/**
+       * @typedef {Object} Owner~Item
+       * @property {number} part
+       */
+      /** @callback Owner~done @param {number} n */
+      /** @typedef {Object} Plain */
+      export class Owner {}`;
+    const text = applyNpmStaticJsDocNamepaths("index.js", source);
+    expect(text).toBe(source.replace("Owner~Item", "Owner$$Item").replace("Owner~done", "Owner$$done"));
+    expect(applyNpmStaticJsDocNamepaths("index.js", text!)).toBeNull();
   });
 });
 
@@ -471,5 +486,46 @@ describe("npm-static declared function signatures", () => {
     expect(applyNpmStaticDeclarationFunctions("index.js", rewritten.text, fns)).toBeNull();
     const esm = applyNpmStaticDeclarationFunctions("index.mjs", "export function id(value) { return value; }", fns)!;
     expect(esm.text).toBe("/** @type {{ <T>(value: T): T }} */\nexport function id(value) { return value; }");
+  });
+});
+
+describe("npm-static declared types", () => {
+  const declarations = [
+    'import type { Remote } from "./remote";',
+    "type Props = Record<string, string | number | undefined>; // attributes",
+    "type Node = [tag: string, attrs: Props][];",
+    "interface Base { id: string }",
+    "/** Options. */",
+    "interface Options<T extends string = \"a\"> extends Base {",
+    "  /** The nodes. */",
+    "  nodes?: Node;",
+    "  pick(key: T): void;",
+    "}",
+    "type FromRemote = Remote[];",
+    "type Shape = typeof shape;",
+    "declare const shape: Node;",
+    "export { shape, type Node as IconNode, type Options, type FromRemote, type Shape };",
+    "export type { Props };",
+    "",
+  ].join("\n");
+
+  test("respells exported types and the types they name as typedefs, and leaves out what a typedef cannot reach", () => {
+    const typedefs = npmStaticDeclarationTypedefs(parseNpmStaticDeclarationTypes("index.d.ts", declarations), "export const shape = [];\n");
+    expect(typedefs).toBe([
+      "",
+      "/**\n * @typedef {Record<string, string | number | undefined>} Props\n */",
+      "/**\n * @typedef {{ id: string }} Base\n */",
+      "/**\n * @typedef {[tag: string, attrs: Props][]} Node\n */",
+      "/**\n * @template {string} [T=\"a\"]\n * @typedef {Base & { nodes?: Node; pick(key: T): void; }} Options\n */",
+      "/** @typedef {Node} IconNode */",
+      "",
+    ].join("\n"));
+  });
+
+  test("leaves out a type the runtime source already declares", () => {
+    const typedefs = npmStaticDeclarationTypedefs(parseNpmStaticDeclarationTypes("index.d.ts", declarations), "/** @typedef {string[]} Node */\nexport const shape = [];\n");
+    expect(typedefs).toContain("@typedef {Record<string, string | number | undefined>} Props");
+    expect(typedefs).not.toContain("} Node");
+    expect(typedefs).not.toContain("IconNode");
   });
 });

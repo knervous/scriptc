@@ -18,8 +18,23 @@ pub mod abort;
 pub mod audio;
 pub mod bitmap;
 pub mod channels;
+mod collate;
+// Retained compositor layers in the Windows window (SCRIPTC_HOST_LAYERS).
+#[cfg(all(feature = "window", windows))]
+pub mod compositor_layers;
+#[cfg(all(feature = "window", windows))]
+pub mod layer_effect_hooks;
 pub mod config;
+pub mod cors;
 pub mod dom;
+pub mod drawable;
+// SCRIPTC_HOST_FRAME_CPU: per-thread CPU and GPU time per display refresh (the Windows window).
+#[cfg(all(windows, feature = "window"))]
+pub mod frame_cpu;
+// DOMMatrix and DOMPoint (geometry.rs is dom.rs's own: boxes and points of the laid-out document).
+#[path = "dom_matrix.rs"]
+pub mod geometry;
+mod reflect;
 pub mod relay;
 #[cfg(windows)]
 pub mod harden;
@@ -34,18 +49,30 @@ pub mod net;
 pub mod objects;
 pub mod observers;
 pub mod opfs;
+pub mod idb;
+pub mod images;
+#[cfg(feature = "gpu")]
+pub mod page_gpu;
+#[cfg(feature = "gpu")]
+pub mod web_gpu;
 pub mod page;
+pub mod prototypes;
 #[cfg(windows)]
 pub mod profile;
 // RTCPeerConnection and RTCDataChannel on webrtc-rs (the webrtc feature; Windows and Android).
 #[cfg(all(any(windows, target_os = "android"), feature = "webrtc"))]
 pub mod rtc;
 pub mod streams;
+mod user_timing;
 pub mod timers;
 pub mod values;
+// WebAssembly on wasmtime (the wasm feature).
+#[cfg(feature = "wasm")]
+pub mod wasm;
 pub mod web;
 pub mod window;
 pub mod workers;
+pub mod xhr;
 pub mod render_thread;
 
 pub use abi::scr_host_ops;
@@ -53,16 +80,34 @@ pub use abi::scr_host_ops;
 pub use gpu_stream_wgpu;
 pub use {blitz_dom, blitz_traits, url};
 
-/// Where the host keeps its own files by default (the local storage, OPFS): the app's folder (config.rs).
+/// Where the host keeps the page's storage by default (localStorage, IndexedDB, OPFS): the layer's folder for it, else the
+/// app's (config.rs).
 pub fn app_dir() -> Option<std::path::PathBuf> {
-    config::app_dir()
+    layer::get().data_dir().or_else(config::app_dir)
 }
 
-/// The directory the executable is in. An installed build's read-only files are named as if they were beside it
-/// (the page, its document root); a layer may carry them instead ([`layer::Layer::carries_files`]).
+/// The directory the executable's files are in: its own folder, or for an executable in a macOS app bundle
+/// (`<name>.app/Contents/MacOS`) the bundle's `Contents/Resources/app` when that folder is there (codesign seals only
+/// code in Contents/MacOS; a packaged Electron app's files are in Resources/app too). An installed build's read-only
+/// files are named as if they were beside it (the page, its document root); a layer may carry them instead
+/// ([`layer::Layer::carries_files`]).
 pub fn exe_dir() -> Option<std::path::PathBuf> {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf))).clone()
+    DIR.get_or_init(|| {
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        if cfg!(target_os = "macos")
+            && dir.file_name().is_some_and(|n| n == "MacOS")
+            && let Some(contents) = dir.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents"))
+            && contents.parent().and_then(|b| b.extension()).is_some_and(|e| e == "app")
+        {
+            let resources = contents.join("Resources").join("app");
+            if resources.is_dir() {
+                return Some(resources);
+            }
+        }
+        Some(dir)
+    })
+    .clone()
 }
 
 /// `rel` beside the executable, when it is there: an input's default when its environment variable is unset (the

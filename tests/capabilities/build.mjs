@@ -28,3 +28,14 @@ for (const [name, entry, options] of MODULES) {
   if (!r.ok) { console.error(name, r.diagnostics.map(d => d.message)); process.exitCode = 1; continue; }
   console.log(`${name}.wasm ${fs.statSync(outPath).size} B`);
 }
+// The threads probe (probe.js ?threads=blur, electron.mjs): the blur app's threads=shared program, which
+// startWasmGcThreads runs on worker_threads under Node and on module Workers in a cross-origin isolated page. Kept out
+// of out/*.wasm, which lane.mjs runs one instance at a time.
+const threadsDir = path.join(out, "threads");
+fs.mkdirSync(threadsDir, { recursive: true });
+for (const app of ["blur"]) {
+  const outPath = path.join(threadsDir, `${app}.wasm`);
+  const r = await compile(path.join(root, "benchmarks/intrinsics", app, "shared.ts"), { outDir: threadsDir, outPath, outputKind: "wasmgc", release: true, capabilities: "threads=shared" });
+  if (!r.ok) { console.error(`threads/${app}`, r.diagnostics.map(d => d.message)); process.exitCode = 1; continue; }
+  console.log(`threads/${app}.wasm ${fs.statSync(outPath).size} B (threads=shared)`);
+}

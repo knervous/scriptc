@@ -13,6 +13,11 @@ All notable changes to scriptc will be documented in this file.
   - `v + 1` with an undefined string `v` concatenates instead of adding;
   - `x!` into a slot of the asserted class or function type throws where Node keeps null or undefined.
 - **The deterministic math library (`@scriptc/intrinsics/math`) is current again and type-checks.** It is regenerated from the in-module math source, whose argument reduction now hands back its two results through out parameters; the generator passes them through module-level slots, so every result keeps its bits. The library also no longer declares constants, tables or routines its functions never use, which the compiler's own type check rejected when a program imported it.
+- **Native runtime and LLVM backend: upstream fixes through 2026-12-07.** A timer armed before its sequence wrapped no longer holds the timer heap forever. A `rejectionHandled` event survives an `uncaughtException` handler that recovers. Cycles held through an `Error`'s payload are collected. A heap grow that cannot map its new run copies instead of trapping. Frozen-array guards see holes and sparse arrays as Node does. Inspecting an empty string no longer passes a null pointer to `memcpy`. Writes through a getter's `this` reach the object `JSON.stringify` serializes. `repeat`, `padStart`, `padEnd` and dynamic `join` throw Node's catchable `RangeError` past the maximum string length instead of failing to allocate.
+
+### Performance
+
+- **Native: upstream backend and runtime speedups through 2026-12-07.** Stackless coroutine frames allocate on the small-block fast path (a chain of awaited async calls about 5% faster), record fields carry alias metadata, small closures called from sibling closures are inlined, returned parameters and stored references move through union conversions without retain and release pairs, `s = s + x` builders take growth room on their first copy, console calls with only string arguments skip the value formatter, and the main heap moves to huge pages from 8 MiB.
 
 ## 0.2.4
 

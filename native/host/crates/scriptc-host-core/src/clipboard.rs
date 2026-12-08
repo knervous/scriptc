@@ -8,8 +8,11 @@
 //! editing host (`historyUndo`, `historyRedo`: text_field.rs, selection.rs). `navigator.clipboard`'s `readText` and
 //! `writeText` (page.rs) read and write the same clipboard.
 //!
-//! The system's clipboard is the window's (window_windows.rs, CF_UNICODETEXT, "\r\n" there and "\n" here); without
-//! one (another platform, no window) a clipboard of the process's own stands in.
+//! The system's clipboard is the window's on Windows (window_windows.rs, CF_UNICODETEXT, "\r\n" there and "\n" here) and
+//! the general pasteboard on macOS; without one (another platform, no window) a clipboard of the process's own stands in.
+//! On macOS SCRIPTC_HOST_PASTEBOARD=<name> uses the pasteboard of that name, and a scripted run (SCRIPTC_HOST_INJECT,
+//! SCRIPTC_HOST_CAPTURE, SCRIPTC_HOST_BACKGROUND) without one stays with the process's own: a test must not change what
+//! the person at the machine has copied.
 
 use std::cell::RefCell;
 
@@ -56,9 +59,62 @@ fn platform_read() -> Option<Option<String>> {
     crate::window::clipboard_text()
 }
 
-#[cfg(not(all(windows, feature = "window")))]
+#[cfg(not(any(all(windows, feature = "window"), all(target_os = "macos", feature = "window"))))]
 fn platform_read() -> Option<Option<String>> {
     None
+}
+
+#[cfg(all(target_os = "macos", feature = "window"))]
+mod pasteboard {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    /// The pasteboard this run uses, or null for the process's own clipboard.
+    fn board() -> *mut AnyObject {
+        // SAFETY: AppKit's class methods with their declared argument types; a pasteboard is the system's, not freed here.
+        unsafe {
+            match std::env::var("SCRIPTC_HOST_PASTEBOARD") {
+                Ok(name) if !name.is_empty() => msg_send![class!(NSPasteboard), pasteboardWithName: &*NSString::from_str(&name)],
+                _ if crate::config::scripted() => std::ptr::null_mut(),
+                _ => msg_send![class!(NSPasteboard), generalPasteboard],
+            }
+        }
+    }
+
+    pub fn read() -> Option<Option<String>> {
+        let board = board();
+        if board.is_null() {
+            return None;
+        }
+        // SAFETY: stringForType answers an autoreleased NSString or nil, read before the pool drains.
+        unsafe {
+            let text: *mut NSString = msg_send![board, stringForType: &*NSString::from_str("public.utf8-plain-text")];
+            Some(text.as_ref().map(|t| t.to_string()))
+        }
+    }
+
+    pub fn write(text: &str) -> bool {
+        let board = board();
+        if board.is_null() {
+            return false;
+        }
+        // SAFETY: the pasteboard's own methods with their declared argument types.
+        unsafe {
+            let _: isize = msg_send![board, clearContents];
+            msg_send![board, setString: &*NSString::from_str(text), forType: &*NSString::from_str("public.utf8-plain-text")]
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "window"))]
+fn platform_read() -> Option<Option<String>> {
+    pasteboard::read()
+}
+
+#[cfg(all(target_os = "macos", feature = "window"))]
+fn platform_write(text: &str) -> bool {
+    pasteboard::write(text)
 }
 
 #[cfg(all(windows, feature = "window"))]
@@ -66,7 +122,7 @@ fn platform_write(text: &str) -> bool {
     crate::window::set_clipboard_text(text)
 }
 
-#[cfg(not(all(windows, feature = "window")))]
+#[cfg(not(any(all(windows, feature = "window"), all(target_os = "macos", feature = "window"))))]
 fn platform_write(_text: &str) -> bool {
     false
 }
@@ -240,19 +296,21 @@ fn selected_text(target: NodeId) -> Option<String> {
     .filter(|t| !t.is_empty())
 }
 
-/// Ctrl+C (`cut`: Ctrl+X): the event, then the clipboard written (and a cut's selection deleted). False when there
-/// was nothing to copy (the command is disabled: no event).
+/// Ctrl+C (`cut`: Ctrl+X): the event, then the clipboard written (and a cut's selection deleted). The event fires with
+/// nothing selected too, as in browsers: an editor copies the whole line then. False when there was nothing to copy and
+/// no listener canceled the event.
 fn copy(cut: bool) -> Result<bool, String> {
     let target = with(event_target);
     let text = selected_text(target);
-    // Copying is only offered for a selection (a collapsed one, or a password field's, copies nothing, and no event
-    // fires), cutting only from what is editable.
+    // By default a collapsed selection, or a password field's, copies nothing, and a cut needs what is editable.
     let editable = with(|d| text_field::is_editable_field(d, target) || selection::editing_host(d, target).is_some());
-    if text.is_none() || (cut && !editable) {
-        return Ok(false);
-    }
+    let possible = text.is_some() && (!cut || editable);
     let slot = new_transfer(Vec::new(), Mode::ReadWrite);
     let proceed = fire_clipboard(target, if cut { "cut" } else { "copy" }, slot)?;
+    if proceed && !possible {
+        unref(slot);
+        return Ok(false);
+    }
     if proceed {
         if let Some(t) = &text {
             write_text(t);
@@ -337,16 +395,56 @@ pub fn key_default(key: &str, mods: Mods) -> Result<bool, String> {
         }
         Cmd::Paste => paste()?,
         Cmd::Undo | Cmd::Redo => {
-            let redo = matches!(cmd, Cmd::Redo);
-            let target = with(focused_element);
-            if let Some(t) = target {
-                if with_quiet(|d| text_field::is_field(d, t)) {
-                    text_field::history(t, redo)?;
-                } else if let Some(host) = with_quiet(|d| selection::editing_host(d, t)) {
-                    selection::history(host, redo)?;
-                }
-            }
+            history(matches!(cmd, Cmd::Redo))?;
         }
     }
     Ok(true)
+}
+
+/// Undo or redo in the focused field or editing host; false when there is none.
+fn history(redo: bool) -> Result<bool, String> {
+    let Some(t) = with(focused_element) else { return Ok(false) };
+    if with_quiet(|d| text_field::is_field(d, t)) {
+        text_field::history(t, redo)?;
+    } else if let Some(host) = with_quiet(|d| selection::editing_host(d, t)) {
+        selection::history(host, redo)?;
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The document's `execCommand`, `queryCommandEnabled` and `queryCommandSupported` (names in any case): cut, copy,
+/// selectAll, undo and redo. Paste is refused, as browsers refuse it to a page; the other editing commands are not here.
+pub fn exec_command(method: &str, name: &str) -> Result<bool, String> {
+    let name = name.to_ascii_lowercase();
+    if !matches!(name.as_str(), "cut" | "copy" | "selectall" | "undo" | "redo") {
+        return Ok(false);
+    }
+    if method == "queryCommandSupported" {
+        return Ok(true);
+    }
+    let target = with(event_target);
+    let editable = with(|d| text_field::is_editable_field(d, target) || selection::editing_host(d, target).is_some());
+    let enabled = match name.as_str() {
+        "copy" => selected_text(target).is_some(),
+        "cut" => editable && selected_text(target).is_some(),
+        "selectall" => true,
+        _ => editable,
+    };
+    if method == "queryCommandEnabled" || !enabled {
+        return Ok(enabled);
+    }
+    match name.as_str() {
+        "copy" | "cut" => copy(name == "cut"),
+        "selectall" => {
+            if with(|d| text_field::is_field(d, target)) {
+                text_field::select_all(target);
+            } else {
+                selection::select_all(with(|d| selection::editing_host(d, target).or_else(|| d.body()).unwrap_or_else(|| d.root())));
+            }
+            Ok(true)
+        }
+        _ => history(name == "redo"),
+    }
 }

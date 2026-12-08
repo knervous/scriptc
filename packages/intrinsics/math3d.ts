@@ -5,10 +5,11 @@
  *
  * The vector paths (`mulF32`, `mulF64`) are written over the SIMD library's f64x2 lanes. Each lane is the IEEE double
  * operation and each sum keeps the scalar order (no fusion, no reassociation); f32 storage is promoted exactly and
- * rounded once at the store, as a Float32Array store rounds. The WasmGC backend lowers the two calls to straight-line
- * f64x2 code with one bounds check per operand (backend/wasmgc/math3d.ts); their bodies here compute the same.
+ * rounded once at the store, as a Float32Array store rounds. The WasmGC and native backends lower the two calls to
+ * straight-line f64x2 code with one bounds check per operand (backend/wasmgc/math3d.ts, backend/llvm/math3d.ts); their
+ * bodies here compute the same.
  * A vector path runs only where SIMD is lowered (`v128.available()`), on all-f32 or all-f64 storage with integer
- * offsets in bounds. Everything else (Node, native code, mixed storage, an offset a vector access would not reach
+ * offsets in bounds. Everything else (Node, mixed storage, an offset a vector access would not reach
  * exactly) runs the scalar body, which is the library computation itself.
  *
  * These kernels are what an intrinsics manifest (scriptw build --intrinsics) substitutes for a library's own
@@ -32,6 +33,13 @@ export function mat4MulInto(dst: Mat4Storage, d: number, a: Mat4Storage, i: numb
       if (a instanceof Float32Array && b instanceof Float32Array && mulF32(dst, d, a, i, b, j)) return;
     } else if (a instanceof Float64Array && b instanceof Float64Array && mulF64(dst, d, a, i, b, j)) return;
   }
+  mulScalar(dst, d, a, i, b, j);
+}
+
+/** mat4MulInto over f64 storage only. Natively an argument of mat4MulInto's storage union costs an allocation; here the
+ * call is the product and three range tests. */
+export function mat4MulF64(dst: Float64Array, d: number, a: Float64Array, i: number, b: Float64Array, j: number): void {
+  if (v128.available() && mulF64(dst, d, a, i, b, j)) return;
   mulScalar(dst, d, a, i, b, j);
 }
 

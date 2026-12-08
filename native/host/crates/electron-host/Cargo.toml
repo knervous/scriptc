@@ -1,0 +1,27 @@
+[package]
+name = "scriptc-electron-host"
+description = "The native host for an Electron app compiled whole (scriptw project-gen --electron --native): the generic host with a layer serving the `electron` module, the Node builtins its main process reads, and the app's layers as threads"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["window"]
+# The native window (scriptc-host's window: a BrowserWindow that shows is an AppKit / Win32 window on Blitz).
+window = ["scriptc-host/window"]
+net = ["scriptc-host/net"]
+# WebAssembly (a second archive, libscriptc_electron_host_wasm.a: build-electron-host.mjs), linked only into an app
+# whose code reaches `WebAssembly`; wasm-jit compiles modules at run time too.
+wasm = ["scriptc-host/wasm"]
+wasm-jit = ["scriptc-host/wasm-jit"]
+
+[dependencies]
+scriptc-host = { path = "../scriptc-host", default-features = false }
+
+# dialog's panels (dialogs.rs: NSOpenPanel, NSSavePanel, NSAlert), through the Objective-C runtime as the host's window is.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.2"

@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -50,7 +51,7 @@ pub type ThenWork = Box<dyn FnOnce() -> Box<dyn FnOnce() + Send> + Send>;
 /// A finished request, back on the loop thread.
 pub enum Done {
     /// The page's fetch(): the Response, or a TypeError message.
-    Fetch { promise: u64, reply: Result<Reply, String> },
+    Fetch { promise: u64, kind: &'static str, redirected: bool, reply: Result<Reply, String> },
     /// The runtime's fetch: the transfer's token and the reply, or why it failed.
     Transfer { token: usize, reply: Result<Reply, String> },
     /// Work whose answer settles itself on the loop thread ([`submit_then`], [`submit_net_then`],
@@ -95,10 +96,47 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-struct Pool {
+/// Work for up to `limit` threads, which start as it needs them: a page that fetches one file has one network thread.
+struct Queue {
+    name: &'static str,
+    limit: usize,
+    started: usize,
+    /// Work queued or running.
+    pending: Arc<AtomicUsize>,
     jobs: Sender<Work>,
+    waiting: Arc<Mutex<Receiver<Work>>>,
+    done: Sender<Done>,
+}
+
+impl Queue {
+    fn new(name: &'static str, limit: usize, done: Sender<Done>) -> Queue {
+        let (jobs, rx) = channel::<Work>();
+        Queue { name, limit, started: 0, pending: Arc::new(AtomicUsize::new(0)), jobs, waiting: Arc::new(Mutex::new(rx)), done }
+    }
+
+    fn send(&mut self, work: Work) {
+        if self.pending.fetch_add(1, Ordering::AcqRel) >= self.started && self.started < self.limit {
+            let (waiting, pending, done) = (self.waiting.clone(), self.pending.clone(), self.done.clone());
+            std::thread::Builder::new()
+                .name(format!("scriptc-host-{}-{}", self.name, self.started))
+                .spawn(move || loop {
+                    let Ok(work) = waiting.lock().unwrap().recv() else { return };
+                    let answer = work();
+                    pending.fetch_sub(1, Ordering::AcqRel);
+                    let _ = done.send(answer);
+                })
+                .expect("scriptc-host: spawn a worker thread");
+            self.started += 1;
+        }
+        // The queue holds the receiving end: a send cannot fail.
+        let _ = self.jobs.send(work);
+    }
+}
+
+struct Pool {
+    jobs: Queue,
     /// The network threads' queue (NET_WORKERS).
-    net_jobs: Sender<Work>,
+    net_jobs: Queue,
     done: Receiver<Done>,
     /// For waits that run on threads of their own.
     finished: Sender<Done>,
@@ -110,30 +148,14 @@ thread_local! {
     static POOL: RefCell<Option<Pool>> = const { RefCell::new(None) };
 }
 
-/// The pool (made on first use: its workers and the channel every finished request comes back on).
+/// The pool (made on first use: its queues and the channel every finished request comes back on).
 fn with_pool<R>(f: impl FnOnce(&mut Pool) -> R) -> R {
     POOL.with(|p| {
         let mut p = p.borrow_mut();
         let pool = p.get_or_insert_with(|| {
             let (tx, done) = channel::<Done>();
             // Two queues, each served by its own threads, both answering on the one channel.
-            let serve = |count: usize, name: &str| {
-                let (jobs, rx) = channel::<Work>();
-                let rx = Arc::new(Mutex::new(rx));
-                for i in 0..count {
-                    let (rx, tx) = (rx.clone(), tx.clone());
-                    std::thread::Builder::new()
-                        .name(format!("scriptc-host-{name}-{i}"))
-                        .spawn(move || loop {
-                            let Ok(work) = rx.lock().unwrap().recv() else { return };
-                            let _ = tx.send(work());
-                        })
-                        .expect("scriptc-host: spawn a worker thread");
-                }
-                jobs
-            };
-            let jobs = serve(WORKERS, "work");
-            let net_jobs = serve(NET_WORKERS, "net");
+            let (jobs, net_jobs) = (Queue::new("work", WORKERS, tx.clone()), Queue::new("net", NET_WORKERS, tx.clone()));
             Pool { jobs, net_jobs, done, finished: tx, in_flight: 0 }
         });
         f(pool)
@@ -143,8 +165,7 @@ fn with_pool<R>(f: impl FnOnce(&mut Pool) -> R) -> R {
 fn submit(work: Work) {
     with_pool(|pool| {
         pool.in_flight += 1;
-        // The workers live as long as the host; a send cannot fail while they do.
-        let _ = pool.jobs.send(work);
+        pool.jobs.send(work);
     })
 }
 
@@ -188,7 +209,7 @@ pub fn load_media(raw: String, then: Box<dyn FnOnce(Result<Vec<u8>, String>) -> 
 pub fn submit_net(work: Work) {
     with_pool(|pool| {
         pool.in_flight += 1;
-        let _ = pool.net_jobs.send(work);
+        pool.net_jobs.send(work);
     })
 }
 
@@ -230,15 +251,17 @@ pub fn wait(max_wait_ms: f64) {
     });
     for done in finished {
         match done {
-            Done::Fetch { promise, reply } => {
+            Done::Fetch { promise, kind, redirected, reply } => {
                 match reply {
                     Ok(r) => {
                         let headers = r.headers.lines().filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
                         let response = objects::new_response(FetchResponse {
                             status: r.status,
                             status_text: r.status_text,
+                            redirected,
+                            kind,
                             url: r.url,
-                            headers: std::rc::Rc::new(headers),
+                            headers: std::rc::Rc::new(RefCell::new(headers)),
                             body: RefCell::new(Some(crate::streams::BodyBytes::Ready(r.body))),
                         });
                         values::settle(promise, false, &response);
@@ -256,20 +279,38 @@ pub fn wait(max_wait_ms: f64) {
 
 /// The page's URL, that relative URLs resolve against and whose origin is the document root's.
 pub fn page() -> url::Url {
-    static PAGE: OnceLock<url::Url> = OnceLock::new();
-    PAGE.get_or_init(|| {
-        let mut page = crate::config::var("PAGE_URL")
-            .ok()
-            .and_then(|u| url::Url::parse(&u).ok())
-            .filter(|u| !u.cannot_be_a_base())
-            .unwrap_or_else(|| url::Url::parse("http://localhost/").unwrap());
-        // A link the program was launched with: its fragment (launch.rs), as a browser opening it would have it.
-        if let Some(fragment) = crate::launch::launch_fragment() {
-            page.set_fragment(Some(&fragment));
-        }
-        page
+    PAGE_URL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| {
+            let mut page = crate::config::var("PAGE_URL")
+                .ok()
+                .and_then(|u| url::Url::parse(&u).ok())
+                .filter(|u| !u.cannot_be_a_base())
+                .unwrap_or_else(|| url::Url::parse("http://localhost/").unwrap());
+            // A link the program was launched with: its fragment (launch.rs), as a browser opening it would have it.
+            if let Some(fragment) = crate::launch::launch_fragment() {
+                page.set_fragment(Some(&fragment));
+            }
+            page
+        })
+        .clone()
+}
+
+static PAGE_URL: std::sync::Mutex<Option<url::Url>> = std::sync::Mutex::new(None);
+
+/// Sets the page's URL (a layer's page loaded from a URL, before its document is made): relative URLs, the
+/// document's base and `location` follow it.
+pub fn set_page(u: url::Url) {
+    *PAGE_URL.lock().unwrap_or_else(|e| e.into_inner()) = Some(u);
+}
+
+/// Runs `work` on this loop's thread on a later turn.
+pub fn later(work: Box<dyn FnOnce() + Send>) {
+    with_pool(|pool| {
+        pool.in_flight += 1;
+        let _ = pool.finished.send(Done::Then(work));
     })
-    .clone()
 }
 
 /// The page's API origin, where its own-origin `/api/` requests go: <PREFIX>API_ORIGIN, else the build's
@@ -327,6 +368,19 @@ static LOADED: std::sync::Mutex<Vec<Loaded>> = std::sync::Mutex::new(Vec::new())
 impl blitz_traits::net::NetProvider for DocumentNet {
     fn fetch(&self, _doc_id: usize, request: blitz_traits::net::Request, handler: Box<dyn blitz_traits::net::NetHandler>) {
         let u = request.url;
+        // A scheme the host does not carry is the layer's (a page served by the program's own handler): asked on the
+        // loop's thread, where its handlers run.
+        if !matches!(u.scheme(), "http" | "https" | "file" | "data" | "blob") {
+            if crate::render_thread::is_main_thread() {
+                later(Box::new(move || scheme_load(u, handler)));
+            }
+            return;
+        }
+        // A remote document in an iframe (Blitz asks for a document as text/html) is refused with the page's other rules.
+        if matches!(u.scheme(), "http" | "https") && request.headers.get("accept").is_some_and(|v| v == "text/html") && crate::layer::get().page_rules().is_some() {
+            eprintln!("{}", net::redact(&format!("an iframe of {u}: remote pages are not loaded")));
+            return;
+        }
         std::thread::spawn(move || {
             let trace = crate::config::var_os("NET_TRACE").is_some();
             match document_load(&u) {
@@ -344,11 +398,55 @@ impl blitz_traits::net::NetProvider for DocumentNet {
     }
 }
 
+/// A document load of a URL whose scheme the layer serves ([`crate::layer::Layer::scheme_fetch`], a GET): the
+/// Response's bytes, a 2xx's, delivered as any load's. Not served, or not a 2xx: nothing is delivered.
+fn scheme_load(u: url::Url, handler: Box<dyn blitz_traits::net::NetHandler>) {
+    let trace = crate::config::var_os("NET_TRACE").is_some();
+    let request = objects::new_request(FetchRequest::new(u.to_string(), "GET".into(), Vec::new(), None));
+    let answer = crate::layer::get().scheme_fetch(&request);
+    let name = u.to_string();
+    let deliver = move |rejected: bool, v: &Value| {
+        let response = if rejected { None } else { objects::response_of(v) };
+        let Some(r) = response.filter(|r| (200..300).contains(&r.status)) else {
+            if trace {
+                eprintln!("net: {u}: the scheme's handler answered no 2xx Response");
+            }
+            return;
+        };
+        let Some(body) = r.body.borrow_mut().take() else { return };
+        body.then(move |bytes| match bytes {
+            Ok(bytes) => {
+                if trace {
+                    eprintln!("net: {u} delivered by its scheme's handler ({} bytes)", bytes.len());
+                }
+                LOADED.lock().unwrap_or_else(|e| e.into_inner()).push((u.to_string(), handler, bytes));
+                crate::dom::resource_arrived();
+            }
+            Err(e) if trace => eprintln!("net: {u}: {e}"),
+            Err(_) => {}
+        });
+    };
+    match answer {
+        Some(Value::Object(p)) if values::is_promise(p) => {
+            // The layer holds it until it settles it.
+            values::on_settled(p, deliver);
+        }
+        Some(v) => deliver(false, &v),
+        None if trace => eprintln!("net: {name}: no handler for its scheme"),
+        None => {}
+    }
+}
+
 /// The loads that arrived, handed to the document (on the program's thread; the next resolve takes them in).
 pub fn deliver_loads() {
     let loaded = std::mem::take(&mut *LOADED.lock().unwrap_or_else(|e| e.into_inner()));
+    let delivered = !loaded.is_empty();
     for (url, handler, bytes) in loaded {
         handler.bytes(url, blitz_traits::net::Bytes::from(bytes));
+    }
+    // The loads are in the document now (an image's size, a stylesheet): reads may differ (the page's epoch).
+    if delivered {
+        crate::dom::bump_epoch();
     }
 }
 
@@ -518,8 +616,11 @@ pub fn header_lines(headers: &[(String, String)]) -> String {
 
 /// A request over the network (net.rs: the shared client, its cache and cookie jar).
 pub fn remote(method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, cache: &str) -> Result<Reply, String> {
-    let r = net::request(method, url, headers, body, net::cache_mode(cache))?;
-    Ok(Reply { status: r.status, status_text: r.status_text, url: r.url, headers: header_lines(&r.headers), body: r.body })
+    net::request(method, url, headers, body, net::cache_mode(cache)).map(reply_of)
+}
+
+fn reply_of(r: net::Response) -> Reply {
+    Reply { status: r.status, status_text: r.status_text, url: r.url, headers: header_lines(&r.headers), body: r.body }
 }
 
 /// One request carried in full: a page-origin API path goes to the API origin ([`api_url`]); another page-origin GET
@@ -593,9 +694,187 @@ pub struct FetchResponse {
     status: u16,
     status_text: String,
     url: String,
-    pub headers: std::rc::Rc<Vec<(String, String)>>,
+    redirected: bool,
+    /// Its `type`: basic, cors, opaque, opaqueredirect, or default (made by the page).
+    kind: &'static str,
+    /// Its Headers' list (`response.headers.set(...)` changes it).
+    pub headers: std::rc::Rc<RefCell<Vec<(String, String)>>>,
     /// Taken by the first body read (a stream's transform may still be running on a worker: streams.rs).
     body: RefCell<Option<crate::streams::BodyBytes>>,
+}
+
+/// A Request: `new Request(input, init)`, or the one a layer's scheme handler is handed for a page's fetch().
+pub struct FetchRequest {
+    url: String,
+    method: String,
+    /// Its Headers' list.
+    pub headers: std::rc::Rc<RefCell<Vec<(String, String)>>>,
+    /// Its body's bytes (None: no body, as a GET has none), taken by the first read.
+    body: RefCell<Option<Vec<u8>>>,
+    used: std::cell::Cell<bool>,
+}
+
+impl FetchRequest {
+    pub fn new(url: String, method: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>) -> FetchRequest {
+        FetchRequest { url, method, headers: std::rc::Rc::new(RefCell::new(headers)), body: RefCell::new(body), used: std::cell::Cell::new(false) }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn method(&self) -> &str {
+        &self.method
+    }
+}
+
+/// `new Response(body, init)`: the body's bytes, and the init's status (200), statusText and headers.
+pub fn construct_response(args: &[Value]) -> Result<Value, String> {
+    let body = crate::streams::response_body_bytes(args.first())?;
+    let init = match args.get(1) {
+        Some(Value::Object(r)) => Some(*r),
+        _ => None,
+    };
+    let field = |name: &str| init.and_then(|r| objects::get(r, name).ok()).filter(|v| !matches!(v, Value::Undefined | Value::Null));
+    let status = match field("status") {
+        None => 200,
+        Some(Value::Number(n)) if (200.0..=599.0).contains(&n) && n.fract() == 0.0 => n as u16,
+        Some(v) => {
+            return Err(crate::abi::throw(values::new_error(
+                "RangeError",
+                &format!("Failed to construct 'Response': The status provided ({}) is outside the range [200, 599].", objects::to_display(&v)),
+            )));
+        }
+    };
+    let status_text = field("statusText").map(|v| objects::to_display(&v)).unwrap_or_default();
+    let headers = match field("headers") {
+        Some(h) => objects::header_pairs(&h)?,
+        None => Vec::new(),
+    };
+    let mut r = FetchResponse::from_body_bytes(body);
+    r.status = status;
+    r.status_text = status_text;
+    r.headers = std::rc::Rc::new(RefCell::new(headers));
+    Ok(objects::new_response(r))
+}
+
+/// A Request's parts from `input` (a URL string or URL object, or a Request) and `init` (method, headers, body):
+/// the URL resolved against the page.
+fn request_parts(input: &Value, init: Option<&Value>) -> Result<(String, String, Vec<(String, String)>, Option<Vec<u8>>), String> {
+    let base = objects::request_of(input);
+    let raw = match &base {
+        Some(r) => r.url.clone(),
+        None => objects::url_href(input).unwrap_or_else(|| objects::to_display(input)),
+    };
+    let init = match init {
+        Some(Value::Object(r)) => Some(*r),
+        _ => None,
+    };
+    let field = |name: &str| init.and_then(|r| objects::get(r, name).ok()).filter(|v| !matches!(v, Value::Undefined | Value::Null));
+    let method = match field("method") {
+        Some(v) => objects::to_display(&v).to_ascii_uppercase(),
+        None => base.as_ref().map_or_else(|| "GET".to_string(), |r| r.method.clone()),
+    };
+    let mut headers = match field("headers") {
+        Some(h) => objects::header_pairs(&h)?,
+        None => base.as_ref().map(|r| r.headers.borrow().clone()).unwrap_or_default(),
+    };
+    let given = field("body");
+    // A body names its type, unless the headers do.
+    if let Some(kind) = given.as_ref().and_then(objects::body_type)
+        && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+    {
+        headers.push(("content-type".into(), kind));
+    }
+    let body = match given {
+        Some(Value::Str(s)) => Some(s.into_bytes()),
+        // Bytes, a Blob, a byte stream already read, or anything else as its string.
+        Some(v) => match crate::streams::response_body_bytes(Some(&v))? {
+            crate::streams::BodyBytes::Ready(b) => Some(b),
+            crate::streams::BodyBytes::Pending(_) => return Err("a request body still being decoded is not supported".into()),
+        },
+        None => match &base {
+            Some(r) => {
+                r.used.set(r.body.borrow().is_some());
+                r.body.borrow_mut().take()
+            }
+            None => None,
+        },
+    };
+    let url = page().join(&raw).map_err(|e| format!("Failed to construct 'Request': Invalid URL '{raw}' ({e})"))?.to_string();
+    Ok((url, method, headers, body))
+}
+
+/// `new Request(input, init)`.
+pub fn construct_request(args: &[Value]) -> Result<Value, String> {
+    let (url, method, headers, body) = request_parts(args.first().unwrap_or(&Value::Undefined), args.get(1)).map_err(|m| crate::abi::throw(values::new_error("TypeError", &m)))?;
+    if body.is_some() && matches!(method.as_str(), "GET" | "HEAD") {
+        return Err(crate::abi::throw(values::new_error("TypeError", "Failed to construct 'Request': Request with GET/HEAD method cannot have body.")));
+    }
+    Ok(objects::new_request(FetchRequest::new(url, method, headers, body)))
+}
+
+/// A Request's field.
+pub fn request_get(r: &FetchRequest, name: &str) -> Option<Value> {
+    Some(match name {
+        "url" => Value::Str(r.url.clone()),
+        "method" => Value::Str(r.method.clone()),
+        "bodyUsed" => Value::Bool(r.used.get()),
+        "cache" => Value::Str("default".into()),
+        "credentials" => Value::Str("same-origin".into()),
+        "mode" => Value::Str("cors".into()),
+        "redirect" => Value::Str("follow".into()),
+        "referrer" => Value::Str("about:client".into()),
+        "referrerPolicy" | "integrity" | "destination" => Value::Str(String::new()),
+        "keepalive" => Value::Bool(false),
+        _ => return None,
+    })
+}
+
+/// A Request's body read (once: text, json, arrayBuffer / bytes, each a promise; no body reads as empty), or its
+/// clone.
+pub fn request_call(r: &FetchRequest, name: &str) -> Result<Value, String> {
+    match name {
+        "clone" => {
+            if r.used.get() {
+                return Err(crate::abi::throw(values::new_error("TypeError", "Failed to execute 'clone' on 'Request': Request body is already used")));
+            }
+            let copy = FetchRequest::new(r.url.clone(), r.method.clone(), r.headers.borrow().clone(), r.body.borrow().clone());
+            Ok(objects::new_request(copy))
+        }
+        "text" | "json" | "arrayBuffer" | "bytes" | "blob" => {
+            if r.used.get() {
+                return Ok(rejected("TypeError", &format!("Failed to execute '{name}' on 'Request': body stream already read")));
+            }
+            let bytes = r.body.borrow_mut().take();
+            r.used.set(bytes.is_some());
+            read_body(crate::streams::BodyBytes::Ready(bytes.unwrap_or_default()), name, &r.headers.borrow())
+        }
+        _ => Err(format!("Request.{name} is not a function")),
+    }
+}
+
+/// A Response's status and its body's bytes, taken (a body already read gives none): for a layer reading its handler's
+/// answer.
+pub fn take_response_body(v: &Value) -> Option<(u16, crate::streams::BodyBytes)> {
+    let r = objects::response_of(v)?;
+    let body = r.body.borrow_mut().take()?;
+    Some((r.status, body))
+}
+
+/// A scheme handler's Response as the page's fetch gets it: the request's URL, and the status's own text, since Chromium
+/// makes the status line from the number.
+pub fn scheme_answer(v: &Value, url: &str) -> Option<Value> {
+    let r = objects::response_of(v)?;
+    let status_text = http::StatusCode::from_u16(r.status).ok().and_then(|s| s.canonical_reason()).unwrap_or_default().to_string();
+    let url = url.split('#').next().unwrap_or_default().to_string();
+    let headers = std::rc::Rc::new(RefCell::new(r.headers.borrow().clone()));
+    Some(objects::new_response(FetchResponse { status: r.status, status_text, url, redirected: false, kind: "basic", headers, body: RefCell::new(r.body.borrow_mut().take()) }))
+}
+
+/// A Response's status, status text, URL, headers and body (taken), for XMLHttpRequest (xhr.rs).
+pub fn take_parts(r: &FetchResponse) -> (u16, String, String, Vec<(String, String)>, Option<crate::streams::BodyBytes>) {
+    (r.status, r.status_text.clone(), r.url.clone(), r.headers.borrow().clone(), r.body.borrow_mut().take())
 }
 
 impl FetchResponse {
@@ -608,36 +887,61 @@ impl FetchResponse {
     /// `new Response(stream)` whose stream's transform (a DecompressionStream's gunzip) may still be running on a
     /// worker thread: its body read settles when the bytes arrive, so the page thread never waits for it.
     pub fn from_body_bytes(body: crate::streams::BodyBytes) -> FetchResponse {
-        FetchResponse { status: 200, status_text: String::new(), url: String::new(), headers: std::rc::Rc::new(Vec::new()), body: RefCell::new(Some(body)) }
+        FetchResponse { status: 200, status_text: String::new(), url: String::new(), redirected: false, kind: "default", headers: std::rc::Rc::new(RefCell::new(Vec::new())), body: RefCell::new(Some(body)) }
     }
 }
 
 /// `fetch(input, init)`: a promise of the Response (a network failure rejects with a TypeError, any status resolves).
+/// A URL of a scheme the host does not carry (not http(s), file, data or blob) goes to the layer's handler for it
+/// (layer.rs `scheme_fetch`), else fails as a network error does.
 pub fn fetch_global(args: &[Value]) -> Value {
+    fetch_for(args, false)
+}
+
+/// Node's fetch, which an Electron app's main process calls (the compiler names it `scriptcNodeFetch` there): no page's
+/// rules, and Node's message for a network failure.
+pub fn node_fetch(args: &[Value]) -> Value {
+    fetch_for(args, true)
+}
+
+/// Node's request: no cookie jar, no cache, no second try.
+fn node_request(method: &str, u: &url::Url, headers: &[(String, String)], body: Vec<u8>) -> Result<Reply, String> {
+    net::request_bare(method, u.as_str(), headers, body).map(reply_of)
+}
+
+fn fetch_for(args: &[Value], node: bool) -> Value {
     let input = args.first().cloned().unwrap_or(Value::Undefined);
-    let raw = objects::url_href(&input).unwrap_or_else(|| objects::to_display(&input));
+    let from_request = objects::request_of(&input);
+    let raw = match &from_request {
+        Some(r) => r.url().to_string(),
+        None => objects::url_href(&input).unwrap_or_else(|| objects::to_display(&input)),
+    };
     let init = match args.get(1) {
         Some(Value::Object(r)) => Some(*r),
         _ => None,
     };
     let field = |name: &str| init.and_then(|r| objects::get(r, name).ok()).filter(|v| !matches!(v, Value::Undefined | Value::Null));
-    let method = field("method").map(|v| objects::to_display(&v).to_ascii_uppercase()).unwrap_or_else(|| "GET".into());
     let cache = field("cache").map(|v| objects::to_display(&v)).unwrap_or_else(|| "default".into());
-    let headers: Vec<(String, String)> = match field("headers") {
-        Some(h) => match objects::headers_of(&h) {
-            Some(pairs) => pairs.as_ref().clone(),
-            None => match h {
-                Value::Object(r) => values::own_keys(r).into_iter().filter_map(|k| objects::get(r, &k).ok().map(|v| (k, objects::to_display(&v)))).collect(),
-                _ => Vec::new(),
-            },
-        },
-        None => Vec::new(),
+    let (method, headers, body) = match request_parts(&input, args.get(1)) {
+        Ok((_, method, headers, body)) => (method, headers, body),
+        Err(m) => return rejected("TypeError", &m),
     };
-    let body = match field("body") {
-        Some(Value::Str(s)) => s.into_bytes(),
-        Some(Value::Object(r)) => values::bytes_of(r).map(|(_, data)| data).unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let resolved = page().join(&raw);
+    if let Ok(u) = &resolved
+        && !matches!(u.scheme(), "http" | "https" | "file" | "data" | "blob")
+    {
+        if !crate::render_thread::is_main_thread() {
+            return fetch_on_main(u.to_string(), method, headers, body);
+        }
+        let request = objects::new_request(FetchRequest::new(u.to_string(), method.clone(), headers.clone(), body.clone()));
+        if let Some(answer) = crate::layer::get().scheme_fetch(&request) {
+            return match answer {
+                Value::Object(p) if values::is_promise(p) => answer,
+                other => crate::modules::resolved(other),
+            };
+        }
+    }
+    let body = body.unwrap_or_default();
     // An AbortSignal: an aborted one rejects at once; else its abort rejects this fetch (abort.rs).
     let signal = match field("signal") {
         Some(Value::Object(s)) => objects::abort_signal_of(s),
@@ -656,10 +960,28 @@ pub fn fetch_global(args: &[Value]) -> Value {
     if let Some(s) = &signal {
         s.watch(r);
     }
-    let resolved = page().join(&raw);
+    // None: Node's fetch, or a page its layer does not hold to a browser's rules, which reads any server's answer.
+    let rules = crate::layer::get().page_rules().filter(|_| !node);
+    let text = |name: &str| field(name).map(|v| objects::to_display(&v)).unwrap_or_default();
+    let (mode, credentials, redirect) = (text("mode"), text("credentials"), text("redirect"));
+    let page_url = page();
     submit_net(Box::new(move || {
+        let (mut redirected, mut kind) = (false, "basic");
         let reply = match resolved {
-            Ok(u) => carry(&method, &u, &headers, body, &cache),
+            Ok(u) => {
+                // Only a request that goes to its own URL: the page's files and API paths answer from elsewhere.
+                let direct = matches!(u.scheme(), "http" | "https") && api_url(&u).is_none() && matches!(route(&u), Route::Network);
+                if let Some(checked) = rules.filter(|_| direct) {
+                    crate::cors::carry(&page_url, &u, crate::cors::Ask { checked, method: &method, headers: &headers, body, cache: &cache, mode: &mode, credentials: &credentials, redirect: &redirect }).map(|a| {
+                        (redirected, kind) = (a.redirected, a.kind);
+                        a.reply
+                    })
+                } else {
+                    let reply = if direct && node { node_request(&method, &u, &headers, body) } else { carry(&method, &u, &headers, body, &cache) };
+                    redirected = direct && reply.as_ref().is_ok_and(|r| r.url.split('#').next() != u.as_str().split('#').next());
+                    reply
+                }
+            }
             Err(e) => Err(format!("fetch {raw}: invalid URL ({e})")),
         };
         // fetch's own message for a network failure; the reason is the trace's.
@@ -667,11 +989,71 @@ pub fn fetch_global(args: &[Value]) -> Value {
             if std::env::var_os("WASM_HOST_TRACE_FETCH").is_some() {
                 eprintln!("fetch failed: {reason}");
             }
-            "Failed to fetch".to_string()
+            if node { "fetch failed" } else { "Failed to fetch" }.to_string()
         });
-        Done::Fetch { promise: r, reply }
+        Done::Fetch { promise: r, kind, redirected, reply }
     }));
     promise
+}
+
+/// A worker's fetch() of a scheme the layer serves: the layer's handlers are the main thread's, so the request goes
+/// there and the answer comes back read in full, as a network reply does.
+struct MainFetch {
+    url: String,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    promise: u64,
+    answer: Sender<Done>,
+}
+
+static MAIN_FETCHES: Mutex<Vec<MainFetch>> = Mutex::new(Vec::new());
+
+fn fetch_on_main(url: String, method: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>) -> Value {
+    let (value, promise) = held_promise();
+    let answer = with_pool(|pool| {
+        pool.in_flight += 1;
+        pool.finished.clone()
+    });
+    MAIN_FETCHES.lock().unwrap_or_else(|e| e.into_inner()).push(MainFetch { url, method, headers, body, promise, answer });
+    crate::window::wake();
+    value
+}
+
+/// Workers' fetches wait for the main thread (its loop does not sleep).
+pub fn main_fetches_due() -> bool {
+    crate::render_thread::is_main_thread() && !MAIN_FETCHES.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// Hands workers' fetches to the layer's handlers (the main thread's loop).
+pub fn run_main_fetches() {
+    if !main_fetches_due() {
+        return;
+    }
+    for f in std::mem::take(&mut *MAIN_FETCHES.lock().unwrap_or_else(|e| e.into_inner())) {
+        let (promise, url, answer) = (f.promise, f.url.clone(), f.answer);
+        let reply = move |reply: Result<Reply, String>| {
+            let _ = answer.send(Done::Fetch { promise, kind: "basic", redirected: false, reply: reply.map_err(|_| "Failed to fetch".to_string()) });
+        };
+        let deliver = move |rejected: bool, v: &Value| {
+            let Some(r) = objects::response_of(v).filter(|_| !rejected) else { return reply(Err(String::new())) };
+            let headers = r.headers.borrow().iter().map(|(n, v)| format!("{n}: {v}\n")).collect();
+            let (status, status_text) = (r.status, r.status_text.clone());
+            let answered = move |body: Result<Vec<u8>, String>| reply(body.map(|body| Reply { status, status_text, url, headers, body }));
+            match r.body.borrow_mut().take() {
+                Some(body) => body.then(answered),
+                None => answered(Ok(Vec::new())),
+            }
+        };
+        let request = objects::new_request(FetchRequest::new(f.url, f.method, f.headers, f.body));
+        match crate::layer::get().scheme_fetch(&request) {
+            Some(Value::Object(p)) if values::is_promise(p) => {
+                values::on_settled(p, deliver);
+            }
+            Some(v) => deliver(false, &v),
+            None => deliver(true, &Value::Undefined),
+        }
+    }
 }
 
 /// A Response's field.
@@ -681,28 +1063,53 @@ pub fn response_get(r: &FetchResponse, name: &str) -> Option<Value> {
         "ok" => Value::Bool((200..300).contains(&r.status)),
         "statusText" => Value::Str(r.status_text.clone()),
         "url" => Value::Str(r.url.clone()),
-        "redirected" => Value::Bool(false),
-        "type" => Value::Str("basic".into()),
+        "redirected" => Value::Bool(r.redirected),
+        "type" => Value::Str(r.kind.into()),
         "bodyUsed" => Value::Bool(r.body.borrow().is_none()),
         _ => return None,
     })
 }
 
-/// A Response's body read (once): text, json, arrayBuffer / bytes, each a promise.
+/// A Response's body read (once): text, json, arrayBuffer / bytes, each a promise; or its clone (a body that is
+/// here; one a worker's transform is still making cannot be cloned yet).
 pub fn response_call(r: &FetchResponse, name: &str) -> Result<Value, String> {
-    if !matches!(name, "text" | "json" | "arrayBuffer" | "bytes") {
+    if name == "clone" {
+        let body = match &*r.body.borrow() {
+            Some(crate::streams::BodyBytes::Ready(b)) => b.clone(),
+            Some(_) => return Err("Response.clone: the body is still being decoded".into()),
+            None => return Err(crate::abi::throw(values::new_error("TypeError", "Failed to execute 'clone' on 'Response': Response body is already used"))),
+        };
+        let copy = FetchResponse {
+            status: r.status,
+            status_text: r.status_text.clone(),
+            url: r.url.clone(),
+            redirected: r.redirected,
+            kind: r.kind,
+            headers: std::rc::Rc::new(RefCell::new(r.headers.borrow().clone())),
+            body: RefCell::new(Some(crate::streams::BodyBytes::Ready(body))),
+        };
+        return Ok(objects::new_response(copy));
+    }
+    if !matches!(name, "text" | "json" | "arrayBuffer" | "bytes" | "blob") {
         return Err(format!("Response.{name} is not a function"));
     }
     let Some(body) = r.body.borrow_mut().take() else {
         return Ok(rejected("TypeError", &format!("Failed to execute '{name}' on 'Response': body stream already read")));
     };
+    read_body(body, name, &r.headers.borrow())
+}
+
+/// A body's read as `name` (text, json, arrayBuffer / bytes, blob of `headers`' Content-Type): a promise.
+fn read_body(body: crate::streams::BodyBytes, name: &str, headers: &[(String, String)]) -> Result<Value, String> {
     let (promise, p) = held_promise();
     let name = name.to_string();
+    let kind = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
     // At once when the bytes are here (as before); else once the worker's transform ended, on a later turn.
     body.then(move |bytes| {
         let answer: Result<Value, (String, String)> = bytes.map_err(|m| ("TypeError".to_string(), m)).and_then(|bytes| match name.as_str() {
             "text" => Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
             "json" => values::json_parse(&[Value::Str(String::from_utf8_lossy(&bytes).into_owned())]).map_err(|(message, error)| (error.to_string(), message)),
+            "blob" => Ok(objects::new_blob(crate::streams::Blob { bytes: std::rc::Rc::new(bytes), kind, file: None })),
             _ => Ok(values::new_bytes(values::U8, bytes)),
         });
         match answer {
@@ -805,6 +1212,11 @@ pub fn call(module: &str, name: &str, args: &[Value]) -> Result<Value, Failure> 
         // The runtime asks for a page module it could not compile (scr_host_island.c scr_jsval_import): a worker
         // piece's constructor for a `?worker` import (workers.rs), else undefined (not supplied).
         ("scriptc:page-import", "import") => Ok(crate::workers::page_import(args)),
+        // The page's epoch (dom.rs `page_epoch`): equal counts promise equal DOM, style and layout reads.
+        ("scriptc:page-epoch", "epoch") => Ok(Value::Number(crate::dom::page_epoch())),
+        // A page program's GPU stream on the host's device (page_gpu.rs).
+        #[cfg(feature = "gpu")]
+        ("scriptc:gpu-stream", _) => crate::page_gpu::call(name, args),
         _ => Err(Failure::Message(format!("{module}: '{name}' has no native implementation in the host island"))),
     }
 }

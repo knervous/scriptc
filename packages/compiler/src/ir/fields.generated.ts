@@ -1389,6 +1389,9 @@ export function walkExprFields(node: IrExpr, walker: IrFieldWalker, skipType: bo
       walkExprFields(node.obj, walker, skipType);
       walker.string(node.shapeId);
       walkExprFields(node.key, walker, skipType);
+      if (node.miss !== undefined && node.miss !== null) {
+        walkExprFields(node.miss, walker, skipType);
+      }
       if (!skipType) {
         walkTypeFields(node.type, walker, skipType);
       }
@@ -2983,6 +2986,12 @@ export function replaceChildExpr(node: IrExpr | IrStmt, from: IrExpr, to: IrExpr
         node.key = to;
         return true;
       }
+      if (node.miss !== undefined && node.miss !== null) {
+        if (node.miss === from) {
+          node.miss = to;
+          return true;
+        }
+      }
       return false;
     }
     case "recordKeySet": {
@@ -3464,7 +3473,7 @@ export type IrFieldsCurrent = [
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "recordClone" }>, "kind" | "source" | "overrides" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "recordGet" }>, "kind" | "obj" | "shapeId" | "field" | "type" | "loc">>,
   Unread<FieldsNotRead<Extract<IrExpr, { kind: "recordHas" }>, "kind" | "obj" | "shapeId" | "field" | "type" | "loc">>,
-  Unread<FieldsNotRead<Extract<IrExpr, { kind: "recordKeyGet" }>, "kind" | "obj" | "shapeId" | "key" | "overflowOnly" | "missNaN" | "type" | "loc">>,
+  Unread<FieldsNotRead<Extract<IrExpr, { kind: "recordKeyGet" }>, "kind" | "obj" | "shapeId" | "key" | "overflowOnly" | "missNaN" | "miss" | "type" | "loc">>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "recordKeyGet" }>["overflowOnly"]>>,
   Unread<ValuesNotRead<Extract<IrExpr, { kind: "recordKeyGet" }>["missNaN"]>>,
   Unread<FieldsNotRead<Extract<NonNullable<Extract<NonNullable<Extract<IrExpr, { kind: "recordLit" }>["fields"]>, readonly unknown[]>[number]>, object>, "name" | "value" | "overflow" | "drop">>,

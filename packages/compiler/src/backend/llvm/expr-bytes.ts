@@ -9,7 +9,7 @@ import { F64_INF, exactIndexLines, exactOffsetIndexLines, f64Lit, sizeToDouble }
 import { alwaysExactInteger, exactInteger } from "./integer-values.js";
 import { byteNumberAccess } from "../../ir/byte-numbers.js";
 import { emitByteNumber } from "./byte-numbers.js";
-import { integerOrNaNIndex, integerOrNaNRange } from "./wrapping-sums.js";
+import { integralOrNaNBound, integerOrNaNIndex, integerOrNaNRange } from "./wrapping-sums.js";
 import { bytesElementAlias, bytesHeaderAlias, bytesHeaderValueAlias } from "./bytes-alias.js";
 
 const BYTES_NUM_KIND: Record<string, { kind: number; le: boolean } | undefined> = {
@@ -97,6 +97,23 @@ export function offsetIndex(expr: IrExpr, left: LlValue, right: LlValue): Offset
   if (expr.op === "+" && leading !== null && local(expr.right))
     return { base: right.name, offset: leading };
   return null;
+}
+
+/** An element index of a vector access: as an i64, whether the number is an integer at all (null: always), and whether it
+ * is one from 0 to 2^53, so that adding a run of elements cannot wrap. */
+export function emitVectorIndex(
+  host: LlvmEmitterContext,
+  value: LlValue,
+  expr: IrExpr,
+): { at: string; integral: string | null; ok: string } {
+  const B = host.B;
+  const op = (text: string): string => { const t = B.tmp(); B.line(`${t} = ${text}`); return t; };
+  const exact = alwaysExactInteger(host, value, exactInteger(host, value, expr));
+  if (exact !== null) return { at: exact, integral: null, ok: op(`icmp sge i64 ${exact}, 0`) };
+  host.declare("declare i64 @llvm.fptosi.sat.i64.f64(double)");
+  const at = op(`call i64 @llvm.fptosi.sat.i64.f64(double ${value.name})`);
+  const integral = op(`fcmp oeq double ${op(`sitofp i64 ${at} to double`)}, ${value.name}`);
+  return { at, integral, ok: op(`and i1 ${integral}, ${op(`icmp ule i64 ${at}, 9007199254740992`)}`) };
 }
 
 export function emitBytesIndex(
@@ -616,6 +633,25 @@ export function emitToUint32(
     B.line(`${out} = select i1 ${ordered}, i32 ${low}, i32 0`);
     return out;
   }
+  // An integral value whose operands are integers but whose product may
+  // round past the exact-integer range: within 2^63 the i64 conversion is
+  // defined (the rounding keeps it an integer), and its low 32 bits are the
+  // value's ToUint32. A NaN operand reads as 0. No branch, so a loop of
+  // integer typed-array stores vectorizes. The bound is computed in doubles
+  // over operand bounds, so it can round down by less than an ulp; the 2^40
+  // margin keeps the value clear of the i64 conversion's upper limit.
+  const bound = expr ? integralOrNaNBound(host, expr) : null;
+  if (bound !== null && bound < 2 ** 63 - 2 ** 40) {
+    const integer = B.tmp();
+    const low = B.tmp();
+    const ordered = B.tmp();
+    const out = B.tmp();
+    B.line(`${integer} = fptosi double ${value} to i64`);
+    B.line(`${low} = trunc i64 ${integer} to i32`);
+    B.line(`${ordered} = fcmp ord double ${value}, 0.0`);
+    B.line(`${out} = select i1 ${ordered}, i32 ${low}, i32 0`);
+    return out;
+  }
   // Below 2^63 in magnitude, the i64 conversion truncates exactly (every
   // double above 2^53 is an integer), and its low 32 bits are ToUint32.
   const aboveMin = B.tmp();
@@ -781,12 +817,7 @@ function emitScopedBytesSet(
     // An undefined (an out-of-range read's reserved undefined NaN, UNDEF_NAN)
     // stores as ToNumber(undefined): an ordinary NaN. Other NaN payloads keep
     // their bits, as V8 keeps them.
-    const bits = B.tmp(),
-      undef = B.tmp();
-    operand = B.tmp();
-    B.line(`${bits} = bitcast double ${value.name} to i64`);
-    B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
-    B.line(`${operand} = select i1 ${undef}, double 0x7FF8000000000000, double ${value.name}`);
+    operand = emitStoredNumber(host, value.name, expr);
   } else {
     ty = "i32";
     operand = stored!;
@@ -805,6 +836,23 @@ function emitScopedBytesSet(
   B.line(`store ${ty} ${operand}, ptr ${p}, align 1${bytesElementAlias(host)}`);
   B.br(done);
   B.startBlock(done);
+}
+
+/** A number as Float64Array storage holds it: the reserved undefined NaN as an ordinary NaN. The result of arithmetic is
+ * quieted, as the operation itself does unless LLVM folds it away (x * 1): one instruction, which vectorizes. */
+export function emitStoredNumber(host: LlvmEmitterContext, value: string, expr: IrExpr | undefined): string {
+  const B = host.B, out = B.tmp();
+  if (expr?.kind === "bin" && expr.type.kind === "f64" && (expr.op === "+" || expr.op === "-" || expr.op === "*" || expr.op === "/")) {
+    host.declare(`declare double @llvm.canonicalize.f64(double)`);
+    B.line(`${out} = call double @llvm.canonicalize.f64(double ${value})`);
+    return out;
+  }
+  const bits = B.tmp(),
+    undef = B.tmp();
+  B.line(`${bits} = bitcast double ${value} to i64`);
+  B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+  B.line(`${out} = select i1 ${undef}, double 0x7FF8000000000000, double ${value}`);
+  return out;
 }
 
 export function emitBytesIntrinsic(

@@ -9,3 +9,21 @@ marked `[fork]`; each is meant to go upstream:
 - `mask-border-source`, `-slice`, `-width`, `-outset`, `-repeat`, `-mode` and the `mask-border` shorthand, with the
   `-webkit-mask-box-image*` aliases (properties/longhands.toml, shorthands.toml), using the border-image value types;
   blitz-paint draws them in its mask layer.
+- `-webkit-focus-ring-color` is a system colour, the accent colour's value (values/specified/color.rs, device/servo.rs). Chrome takes
+  it in `outline` only.
+- `text-wrap` and `text-wrap-style` parse in Servo builds too (properties/longhands.toml, shorthands.toml, shorthands.rs); only
+  the mode (`nowrap`) has an effect.
+- `Animation::properties_changed` (servo/animation.rs): the properties a CSS animation changes, read-only, for an
+  embedder deciding which elements its compositor animates (blitz-dom `composite_animated_elements`).
+- `ComputedValues::guarantees_stacking_context` (servo/restyle_damage.rs): true for `will-change` naming transform,
+  opacity, or a property that creates a stacking context on any box, which then creates one (CSS Will Change 1 §2); a
+  change of it gives the damage that rebuilds stacking contexts (blitz-dom's paint tree).
+- `ElementAnimationSet::update_animations_for_new_style` (servo/animation.rs): an element whose new style has
+  `display: none` has every CSS animation canceled and none started, as browsers do (CSS Animations 1 §3); showing it
+  again starts them afresh. Was: they ran on, a restyle and a repaint every frame for an element nobody sees (the pin
+  animation-display-none).
+- servo/animation.rs `update_animations_for_new_style`, `get_value_map_for_active_animations`: an animation canceled
+  because its name left the style marks the set dirty, so `process_animations` cascades the element's style again
+  without it in the same pass, and a canceled animation gives no values beside a running one. Was: the style computed
+  in that pass kept the canceled animation's value, drawn and hit-tested until something else restyled the element (the
+  pin animation-removed).

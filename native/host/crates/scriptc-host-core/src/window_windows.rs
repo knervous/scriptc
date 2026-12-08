@@ -39,7 +39,8 @@
 //! `up:<c>@<frame>` (a held key, a named one too), `ldown:<x>,<y>`, `lup:<x>,<y>`, `rdown:<x>,<y>` and `rup:<x>,<y>` (a left or right
 //! button going down or up there), `move:<x>,<y>` (the mouse moved there, with the buttons held; while the pointer is
 //! locked, its motion is from the window's centre), `wheel:<x>,<y>,<notches>` (positive: toward the user),
-//! `resize:<w>x<h>@<frame>`, `capture@<frame>` (or `capture:<file>@<frame>`), `dump@<frame>`, `chord:<mods>+<key>@<frame>`
+//! `resize:<w>x<h>@<frame>`, `dpi:<n>@<frame>` (the window takes DPI n instead of its monitor's, its client area kept in
+//! device px: a scale change, as a move to another monitor), `capture@<frame>` (or `capture:<file>@<frame>`), `dump@<frame>`, `chord:<mods>+<key>@<frame>`
 //! (a key pressed with modifiers held: `chord:Ctrl+c`, `chord:Shift+Tab`, `chord:Ctrl+Shift+z`, `chord:Shift+Insert`;
 //! `Semicolon` names the `;` key, which separates the steps: `chord:Ctrl+Shift+Alt+Semicolon`),
 //! `clip:<text>@<frame>` (the system clipboard's text set, `\n` a line break), `clicktext:<text>@<frame>` (a click on the
@@ -47,7 +48,7 @@
 //! window opened, for a page that presents only when it changes), SCRIPTC_HOST_PRESENT=immediate, SCRIPTC_HOST_TRACE=1,
 //! SCRIPTC_HOST_TRACE_INPUT=1 (dom.rs: every input event and pointer lock change on stderr), SCRIPTC_HOST_VBLANK=0
 //! (refreshes stamped when DwmFlush returned, not with DWM's vblank: `vblank_instant`), SCRIPTC_HOST_PROFILE=<file> (the sampling profiler:
-//! profile.rs). SCRIPTC_HOST_TRACE also times each frame's acquire, composite and present, and a key's way from its
+//! profile.rs), SCRIPTC_HOST_FRAME_CPU=1|<file> (every thread's CPU and the GPU's time per refresh: frame_cpu.rs). SCRIPTC_HOST_TRACE also times each frame's acquire, composite and present, and a key's way from its
 //! message to the present that first showed it.
 //!
 //! The pointer lock (element.requestPointerLock, dom.rs): the window must have the focus, as a browser's must; the
@@ -82,6 +83,9 @@ use super::compose::{Compositor, compositor, write_png};
 use crate::dom::{self, Input, Mods, PointerKind};
 use crate::profile::Phase;
 use crate::timers;
+
+#[path = "handover.rs"]
+mod handover;
 
 /// The refresh the vsync thread posts, and a wake() from another thread.
 const WM_VSYNC: u32 = wm::WM_APP;
@@ -151,6 +155,9 @@ enum Injected {
     Clip(String),
     /// The document's markup written beside SCRIPTC_HOST_CAPTURE (`<capture>.html`): which layers are up.
     Dump,
+    /// The window's DPI changed to this (as a move to another monitor would, the client area kept in device px): the
+    /// scale, the viewport and the document follow ([`watch`]).
+    Dpi(u32),
 }
 
 /// What the window procedure heard, for the turn.
@@ -228,6 +235,9 @@ thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     /// The DPI scale the window procedure converts pointer positions by (physical px / CSS px).
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
+    /// SCRIPTC_HOST_INJECT's `dpi:<n>`: the DPI the window takes instead of the monitor's (a test of a scale change;
+    /// the client area keeps its size in device px).
+    static DPI_OVERRIDE: Cell<Option<u32>> = const { Cell::new(None) };
     /// The pressed buttons (DOM `buttons`), to release the mouse capture when the last goes up.
     static BUTTONS: Cell<u16> = const { Cell::new(0) };
     /// The pointer lock, while the page holds it: where the cursor was when it was taken (it goes back there), and
@@ -323,7 +333,11 @@ fn placement_file() -> Option<std::path::PathBuf> {
 /// The kept place: the normal (restored) rectangle in workspace coordinates, maximized, fullscreen. None when there
 /// is none, or it no longer lies on a monitor (one unplugged, a resolution lowered).
 fn remembered_place() -> Option<(RECT, bool, bool)> {
-    let text = std::fs::read_to_string(placement_file()?).ok()?;
+    read_place(&std::fs::read_to_string(placement_file()?).ok()?)
+}
+
+/// A place as [`place_text`] writes it.
+fn read_place(text: &str) -> Option<(RECT, bool, bool)> {
     let v: Vec<i64> = text.split_whitespace().skip(1).filter_map(|t| t.parse().ok()).collect();
     if !text.starts_with("v1 ") || v.len() != 6 {
         return None;
@@ -372,10 +386,20 @@ fn to_screen(r: RECT) -> RECT {
     RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy }
 }
 
-/// Keeps the window's place for the next start: its normal rectangle (the one it had before fullscreen, when full
-/// screen), whether it was maximized, and whether full screen.
-fn remember_place(hwnd: HWND) {
+/// Keeps the window's place for the next start.
+fn remember_place(text: &str) {
     let Some(path) = placement_file() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("scriptc-host window: keeping its place: {e}");
+    }
+}
+
+/// The window's place: its normal rectangle (the one it had before fullscreen, when full screen), whether it was
+/// maximized, and whether full screen.
+fn place_text(hwnd: HWND) -> Option<String> {
     let (placement, full) = match FULL.with(|f| f.get()) {
         Some((_, placement)) => (placement, true),
         None => {
@@ -383,7 +407,7 @@ fn remember_place(hwnd: HWND) {
             let mut placement: wm::WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
             placement.length = size_of::<wm::WINDOWPLACEMENT>() as u32;
             if unsafe { wm::GetWindowPlacement(hwnd, &mut placement) } == 0 {
-                return;
+                return None;
             }
             (placement, false)
         }
@@ -392,14 +416,8 @@ fn remember_place(hwnd: HWND) {
     // Minimized, it was maximized if it restores to maximized (the flag stays set after it is restored, so only then).
     let maximized = placement.showCmd == wm::SW_SHOWMAXIMIZED as u32
         || (placement.showCmd == wm::SW_SHOWMINIMIZED as u32 && placement.flags & wm::WPF_RESTORETOMAXIMIZED != 0);
-    let text = format!("v1 {} {} {} {} {} {}
-", r.left, r.top, r.right, r.bottom, maximized as u8, full as u8);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&path, text) {
-        eprintln!("scriptc-host window: keeping its place: {e}");
-    }
+    Some(format!("v1 {} {} {} {} {} {}
+", r.left, r.top, r.right, r.bottom, maximized as u8, full as u8))
 }
 
 /// The title bar dark and in the application's colours (the module's doc). Windows 10 knows only the dark mode (attribute 20
@@ -497,12 +515,15 @@ pub fn request_close() {
 /// A reload asked for (page.rs `location`): the process ends after its window, even in a run driven by
 /// SCRIPTC_HOST_INJECT (`close`).
 static RELOAD: AtomicBool = AtomicBool::new(false);
+/// How long a closed page, and one that reloads, may go on before the process ends (`close`).
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+const RELOAD_GRACE: Duration = Duration::from_millis(250);
 
 /// `location.reload()`, or a navigation to the page's own address : the page ends as
 /// a closed window's does (its place remembered, `pagehide`, the grace for what that began), and as the process exits
 /// it starts the program again: no arguments (a launch's link is not taken twice), the same environment, and this
-/// page's sessionStorage, which a browser's reload keeps. The new process starts as this one ends, so it never shares
-/// a file this one still holds.
+/// page's sessionStorage, which a browser's reload keeps. The window's last frame stays up meanwhile, and the new
+/// process opens nothing of the page's before this one has ended (handover.rs).
 pub fn reload() {
     if RELOAD.swap(true, Ordering::AcqRel) {
         return;
@@ -532,14 +553,20 @@ extern "C" fn start_again() {
     } else {
         command.env_remove(crate::config::var_name(crate::page::SESSION_CARRIED));
     }
+    let leaving = handover::hand(&mut command);
     match crate::layer::get().spawn(&mut command) {
-        Ok(child) => eprintln!("scriptc-host window: reloaded as process {}", child.id()),
+        Ok(mut child) => {
+            eprintln!("scriptc-host window: reloaded as process {}", child.id());
+            leaving.wait(&mut child);
+        }
         Err(e) => eprintln!("scriptc-host window: the reload could not start the program again: {e}"),
     }
 }
 
 /// The main thread's waker, from the main thread (its first host call, before any window).
 pub fn init_main_waker() {
+    // A reload's start: the old window's picture up, the old process gone.
+    handover::arrive();
     *MAIN_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::modules::waker());
     // SCRIPTC_HOST_PROFILE: the sampler, which takes this thread as the page's.
     crate::profile::start();
@@ -623,7 +650,8 @@ unsafe fn open(w: f64, h: f64) -> Result<Win, String> {
         // An installed program keeps its place (a test's window, sized by SCRIPTC_HOST_WINDOW or driven by
         // SCRIPTC_HOST_INJECT, neither reads nor writes it).
         let remember = std::env::var_os("SCRIPTC_HOST_WINDOW").is_none() && std::env::var_os("SCRIPTC_HOST_INJECT").is_none();
-        let place = if remember { remembered_place() } else { None };
+        // A reload's window opens where the old one was, a test's too.
+        let place = handover::place().and_then(|t| read_place(&t)).or_else(|| if remember { remembered_place() } else { None });
         // Made where it was kept (on that monitor, so at its DPI), else at 96 DPI and then sized for the DPI of the
         // monitor it opened on and centred there.
         let (x, y, ow, oh) = match &place {
@@ -738,6 +766,16 @@ unsafe fn open(w: f64, h: f64) -> Result<Win, String> {
         };
         surface.configure(&device, &config);
         let compositor = Arc::new(compositor(&device, format));
+        // The compositor layers' pipeline made with the window's (tens of ms of shader compilation then, not at the
+        // first layer's frame).
+        // The host's layer effects (`--layer-effect`) make their element a stacking context, as a layer must be, with
+        // layers on or off alike.
+        blitz_dom::set_stacking_custom_properties(&[blitz_ui::layer_effects::PROPERTY]);
+        if crate::compositor_layers::enabled() {
+            let _ = crate::compositor_layers::LayerPipeline::get(&device, format);
+            // The host's layer effects (`--layer-effect`) as the layers' hooks, unless an embedder installed its own.
+            crate::layer_effect_hooks::install(&device, format);
+        }
         // The surface is shared with whichever thread presents (this one, or the render thread's GPU thread:
         // [`executor_frame`]), each acquire-to-present under the presenter's lock.
         *PRESENTER.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -753,6 +791,8 @@ unsafe fn open(w: f64, h: f64) -> Result<Win, String> {
         timeBeginPeriod(1);
         *MAIN_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::modules::waker());
         HWND_POSTED.store(hwnd as isize, Ordering::Release);
+        // SCRIPTC_HOST_FRAME_CPU: per-thread CPU and GPU time per refresh, taken on the vsync thread (frame_cpu.rs).
+        crate::frame_cpu::start(refresh_ms, device.features().contains(wgpu::Features::TIMESTAMP_QUERY));
         let vsync_thread = std::thread::Builder::new().name("scriptc-host vsync".into()).spawn(move || vsync_loop(refresh_ms)).ok();
 
         // `@<frame>`, or `@<n>ms` (milliseconds after the window opened: a page that presents only when it changes
@@ -823,6 +863,9 @@ unsafe fn open(w: f64, h: f64) -> Result<Win, String> {
                 }
                 if let Some(text) = what.strip_prefix("clip:") {
                     return Some((Injected::Clip(text.replace("\\n", "\n")), frame));
+                }
+                if let Some(dpi) = what.strip_prefix("dpi:") {
+                    return Some((Injected::Dpi(dpi.trim().parse().ok()?), frame));
                 }
                 if let Some(size) = what.strip_prefix("resize:") {
                     let (w, h) = size.split_once('x')?;
@@ -910,6 +953,8 @@ fn vsync_loop(refresh_ms: f64) {
         *VSYNC.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         // A render thread's frames run on this refresh (timers::render_vsync_on).
         crate::timers::vblank(now);
+        // SCRIPTC_HOST_FRAME_CPU: the refresh's row (every thread's cycles since the last).
+        crate::frame_cpu::refresh();
         if frame_trace() {
             eprintln!("vblank at {:.2}", pacing_ms(now));
         }
@@ -1149,10 +1194,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 unsafe { TrackMouseEvent(&mut track) };
             }
             pointer(PointerKind::Move, x, y, 0, buttons_of(wparam));
+            // Where the pointer is for the layer effects that follow it (device px).
+            crate::layer_effect_hooks::set_pointer(Some((f64::from(x), f64::from(y))));
             0
         }
         WM_MOUSELEAVE => {
             TRACKING.with(|t| t.set(false));
+            crate::layer_effect_hooks::set_pointer(None);
             // A drag that leaves the window keeps the mouse (the capture) until its button goes up.
             if BUTTONS.with(|b| b.get()) == 0 {
                 queue(Event::Input(Input::Leave));
@@ -1962,8 +2010,9 @@ pub fn turn() -> bool {
             }
         });
     }
-    // A page that has not presented in two seconds shows its window anyway (the dark background).
-    let late = WIN.with(|w| w.borrow_mut().as_mut().filter(|w| w.cloaked && w.opened.elapsed() >= Duration::from_secs(2)).map(|w| {
+    // A page that has not presented in two seconds shows its window anyway (the dark background); in ten while a
+    // reload's picture stands in for it.
+    let late = WIN.with(|w| w.borrow_mut().as_mut().filter(|w| w.cloaked && w.opened.elapsed() >= Duration::from_secs(if handover::up() { 10 } else { 2 })).map(|w| {
         w.cloaked = false;
         w.hwnd
     }));
@@ -1971,6 +2020,7 @@ pub fn turn() -> bool {
         // SAFETY: this thread's own window.
         unsafe { cloak(hwnd, false) };
         crate::layer::get().shown();
+        handover::shown();
     }
     // Injections timed in milliseconds (`@<n>ms`), on the turn they come due whether or not a frame presents.
     let timed = WIN.with(|w| {
@@ -2028,6 +2078,7 @@ pub fn turn() -> bool {
         // The refresh this frame is for, on the clock the presents are timed by (SCRIPTC_HOST_TRACE's `late`).
         FRAME_DUE_AT.with(|d| d.set(Instant::now().checked_sub(Duration::from_secs_f64((timers::now_ms() - ts).max(0.0) / 1000.0))));
         let t0 = Instant::now();
+        let c0 = crate::frame_cpu::mark();
         // The document clock moves to this frame's time, once: the callbacks, the resolves they force, the observers
         // and the paint all read it (timers::frame_clock_ms).
         timers::begin_frame(ts);
@@ -2037,6 +2088,8 @@ pub fn turn() -> bool {
         // Resize and mutation observers, after the frame's callbacks and a layout pass.
         crate::observers::deliver();
         let t1 = Instant::now();
+        crate::frame_cpu::add(crate::frame_cpu::Span::Callbacks, c0);
+        crate::frame_cpu::page_frame();
         render_into(ran, None);
         crate::profile::phase(Phase::Loop);
         // The GPU's completions are settled once the frame is presented, by the loop's turn (abi.rs io_poll,
@@ -2063,7 +2116,7 @@ fn watch() {
     // SAFETY: queries of this thread's own window.
     let dpi = unsafe {
         wm::GetClientRect(hwnd, &mut client);
-        GetDpiForWindow(hwnd).max(96)
+        DPI_OVERRIDE.with(Cell::get).unwrap_or_else(|| GetDpiForWindow(hwnd)).max(96)
     };
     let (pw, ph) = ((client.right - client.left) as u32, (client.bottom - client.top) as u32);
     // Minimized: nothing to size to; the last size stands.
@@ -2114,22 +2167,33 @@ fn close(capture: bool) {
     crate::layer::get().save_pipeline_cache(true);
     let Some(mut win) = WIN.with(|w| w.borrow_mut().take()) else { return };
     CLOSED.with(|c| c.set(true));
-    if win.remember {
-        remember_place(win.hwnd);
+    let place = place_text(win.hwnd);
+    if let Some(text) = place.as_deref().filter(|_| win.remember) {
+        remember_place(text);
     }
+    // A reload's window keeps its last frame on screen until the new process shows it (handover.rs).
+    let held = RELOAD.load(Ordering::Acquire) && handover::leave(win.hwnd, place);
     // The display's own power policy back.
     AWAKE.with(|a| a.set(false));
     apply_awake();
     HWND_POSTED.store(0, Ordering::Release);
     // No more presents (the GPU thread's included) to a window about to go.
     EXECUTOR_MODE.store(false, Ordering::Release);
-    *PRESENTER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let presenter = PRESENTER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if held {
+        // Its swap chain holds that frame: the process's end frees it.
+        std::mem::forget(presenter);
+    }
     if let Some(t) = win.vsync_thread.take() {
         let _ = t.join();
     }
+    // SCRIPTC_HOST_FRAME_CPU's summary (and its rows' file), the vsync thread that took them gone.
+    crate::frame_cpu::finish();
     // SAFETY: this thread's own window, and the timer period begun when it opened.
     unsafe {
-        wm::DestroyWindow(win.hwnd);
+        if !held {
+            wm::DestroyWindow(win.hwnd);
+        }
         timeEndPeriod(1);
     }
     let n = win.paint_ms.len();
@@ -2158,8 +2222,10 @@ fn close(capture: bool) {
         return;
     }
     let _ = std::thread::Builder::new().name("scriptc-host exit".into()).spawn(|| {
-        std::thread::sleep(Duration::from_secs(3));
-        eprintln!("scriptc-host window: the page outlived its window by 3 s: exiting");
+        // A reload's grace is short: the page asked for it, as a browser's page that reloads gets none.
+        let grace = if RELOAD.load(Ordering::Acquire) { RELOAD_GRACE } else { CLOSE_GRACE };
+        std::thread::sleep(grace);
+        eprintln!("scriptc-host window: the page outlived its window by {grace:?}: exiting");
         start_again();
         std::process::exit(0);
     });
@@ -2207,6 +2273,139 @@ fn gpu_ui(pw: u32, ph: u32) -> Option<(blitz_ui::gpu_paint::GpuUiPainter, wgpu::
 
 /// Composites and presents when anything may have changed: the document repainted, the scene under it. With the
 /// render thread's GPU thread presenting ([`executor_mode`]), the document's paint is published for it instead.
+/// The page's GPU canvas (page_gpu.rs) as an image the document paints in the canvas's place in paint order
+/// (blitz-paint `set_canvas_image`): its converted frame registered with the document's painter once, marked changed
+/// and the canvas repainted each time the stream presents. Answers whether the canvas repaints.
+fn page_canvas_image(painter: &mut blitz_ui::gpu_paint::GpuUiPainter) -> bool {
+    #[cfg(feature = "gpu")]
+    {
+        let now = crate::page_gpu::canvas_texture();
+        REGISTERED.with(|r| {
+            let mut r = r.borrow_mut();
+            if let (Some((node, texture, presented)), Some(reg)) = (now.as_ref(), r.as_mut())
+                && reg.0 == *node
+                && reg.1 == *texture
+            {
+                if reg.3 == *presented {
+                    return false;
+                }
+                reg.3 = *presented;
+                // Composited by the window over the document ([`canvas_layer`]): the document is not repainted.
+                if CANVAS_LAYER.with(|c| c.borrow().as_ref().is_some_and(|c| c.node == *node && c.placement.is_some())) {
+                    return false;
+                }
+                painter.texture_changed(&reg.2);
+                dom::repaint_node(*node);
+                return true;
+            }
+            if now.is_none() && r.is_none() {
+                return false;
+            }
+            // Another canvas or texture: its place is decided again ([`canvas_layer`]).
+            CANVAS_LAYER.with(|c| *c.borrow_mut() = None);
+            if let Some((node, _, image, _)) = r.take() {
+                painter.unregister_texture(image);
+                blitz_paint::set_canvas_image(node, None);
+                dom::repaint_node(node);
+            }
+            if let Some((node, texture, presented)) = now {
+                let image = painter.register_texture(texture.clone());
+                blitz_paint::set_canvas_image(node, Some(image.clone()));
+                dom::repaint_node(node);
+                *r = Some((node, texture, image, presented));
+            }
+            true
+        })
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = painter;
+        false
+    }
+}
+
+#[cfg(feature = "gpu")]
+type Registered = (blitz_dom::NodeId, wgpu::Texture, blitz_ui::gpu_paint::CanvasImage, u64);
+
+/// The page canvas's place when the window composites it over the document instead of the document painting it
+/// ([`canvas_layer`]), and what that was decided for.
+#[cfg(feature = "gpu")]
+struct CanvasLayer {
+    node: blitz_dom::NodeId,
+    /// None: the document paints the canvas in place.
+    placement: Option<blitz_ui::gpu_paint::CanvasPlacement>,
+    scale: u32,
+    size: (u32, u32),
+}
+
+#[cfg(feature = "gpu")]
+thread_local! {
+    /// The page canvas's texture as registered with the document's painter: the canvas, the converted texture, its
+    /// image, and the PRESENT count last shown ([`page_canvas_image`]).
+    static REGISTERED: std::cell::RefCell<Option<Registered>> = const { std::cell::RefCell::new(None) };
+    static CANVAS_LAYER: std::cell::RefCell<Option<CanvasLayer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// SCRIPTC_HOST_CANVAS_LAYER=0: the page canvas always painted by the document in place (the A/B; on by default).
+#[cfg(feature = "gpu")]
+fn canvas_layer_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SCRIPTC_HOST_CANVAS_LAYER").as_deref() != Ok("0"))
+}
+
+/// Decides, before the document's paint, whether the window composites the page canvas over the document (which then
+/// paints without it) rather than the document painting it in place: when blitz-ui's `canvas_layer_placement` finds that
+/// every pixel would come out the same (the image 1:1 on whole device pixels, plain layers and rectangular clips
+/// around it, nothing painted after it touching it). A frame where only the canvas changed then composites its new
+/// texture without repainting the document. The decision is made again whenever the document changed in any way
+/// (`changed`: a mutation, a load, input, the caret's blink, a resize), runs an animation, or the canvas, scale or size
+/// is another; it holds only across frames where nothing but the canvas changed. Answers whether the canvas's own paint
+/// changed (it moved between the document and the window), so its box repaints.
+#[cfg(feature = "gpu")]
+fn canvas_layer(doc: &mut blitz_dom::BaseDocument, scale: f32, size: (u32, u32), now: f64, changed: bool) -> bool {
+    let registered = REGISTERED.with(|r| r.borrow().as_ref().map(|(node, _, image, _)| (*node, image.clone())));
+    let Some((node, image)) = registered.filter(|_| canvas_layer_on()) else {
+        CANVAS_LAYER.with(|c| *c.borrow_mut() = None);
+        return false;
+    };
+    let before = CANVAS_LAYER.with(|c| c.borrow().as_ref().filter(|c| c.node == node).map(|c| (c.placement, c.scale, c.size)));
+    if let Some((_, s, z)) = before
+        && !changed
+        && s == scale.to_bits()
+        && z == size
+        && !doc.is_animating()
+    {
+        return false;
+    }
+    // The paint with the image in place, recorded: where it lands and what is painted after it.
+    blitz_paint::set_canvas_image(node, Some(image.clone()));
+    doc.resolve(now);
+    let placement = blitz_ui::gpu_paint::canvas_layer_placement(doc, f64::from(scale), size.0, size.1, &image);
+    if placement.is_some() {
+        blitz_paint::set_canvas_image(node, None);
+    }
+    CANVAS_LAYER.with(|c| *c.borrow_mut() = Some(CanvasLayer { node, placement, scale: scale.to_bits(), size }));
+    let moved = before.map(|(p, ..)| p.is_some()) != Some(placement.is_some());
+    if moved && frame_trace() {
+        match placement {
+            Some(p) => eprintln!("canvas layer: composited by the window at {},{} {}x{}", p.x, p.y, p.width, p.height),
+            None => eprintln!("canvas layer: painted in place by the document"),
+        }
+    }
+    if moved {
+        doc.repaint_node(node);
+    }
+    moved
+}
+
+/// The page canvas's texture and place when the window composites it ([`canvas_layer`]).
+#[cfg(feature = "gpu")]
+fn canvas_layer_texture() -> Option<(wgpu::Texture, blitz_ui::gpu_paint::CanvasPlacement)> {
+    let placement = CANVAS_LAYER.with(|c| c.borrow().as_ref().and_then(|c| c.placement))?;
+    let texture = REGISTERED.with(|r| r.borrow().as_ref().map(|(_, texture, ..)| texture.clone()))?;
+    Some((texture, placement))
+}
+
 fn render_into(callbacks_ran: bool, capture: Option<String>) {
     if executor_mode() {
         render_for_executor(callbacks_ran, capture);
@@ -2233,11 +2432,24 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
     };
     crate::modules::deliver_loads();
     let document_changed = dom::take_dirty();
+    // The page's GPU canvas presented since the last look: on its own thread a frame lands after the turn that
+    // recorded it, and a page idle from then on would otherwise keep showing the frame before.
+    #[cfg(feature = "gpu")]
+    let page_new = {
+        thread_local! {
+            static SEEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+        }
+        let now = crate::page_gpu::canvas_presented();
+        SEEN.with(|s| s.replace(now) != now)
+    };
+    #[cfg(not(feature = "gpu"))]
+    let page_new = false;
     let go = WIN.with(|w| {
         let mut w = w.borrow_mut();
         let Some(w) = w.as_mut() else { return false };
         let scene_new = scene.as_ref().is_some_and(|s| s.presented != w.scene_presented);
-        w.dirty || document_changed || scene_new || callbacks_ran || capture.is_some() || views_new
+        // A compositor layer whose transform held a frame paints its texture at it (compositor_layers.rs).
+        w.dirty || document_changed || scene_new || callbacks_ran || capture.is_some() || views_new || page_new || crate::compositor_layers::wants_frame()
     });
     if !go {
         // A test that injects input counts refreshes: with nothing to present (a static page; the real cursor's moves,
@@ -2265,23 +2477,61 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
         (pw, ph, w.scale, w.dirty || document_changed || capture.is_some() || !fits)
     });
     let t = Instant::now();
+    let c_paint = crate::frame_cpu::mark();
     crate::profile::phase(Phase::Paint);
+    let device = WIN.with(|w| w.borrow().as_ref().map(|w| (w.device.clone(), w.queue.clone())));
     let (rgba, gpu_painted) = match gpu_ui(pw, ph) {
         Some((mut painter, overlay, fresh)) => {
             // The frame's document clock (sampled once per frame: timers::begin_frame), as the frame's resolves read it.
             let now = crate::timers::frame_clock_ms() / 1000.0;
+            // The page's GPU canvas: its new frame repaints it (before the document is borrowed for the paint).
+            let canvas_changed = page_canvas_image(&mut painter);
             let painted = crate::dom::with_document_quiet(|doc| {
                 if fresh {
                     doc.track_paint_damage(true);
                 }
-                if !(changed || fresh || doc.is_animating()) {
+                // Compositor layers (SCRIPTC_HOST_LAYERS): composited or painted in place, decided with the page
+                // canvas drawn where the document would draw it (the window may composite it, below).
+                let layers = {
+                    #[cfg(feature = "gpu")]
+                    let composited_canvas = canvas_layer_texture().and(REGISTERED.with(|r| r.borrow().as_ref().map(|(node, _, image, _)| (*node, image.clone()))));
+                    #[cfg(feature = "gpu")]
+                    if let Some((node, image)) = &composited_canvas {
+                        blitz_paint::set_canvas_image(*node, Some(image.clone()));
+                    }
+                    let update = crate::compositor_layers::update(doc, scale as f32, (pw, ph), now, changed || fresh);
+                    #[cfg(feature = "gpu")]
+                    if let Some((node, _)) = composited_canvas {
+                        blitz_paint::set_canvas_image(node, None);
+                    }
+                    update
+                };
+                // The page canvas composited by the window, or painted in place (decided again when anything changed).
+                #[cfg(feature = "gpu")]
+                let canvas_changed = {
+                    let moved = canvas_layer(doc, scale as f32, (pw, ph), now, changed || fresh || layers.marks);
+                    // Back in place, the painter copies the texture again: frames composited meanwhile did not mark it.
+                    if moved && let Some(image) = REGISTERED.with(|r| r.borrow().as_ref().map(|(_, _, image, _)| image.clone())) {
+                        painter.texture_changed(&image);
+                    }
+                    moved || canvas_changed
+                };
+                if !(changed || fresh || canvas_changed || doc.is_animating() || layers.composite || crate::compositor_layers::wants_frame()) {
                     return false;
                 }
+                // SCRIPTC_HOST_FRAME_CPU: Vello's GPU time for this paint, as the document's.
+                let _gpu = blitz_ui::gpu_time::label("document");
                 let (damage, profile) = painter.paint_damage(doc, &overlay, scale as f32, now, fresh);
                 // SCRIPTC_HOST_TRACE: the paint's stages (the document's resolve, Vello's scene, its raster: encoding
                 // and submission on the shared device).
                 if frame_trace() && !matches!(damage, blitz_ui::PaintDamage::None) {
                     eprintln!("  ui stages: resolve {:.2} ms, encode {:.2} ms, raster {:.2} ms", profile.resolve_ms, profile.scene_ms, profile.raster_ms);
+                }
+                // The layers' textures that changed or settled.
+                if let Some((device, queue)) = &device {
+                    // SCRIPTC_HOST_FRAME_CPU: Vello's GPU time for the layers' textures.
+                    let _gpu = blitz_ui::gpu_time::label("layers");
+                    crate::compositor_layers::paint(doc, &mut painter, scale as f32, device, queue, false);
                 }
                 !matches!(damage, blitz_ui::PaintDamage::None)
             });
@@ -2297,11 +2547,14 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
         None => (super::compose::document_pixels(changed, scale, pw, ph), None),
     };
     let paint_ms = t.elapsed().as_secs_f64() * 1000.0;
+    crate::frame_cpu::add(crate::frame_cpu::Span::Paint, c_paint);
     // The executor on its own thread (the layer's scene): the scene the callbacks just drew, once it has run there (the document's
     // paint above ran meanwhile), so the composite shows this frame's scene, not the last one's.
     let t_wait = Instant::now();
+    let c_wait = crate::frame_cpu::mark();
     let scene = if gpu_wait().is_zero() || !crate::layer::get().await_streams(gpu_wait()) { scene } else { crate::layer::get().scene() };
     let wait_ms = t_wait.elapsed().as_secs_f64() * 1e3;
+    crate::frame_cpu::add(crate::frame_cpu::Span::GpuWait, c_wait);
     // The cursor follows the style under a still mouse as well (an attribute the page set on a timer, say), as a
     // browser's does: once the document changed, after its styles were resolved for this paint.
     if document_changed && let Some(hwnd) = WIN.with(|w| w.borrow().as_ref().map(|w| w.hwnd)) {
@@ -2318,6 +2571,7 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             w.scene_presented = s.presented;
         }
         let t_acquire = Instant::now();
+        let c_acquire = crate::frame_cpu::mark();
         crate::profile::phase(Phase::Acquire);
         // The surface's acquire to its present under the presenter's lock (the GPU thread may present too).
         let mut presenter = PRESENTER.lock().unwrap_or_else(|e| e.into_inner());
@@ -2367,8 +2621,10 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             }
         };
         let acquire_ms = t_acquire.elapsed().as_secs_f64() * 1e3;
+        crate::frame_cpu::add(crate::frame_cpu::Span::AcquireWait, c_acquire);
         crate::profile::phase(Phase::Composite);
         let t_composite = Instant::now();
+        let c_composite = crate::frame_cpu::mark();
         let overlay = match &w.overlay {
             Some((t, ow, oh)) if *ow == pw && *oh == ph => t.clone(),
             _ => {
@@ -2409,6 +2665,12 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             .map(|(place, v)| (*place, bind(&v.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(v.format.remove_srgb_suffix()), ..Default::default() }))))
             .collect();
         let mut encoder = w.device.create_command_encoder(&Default::default());
+        // The compositor layers (compositor_layers.rs), prepared before the pass.
+        let layers = gpu_painted.is_some().then(crate::compositor_layers::draws).filter(|l| !l.is_empty()).map(|draws| {
+            crate::compositor_layers::LayerPipeline::get(&w.device, w.config.format).prepare(&w.device, &w.queue, &mut encoder, (pw, ph), w.config.format, draws)
+        });
+        // SCRIPTC_HOST_FRAME_CPU: the composite pass's GPU time (frame_cpu.rs `composite`).
+        let timed = crate::frame_cpu::composite::begin(&w.device, &w.queue);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scriptc-host composite"),
@@ -2419,7 +2681,7 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timed.as_ref().map(|(set, base, _)| wgpu::RenderPassTimestampWrites { query_set: set, beginning_of_pass_write_index: Some(*base), end_of_pass_write_index: Some(*base + 1) }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2460,6 +2722,24 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             pass.set_pipeline(if gpu_painted.is_some() { &w.compositor.over_straight } else { &w.compositor.over });
             pass.set_bind_group(0, &overlay_group, &[]);
             pass.draw(0..3, 0..1);
+            // The page canvas over the document that painted without it ([`canvas_layer`]): its converted texture
+            // (straight alpha), 1:1 on its rect.
+            #[cfg(feature = "gpu")]
+            if let (Some(_), Some((canvas_texture, at))) = (gpu_painted, canvas_layer_texture())
+                && at.x + at.width <= pw
+                && at.y + at.height <= ph
+            {
+                let group = bind(&canvas_texture.create_view(&Default::default()));
+                pass.set_viewport(at.x as f32, at.y as f32, at.width as f32, at.height as f32, 0.0, 1.0);
+                pass.set_pipeline(&w.compositor.over_straight);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
+            }
+            // The compositor layers over the document that painted without them, in paint order (compositor_layers.rs).
+            if let Some(layers) = &layers {
+                layers.draw(&mut pass);
+            }
         }
         let readback = capture.as_ref().filter(|_| texture.usage().contains(wgpu::TextureUsages::COPY_SRC)).map(|_| {
             let row = (pw * 4).div_ceil(256) * 256;
@@ -2471,7 +2751,13 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             );
             (buffer, row)
         });
+        if let Some((_, _, slot)) = &timed {
+            crate::frame_cpu::composite::resolve(&mut encoder, *slot);
+        }
         w.queue.submit([encoder.finish()]);
+        if let Some((_, _, slot)) = timed {
+            crate::frame_cpu::composite::submitted(slot);
+        }
         if let (Some((buffer, row)), Some(path)) = (readback, capture.as_ref()) {
             let slice = buffer.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
@@ -2492,12 +2778,15 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
             }
         }
         let composite_ms = t_composite.elapsed().as_secs_f64() * 1e3;
+        crate::frame_cpu::add(crate::frame_cpu::Span::Composite, c_composite);
         crate::profile::phase(Phase::Present);
         let t_present = Instant::now();
+        let c_present = crate::frame_cpu::mark();
         let presented = frame.is_some();
         if let Some(frame) = frame {
             w.queue.present(frame);
             drop(presenter);
+            crate::frame_cpu::add(crate::frame_cpu::Span::Present, c_present);
             if frame_trace() {
                 let now = Instant::now();
                 let late = FRAME_DUE_AT.with(|d| d.get()).map_or(0.0, |d| now.saturating_duration_since(d).as_secs_f64() * 1e3);
@@ -2510,10 +2799,11 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
                 unsafe { cloak(w.hwnd, false) };
                 // A layer's start-up window, up while the program started, goes now that this one shows.
                 crate::layer::get().shown();
+                handover::shown();
             }
         }
         if frame_trace() {
-            let painted = if rgba.is_some() || gpu_painted == Some(true) { format!("paint {paint_ms:.2} ms") } else { "paint kept".to_string() };
+            let painted = if rgba.is_some() || gpu_painted == Some(true) { format!("paint {paint_ms:.2} ms") } else { format!("paint kept ({paint_ms:.2} ms)") };
             let to = if presented { "presented" } else { "offscreen" };
             // The render thread's scene count (a threaded program): how many frames it has presented, so a trace gives
             // the render thread's own rate beside the window's.
@@ -2522,6 +2812,9 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
                 t_present.elapsed().as_secs_f64() * 1e3,
                 w.scene_presented
             );
+            if let Some(line) = crate::compositor_layers::trace_line() {
+                eprintln!("{line}");
+            }
             // A key's way to the screen: its message to this present (the frame whose callbacks first saw it).
             if presented && let Some(at) = KEY_SEEN.with(|k| k.take()) {
                 eprintln!("key presented {:.2} ms after its message", at.elapsed().as_secs_f64() * 1e3);
@@ -2571,6 +2864,8 @@ struct UiFrame {
     canvas: Option<[f32; 4]>,
     /// The views' scenes and their boxes.
     views: Vec<([f32; 4], gpu_stream_wgpu::SceneFrame)>,
+    /// The compositor layers over the document, in paint order (compositor_layers.rs).
+    layers: Vec<crate::compositor_layers::LayerDraw>,
     /// SCRIPTC_HOST_TRACE: a key's message whose frame this is (the next present reports its latency).
     key_at: Option<Instant>,
 }
@@ -2627,14 +2922,117 @@ fn executor_mode() -> bool {
     if EXECUTOR_MODE.load(Ordering::Acquire) {
         return true;
     }
-    if !present_on_executor() || !crate::layer::get().render_executor_ready() {
+    let test = executor_test();
+    if !present_on_executor() || !(test || crate::layer::get().render_executor_ready()) {
         return false;
     }
     EXECUTOR_MODE.store(true, Ordering::Release);
+    if test {
+        start_executor_test();
+    }
     if frame_trace() {
         eprintln!("scriptc-host window: the render thread's GPU thread presents from now on");
     }
     true
+}
+
+/// SCRIPTC_HOST_EXECUTOR_TEST=1: the window presents as it does under a render thread's GPU thread
+/// ([`render_for_executor`], the present thread's [`compose_pass`], the offscreen capture), with no render thread: a
+/// stand-in thread asks for each frame a GPU thread would ([`start_executor_test`]). A test path for that composite,
+/// which a page without a render thread never takes otherwise. Read once.
+fn executor_test() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SCRIPTC_HOST_EXECUTOR_TEST").as_deref() == Ok("1"))
+}
+
+/// The stand-in for a render thread's GPU thread (SCRIPTC_HOST_EXECUTOR_TEST), paced as one: a plain scene (opaque
+/// white, which the composite's white clear makes no different) presented about once a refresh, with up to 2 ms of
+/// jitter either way and, about one frame in forty, a stall of two or three refreshes; between scenes it sleeps until
+/// the window asks for a composite ([`ask_composite`], as the render thread's executor is asked) and the change is due
+/// ([`executor_deadline`]), then composites the document over the last scene. The jitter is a fixed sequence, the same
+/// every run.
+fn start_executor_test() {
+    let _ = std::thread::Builder::new().name("scriptc-host executor test".into()).spawn(|| {
+        let mut scene: Option<gpu_stream_wgpu::SceneFrame> = None;
+        let mut seed: u32 = 0x2545_f491;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut presented = 0u64;
+        let mut next_scene = Instant::now();
+        while EXECUTOR_MODE.load(Ordering::Acquire) {
+            if scene.is_none() {
+                scene = test_scene(presented);
+            }
+            let now = Instant::now();
+            if now >= next_scene {
+                presented += 1;
+                let frame = scene.clone().map(|mut s| {
+                    s.presented = presented;
+                    s
+                });
+                executor_frame(frame, scene.is_some(), Some(now));
+                let refresh = Duration::from_micros(timers::REFRESH_US.load(Ordering::Relaxed).max(1000));
+                let r = next();
+                let jitter = Duration::from_micros(u64::from(r % 4000));
+                let stall = if r % 40 == 0 { refresh * (2 + (r / 40) % 2) } else { Duration::ZERO };
+                next_scene = now + refresh + stall + jitter - Duration::from_micros(2000).min(refresh + stall + jitter);
+                continue;
+            }
+            // The window's composite, once asked for and due.
+            let wake = executor_deadline().map_or(next_scene, |d| d.min(next_scene));
+            if wake <= now {
+                executor_frame(scene.clone(), false, None);
+                continue;
+            }
+            // Asleep until then, or until the window asks.
+            let mut asked = TEST_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            if !*asked {
+                asked = TEST_WAKE.wait_timeout(asked, wake - now).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+            }
+            *asked = false;
+        }
+    });
+}
+
+/// The stand-in GPU thread's wake-up: the window asked for a composite ([`ask_composite`]).
+static TEST_ASKED: Mutex<bool> = Mutex::new(false);
+static TEST_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The window asks the GPU thread for a composite of what it published: the render thread's executor, or the stand-in
+/// (SCRIPTC_HOST_EXECUTOR_TEST).
+fn ask_composite() {
+    crate::layer::get().request_composite();
+    if executor_test() {
+        *TEST_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        TEST_WAKE.notify_all();
+    }
+}
+
+/// The stand-in's plain scene: an opaque white texture on the presenter's device (None until it has one).
+fn test_scene(presented: u64) -> Option<gpu_stream_wgpu::SceneFrame> {
+    let (device, queue) = PRESENTER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| (p.device.clone(), p.queue.clone()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scriptc-host executor test scene"),
+        size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        &[255u8; 8 * 8 * 4],
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * 4), rows_per_image: Some(8) },
+        wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+    );
+    Some(gpu_stream_wgpu::SceneFrame { texture, width: 8, height: 8, format, presented, alpha_mode: wgpu::CompositeAlphaMode::Opaque })
 }
 
 /// When the GPU thread's composite of the document's change is due: at once by default. SCRIPTC_HOST_UI_COALESCE=1
@@ -2818,11 +3216,11 @@ fn executor_present(take: impl FnOnce() -> Option<Pending>) {
         let target = frame.texture.create_view(&Default::default());
         let key_at = match ui.as_mut() {
             Some(u) => {
-                compose_pass(&p.device, &p.compositor, &mut encoder, &target, (pw, ph), scene.as_ref(), u.canvas, &u.views, u.overlay.as_ref(), u.straight);
+                compose_pass(&p.device, &p.queue, &p.compositor, &mut encoder, &target, (pw, ph), scene.as_ref(), u.canvas, &u.views, u.overlay.as_ref(), u.straight, &u.layers, p.config.format);
                 u.key_at.take()
             }
             None => {
-                compose_pass(&p.device, &p.compositor, &mut encoder, &target, (pw, ph), scene.as_ref(), None, &[], None, false);
+                compose_pass(&p.device, &p.queue, &p.compositor, &mut encoder, &target, (pw, ph), scene.as_ref(), None, &[], None, false, &[], p.config.format);
                 None
             }
         };
@@ -2856,10 +3254,12 @@ fn executor_present(take: impl FnOnce() -> Option<Pending>) {
 }
 
 /// The window's composite into `target` (`size` px): white, the scene (in the canvas's box when the page gave one,
-/// sharpened when drawn a quarter larger or more than it was rendered), each view in its box, the document over all.
+/// sharpened when drawn a quarter larger or more than it was rendered), each view in its box, the document over all,
+/// and the compositor layers over it (`format`: the target's).
 #[allow(clippy::too_many_arguments)]
 fn compose_pass(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     compositor: &Compositor,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
@@ -2869,6 +3269,8 @@ fn compose_pass(
     views: &[([f32; 4], gpu_stream_wgpu::SceneFrame)],
     overlay: Option<&wgpu::Texture>,
     straight: bool,
+    layers: &[crate::compositor_layers::LayerDraw],
+    format: wgpu::TextureFormat,
 ) {
     let (pw, ph) = (size.0 as f32, size.1 as f32);
     let bind = |view: &wgpu::TextureView| {
@@ -2882,6 +3284,8 @@ fn compose_pass(
     let scene_group = scene.map(|s| bind(&s.texture.create_view(&srgb_free(s.format))));
     let view_groups: Vec<([f32; 4], wgpu::BindGroup)> = views.iter().map(|(place, v)| (*place, bind(&v.texture.create_view(&srgb_free(v.format))))).collect();
     let overlay_group = overlay.map(|o| bind(&o.create_view(&Default::default())));
+    // The compositor layers (compositor_layers.rs), prepared before the pass.
+    let layers = (!layers.is_empty()).then(|| crate::compositor_layers::LayerPipeline::get(device, format).prepare(device, queue, encoder, size, format, layers.to_vec()));
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("scriptc-host composite"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2930,6 +3334,9 @@ fn compose_pass(
         pass.set_pipeline(if straight { &compositor.over_straight } else { &compositor.over });
         pass.set_bind_group(0, g, &[]);
         pass.draw(0..3, 0..1);
+    }
+    if let Some(layers) = &layers {
+        layers.draw(&mut pass);
     }
 }
 
@@ -2981,8 +3388,9 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         // SAFETY: this thread's own window.
         unsafe { cloak(hwnd, false) };
         crate::layer::get().shown();
+        handover::shown();
     }
-    let go = WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.dirty || document_changed || callbacks_ran || capture.is_some() || w.published_place != place));
+    let go = WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.dirty || document_changed || callbacks_ran || capture.is_some() || w.published_place != place || crate::compositor_layers::wants_frame()));
     if !go {
         if INJECTING.load(Ordering::Relaxed) {
             let inject = WIN.with(|w| {
@@ -3012,7 +3420,10 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
     };
     let changed = dirty || document_changed || capture.is_some() || fresh;
     let t = Instant::now();
+    let c_paint = crate::frame_cpu::mark();
     crate::profile::phase(Phase::Paint);
+    let device = WIN.with(|w| w.borrow().as_ref().map(|w| (w.device.clone(), w.queue.clone())));
+    let mut layers_changed = false;
     let (painted, straight) = match gpu_ui_painter() {
         Some(mut painter) => {
             let now = crate::timers::frame_clock_ms() / 1000.0;
@@ -3020,12 +3431,24 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
                 if fresh {
                     doc.track_paint_damage(true);
                 }
-                if !(changed || doc.is_animating()) {
+                // Compositor layers (SCRIPTC_HOST_LAYERS): composited or painted in place.
+                let layers = crate::compositor_layers::update(doc, scale as f32, (pw, ph), now, changed);
+                layers_changed = layers.composite;
+                if !(changed || doc.is_animating() || layers.composite || crate::compositor_layers::wants_frame()) {
                     return false;
                 }
+                let _gpu = blitz_ui::gpu_time::label("document");
                 let (damage, profile) = painter.paint_damage_over(doc, &back, (!fresh).then_some(&front), scale as f32, now, fresh);
                 if frame_trace() && !matches!(damage, blitz_ui::PaintDamage::None) {
                     eprintln!("  ui stages: resolve {:.2} ms, encode {:.2} ms, raster {:.2} ms", profile.resolve_ms, profile.scene_ms, profile.raster_ms);
+                }
+                // The layers' textures that changed or settled: each a texture of its own, since the GPU thread may still
+                // composite the one before.
+                if let Some((device, queue)) = &device {
+                    let before = crate::compositor_layers::paints();
+                    let _gpu = blitz_ui::gpu_time::label("layers");
+                    crate::compositor_layers::paint(doc, &mut painter, scale as f32, device, queue, true);
+                    layers_changed |= crate::compositor_layers::paints() != before;
                 }
                 !matches!(damage, blitz_ui::PaintDamage::None)
             });
@@ -3055,12 +3478,14 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         },
     };
     let paint_ms = t.elapsed().as_secs_f64() * 1000.0;
+    crate::frame_cpu::add(crate::frame_cpu::Span::Paint, c_paint);
     crate::profile::phase(Phase::Loop);
     if document_changed && let Some(hwnd) = WIN.with(|w| w.borrow().as_ref().map(|w| w.hwnd)) {
         follow_cursor(hwnd);
     }
     let key_at = KEY_SEEN.with(|k| k.take());
-    let publish = painted || fresh || WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.published_place != place));
+    let publish = painted || fresh || layers_changed || WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.published_place != place));
+    let layer_draws = crate::compositor_layers::draws();
     // The painted texture becomes the published one, the published one the next to paint (swapped under the UI lock
     // below: the GPU thread composites only what is published).
     let front = if painted {
@@ -3078,10 +3503,10 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         {
             let mut ui = UI.lock().unwrap_or_else(|e| e.into_inner());
             let key_at = key_at.or_else(|| ui.as_mut().and_then(|u| u.key_at.take()));
-            *ui = Some(UiFrame { overlay: front.clone(), straight, canvas, views: views.clone(), key_at });
+            *ui = Some(UiFrame { overlay: front.clone(), straight, canvas, views: views.clone(), layers: layer_draws.clone(), key_at });
         }
         UI_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
-        crate::layer::get().request_composite();
+        ask_composite();
     } else if let Some(at) = key_at {
         // The key's frame changed nothing here: the next present (the render thread's scene) is the one that shows it.
         if let Some(u) = UI.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -3089,7 +3514,7 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         }
     }
     if let Some(path) = &capture {
-        capture_offscreen(path, (pw, ph), canvas, &views, front.as_ref(), straight);
+        capture_offscreen(path, (pw, ph), canvas, &views, front.as_ref(), straight, &layer_draws);
     }
     let inject = WIN.with(|w| {
         let mut w = w.borrow_mut();
@@ -3097,7 +3522,10 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         w.dirty = false;
         w.published_place = place;
         if frame_trace() {
-            eprintln!("  {}, {}", if painted { format!("paint {paint_ms:.2} ms") } else { "paint kept".to_string() }, if publish { "published" } else { "unchanged" });
+            eprintln!("  {}, {}", if painted { format!("paint {paint_ms:.2} ms") } else { format!("paint kept ({paint_ms:.2} ms)") }, if publish { "published" } else { "unchanged" });
+            if let Some(line) = crate::compositor_layers::trace_line() {
+                eprintln!("{line}");
+            }
         }
         w.frames += 1;
         let frames = w.frames;
@@ -3132,7 +3560,7 @@ fn gpu_ui_painter() -> Option<blitz_ui::gpu_paint::GpuUiPainter> {
 }
 
 /// A capture with the GPU thread presenting: the frame composited here into a texture of its own and written as PNG.
-fn capture_offscreen(path: &str, size: (u32, u32), canvas: Option<[f32; 4]>, views: &[([f32; 4], gpu_stream_wgpu::SceneFrame)], overlay: Option<&wgpu::Texture>, straight: bool) {
+fn capture_offscreen(path: &str, size: (u32, u32), canvas: Option<[f32; 4]>, views: &[([f32; 4], gpu_stream_wgpu::SceneFrame)], overlay: Option<&wgpu::Texture>, straight: bool, layers: &[crate::compositor_layers::LayerDraw]) {
     let Some((device, queue, compositor, format)) = WIN.with(|w| w.borrow().as_ref().map(|w| (w.device.clone(), w.queue.clone(), w.compositor.clone(), w.config.format))) else { return };
     let (pw, ph) = size;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -3147,7 +3575,7 @@ fn capture_offscreen(path: &str, size: (u32, u32), canvas: Option<[f32; 4]>, vie
     });
     let scene = crate::layer::get().scene();
     let mut encoder = device.create_command_encoder(&Default::default());
-    compose_pass(&device, &compositor, &mut encoder, &texture.create_view(&Default::default()), size, scene.as_ref(), canvas, views, overlay, straight);
+    compose_pass(&device, &queue, &compositor, &mut encoder, &texture.create_view(&Default::default()), size, scene.as_ref(), canvas, views, overlay, straight, layers, format);
     let row = (pw * 4).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * ph) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     encoder.copy_texture_to_buffer(
@@ -3232,6 +3660,15 @@ fn run_injected(hwnd: HWND, scale: f64, due: Vec<Injected>) {
                     if let Some(path) = name.or_else(|| std::env::var("SCRIPTC_HOST_CAPTURE").ok()) {
                         render_into(true, Some(path));
                     }
+                }
+                Injected::Dpi(dpi) => {
+                    DPI_OVERRIDE.with(|d| d.set(Some(dpi)));
+                    WIN.with(|w| {
+                        if let Some(w) = w.borrow_mut().as_mut() {
+                            w.resized = true;
+                        }
+                    });
+                    eprintln!("scriptc-host window: the DPI set to {dpi}, at scale {}", f64::from(dpi.max(96)) / 96.0);
                 }
                 Injected::Dump => {
                     if let Ok(path) = std::env::var("SCRIPTC_HOST_CAPTURE") {

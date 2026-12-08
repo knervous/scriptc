@@ -420,7 +420,11 @@ impl FilterPasses {
         let mut scene = vello::Scene::new();
         for (job, &(x, y)) in batch.iter().zip(placed) {
             let r = &job.recording;
-            scene.append(&r.scene, Some(Affine::translate((f64::from(x) - r.bbox.x0, f64::from(y) - r.bbox.y0))));
+            // Cut to its place: what it draws past its region would show in the neighbouring job.
+            let (x, y) = (f64::from(x), f64::from(y));
+            scene.push_clip_layer(vello::peniko::Fill::NonZero, Affine::IDENTITY, &vello::kurbo::Rect::new(x, y, x + r.bbox.width(), y + r.bbox.height()));
+            scene.append(&r.scene, Some(Affine::translate((x - r.bbox.x0, y - r.bbox.y0))));
+            scene.pop_layer();
         }
         let view = textures[0].create_view(&wgpu::TextureViewDescriptor::default());
         let params = vello::RenderParams { base_color: vello::peniko::Color::TRANSPARENT, width: size.0, height: size.1, antialiasing_method: aa };

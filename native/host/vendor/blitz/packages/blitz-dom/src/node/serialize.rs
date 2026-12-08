@@ -1,6 +1,5 @@
 //! Serialization of nodes to HTML, and of inline `<svg>` subtrees to SVG source for usvg.
 
-use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
 use markup5ever::{QualName, ns};
 use style_traits::values::ToCss;
 
@@ -51,6 +50,26 @@ fn write_attr_name(name: &QualName, writer: &mut String) {
     writer.push_str(&name.local);
 }
 
+/// Text and attribute values escaped as HTML's fragment serialization escapes them: a no-break space is written out (as
+/// XML's `&#160;` for usvg), a quote only in an attribute.
+fn escape(text: &str, attribute: bool, xml: bool, writer: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => writer.push_str("&amp;"),
+            '\u{a0}' => writer.push_str(if xml { "&#160;" } else { "&nbsp;" }),
+            '<' => writer.push_str("&lt;"),
+            '>' => writer.push_str("&gt;"),
+            '"' if attribute => writer.push_str("&quot;"),
+            c => writer.push(c),
+        }
+    }
+}
+
+/// HTML's void elements (no content, no end tag).
+fn is_void(tag: &str) -> bool {
+    matches!(tag, "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr")
+}
+
 fn is_xlink_ns_decl(name: &QualName) -> bool {
     (name.ns == ns!(xmlns) && name.local.as_str() == "xlink")
         || name.local.as_str() == "xmlns:xlink"
@@ -62,7 +81,7 @@ impl Node {
     /// Example output:
     ///
     /// ```text
-    /// <html><head /><body><main id="main"><div class="arbitrary-class" /></main></body></html>
+    /// <html><head></head><body><main id="main"><div class="arbitrary-class"></div></main></body></html>
     /// ```
     pub fn outer_html(&self) -> String {
         let mut output = String::new();
@@ -116,7 +135,10 @@ impl Node {
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
         const INDENT: &str = "  ";
         let style = opts.style;
-        let has_children = !self.children.is_empty();
+        // [fork] A template's markup is its contents'.
+        let contents = self.element_data().and_then(|el| el.template_contents);
+        let children = contents.map_or_else(|| self.dom_child_ids(), |id| &self.tree()[id].children);
+        let has_children = !children.is_empty();
         let current_color = opts
             .resolve_current_color
             .then(|| self.primary_styles())
@@ -126,6 +148,12 @@ impl Node {
 
         match &self.data {
             NodeData::Document(_) => {}
+            // [fork] HTML keeps its comments; usvg's source needs none.
+            NodeData::Comment { contents } if !opts.declare_xlink_ns && matches!(style, OutputStyle::Normal) => {
+                writer.push_str("<!--");
+                writer.push_str(contents);
+                writer.push_str("-->");
+            }
             NodeData::Comment { .. } => {}
             NodeData::AnonymousBlock(_) => {}
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
@@ -155,7 +183,7 @@ impl Node {
                 if in_raw_text_element {
                     writer.push_str(data.content.as_str());
                 } else {
-                    encode_text_to_string(data.content.as_str(), writer);
+                    escape(data.content.as_str(), false, opts.declare_xlink_ns, writer);
                 }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
@@ -197,27 +225,35 @@ impl Node {
                         let value = attr
                             .value
                             .replace("currentColor", current_color.as_ref().unwrap());
-                        encode_quoted_attribute_to_string(&value, writer);
+                        escape(&value, true, opts.declare_xlink_ns, writer);
                     } else {
-                        encode_quoted_attribute_to_string(&attr.value, writer);
+                        escape(&attr.value, true, opts.declare_xlink_ns, writer);
                     }
                     writer.push('"');
                 }
                 if let Some(css) = presentation {
                     writer.push_str(" style=\"");
-                    encode_quoted_attribute_to_string(&css, writer);
+                    escape(&css, true, opts.declare_xlink_ns, writer);
                     writer.push('"');
                 }
-                if !has_children {
+                // [fork] XML (usvg's source) closes an empty element in its tag. In HTML that reads as an open tag: a void
+                // element has no end tag, any other its own.
+                let xml = opts.declare_xlink_ns;
+                if !has_children && xml {
                     writer.push_str(" /");
                 }
                 writer.push('>');
+                if !has_children && !xml && !(data.name.ns == ns!(html) && is_void(&data.name.local)) {
+                    writer.push_str("</");
+                    writer.push_str(&data.name.local);
+                    writer.push('>');
+                }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
                 }
 
                 if has_children {
-                    for &child_id in &self.children {
+                    for &child_id in children {
                         self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
                     }
 

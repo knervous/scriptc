@@ -66,6 +66,8 @@ Typed callback parameters and values returned to static code are validated. If t
 
 `--npm-static <pkg[,pkg…]|auto>` attempts to compile packages' shipped JavaScript as static program modules, using their type declarations. Named packages are selected explicitly; `auto` selects eligible direct imports.
 
+Types the declarations export without a runtime value, such as type aliases and interfaces, stay importable with `import type`; a declared type that names an imported or value-derived type (`typeof`, `import()`) is not carried and types as `any`.
+
 Support is partial. An accepted package may contain deferred operations: the build succeeds and coverage lists those sites, but executing an unsupported deferred operation raises a runtime error. A package rejected during preflight falls back to the embedded engine with a coverage note; that path requires `--dynamic`. Other unsupported forms can still prevent a static build.
 
 Check the coverage report for each package before depending on static execution.

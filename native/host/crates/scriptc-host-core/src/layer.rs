@@ -6,7 +6,10 @@
 //! dispatch on the object's kind as before and never reach the layer):
 //! - **host modules and globals**: a module call is the layer's first ([`Layer::module_call`]; `None` falls through
 //!   to the host's own); a global is the layer's first ([`Layer::global`]), as are the functions it names
-//!   ([`Layer::global_function`], [`Layer::call_global`]);
+//!   ([`Layer::global_function`], [`Layer::call_global`]); a worker's globals its scope lacks ([`Layer::worker_global`]);
+//! - **the layer's own objects**: host objects the layer makes (objects.rs `new_layer_object`) whose members, calls and
+//!   construction it answers ([`Layer::object_get`] and the rest), as the host answers its own kinds (only an object of
+//!   the layer's ever reaches these);
 //! - **the loop**: work the layer waits on ([`Layer::io_pending`], [`Layer::io_poll`]) and the turn's frame hook
 //!   ([`Layer::before_frame`]);
 //! - **the scene**: what the window composites under the document, from the layer's GPU stream ([`Layer::scene`] and
@@ -71,6 +74,11 @@ pub trait Layer: Sync + 'static {
         &crate::config::DEFAULT
     }
 
+    /// The folder the page's storage is kept in (asked on every thread); None is the config's app folder.
+    fn data_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// The process's start: the vtable's first request (`scr_host_ops`), before anything else the host does. Once per
     /// process is the layer's to ensure (it is asked again by each instance).
     fn prepare(&self) {}
@@ -93,6 +101,51 @@ pub trait Layer: Sync + 'static {
     fn call_global(&self, name: &str, args: &[Value]) -> Result<Value, String> {
         Err(format!("{name} is not a function"))
     }
+    /// Whether a page's `Worker` is there to read (`x instanceof Worker`, `typeof Worker`) once the executable has worker
+    /// pieces. Off by default: objects.rs says why.
+    fn worker_constructor(&self) -> bool {
+        false
+    }
+
+    /// A global a worker's code reads that its scope does not have (asked after the scope's own, on a worker's thread
+    /// only: [`Layer::global`] is never asked there).
+    fn worker_global(&self, name: &str) -> Option<Value> {
+        None
+    }
+
+    // The layer's own objects (objects.rs `new_layer_object`): host objects whose members, calls and construction the
+    // layer answers, each by the id the layer gave it. The defaults are a plain object with no members.
+
+    /// A member read (`obj.name`); undefined when the object has no such member.
+    fn object_get(&self, id: u64, name: &str) -> Result<Value, String> {
+        Ok(Value::Undefined)
+    }
+    /// A member write (`obj.name = value`; `value` is borrowed: retain what is kept).
+    fn object_set(&self, id: u64, name: &str, value: &Value) -> Result<(), String> {
+        Err(format!("cannot set '{name}' on this host object"))
+    }
+    /// A method call (`obj.name(...args)`); `None` reads the member and calls it with the object as its receiver.
+    fn object_call_method(&self, id: u64, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        None
+    }
+    /// A call of the object itself (`obj(...args)`), when [`Layer::object_callable`] says it is a function.
+    fn object_call(&self, id: u64, this: Option<u64>, args: &[Value]) -> Result<Value, String> {
+        Err("not a function".into())
+    }
+    /// Whether the object is a function (`typeof obj === "function"`).
+    fn object_callable(&self, id: u64) -> bool {
+        false
+    }
+    /// `new obj(...args)`.
+    fn object_construct(&self, id: u64, args: &[Value]) -> Result<Value, String> {
+        Err("not a constructor".into())
+    }
+    /// The object's own enumerable keys (`Object.keys(obj)`).
+    fn object_keys(&self, id: u64) -> Vec<String> {
+        Vec::new()
+    }
+    /// The host dropped its last count on the object: the id is the layer's to forget.
+    fn object_released(&self, id: u64) {}
 
     // The loop.
 
@@ -175,6 +228,12 @@ pub trait Layer: Sync + 'static {
     fn shown(&self) {}
     /// The window closed.
     fn closed(&self) {}
+    /// An exception nothing caught on the main thread (a throw, or a rejection nothing handled when `from_promise`),
+    /// still pending in the program (abi::take_exception moves it out): true when the layer took it, else the host
+    /// reports it as a browser does and goes on. A layer may end the process here.
+    fn uncaught(&self, from_promise: bool) -> bool {
+        false
+    }
     /// Where logs and crash files go.
     fn log_dir(&self) -> Option<PathBuf> {
         None
@@ -183,13 +242,35 @@ pub trait Layer: Sync + 'static {
     fn spawn(&self, command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
         command.spawn()
     }
+    /// The materials the window's layer effects draw their edge motifs from (blitz-ui `layer_effects::materials`): a
+    /// KTX2 file of BC7 blocks baked for the GPU, uploaded as it is, or an encoded image, a column of square RGBA tiles.
+    /// None, the default: the motifs are procedural.
+    fn effect_materials(&self) -> Option<&'static [u8]> {
+        None
+    }
     /// What follows the product and version in `navigator.userAgent` (a store's name, say).
     fn user_agent_suffix(&self) -> String {
         String::new()
     }
+    /// The whole of `navigator.userAgent`, when the layer sets it (asked on every thread, each read).
+    fn user_agent(&self) -> Option<String> {
+        None
+    }
+    /// A page's `fetch()` of a URL whose scheme the host does not carry itself (not http, https, file, data or blob):
+    /// the layer's answer, a promise of the Response or the Response, for `request` (a Request host object, borrowed).
+    /// None fails the fetch as a network error, as before. The main thread's loop asks for a worker's fetch too.
+    fn scheme_fetch(&self, request: &Value) -> Option<Value> {
+        None
+    }
 
     // The network.
 
+    /// Some for a page whose http(s) requests go as a browser's cross-site ones do (cors.rs): the cookies, headers and
+    /// redirects of fetch(), no remote document in an iframe, and, when it holds true, CORS and the request modes too.
+    /// None by default: an embedder's page reads its own servers.
+    fn page_rules(&self) -> Option<bool> {
+        None
+    }
     /// The HTTP client's User-Agent header.
     fn net_user_agent(&self) -> String {
         let c = self.config();

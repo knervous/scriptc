@@ -51,9 +51,13 @@ describe("host island choice", () => {
       modules: { "host:demo": ["net"] },
     };
     expect(hostPackSets(parseHostPackManifest(v2, "m")).map((s) => [s.name, s.services.length])).toEqual([["full", 5], ["offline", 0]]);
+    const jit = { ...v2, sets: { ...v2.sets, "wasm-jit": { path: "a/jit.a", sha256, services: ["window", "gpu", "audio", "net", "rtc", "wasm", "wasm-jit"] } } };
+    expect(hostPackSets(parseHostPackManifest(jit, "m")).map((s) => s.name)).toEqual(["full", "offline", "wasm-jit"]);
     for (const bad of [
       { ...v2, sets: {} },
       { ...v2, sets: { full: { path: "a", sha256, services: ["sound"] } } },
+      // wasm-jit is a service a set may hold (the pack's wasm-jit set), not one a name like "jit" spells.
+      { ...v2, sets: { full: { path: "a", sha256, services: ["jit"] } } },
       { ...v2, sets: { auto: { path: "a", sha256, services: [] } } },
       { ...v2, sets: { full: { path: "../a", sha256, services: [] } } },
       { ...v2, modules: { "host:demo": ["sound"] } },
@@ -63,6 +67,22 @@ describe("host island choice", () => {
       ["full", "g.a", ["window", "gpu", "audio", "net", "rtc"]],
       ["headless", "h.a", ["net"]],
     ]);
+  });
+
+  test("a v2 manifest may carry the Electron host beside its sets, which set selection never sees", () => {
+    const sha256 = "0".repeat(64);
+    const v2 = { schema: "scriptw.host-pack.v2", abi: 4, target: "aarch64-apple-darwin", linkArgs: [], sets: { full: { path: "a/full.a", sha256, services: ["window", "gpu", "audio", "net", "rtc"] } } };
+    const electron = { archives: { host: { path: "a/e.a", sha256 }, wasm: { path: "a/ew.a", sha256 } }, linkArgs: ["-framework", "AppKit"], precompiler: { path: "bin/scriptc-wasm-aot", sha256 } };
+    const m = parseHostPackManifest({ ...v2, electron }, "m");
+    expect("electron" in m && m.electron).toEqual(electron);
+    expect(hostPackSets(m).map((s) => s.name)).toEqual(["full"]);
+    for (const bad of [
+      { archives: {}, linkArgs: [] },
+      { archives: { other: { path: "a", sha256 } }, linkArgs: [] },
+      { archives: { host: { path: "../a", sha256 } }, linkArgs: [] },
+      { archives: { host: { path: "a", sha256 } }, linkArgs: [1] },
+      { archives: { host: { path: "a", sha256 } }, linkArgs: [], precompiler: { path: "/abs/aot", sha256 } },
+    ]) expect(() => parseHostPackManifest({ ...v2, electron: bad }, "m")).toThrow(/not a valid host pack manifest/);
   });
 
   test("the default host posture (auto) adds nothing to the executable cache key", () => {
@@ -75,6 +95,8 @@ describe("host island choice", () => {
     expect(hostCacheIdentity({}, { SCRIPTC_HOST_FEATURES: "net" })).toBe("SCRIPTC_HOST_FEATURES=net");
     expect(hostCacheIdentity({}, { SCRIPTW_HOST_PACK: "/p" })).toBe("SCRIPTW_HOST_PACK=/p");
     expect(hostCacheIdentity({ host: "headless" }, {})).not.toBe(hostCacheIdentity({ host: "quickjs" }, {}));
+    // The JIT form of WebAssembly links another set, so it keys another executable.
+    expect(hostCacheIdentity({ wasmJit: true }, {})).toBe("wasm-jit");
   });
 });
 

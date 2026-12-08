@@ -10,16 +10,17 @@ The intrinsic layer gives TypeScript programs language-level features that hold 
 | f16 | `scriptw/f16` | `packages/intrinsics/f16.ts` | bit-level conversion in wasm at load and store | the runtime's binary16 conversion | the engine's conversion where it has one, else software |
 | atomics | `scriptw/atomics` | `packages/intrinsics/atomics.ts` | atomic instructions | the runtime's atomics | `Atomics` |
 | simd | `scriptw/simd` | `packages/simd/simd.intrinsics.ts` | SIMD128 instructions | LLVM vector instructions on `<2 x i64>` values | the module's scalar JavaScript |
-| math3d | `scriptw/math3d` | `packages/intrinsics/math3d.ts` | the typed products as straight-line f64x2 code, the rest from the module's bodies | the same | the module's scalar JavaScript |
+| math3d | `scriptw/math3d` | `packages/intrinsics/math3d.ts` | the typed products as straight-line vector code and the batches as one loop, the rest from the module's bodies | the same | the module's scalar JavaScript |
 | kernel | `scriptw/kernel` | `packages/intrinsics/kernel.ts` | the body compiled (the CPU lane); accepted bodies also as WGSL for a GPU lane | the module's bodies (the CPU lane) | the module's JavaScript |
+| weak | `scriptw/weak` | `packages/intrinsics/weak.ts` | the host's `WeakRef` and `FinalizationRegistry` | the runtime's weak id tables | `WeakRef` and `FinalizationRegistry` |
 
-Results are identical across the three columns. The differential corpus programs `tests/corpus/4729` to `4732` check this on every lane: each runs under Node, as a WasmGC module and as a native binary, and must print the same bytes.
+Results are identical across the three columns, except for when `weak` finds an object dead, which is each target's collector's choice. The differential corpus programs `tests/corpus/4729` to `4732` check this on every lane: each runs under Node, as a WasmGC module and as a native binary, and must print the same bytes.
 
 ## How a library is recognised
 
 A library module's leading comment holds the pragma `@scriptc-intrinsics <library>/<version>`, for example `/* @scriptc-intrinsics int/1 */`. The frontend reads it from the module's text (`packages/compiler/src/ir/intrinsic-libraries.ts`) and records the module in `IrModule.intrinsics` with the prefix its members' IR names carry. Recognition never depends on a file name or a path, so a library works from the repository, from `node_modules`, or copied into a project.
 
-A backend lowers the calls it knows. Any member it does not lower compiles from the module's own body, so a missing lowering costs speed, never correctness. A module that names a library or version the compiler does not know compiles as ordinary code.
+A backend lowers the calls it knows. Any member it does not lower compiles from the module's own body, so a missing lowering costs speed, never correctness. (`weak` is the exception: its bodies would keep the objects alive, so a call the backend cannot lower is refused.) A module that names a library or version the compiler does not know compiles as ordinary code.
 
 The npm package ships each library three ways under one subpath:
 
@@ -196,11 +197,13 @@ Loops `loop-simd.ts` does not take can still run two iterations at a time (`back
 
 ## math3d: exact matrix kernels
 
-`mat4MulInto(dst, d, a, i, b, j)` multiplies 4×4 column-major matrices in `Float32Array` or `Float64Array` storage at element offsets. It reads all of `a` first, and each column of `b` just before writing that column of `dst`, so `dst` may be `a` or `b` at any offsets, as in the scalar code it replaces. `mat4MulElements(te, ae, be)` is the plain-array form that reads every input before the first write.
+`mat4MulInto(dst, d, a, i, b, j)` multiplies 4×4 column-major matrices in `Float32Array` or `Float64Array` storage at element offsets. It reads all of `a` first, and each column of `b` just before writing that column of `dst`, so `dst` may be `a` or `b` at any offsets, as in the scalar code it replaces. `mat4MulElements(te, ae, be)` is the plain-array form that reads every input before the first write. `mat4MulF64` is `mat4MulInto` for `Float64Array` storage only: natively each argument of the storage union costs an allocation, which a single product notices and a batch does not.
 
-The library is TypeScript over the simd library. Where `v128.available()` holds (WasmGC) and all three arguments are f32, or all f64, with integer offsets in bounds, the product runs in f64x2 lanes: f32 elements are promoted exactly, each column is summed in the scalar order, and the store rounds once to f32. Both backends lower those two typed products (`mulF32`, `mulF64`) to straight-line code with one bounds check per operand and loads and stores at constant offsets (`backend/wasmgc/math3d.ts`, `backend/llvm/math3d.ts`), in the bodies' order. Natively, an operand that fails its check runs the member's body instead. Their bodies, which check each vector access, compute the same bits. Every other case runs the scalar body, which is the scalar computation itself: Node, mixed storage, and offsets a vector access would not reach exactly. `mat4MulIntoFast` (fastMath, not exact) dispatches the same way to `mulF32Lanes`, which the WasmGC backend also writes out: a's four columns as four f32x4 loads, each element of a column of b as a splat load just before that column of dst is stored, every product and sum in f32 lanes in the scalar order. A member that answers false (an offset out of range) has stored nothing, and the call runs the scalar product. The batches, `mat4MulBatchFast` (dst[d + 16n] = a × b[j + 16n]) and `mat4MulBatchRightFast` (dst[d + 16n] = a[i + 16n] × b), dispatch the same way to `batchLeftLanes` and `batchRightLanes`, which the backend writes out as one range test per operand (the shared matrix for 16 elements, each run for `count` matrices, summed in i64 so a large count cannot wrap into range; `bytes.vectorRun`) and a loop counted down over the matrices at i32 addresses: the left batch keeps a's columns in four registers and splat-loads each column of b just before storing that column of dst; the right batch splats b's sixteen elements once and loads all of each a before storing its dst. Both read the shared matrix once before the first store and compute each matrix in mat4MulIntoFast's order, so a batch is a loop of mat4MulIntoFast's bits, and either may run in place. Their scalar bodies (Node, f64 or mixed storage, a fractional or out-of-range offset or count) are the exact products, with the shared matrix read once as well.
+The library is TypeScript over the simd library. Where `v128.available()` holds (WasmGC and native code) and all three arguments are f32, or all f64, with integer offsets in bounds, the product runs in f64x2 lanes: f32 elements are promoted exactly, each column is summed in the scalar order, and the store rounds once to f32. Both backends lower those two typed products (`mulF32`, `mulF64`) to straight-line code with one bounds check per operand and loads and stores at constant offsets (`backend/wasmgc/math3d.ts`, `backend/llvm/math3d.ts`), in the bodies' order. Their bodies, which check each vector access, compute the same bits. Every other case runs the scalar body, which is the scalar computation itself: Node, mixed storage, and offsets a vector access would not reach exactly. `mat4MulIntoFast` (fastMath, not exact) dispatches the same way to `mulF32Lanes`, which both backends also write out: a's four columns as four f32x4 loads, each element of a column of b as a splat load just before that column of dst is stored, every product and sum in f32 lanes in the scalar order. A member that answers false (an offset out of range) has stored nothing, and the call runs the scalar product. The batches, `mat4MulBatchFast` (dst[d + 16n] = a × b[j + 16n]) and `mat4MulBatchRightFast` (dst[d + 16n] = a[i + 16n] × b), dispatch the same way to `batchLeftLanes` and `batchRightLanes`, which both backends write out as one range test per operand (the shared matrix for 16 elements, each run for `count` matrices, summed in i64 so a large count cannot wrap into range; `bytes.vectorRun` on WasmGC) and a loop counted down over the matrices at i32 addresses: the left batch keeps a's columns in four registers and splat-loads each column of b just before storing that column of dst; the right batch splats b's sixteen elements once and loads all of each a before storing its dst. Both read the shared matrix once before the first store and compute each matrix in mat4MulIntoFast's order, so a batch is a loop of mat4MulIntoFast's bits, and either may run in place. Their scalar bodies (Node, f64 or mixed storage, a fractional or out-of-range offset or count) are the exact products, with the shared matrix read once as well.
 
 Measured on a bone-chain update (each matrix after its parent's, in place, f32 storage; `benchmarks/3d/kernels`), per product under Node 24 on a 2.30 GHz Xeon: the kernel compiled 16.8 ns; the scalar product compiled 39.4 ns, and under Node's JIT 32 ns. The bodies without the backend lowering took 80 ns (a bounds check and an f64 index conversion per vector access).
+
+Measured natively on an Apple silicon Mac, per product with the loop around it, against the same file under Node: a batch of 4,096 f32 products 2.2 ns (Node 15 to 18), `mat4MulF64` 7.7 ns (Node 13.5).
 
 ## kernel: data-parallel kernels with a WGSL lane
 
@@ -385,6 +388,27 @@ A WasmGC build of a program that imports the library writes, next to `<out>.wasm
   - sub-word storage;
   - a threaded CPU lane;
   - running the WGSL through the native host's wgpu.
+
+## weak: objects by number, weakly
+
+`WeakIds<T>` is the table a binding needs when an engine outside the program knows its objects by handle ([docs/linking.md](linking.md)). It finds the live object of a number without keeping it alive, and reports the numbers of the objects that are gone.
+
+```ts
+import { WeakIds } from "scriptw/weak";
+
+const wrappers = new WeakIds<EngineObject>((handle) => { engineRelease(handle); });
+wrappers.set(handle, object);   // in the object's constructor
+wrappers.get(handle);           // the object, or undefined
+wrappers.flush();               // once a frame
+```
+
+- **Reports.** The callback runs only inside `set` and `flush`, on the caller's stack, once per entry. A collection or a release never runs program code. `set` reports too, so a loop that makes and drops objects releases the old ones without a `flush`. A number entered again before its object's death was reported is not reported.
+- **When an object dies.** Natively, with its last reference. An object in a cycle goes at a pass of the cycle collector: the next turn of the event loop for a young one, up to 256 turns later for one that survived an earlier pass. On WasmGC and in JavaScript, when the engine's collector finds it, and never before the current turn ends.
+- **What it takes.** Instances of a class the program declares, under any number but NaN. Records, arrays and unions are refused at compile time (SC3002 on WasmGC, SC3001 natively), and natively so are built-in classes and `ProgramLifetime` classes. A table lives as long as its thread: make one per engine.
+- **Native.** `scr_weak_ids.c` keeps the tables. The classes a program enters, and their subclasses, tell it as an instance is freed; other classes and other programs are unchanged.
+- **WasmGC.** A lookup is two host calls. A render callback through the dispatcher costs about 80 ns with one lookup, against about 25 ns natively. A callback whose three object arguments are looked up as well costs about 365 ns, against 125 ns.
+
+Standard `WeakRef` and `FinalizationRegistry` are still refused outside browser builds.
 
 ## Substitutions
 

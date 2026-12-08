@@ -555,9 +555,10 @@ test("stack checks cover every recursive cycle, including recursion through reen
     fn("visitor", [callClosure("leaf")], []),
   );
   const answer = computeMayThrow(mod, { stackChecks: true });
-  // One check per cycle: self, one of left and right, and one of walker and
-  // step (the earlier function on ties).
-  expect([...answer.stackChecks!].sort()).toEqual(["left", "self", "walker"]);
+  // One check per cycle: self, one of left and right (left has one callee and
+  // leaves the check to it), and one of walker and step (walker's one callee
+  // is whatever a closure runs, so it keeps its own).
+  expect([...answer.stackChecks!].sort()).toEqual(["right", "self", "walker"]);
   expect(
     [...computeMayThrow(mod, { stackChecks: "everyCycleMember" }).stackChecks!].sort(),
   ).toEqual(["left", "right", "self", "step", "walker"]);
@@ -636,11 +637,11 @@ test("synchronous functions on a checked cycle skip the worker entry poll", () =
     workers: true,
   };
   const answer = computeMayThrow(mod, { stackChecks: true });
-  expect([...answer.stackChecks!].sort()).toEqual(["asyncSelf", "caller", "left", "self"]);
+  expect([...answer.stackChecks!].sort()).toEqual(["asyncSelf", "caller", "right", "self"]);
   // Callers test after every call of a function on a checked cycle (it may
   // throw), and an overflow unwinds through those tests, so only the module
   // entry, async bodies and unbounded functions off any cycle poll on entry;
-  // right needs no poll although left holds the cycle's check.
+  // left needs no poll although right holds the cycle's check.
   expect([...answer.workerEntryPolls!].sort()).toEqual(["asyncSelf", "caller", "walker"]);
   expect(answer.fns.has("self") && answer.fns.has("left") && answer.fns.has("right")).toBe(true);
   // Without stack checks (WASI, Windows, libraries) every cycle keeps its poll.
@@ -691,9 +692,47 @@ test("stack checks meet every cycle once and bound the runs between checks", () 
     return depth;
   };
   for (const f of mod.functions) expect(run(f.name)).toBeLessThanOrEqual(32);
-  // fn0 breaks both ring cycles, fn33 and fn66 bound the run along the
-  // ring, and two of a, b and c break their four cycles.
-  expect([...checks].sort()).toEqual(["a", "b", "fn0", "fn33", "fn66"]);
+  // fn10, the one function of the ring with two callees, breaks both ring
+  // cycles, fn43 and fn76 bound the run along the ring, and two of a, b and c
+  // break their four cycles.
+  expect([...checks].sort()).toEqual(["a", "c", "fn10", "fn43", "fn76"]);
+});
+
+test("functions with many locals count as more calls between stack checks", () => {
+  const ring = (locals: number): IrModule =>
+    moduleWith(
+      ...Array.from({ length: 20 }, (_, i) =>
+        fn(
+          `fn${i}`,
+          [call(`fn${(i + 1) % 20}`)],
+          Array.from({ length: locals }, (_, id) => ({ ...local, id: `v${id}` })),
+        ),
+      ),
+    );
+  const checks = (mod: IrModule): number => computeMayThrow(mod, { stackChecks: true }).stackChecks!.size;
+  expect(checks(ring(100))).toBe(1);
+  // 1,024 locals count as nine calls: a check at least every fourth function.
+  expect(checks(ring(1024))).toBe(5);
+});
+
+test("a small function leaves the stack check to its one callee", () => {
+  const callers = Array.from({ length: 6 }, (_, i) => fn(`user${i}`, [call("get")], []));
+  const program = (...get: IrStmt[]): IrModule =>
+    moduleWith(
+      fn("caller", callers.map((f) => call(f.name)), []),
+      ...callers,
+      // An accessor that many functions inline, with a rare slow path that
+      // can come back to all of them.
+      fn("get", get, []),
+      fn("slow", callers.map((f) => call(f.name)), []),
+    );
+  const checks = (mod: IrModule): string[] => [
+    ...computeMayThrow(mod, { stackChecks: true }).stackChecks!,
+  ];
+  expect(checks(program(call("slow")))).toEqual(["slow"]);
+  // A loop may call the callee many times for one check of its own.
+  const loop: IrStmt = { kind: "while", cond: value, body: [call("slow")], loc };
+  expect(checks(program(loop))).toEqual(["get"]);
 });
 
 test("class members are reachable from reentrant operations", () => {

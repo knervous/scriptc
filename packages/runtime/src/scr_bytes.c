@@ -384,6 +384,7 @@ scr_bytes_own(uint8_t *data, size_t len, ScrBytesElem elem, size_t held) {
   b->shared = NULL;
   b->properties = NULL;
   b->properties_traced = false;
+  b->host_alias = false;
   scr_bytes_set_held(b, held);
   scr_array_buffers_local += held;
 #ifdef SCR_RC_AUDIT
@@ -427,6 +428,57 @@ ScrBytes *scr_bytes_from_external(void *data, size_t length) {
   b->len = length;
   scr_bytes_set_held(b, 0);
   return b;
+}
+
+/* ── host-aliased owners (scr_host_alias_buffer) ──────────────────────
+ * A WebAssembly.Memory's buffer is the host's memory, aliased: the
+ * program's typed arrays and DataViews over it read and write it in place.
+ * When the memory grows, the host detaches the old buffer, as a JavaScript
+ * engine does: its byteLength and every view's length become 0, so code that
+ * caches a view (wasm-bindgen's `byteLength === 0` test, Emscripten's
+ * updateMemoryViews) makes a new one over the new buffer. Views have fixed
+ * headers, so the views over such owners are recorded here, per thread (the
+ * host's memories are its thread's). The memory itself never moves or
+ * shrinks (the host maps it once), so a detached view's pointer still names
+ * mapped memory. */
+static SCR_TL ScrBytes **scr_alias_views;
+static SCR_TL size_t scr_alias_views_len, scr_alias_views_cap;
+
+static void scr_alias_view_add(ScrBytes *view) {
+  if (scr_alias_views_len == scr_alias_views_cap) {
+    size_t cap = scr_alias_views_cap ? scr_alias_views_cap * 2 : 16;
+    ScrBytes **grown = realloc(scr_alias_views, cap * sizeof *grown);
+    if (!grown) scr_bytes_oom();
+    scr_alias_views = grown;
+    scr_alias_views_cap = cap;
+  }
+  scr_alias_views[scr_alias_views_len++] = view;
+}
+
+/* From the end: the most recent views (a glue function's subarray per call)
+ * go first. */
+static void scr_alias_view_remove(ScrBytes *view) {
+  for (size_t i = scr_alias_views_len; i-- > 0;) {
+    if (scr_alias_views[i] == view) {
+      scr_alias_views[i] = scr_alias_views[--scr_alias_views_len];
+      return;
+    }
+  }
+}
+
+ScrBytes *scr_bytes_host_alias(void *data, size_t length) {
+  ScrBytes *b = scr_bytes_from_external(data, length);
+  b->host_alias = true;
+  b->untransferable = true;
+  return b;
+}
+
+void scr_bytes_alias_detach(ScrBytes *owner) {
+  if (!owner->host_alias) return;
+  owner->len = 0;
+  for (size_t i = 0; i < scr_alias_views_len; i++) {
+    if (scr_alias_views[i]->backing == owner) scr_alias_views[i]->len = 0;
+  }
 }
 
 ScrBytes *scr_bytes_new(ScrBytesElem elem, double n) {
@@ -505,6 +557,7 @@ void scr_bytes_release(ScrBytes *b) {
     scr_weak_dispose_inline(b);
     if (b->properties) scr_dyn_release(b->properties);
     if (b->backing) {
+      if (b->backing->host_alias) scr_alias_view_remove(b);
       scr_bytes_release(b->backing); /* a view: data points into the owner */
     } else if (b->shared) {
       scr_shared_release(b->shared);
@@ -1231,6 +1284,7 @@ ScrBytes *scr_bytes_subarray(ScrBytes *b, double start, double end) {
   v->shared = owner->shared;
   v->properties = NULL;
   v->properties_traced = false;
+  v->host_alias = false;
   scr_bytes_set_held(v, 0);
 #ifdef SCR_RC_AUDIT
   scr_live_bytes++;
@@ -1238,6 +1292,7 @@ ScrBytes *scr_bytes_subarray(ScrBytes *b, double start, double end) {
 #ifdef SCR_JS_OBJECT_MODEL
   scr_js_buffer_register(v, tracking);
 #endif
+  if (owner->host_alias) scr_alias_view_add(v);
   return v;
 }
 
@@ -1667,6 +1722,7 @@ ScrBytes *scr_dataview_new(ScrBytes *src, double byte_off, bool has_len, double 
   v->shared = owner->shared;
   v->properties = NULL;
   v->properties_traced = false;
+  v->host_alias = false;
   scr_bytes_set_held(v, 0);
 #ifdef SCR_RC_AUDIT
   scr_live_bytes++;
@@ -1674,6 +1730,7 @@ ScrBytes *scr_dataview_new(ScrBytes *src, double byte_off, bool has_len, double 
 #ifdef SCR_JS_OBJECT_MODEL
   scr_js_buffer_register(v, !has_len);
 #endif
+  if (owner->host_alias) scr_alias_view_add(v);
   return v;
 }
 
@@ -2002,6 +2059,15 @@ bool scr_bytes_encoding_is_utf8(const ScrStr *enc) {
   return enc->len == 4 ? memcmp(name, "utf8", 4) == 0 : memcmp(name, "utf-8", 5) == 0;
 }
 
+/* An island typed array (a page's Uint8Array an untyped caller passes) as a u8 view of a copy (+1), or NULL. */
+static ScrBytes *scr_bytes_island_view(const ScrDyn *value) {
+  ScrBytes *copy = scr_bytes_island_copy(value);
+  if (!copy) return NULL;
+  ScrBytes *view = scr_bytes_buffer_view(copy, SCR_BYTES_U8, scr_bytes_byte_offset(copy), true, scr_bytes_byte_len(copy));
+  scr_bytes_release(copy);
+  return view;
+}
+
 /* WHATWG TextDecoder.decode (utf-8, default options): the SAME maximal-
  * subpart replacement decode as toString("utf8") above, with one
  * difference — a leading UTF-8 BOM is stripped (ignoreBOM defaults to
@@ -2026,6 +2092,8 @@ ScrBytes *scr_bytes_buffer_source(const ScrDyn *value) {
     return result;
   }
   if (value->kind == SCR_DYN_UNDEF) return scr_bytes_new(SCR_BYTES_U8, 0);
+  ScrBytes *island = scr_bytes_island_view(value);
+  if (island) return island;
   if (value->kind == SCR_DYN_BYTES) {
     ScrBytes *bytes = value->v.bytes;
     return scr_bytes_buffer_view(bytes, SCR_BYTES_U8, scr_bytes_byte_offset(bytes), true, scr_bytes_byte_len(bytes));
@@ -2053,6 +2121,8 @@ ScrBytes *scr_text_decoder_input(const ScrDyn *value, double encoding, const Scr
     scr_dyn_release(materialized);
     return result;
   }
+  ScrBytes *island = scr_bytes_island_view(value);
+  if (island) return island;
   if (value->kind == SCR_DYN_UNDEF || value->kind == SCR_DYN_BYTES || scr_buffer_storage_is(value))
     return scr_bytes_buffer_source(value);
   bool partial = stream;
@@ -3999,6 +4069,7 @@ static ScrBytes *scr_pool_take(size_t len) {
   v->shared = NULL;
   v->properties = NULL;
   v->properties_traced = false;
+  v->host_alias = false;
   scr_bytes_set_held(v, 0);
 #ifdef SCR_RC_AUDIT
   scr_live_bytes++;

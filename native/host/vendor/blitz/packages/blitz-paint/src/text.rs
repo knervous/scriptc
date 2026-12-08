@@ -13,6 +13,38 @@ use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecor
 use crate::color::{Color, ToColorColor as _};
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
+/// [fork] The part of a text layout that can show (in layout units): the clip rectangle seen from the layout, or
+/// everything where `transform` flattens it. Was: every line of a text went to the painter, so one of some ten thousand
+/// lines in a small scroll box was more than the GPU painter's compute passes take, and the whole frame failed.
+#[derive(Clone, Copy)]
+pub(crate) struct VisibleText(Option<Rect>);
+
+impl VisibleText {
+    pub(crate) fn new(clip_rect: Rect, screen_transform: Affine) -> Self {
+        Self((screen_transform.determinant().abs() > 1e-9).then(|| screen_transform.inverse().transform_rect_bbox(clip_rect)))
+    }
+
+    /// Whether `line` can show. Ink goes past a line's ascent and descent in some fonts, never by twice their height.
+    pub(crate) fn line(&self, line: &Line<'_, TextBrush>) -> bool {
+        let Some(shown) = self.0 else { return true };
+        let m = line.metrics();
+        let top = m.block_min_coord.min(m.content_block_min_coord) as f64;
+        let bottom = m.block_max_coord.max(m.content_block_max_coord) as f64;
+        let reach = 2.0 * (bottom - top).max(0.0);
+        bottom + reach >= shown.y0 && top - reach <= shown.y1
+    }
+
+    /// Whether the part of a line from `x0` to `x1` can show, in a font of `font_size`.
+    pub(crate) fn span(&self, x0: f32, x1: f32, font_size: f32) -> bool {
+        let reach = 4.0 * font_size as f64;
+        self.0.is_none_or(|shown| x1.max(x0) as f64 + reach >= shown.x0 && x0.min(x1) as f64 - reach <= shown.x1)
+    }
+
+    pub(crate) fn rect(&self, rect: &Rect) -> bool {
+        self.0.is_none_or(|shown| rect.y1 >= shown.y0 && rect.y0 <= shown.y1 && rect.x1 >= shown.x0 && rect.x0 <= shown.x1)
+    }
+}
+
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
 /// Each glyph run carries the node id of the innermost inline element it belongs to
@@ -28,8 +60,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     doc: &BaseDocument,
     transform: Affine,
     inline_root_id: NodeId,
+    visible: VisibleText,
 ) {
-    for line in lines {
+    for line in lines.filter(|line| visible.line(line)) {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                 continue;
@@ -53,6 +86,13 @@ pub(crate) fn draw_inline_backgrounds<'a>(
             if bg_color == Color::TRANSPARENT {
                 continue;
             }
+            // [fork] Under the opacity of the inline elements it is in.
+            let around = std::iter::successors(Some(node_id), |id| doc.get_node(*id).and_then(|node| node.parent));
+            let opacity: f32 = around
+                .take_while(|id| *id != inline_root_id)
+                .filter_map(|id| doc.get_node(id)?.primary_styles().map(|s| s.get_effects().opacity))
+                .product();
+            let bg_color = bg_color.multiply_alpha(opacity);
 
             let metrics = glyph_run.run().font_metrics();
             let x = glyph_run.offset() as f64;
@@ -148,6 +188,8 @@ struct DecorationStackEntry {
     /// This node's (inherited) text colour, used for the glyphs of runs whose
     /// innermost node is this one.
     text_color: Color,
+    /// [fork] The opacity of this inline element and those around it, up to the inline root (which its box applies).
+    opacity: f32,
     /// The decoration this node introduces as a decorating box, if any.
     decoration: Option<ResolvedDecoration>,
 }
@@ -158,6 +200,7 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
         return DecorationStackEntry {
             node_id,
             text_color: Color::BLACK,
+            opacity: 1.0,
             decoration: None,
         };
     };
@@ -201,6 +244,7 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
     DecorationStackEntry {
         node_id,
         text_color,
+        opacity: styles.get_effects().opacity,
         decoration,
     }
 }
@@ -571,6 +615,7 @@ pub(crate) fn stroke_text<'a>(
     inline_root_id: NodeId,
     context: &mut DrawTextContext,
     ellipsis_at: Option<f64>,
+    visible: VisibleText,
 ) {
     let DrawTextContext {
         stack,
@@ -589,7 +634,7 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    for line in lines {
+    for line in lines.filter(|line| visible.line(line)) {
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -605,14 +650,30 @@ pub(crate) fn stroke_text<'a>(
                 _ => None,
             })
             .fold(0.0_f64, f64::max);
+        // Its glyphs are drawn in the font they were looked up in: the first on the line that has them, which
+        // need not be the font of the last glyph kept (a web font's subsets are fonts of their own).
         let mut ellipsis = ellipsis_at.filter(|at| line_end > at + 0.5).and_then(|at| {
-            let first = line.items().find_map(|item| match item {
-                PositionedLayoutItem::GlyphRun(r) => Some(r),
-                _ => None,
-            })?;
-            let run = first.run();
-            let (glyphs, advance) = ellipsis_glyphs(run.font(), run.font_size())?;
-            Some(Ellipsis { cut: at - advance as f64, glyphs, end: None })
+            let runs = || {
+                line.items().filter_map(|item| match item {
+                    PositionedLayoutItem::GlyphRun(r) => Some(r),
+                    _ => None,
+                })
+            };
+            ["\u{2026}", "..."].into_iter().find_map(|text| {
+                runs().find_map(|r| {
+                    let run = r.run();
+                    let (glyphs, advance) = ellipsis_glyphs(run.font(), run.font_size(), text)?;
+                    Some(Ellipsis {
+                        cut: at - advance as f64,
+                        glyphs,
+                        font: run.font().clone(),
+                        font_size: run.font_size(),
+                        coords: bytemuck::cast_slice(run.normalized_coords()).to_vec(),
+                        glyph_xform: run.synthesis().skew().map(|angle| Affine::skew(angle.to_radians().tan() as f64, 0.0)),
+                        end: None,
+                    })
+                })
+            })
         });
 
         for item in line.items() {
@@ -650,7 +711,14 @@ pub(crate) fn stroke_text<'a>(
                     .count();
                 stack.truncate(shared);
                 for &node_id in &path_scratch[shared..] {
-                    stack.push(resolve_decoration_entry(doc, node_id));
+                    let mut entry = resolve_decoration_entry(doc, node_id);
+                    // [fork] An inline element has no box to apply its opacity: the text and lines in it do.
+                    entry.opacity = stack.last().map_or(1.0, |around| around.opacity * entry.opacity);
+                    entry.text_color = entry.text_color.multiply_alpha(entry.opacity);
+                    if let Some(decoration) = entry.decoration.as_mut() {
+                        decoration.color = decoration.color.multiply_alpha(entry.opacity);
+                    }
+                    stack.push(entry);
                 }
 
                 // The glyph colour comes from the run's own node (the stack top): `color`
@@ -673,11 +741,7 @@ pub(crate) fn stroke_text<'a>(
                             e.end = Some(EllipsisAt {
                                 x: end,
                                 y: glyph_run.baseline(),
-                                font: font.clone(),
-                                font_size,
-                                coords: normalized_coords.to_vec(),
                                 color: text_color,
-                                glyph_xform,
                             });
                         }
                     }
@@ -696,6 +760,7 @@ pub(crate) fn stroke_text<'a>(
                     glyph_run
                         .positioned_glyphs()
                         .filter(|glyph| cut.is_none_or(|c| (glyph.x + glyph.advance) as f64 <= c + 0.01))
+                        .filter(|glyph| visible.span(glyph.x, glyph.x + glyph.advance, font_size))
                         .map(|glyph| anyrender::Glyph {
                             id: glyph.id as _,
                             x: glyph.x,
@@ -755,7 +820,7 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
-        if let Some(Ellipsis { glyphs, end: Some(at), .. }) = ellipsis {
+        if let Some(Ellipsis { glyphs, font, font_size, coords, glyph_xform, end: Some(at), .. }) = ellipsis {
             let mut x = at.x as f32;
             let placed: Vec<anyrender::Glyph> = glyphs
                 .iter()
@@ -766,22 +831,22 @@ pub(crate) fn stroke_text<'a>(
                 })
                 .collect();
             let embolden = if FONT_EMBOLDEN_ENABLED {
-                let fs = at.font_size as f64 / scale;
+                let fs = font_size as f64 / scale;
                 kurbo::Vec2::new((0.015125 * fs).min(0.3), (0.0121 * fs).min(0.3))
             } else {
                 kurbo::Vec2::default()
             };
             scene.draw_glyphs(
-                &at.font,
-                at.font_size,
+                &font,
+                font_size,
                 !FONT_EMBOLDEN_ENABLED,
-                &at.coords,
+                &coords,
                 embolden,
                 Fill::NonZero,
                 &anyrender::Paint::from(at.color),
                 1.0,
                 transform,
-                at.glyph_xform,
+                glyph_xform,
                 placed.into_iter(),
             );
         }
@@ -806,6 +871,7 @@ pub(crate) fn draw_text_selection(
     transform: Affine,
     selection_start: usize,
     selection_end: usize,
+    visible: VisibleText,
 ) {
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
@@ -813,32 +879,34 @@ pub(crate) fn draw_text_selection(
 
     selection.geometry_with(layout, |rect, _line_idx| {
         let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
-        scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &rect);
+        if visible.rect(&rect) {
+            scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &rect);
+        }
     });
 }
 
 
-/// [fork] A line's `text-overflow: ellipsis`: the glyphs (id, advance) of the ellipsis, where the line's glyphs
-/// stop (`cut`), and where the last glyph before it ended (drawn there, in its run's font and colour).
+/// [fork] A line's `text-overflow: ellipsis`: the glyphs (id, advance) of the ellipsis and their font, where the
+/// line's glyphs stop (`cut`), and where the last glyph before it ended (drawn there, in that run's colour).
 struct Ellipsis {
     cut: f64,
     glyphs: Vec<(u32, f32)>,
+    font: parley::FontData,
+    font_size: f32,
+    coords: Vec<i16>,
+    glyph_xform: Option<Affine>,
     end: Option<EllipsisAt>,
 }
 
 struct EllipsisAt {
     x: f64,
     y: f32,
-    font: parley::FontData,
-    font_size: f32,
-    coords: Vec<i16>,
     color: Color,
-    glyph_xform: Option<Affine>,
 }
 
-/// The ellipsis in `font`: U+2026, else three full stops; each glyph with its advance at `font_size`, and their
-/// total advance.
-fn ellipsis_glyphs(font: &parley::FontData, font_size: f32) -> Option<(Vec<(u32, f32)>, f32)> {
+/// The glyphs of `text` (the ellipsis, or three full stops) in `font`, if it has them all; each with its advance at
+/// `font_size`, and their total advance.
+fn ellipsis_glyphs(font: &parley::FontData, font_size: f32, text: &str) -> Option<(Vec<(u32, f32)>, f32)> {
     use skrifa::MetadataProvider as _;
     let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
     let charmap = font_ref.charmap();
@@ -847,10 +915,7 @@ fn ellipsis_glyphs(font: &parley::FontData, font_size: f32) -> Option<(Vec<(u32,
         let id = charmap.map(c)?;
         Some((id.to_u32(), metrics.advance_width(id).unwrap_or(0.0)))
     };
-    let glyphs = match glyph('\u{2026}') {
-        Some(g) => vec![g],
-        None => vec![glyph('.')?; 3],
-    };
+    let glyphs = text.chars().map(glyph).collect::<Option<Vec<_>>>()?;
     let advance = glyphs.iter().map(|g| g.1).sum();
     Some((glyphs, advance))
 }

@@ -16,6 +16,11 @@
     },
     "./atomics": "./atomics.ts",
     "./math3d": "./math3d.ts",
-    "./kernel": "./kernel.ts"
+    "./kernel": "./kernel.ts",
+    "./weak": {
+      "wasmgc": "./weak.ts",
+      "types": "./weak.ts",
+      "default": "./weak.engine.mjs"
+    }
   }
 }

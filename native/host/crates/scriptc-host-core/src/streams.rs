@@ -28,7 +28,7 @@ static OBJECT_URLS: std::sync::Mutex<Option<std::collections::HashMap<String, (s
 
 /// `URL.createObjectURL(blob)`: `blob:<the page's origin>/<uuid>`, naming a copy of the blob's bytes.
 pub fn create_object_url(blob: &Blob) -> Result<String, String> {
-    let url = format!("blob:{}/{}", crate::modules::page().origin().ascii_serialization(), crate::web::random_uuid()?);
+    let url = format!("blob:{}/{}", crate::page::origin_of(&crate::modules::page()), crate::web::random_uuid()?);
     let bytes = std::sync::Arc::new(blob.bytes.as_ref().clone());
     OBJECT_URLS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(url.clone(), (bytes, blob.kind.clone()));
     Ok(url)
@@ -274,32 +274,51 @@ fn format_of(v: Option<&Value>, ctor: &str) -> Result<Format, String> {
 /// `new Blob(parts, options)`: the parts' bytes in order (typed arrays and ArrayBuffers, strings as UTF-8, other
 /// Blobs), and `options.type`.
 pub fn construct_blob(args: &[Value]) -> Result<Value, String> {
+    Ok(objects::new_blob(blob_from(args.first(), args.get(1))?))
+}
+
+/// `new File(parts, name, options)`: a Blob with a name and `options.lastModified` (now without one).
+pub fn construct_file(args: &[Value]) -> Result<Value, String> {
+    let [parts, name, ..] = args else {
+        return Err(crate::abi::throw(values::new_error("TypeError", &format!("Failed to construct 'File': 2 arguments required, but only {} present.", args.len()))));
+    };
+    let mut blob = blob_from(Some(parts), args.get(2))?;
+    let modified = match args.get(2) {
+        Some(Value::Object(o)) => objects::get(*o, "lastModified")?,
+        _ => Value::Undefined,
+    };
+    let modified = match modified {
+        Value::Undefined => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64),
+        n => values::to_number(&n).trunc(),
+    };
+    blob.file = Some((objects::to_display(name), modified));
+    Ok(objects::new_blob(blob))
+}
+
+fn blob_from(parts: Option<&Value>, options: Option<&Value>) -> Result<Blob, String> {
     let mut bytes = Vec::new();
-    if let Some(Value::Object(parts)) = args.first() {
+    if let Some(Value::Object(parts)) = parts {
         if !values::is_array(*parts) {
             return Err("Failed to construct 'Blob': The provided value cannot be converted to a sequence.".into());
         }
         for key in values::own_keys(*parts).iter().filter(|k| k.parse::<usize>().is_ok()) {
             match objects::get(*parts, key)? {
-                Value::Object(p) => match objects::blob_of(p) {
-                    Some(b) => bytes.extend_from_slice(&b.bytes),
-                    None => match values::bytes_of(p) {
-                        Some((_, b)) => bytes.extend_from_slice(&b),
-                        None => bytes.extend_from_slice(objects::to_display(&Value::Object(p)).as_bytes()),
-                    },
+                Value::Object(p) if objects::blob_of(p).is_some() => bytes.extend_from_slice(&objects::blob_of(p).unwrap().bytes),
+                part => match values::source_bytes(&part) {
+                    Some(b) => bytes.extend_from_slice(&b),
+                    None => bytes.extend_from_slice(objects::to_display(&part).as_bytes()),
                 },
-                other => bytes.extend_from_slice(objects::to_display(&other).as_bytes()),
             }
         }
     }
-    let kind = match args.get(1) {
+    let kind = match options {
         Some(Value::Object(o)) => match objects::get(*o, "type")? {
             Value::Undefined => String::new(),
             t => objects::to_display(&t).to_ascii_lowercase(),
         },
         _ => String::new(),
     };
-    Ok(objects::new_blob(Blob { bytes: Rc::new(bytes), kind, file: None }))
+    Ok(Blob { bytes: Rc::new(bytes), kind, file: None })
 }
 
 pub fn construct_codec(args: &[Value], compress: bool) -> Result<Value, String> {
@@ -474,13 +493,13 @@ pub fn response_body_bytes(body: Option<&Value>) -> Result<BodyBytes, String> {
                 return s.bytes.borrow_mut().take().ok_or_else(|| "Failed to construct 'Response': the body stream is locked".to_string());
             } else if let Some(blob) = objects::blob_of(*b) {
                 blob.bytes.to_vec()
-            } else if let Some((_, bytes)) = values::bytes_of(*b) {
+            } else if let Some(bytes) = values::source_bytes(&Value::Object(*b)) {
                 bytes
             } else {
                 objects::to_display(&Value::Object(*b)).into_bytes()
             }
         }
-        Some(other) => objects::to_display(other).into_bytes(),
+        Some(other) => values::source_bytes(other).unwrap_or_else(|| objects::to_display(other).into_bytes()),
     }))
 }
 

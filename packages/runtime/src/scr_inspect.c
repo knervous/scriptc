@@ -60,6 +60,10 @@ static void ib_grow(InspBuf *b, size_t need) {
 }
 
 static void ib_bytes(InspBuf *b, const char *s, size_t len) {
+  /* An empty append touches nothing: the buffer has no storage yet, so the
+   * copy would name a null destination (undefined behavior UBSan reports,
+   * and the fuzz lane has to switch the check off for). */
+  if (len == 0) return;
   ib_grow(b, len);
   memcpy(b->data + b->len, s, len);
   b->len += len;
@@ -5233,6 +5237,20 @@ ScrStr *scr_insp_dyn(ScrDyn *d, double recurse, double depth) {
       return scr_str_new("", 0);
     }
     case SCR_DYN_JSVAL: {
+      /* A page object of a host without an engine (its table reflects): an error's stack, else its own text,
+       * `[object HTMLDivElement]`. A page logs its nodes and errors, so this never throws. */
+      if (scr_dyn_jsval_ops()->reflect) {
+        if (scr_dyn_isl_is_error(d)) {
+          ScrDyn *stack = scr_dyn_obj_read(d, "stack", 5);
+          if (stack && stack->kind == SCR_DYN_STR && stack->v.str->len > 0) {
+            ScrStr *text = scr_str_retain(stack->v.str);
+            scr_dyn_release(stack);
+            return text;
+          }
+          if (stack) scr_dyn_release(stack);
+        }
+        return scr_dyn_string_coerce(d);
+      }
       /* An island value inside the checked-dynamic tree: Node prints the engine object's
        * property dump — fence loudly, naming the engine typeof (the
        * scr_insp_jsval wording for bare 'any' composites). */

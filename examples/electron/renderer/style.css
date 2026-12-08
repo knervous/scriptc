@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; max-width: 1040px; padding: 16px 20px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 18px 0 6px; }
+#env { margin: 0; opacity: 0.75; font-size: 12px; }
+.row { display: flex; gap: 8px; margin: 8px 0; }
+button { font: inherit; padding: 4px 12px; }
+pre { min-height: 2.6em; margin: 6px 0; padding: 8px; border-radius: 4px; background: color-mix(in srgb, currentColor 7%, transparent); white-space: pre-wrap; }
+canvas { width: 512px; height: 384px; display: block; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+.frames { font-size: 12px; opacity: 0.75; }

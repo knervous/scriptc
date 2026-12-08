@@ -465,10 +465,13 @@ import * as pageRefModule from "./fixtures/npm-page-ref-inferred-null-lib/node_m
 import * as pageHooksModule from "./fixtures/js-page-ref-writes-lib/node_modules/pagehooks/index.js";
 // npm-context-never-return.ts: React's context hooks as page JavaScript (typed by the package's own declarations).
 import * as ctxCoreModule from "./fixtures/npm-context-never-return-lib/node_modules/ctxcore/index.js";
+// page-dictionary-result-keys.ts: a page package whose functions return dictionaries (page objects typed Record<string, number>).
+import * as pageDictModule from "./fixtures/page-dictionary-result-keys-lib/node_modules/pagedict/index.js";
 globalThis.__fixtureHostModules = {
   pageref: pageRefModule,
   ctxcore: ctxCoreModule,
   pagehooks: pageHooksModule,
+  pagedict: pageDictModule,
   // wildcard-module-imports.ts: two page modules behind one `*?pagemod` declaration.
   "./alpha.txt?pagemod": { default: "alpha" },
   "./beta.txt?pagemod": { default: "beta" },

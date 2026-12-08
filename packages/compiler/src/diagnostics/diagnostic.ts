@@ -480,7 +480,7 @@ export function strictFamilyFloorDiag(configFile: string, flag: string): ScrDiag
     loc: { file: configFile, start: 0, end: 0 },
     hint: flag === "strict"
       ? 'set "strict": true in the project tsconfig (members it should not turn on, such as noImplicitAny, can stay off individually)'
-      : `remove "${flag}": false from the project tsconfig (or set it to true)`,
+      : `${flag === "useUnknownInCatchVariables" ? "run `scriptw migrate <entry> --rules catch-any --write`, which annotates the catch variables the program reads, then " : ""}remove "${flag}": false from the project tsconfig (or set it to true)`,
   };
 }
 
@@ -684,6 +684,11 @@ export function noLoweringDiag(
   };
 }
 
+/** A host method's call the native host cannot serve with this argument (CompileBaseOptions.hostCallChecks). */
+export function hostCallRefusedDiag(call: string, message: string, hint: string, loc: SrcLoc): ScrDiagnostic {
+  return { code: "SC2020", message: `${message}: ${call}`, loc, milestone: "later", hint };
+}
+
 /** A resolved native addon needs Node's embedding ABI, even when the
  * caller opts into scriptc's dynamic engine. The migration uses the
  * underlying native operation through an ordinary C ABI declaration. */
@@ -821,6 +826,19 @@ export function requiresDynamicImportDiag(pkg: string, loc: SrcLoc): ScrDiagnost
     loc,
     milestone: "M4",
     hint: "build with --dynamic to run npm package code in the embedded engine (adds ~620KB to the binary); static builds never include it",
+  };
+}
+
+/** An import of package code into a native page program, which links no JavaScript engine: the package runs only if
+ * it compiles into the program (--npm-static), and this one did not. `reason` is the npm-static fallback's. */
+export function nativePageNeedsEngineDiag(what: string, reason: string | undefined, loc: SrcLoc): ScrDiagnostic {
+  return {
+    code: "SC2013",
+    message: `importing ${what} needs a JavaScript engine to run its code, and a native page program has none` +
+      (reason === undefined ? "" : `; it did not compile into the program: ${reason}`),
+    loc,
+    milestone: "M4",
+    hint: "--npm-static (auto, or naming the package) compiles a package's own JavaScript into the program when it ships its own .d.ts and unminified, unbundled code; otherwise replace the package or keep it out of the native build",
   };
 }
 

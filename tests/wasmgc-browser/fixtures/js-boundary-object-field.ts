@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): a method of a JavaScript object literal returning a field checks the result against the field's number type, so a value an untyped write stored there throws a TypeError; JavaScript returns it.
-// @known-defect-expect: stdout: threw TypeError
 // A JavaScript object literal's field that started as a number holds any value an untyped write gives it.
 import { make, write } from "./js-boundary-object-field-helper.js";
 

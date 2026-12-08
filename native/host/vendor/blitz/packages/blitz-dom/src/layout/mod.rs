@@ -217,6 +217,52 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// [fork] A drawable canvas's children (`Node::is_drawable_canvas`), laid out in its content box by its
+    /// `display` (a block container, or flex or grid) at the border-box size its replaced sizing gave it
+    /// (`replaced`). The canvas keeps that size, baseline and margins; its scrollable overflow stays its own box, as
+    /// its descendants paint nowhere but where the page draws them. Out-of-flow descendants are claimed here, as the
+    /// canvas is their containing block.
+    fn layout_drawable_canvas(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        replaced: taffy::tree::LayoutOutput,
+    ) -> taffy::tree::LayoutOutput {
+        let size = replaced.size;
+        let inner = taffy::tree::LayoutInput {
+            known_dimensions: taffy::Size {
+                width: Some(size.width),
+                height: Some(size.height),
+            },
+            sizing_mode: taffy::SizingMode::InherentSize,
+            ..inputs
+        };
+        let node = &self.nodes[dom_node_id(node_id)];
+        let mut output = if node.flags.is_inline_root() {
+            self.compute_inline_layout(dom_node_id(node_id), inner, None)
+        } else {
+            match node.taffy_display() {
+                Display::Flex => {
+                    #[cfg(feature = "writing-mode")]
+                    {
+                        self.current_align_axis_is_inline = node.is_column_flex_container();
+                    }
+                    compute_flexbox_layout(self, node_id, inner)
+                }
+                Display::Grid => compute_grid_layout(self, node_id, inner),
+                Display::None => return replaced,
+                _ => compute_block_layout(self, node_id, inner, None),
+            }
+        };
+        output.size = size;
+        output.baselines = replaced.baselines;
+        output.top_margin = replaced.top_margin;
+        output.bottom_margin = replaced.bottom_margin;
+        output.margins_can_collapse_through = replaced.margins_can_collapse_through;
+        output.scrollable_overflow_rect = replaced.scrollable_overflow_rect;
+        output
+    }
+
     fn dispatch_child_layout(
         &mut self,
         node_id: NodeId,
@@ -224,6 +270,8 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
+        // [fork] select.rs
+        let drop_down = self.doc.is_drop_down(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
 
         let font_styles = node.primary_styles().map(|style| {
@@ -289,16 +337,22 @@ impl LayoutPassState<'_> {
 
                     let cols = element_data
                         .attr(local_name!("cols"))
-                        .and_then(|val| val.parse::<f32>().ok());
+                        .and_then(|val| val.parse::<f32>().ok())
+                        // [fork] HTML's default.
+                        .unwrap_or(20.0);
+                    // [fork] A width in percent gives way where the narrowest content is asked for.
+                    let gives_way = node.layout_style().size().width.into_raw().uses_percentage();
 
                     let output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
                         resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size {
-                            width: cols
-                                .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
-                                .unwrap_or(300.0),
+                        |_known_size, available_space| taffy::Size {
+                            width: if gives_way && available_space.width == AvailableSpace::MinContent {
+                                0.0
+                            } else {
+                                cols * font_size.unwrap_or(16.0) * 0.6
+                            },
                             height: resolved_line_height.unwrap_or(16.0) * rows,
                         },
                     );
@@ -330,7 +384,24 @@ impl LayoutPassState<'_> {
                         // [fork] The `placeholder` attribute (layout_placeholder).
                         doc.layout_placeholder(dom_node_id(node_id), scale);
                     }
-                    return output;
+                    return clip_control_overflow(output, node_border(&self.nodes[dom_node_id(node_id)], inputs.parent_size.width));
+                }
+
+                // [fork] A drop-down select: as wide as its widest option, one line high (select.rs).
+                if drop_down {
+                    let scale = self.doc.viewport.scale();
+                    self.doc.layout_select(dom_node_id(node_id), scale);
+                    let node = &self.nodes[dom_node_id(node_id)];
+                    let (widest, line) = node.element_data().and_then(|e| e.select_data()).map_or((0.0, 16.0), |s| (s.widest, s.line));
+                    let (beside, around) = if authored_control { (0.0, 0.0) } else { (crate::select::LABEL_START + crate::select::LABEL_END, 2.0) };
+                    let gives_way = node.layout_style().size().width.into_raw().uses_percentage();
+                    let output = compute_leaf_layout(inputs, &node.layout_style(), resolve_calc_value, |_known_size, available_space| taffy::Size {
+                        width: if gives_way && available_space.width == AvailableSpace::MinContent { 0.0 } else { widest + beside },
+                        height: line + around,
+                    });
+                    let label = node.element_data().and_then(|e| e.select_data()).and_then(|s| s.label.as_deref()).and_then(|l| first_line(l, scale));
+                    let output = on_its_text(output, node, inputs.parent_size.width, label);
+                    return clip_control_overflow(output, node_border(node, inputs.parent_size.width));
                 }
 
                 if *element_data.name.local == *"input" {
@@ -341,8 +412,8 @@ impl LayoutPassState<'_> {
                         }
                         // [fork] An `appearance: none` checkbox is the author's box: laid out as one,
                         // with its ::before/::after (construct.rs), not as the native control's leaf.
-                        Some("checkbox") if !authored_control => {
-                            return compute_leaf_layout(
+                        Some("checkbox" | "radio") if !authored_control => {
+                            let output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
@@ -363,8 +434,26 @@ impl LayoutPassState<'_> {
                                     }
                                 },
                             );
+                            return on_its_border(output);
                         }
-                        None | Some("text" | "password" | "email" | "tel" | "url" | "search") => {
+                        // [fork] A slider (range.rs).
+                        Some(t) if t.eq_ignore_ascii_case("range") => {
+                            return on_its_border(compute_leaf_layout(inputs, &node.layout_style(), resolve_calc_value, |_known_size, _available_space| taffy::Size {
+                                width: crate::range::WIDTH,
+                                height: crate::range::THUMB,
+                            }));
+                        }
+                        // [fork] A color input (color_input.rs): its box is all style.
+                        Some(t) if t.eq_ignore_ascii_case("color") => {
+                            // It stands on the line with its content box's bottom edge, where its swatch is.
+                            let mut output = compute_leaf_layout(inputs, &node.layout_style(), resolve_calc_value, |_known_size, _available_space| taffy::Size::ZERO);
+                            let below = node_border(node, inputs.parent_size.width).bottom
+                                + node.layout_style().padding().resolve_or_zero(inputs.parent_size.width, resolve_calc_value).bottom;
+                            let at = Some(output.size.height - below);
+                            output.baselines = taffy::Baselines { first: at, last: at };
+                            return output;
+                        }
+                        None | Some("text" | "password" | "email" | "number" | "tel" | "url" | "search") => {
                             let output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
@@ -383,7 +472,10 @@ impl LayoutPassState<'_> {
                                 let scale = self.doc.viewport.scale();
                                 self.doc.layout_placeholder(dom_node_id(node_id), scale);
                             }
-                            return output;
+                            let (scale, node) = (self.doc.viewport.scale(), &self.nodes[dom_node_id(node_id)]);
+                            let text = node.element_data().and_then(|e| e.text_input_data()).and_then(|t| t.editor.try_layout()).and_then(|l| first_line(l, scale));
+                            let output = on_its_text(output, node, inputs.parent_size.width, text);
+                            return clip_control_overflow(output, node_border(node, inputs.parent_size.width));
                         }
                         _ => {}
                     }
@@ -509,12 +601,18 @@ impl LayoutPassState<'_> {
 
                     let mut style = node.layout_style();
                     style.set_percent_basis(orthogonal_percent_basis);
-                    return compute_replaced_layout(
+                    let output = compute_replaced_layout(
                         inputs,
                         &style,
                         resolve_calc_value,
                         &replaced_context,
                     );
+                    // [fork] A drawable canvas keeps this replaced size and lays its children out inside it.
+                    if node.is_drawable_canvas() && inputs.run_mode == RunMode::PerformLayout {
+                        drop(style);
+                        return self.layout_drawable_canvas(node_id, inputs, output);
+                    }
+                    return output;
                 }
 
                 if node.flags.is_table_root() {
@@ -607,7 +705,27 @@ impl LayoutPassState<'_> {
                         {
                             self.current_align_axis_is_inline = node.is_column_flex_container();
                         }
-                        compute_flexbox_layout(self, node_id, inputs)
+                        let is_row = !node.is_column_flex_container();
+                        let output = compute_flexbox_layout(self, node_id, inputs);
+                        // [fork] A row asked to fit a width takes its content's, however little room there is. CSS's
+                        // fit-content gives way down to the narrowest the items can be.
+                        match (inputs.known_dimensions.width, inputs.available_space.width) {
+                            (None, AvailableSpace::Definite(room)) if is_row && output.size.width > room => {
+                                let mut narrowest = inputs;
+                                narrowest.run_mode = RunMode::ComputeSize;
+                                narrowest.available_space.width = AvailableSpace::MinContent;
+                                let least = self.compute_child_layout(node_id, narrowest).size.width;
+                                let width = least.max(room);
+                                if width >= output.size.width {
+                                    return output;
+                                }
+                                let mut fitted = inputs;
+                                fitted.known_dimensions.width = Some(width);
+                                fitted.known_dimensions_are_definite.width = true;
+                                compute_flexbox_layout(self, node_id, fitted)
+                            }
+                            _ => output,
+                        }
                     }
                     Display::Grid => compute_grid_layout(self, node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
@@ -1015,4 +1133,46 @@ impl BaseDocument {
             input.placeholder = placeholder;
         }
     }
+}
+
+/// [fork] A checkbox, radio button or slider stands on the line's baseline with its border box, not its margin box
+/// (measured in Chromium, in a line of text and in a flex row).
+fn on_its_border(mut output: taffy::LayoutOutput) -> taffy::LayoutOutput {
+    output.baselines = taffy::Baselines { first: Some(output.size.height), last: Some(output.size.height) };
+    output
+}
+
+/// [fork] A one-line text's height and its baseline, in CSS px.
+fn first_line<B: parley::Brush>(layout: &parley::Layout<B>, scale: f32) -> Option<(f32, f32)> {
+    layout.lines().next().map(|line| (layout.height() / scale, line.metrics().baseline / scale))
+}
+
+/// [fork] A one-line text field or a drop-down stands on the line's baseline with its text, which is centered in its content
+/// box. Standing on its bottom edge left room below it for the line's descenders.
+fn on_its_text(mut output: taffy::LayoutOutput, node: &Node, parent_width: Option<f32>, text: Option<(f32, f32)>) -> taffy::LayoutOutput {
+    let Some((height, baseline)) = text else { return output };
+    let edges = node_border(node, parent_width) + node.layout_style().padding().resolve_or_zero(parent_width, resolve_calc_value);
+    let room = output.size.height - edges.vertical_axis_sum();
+    let at = edges.top + ((room - height) / 2.0).max(0.0) + baseline;
+    output.baselines = taffy::Baselines { first: Some(at), last: Some(at) };
+    output
+}
+
+/// [fork] A text control's (an input's, a textarea's) scrollable overflow is its padding box: its text scrolls inside
+/// it, so its content never reaches past it into its ancestors' scroll sizes. The leaf's overflow was its measure (the
+/// available space, or 300px, whatever the control's own width), and an empty input with an explicit width reported a
+/// scrollWidth wider than its box, and so did its container.
+fn clip_control_overflow(mut output: taffy::LayoutOutput, border: taffy::Rect<f32>) -> taffy::LayoutOutput {
+    output.scrollable_overflow_rect = taffy::Rect {
+        left: 0.0,
+        top: 0.0,
+        right: (output.size.width - border.left - border.right).max(0.0),
+        bottom: (output.size.height - border.top - border.bottom).max(0.0),
+    };
+    output
+}
+
+/// [fork] The node's border widths (resolved against `parent_width`), for `clip_control_overflow`.
+fn node_border(node: &Node, parent_width: Option<f32>) -> taffy::Rect<f32> {
+    node.layout_style().border().resolve_or_zero(parent_width, resolve_calc_value)
 }

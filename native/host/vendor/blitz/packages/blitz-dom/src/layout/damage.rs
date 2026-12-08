@@ -43,6 +43,13 @@ pub(crate) const CONSTRUCT_DESCENDENT: RestyleDamage =
 pub(crate) const ALL_DAMAGE: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_1110_1111);
 
+/// [fork] Damage that did not come from a restyle (`Node::insert_damage`: a mutation, text, a caret, an embedder's
+/// repaint): the paint of the element changed in a way its computed style does not show. A compositor layer's root
+/// carrying it repaints its texture even when its style changed only in transform or opacity (layout/paint_damage.rs).
+/// Deliberately not part of `ALL_DAMAGE`; nothing else reads it.
+pub(crate) const CONTENT_DAMAGE: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0001_0000_0000);
+
 impl BaseDocument {
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
     /// node whose subtree needs relayout.
@@ -66,7 +73,7 @@ impl BaseDocument {
         // [fork] Paint damage (layout/paint_damage.rs): an element damaged by this frame's own changes, before
         // the damage spreads up the tree.
         if !own_damage.is_empty() {
-            self.paint_damage.note_own(node_id);
+            self.paint_damage.note_own(node_id, own_damage);
         }
 
         // Skip subtrees which contain no damage. Anonymous nodes are never

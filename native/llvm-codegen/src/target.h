@@ -45,6 +45,9 @@ llvm::TargetOptions targetOptions(const llvm::Triple &TargetTriple);
 // section per function, and cold blocks split into .text.split sections.
 // ELF targets only; the helper sets it before any target machine of an emit.
 void setProfileLayout(bool Enabled);
+// Writes an address-significance table into every object of an emit when
+// `Enabled` (EmitOptions::AddressSignificance).
+void setAddressSignificance(bool Enabled);
 llvm::CodeGenOptLevel codeGenLevel(llvm::StringRef OptLevel);
 std::unique_ptr<llvm::TargetMachine>
 createTargetMachine(llvm::StringRef Triple, llvm::StringRef OptLevel,

@@ -1,3 +1,6 @@
 .out/
 # Gate receipts (gate.mjs) are local to the machine that ran them.
 reports/
+# domain-gate.mjs: content-addressed run caches, and the domain entries it writes beside the fixtures while it runs.
+.cache/
+fixtures/.gate-domain-*

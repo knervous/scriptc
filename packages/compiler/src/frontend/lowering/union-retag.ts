@@ -4,6 +4,7 @@ import { BOOL, F64, STRING, isUnitType, shapeHasAccessorSlots, typeEquals, typeK
 import type { IrExpr, IrFunction, IrRecordShape, IrStmt, IrType, IrUnionDef, SrcLoc } from "../../ir/ir.js";
 import type { WidthLift } from "./width-lift.js";
 import { discriminantField, discriminantOwners } from "../union-discriminants.js";
+import type { SharedUnionTags } from "../type-mapper.js";
 
 type Literal = string | number | boolean;
 
@@ -15,6 +16,8 @@ export interface UnionRetagRoute {
 
 export type UnionRetagArm =
   | { kind: "trap" }
+  /** A record arm whose own tag picks the target arm (recordUnionWrapHelper). */
+  | { kind: "tagged" }
   | { kind: "direct"; route: UnionRetagRoute }
   | { kind: "discriminant"; field: string; fieldType: IrType; routes: UnionRetagRoute[] }
   /** A class arm whose instances may be any of several destination subclasses (an arm keeps the ancestor only, so a
@@ -25,6 +28,8 @@ export interface RecordUnionWrapPlan {
   field: string;
   fieldType: IrType;
   routes: UnionRetagRoute[];
+  /** Where a record with any other tag goes; without it the tags are all there are. */
+  other?: { tag: number; lift: WidthLift };
 }
 
 /** Recursive variants can retain distinct ids for the same field layout.
@@ -59,6 +64,64 @@ export function planRecordUnionWrap(
   return { field: discriminant.field, fieldType, routes };
 }
 
+/** A record that several arms of a discriminated union can take (`{ kind, scale }` beside `{ kind, id?, scale }` and
+ * `{ kind, id?, scale, school? }`): its own tag field names the arm, read when the value is converted. `fits` has the
+ * arms it converts into, with each conversion. */
+export function planFittingUnionWrap(
+  source: IrRecordShape,
+  to: IrUnionDef,
+  shapeOf: (id: string) => IrRecordShape | undefined,
+  fits: readonly { tag: number; lift: WidthLift }[],
+): RecordUnionWrapPlan | null {
+  const discriminant = to.discriminant;
+  if (!discriminant || source.tuple || source.indexValue || shapeHasAccessorSlots(source)) return null;
+  const fieldType = discriminantField(source, discriminant.field);
+  if (!fieldType || discriminantOwners(to, shapeOf) === null) return null;
+  const routes: UnionRetagRoute[] = [];
+  for (const { tag, lift } of fits) {
+    const values = discriminant.cases.find((entry) => entry.tag === tag)?.values;
+    const arm = to.arms[tag];
+    if (!values || arm?.kind !== "record" || !typeEquals(discriminantField(shapeOf(arm.shapeId), discriminant.field) ?? arm, fieldType)) return null;
+    routes.push({ tag, lift, values });
+  }
+  return routes.length === 0 ? null : { field: discriminant.field, fieldType, routes };
+}
+
+/** planFittingUnionWrap for a union whose members have several layouts (SharedUnionTags): each literal takes the arm of
+ * its member that is the record's own layout, else the first one the record converts into. */
+export function planSharedUnionWrap(
+  source: IrRecordShape,
+  to: IrUnionDef,
+  shapeOf: (id: string) => IrRecordShape | undefined,
+  fits: readonly { tag: number; lift: WidthLift }[],
+  shared: SharedUnionTags,
+): RecordUnionWrapPlan | null {
+  if (source.tuple || source.indexValue || shapeHasAccessorSlots(source)) return null;
+  const fieldType = discriminantField(source, shared.field);
+  if (!fieldType) return null;
+  const routes: UnionRetagRoute[] = [];
+  for (const [key, owners] of shared.arms) {
+    const own = owners.flatMap((owner) => fits.filter((fit) => typeEquals(to.arms[fit.tag]!, owner)));
+    const fit = own.find((candidate) => candidate.lift.how === "copy") ?? own[0];
+    if (!fit) continue;
+    const arm = to.arms[fit.tag]!;
+    if (arm.kind !== "record" || !typeEquals(discriminantField(shapeOf(arm.shapeId), shared.field) ?? arm, fieldType)) return null;
+    const value = JSON.parse(key) as Literal;
+    const route = routes.find((candidate) => candidate.tag === fit.tag);
+    if (route) route.values.push(value);
+    else routes.push({ tag: fit.tag, lift: fit.lift, values: [value] });
+  }
+  if (routes.length === 0) return null;
+  // The same union can be an interface's (`{ type: string }`), where the tag is any text: its own layout, else the arm that
+  // keeps most of its fields.
+  const kept = ({ tag }: { tag: number }): number => {
+    const arm = to.arms[tag]!, fields = arm.kind === "record" ? shapeOf(arm.shapeId)?.fields ?? [] : [];
+    return fields.filter((field) => source.fields.some((own) => own.name === field.name)).length;
+  };
+  const other = fits.find((fit) => fit.lift.how === "copy") ?? fits.reduce((best, fit) => kept(fit) > kept(best) ? fit : best);
+  return { field: shared.field, fieldType, routes, other: { tag: other.tag, lift: other.lift } };
+}
+
 /** Pure conversion planning. A source storage tag need not denote just
  * one semantic variant: refinements can coalesce recursive record layouts.
  * When both unions name the same discriminant, its values select target
@@ -71,6 +134,7 @@ export function planUnionRetag(
   widthLift: (src: IrType, dst: IrType) => WidthLift | null,
   trappable?: ReadonlySet<number>,
   subclassArms?: (src: IrType) => { tag: number; className: string }[],
+  sameTags = false,
 ): UnionRetagArm[] | null {
   const result: UnionRetagArm[] = [];
   const target: IrType = { kind: "union", unionId: to.id };
@@ -137,6 +201,11 @@ export function planUnionRetag(
       else result.push({ kind: "discriminant", field: discriminant.field, fieldType, routes });
       continue;
     }
+    // A source that is not tagged as the target is can hold, in one layout, several of its members or another one's.
+    if (identity >= 0 && !sameTags && source.kind === "record" && widthLift(source, target)?.how === "discriminantWrap") {
+      result.push({ kind: "tagged" });
+      continue;
+    }
     if (identity >= 0) {
       result.push({ kind: "direct", route: { tag: identity, lift: { how: "copy" }, values: [] } });
       continue;
@@ -144,6 +213,10 @@ export function planUnionRetag(
     // Unannotated unions retain the unique-width-arm rule. A discriminant
     // present on just one side cannot establish correspondence.
     const lift = widthLift(source, target);
+    if (lift?.how === "discriminantWrap") {
+      result.push({ kind: "tagged" });
+      continue;
+    }
     if (!lift || lift.how !== "liftWrap") return null;
     const inner = widthLift(source, lift.arm);
     if (!inner) return null;
@@ -191,6 +264,10 @@ export function buildRecordUnionWrap(
   const body: IrStmt[] = [{ kind: "varDecl", localId: "kind.0", init: {
     kind: "recordGet", obj: input, shapeId: source.shapeId, field: plan.field, type: plan.fieldType, loc,
   }, loc }];
+  const wrapped = (route: { tag: number; lift: WidthLift }): IrStmt => ({ kind: "return", value: {
+    kind: "unionWrap", unionId: to.id, tag: route.tag,
+    value: applyLift(route.lift, input, to.arms[route.tag]!), type: result, loc,
+  }, loc });
   for (const route of plan.routes) {
     let cond: IrExpr | null = null;
     for (const literal of route.values) {
@@ -198,12 +275,9 @@ export function buildRecordUnionWrap(
       cond = cond === null ? test : { kind: "logical", op: "||", left: cond, right: test, type: BOOL, loc };
     }
     if (cond === null) throw new InternalCompilerError("lowerer bug: empty record discriminator route");
-    body.push({ kind: "if", cond, then: [{ kind: "return", value: {
-      kind: "unionWrap", unionId: to.id, tag: route.tag,
-      value: applyLift(route.lift, input, to.arms[route.tag]!), type: result, loc,
-    }, loc }], else_: null, loc });
+    body.push({ kind: "if", cond, then: [wrapped(route)], else_: null, loc });
   }
-  body.push(typeError(`invalid '${plan.field}' discriminant in record conversion`, loc));
+  body.push(plan.other ? wrapped(plan.other) : typeError(`invalid '${plan.field}' discriminant in record conversion`, loc));
   return {
     name, params: [{ localId: "v.0", name: "value", type: source }], returnType: result,
     locals: [
@@ -277,7 +351,9 @@ export function buildUnionRetag(
       const payload: IrExpr = isUnitType(arm)
         ? { kind: "unitLit", unit: arm.kind === "undefinedT" ? "undefined" : "null", type: arm, loc }
         : { kind: "unionNarrow", unionId: from.id, tag, value: input, type: arm, loc };
-      if (armPlan.kind === "direct") {
+      if (armPlan.kind === "tagged") {
+        statements.push({ kind: "return", value: applyLift({ how: "discriminantWrap" }, payload, toType), loc });
+      } else if (armPlan.kind === "direct") {
         const route = armPlan.route;
         statements.push({
           kind: "return", value: {

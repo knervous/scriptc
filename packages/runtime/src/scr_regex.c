@@ -3508,6 +3508,152 @@ static bool scr_native_regex_set(void *ptr, const char *key, size_t len, const S
   return false;
 }
 
+/* A match row ([whole, ...captures], undefined where a capture did not
+ * participate, with index, input and groups) as an untyped array. Moves. */
+static ScrDyn *scr_native_regex_row(ScrArr *row) {
+  ScrDyn *match = scr_dyn_new_arr();
+  for (size_t k = 0; k < row->len; k++)
+    scr_dyn_arr_push(match, scr_arr_dense_state(row, k) == SCR_ARR_VALUE
+                                ? scr_dyn_new_str((ScrStr *)(uintptr_t)row->data[k])
+                                : scr_dyn_retain(scr_dyn_undefined()));
+  scr_arr_copy_metadata(row, match);
+  scr_arr_release(row);
+  return match;
+}
+
+static bool scr_native_regex_has(const ScrRegex *re, char flag) {
+  return memchr(re->flags->data, flag, re->flags->len) != NULL;
+}
+
+/* s.replace(re, fn): every match is collected first, then fn runs once per
+ * match with (match, ...captures, offset, string[, groups]). */
+static ScrStr *scr_native_regex_replace_call(ScrStr *s, ScrRegex *re, ScrDyn *fn) {
+  bool global = scr_native_regex_has(re, 'g');
+  bool unicode = scr_native_regex_has(re, 'u') || scr_native_regex_has(re, 'v');
+  ScrArr **rows = NULL;
+  size_t count = 0, cap = 0;
+  if (global) re->last_index = 0;
+  for (;;) {
+    ScrArr *row = scr_regex_exec(s, re);
+    if (!row) break;
+    if (count == cap) {
+      cap = cap ? cap * 2 : 8;
+      rows = realloc(rows, cap * sizeof *rows);
+      if (!rows) scr_regex_oom();
+    }
+    rows[count++] = row;
+    if (!global) break;
+    if (((ScrStr *)(uintptr_t)row->data[0])->len == 0) {
+      double at = re->last_index;
+      double lead = unicode ? scr_str_char_code_at(s, at) : 0;
+      double trail = lead >= 0xD800 && lead < 0xDC00 ? scr_str_char_code_at(s, at + 1) : 0;
+      re->last_index = at + (trail >= 0xDC00 && trail < 0xE000 ? 2 : 1);
+    }
+  }
+  ScrStr *out = scr_exc_pending() ? NULL : scr_str_new("", 0);
+  double from = 0;
+  ScrStr *index_key = scr_str_new("index", 5), *groups_key = scr_str_new("groups", 6);
+  for (size_t i = 0; i < count; i++) {
+    ScrArr *row = rows[i];
+    if (!out) { scr_arr_release(row); continue; }
+    ScrDyn *index = scr_regex_result_prop(row, index_key);
+    ScrDyn *groups = scr_regex_result_prop(row, groups_key);
+    double at = index->v.num;
+    double end = at + scr_str_utf16_len((ScrStr *)(uintptr_t)row->data[0]);
+    size_t n = row->len, argc = n + 2 + (groups->kind != SCR_DYN_UNDEF);
+    ScrDyn **args = malloc((n + 3) * sizeof *args);
+    if (!args) scr_regex_oom();
+    for (size_t k = 0; k < n; k++)
+      args[k] = scr_arr_dense_state(row, k) == SCR_ARR_VALUE ? scr_dyn_new_str((ScrStr *)(uintptr_t)row->data[k])
+                                                             : scr_dyn_retain(scr_dyn_undefined());
+    args[n] = index;
+    args[n + 1] = scr_dyn_new_str(s);
+    args[n + 2] = groups;
+    ScrDyn *result = scr_dyn_call(fn, args, argc, "replacer");
+    for (size_t k = 0; k < n + 3; k++) scr_dyn_release(args[k]);
+    free(args);
+    scr_arr_release(row);
+    ScrStr *text = result ? scr_dyn_string_coerce_js(result) : NULL;
+    scr_dyn_release(result);
+    if (!text) { scr_str_release(out); out = NULL; continue; }
+    if (at >= from) {
+      ScrStr *gap = scr_str_slice(s, from, at);
+      ScrStr *joined = scr_str_concat(out, gap);
+      scr_str_release(out);
+      scr_str_release(gap);
+      out = scr_str_concat(joined, text);
+      scr_str_release(joined);
+      from = end;
+    }
+    scr_str_release(text);
+  }
+  free(rows);
+  scr_str_release(index_key);
+  scr_str_release(groups_key);
+  if (!out) return NULL;
+  ScrStr *tail = scr_str_slice(s, from, scr_str_utf16_len(s));
+  ScrStr *done = scr_str_concat(out, tail);
+  scr_str_release(out);
+  scr_str_release(tail);
+  return done;
+}
+
+/* match, matchAll, search, replace, replaceAll and split of an untyped
+ * string whose pattern is a RegExp, or is made into one (match, matchAll and
+ * search). matchAll answers the array of its rows; the caller iterates it.
+ * Borrows; +1, or NULL with the error pending. */
+ScrDyn *scr_dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args, size_t argc) {
+  ScrDyn *pattern = argc ? args[0] : scr_dyn_undefined();
+  bool match_all = strcmp(method, "matchAll") == 0;
+  ScrRegex *re;
+  if (scr_dyn_native_regex_is(pattern)) re = scr_regex_retain(pattern->v.handle.ptr);
+  else {
+    ScrStr *flag = match_all ? scr_str_new("g", 1) : NULL;
+    ScrDyn *flags = flag ? scr_dyn_new_str(flag) : scr_dyn_retain(scr_dyn_undefined());
+    scr_str_release(flag);
+    re = scr_regex_new_checked(pattern, flags);
+    scr_dyn_release(flags);
+  }
+  if (!re) return NULL;
+  ScrDyn *out = NULL;
+  if (strcmp(method, "search") == 0) out = scr_dyn_new_num(scr_regex_search(s, re));
+  else if (strcmp(method, "match") == 0) {
+    ScrArr *row = scr_native_regex_has(re, 'g') ? scr_regex_match(s, re) : scr_regex_exec(s, re);
+    out = row ? scr_native_regex_row(row) : scr_exc_pending() ? NULL : scr_dyn_new_null();
+  } else if (match_all) {
+    ScrArr *rows = scr_regex_match_all(s, re);
+    if (rows) {
+      out = scr_dyn_new_arr();
+      for (size_t i = 0; i < rows->len; i++)
+        scr_dyn_arr_push(out, scr_native_regex_row(scr_arr_retain_v((void *)(uintptr_t)rows->data[i])));
+      scr_arr_release(rows);
+    }
+  } else if (strcmp(method, "split") == 0) {
+    double limit = 4294967295.0;
+    if (argc < 2 || args[1]->kind == SCR_DYN_UNDEF || scr_dyn_number_coerce_js(args[1], &limit)) {
+      ScrArr *parts = scr_regex_split_limit(s, re, limit);
+      if (parts) out = scr_native_regex_row(parts);
+    }
+  } else {
+    bool all = strcmp(method, "replaceAll") == 0;
+    ScrDyn *with = argc > 1 ? args[1] : scr_dyn_undefined();
+    ScrStr *text = NULL;
+    if (all && !scr_native_regex_has(re, 'g')) {
+      static const char message[] = "replaceAll must be called with a global RegExp";
+      scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
+    } else if (scr_dyn_is_callable(with)) text = scr_native_regex_replace_call(s, re, with);
+    else {
+      ScrStr *rep = scr_dyn_string_coerce_js(with);
+      if (rep) text = scr_regex_replace(s, re, rep);
+      scr_str_release(rep);
+    }
+    if (text) out = scr_dyn_new_str(text);
+    scr_str_release(text);
+  }
+  scr_regex_release(re);
+  return out;
+}
+
 static ScrDyn *scr_native_regex_invoke(void *ptr, ScrDyn *self, const char *method,
                                      ScrDyn *const *args, size_t argc, const char *what) {
   (void)self; (void)what;
@@ -3528,15 +3674,7 @@ static ScrDyn *scr_native_regex_invoke(void *ptr, ScrDyn *self, const char *meth
     if (!subject) return NULL;
     ScrArr *row = scr_regex_exec(subject, re);
     scr_str_release(subject);
-    if (!row) return scr_exc_pending() ? NULL : scr_dyn_new_null();
-    ScrDyn *match = scr_dyn_new_arr();
-    for (size_t k = 0; k < row->len; k++)
-      scr_dyn_arr_push(match, scr_arr_dense_state(row, k) == SCR_ARR_VALUE
-                                  ? scr_dyn_new_str((ScrStr *)(uintptr_t)row->data[k])
-                                  : scr_dyn_retain(scr_dyn_undefined()));
-    scr_arr_copy_metadata(row, match);
-    scr_arr_release(row);
-    return match;
+    return row ? scr_native_regex_row(row) : scr_exc_pending() ? NULL : scr_dyn_new_null();
   }
   static const char message[] = "Native RegExp method has no lowering";
   scr_throw_error_msg_code(SCR_ERR_ERROR, message, sizeof message - 1, "SC2020");

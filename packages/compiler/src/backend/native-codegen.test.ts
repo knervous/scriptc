@@ -49,6 +49,7 @@ async function fakePackage(
     missingOutput?: boolean;
     changePackageDuringEmit?: boolean;
     profileReport?: string;
+    features?: string[];
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "scriptc-native-helper-test-"));
@@ -68,6 +69,7 @@ async function fakePackage(
     supported_targets: [MACOS_ARM64_TARGET.llvmTriple],
     default_target: MACOS_ARM64_TARGET.llvmTriple,
     data_layout: MACOS_ARM64_TARGET.dataLayout,
+    ...(options.features === undefined ? {} : { features: options.features }),
   });
   await writeFile(
     bin,
@@ -143,6 +145,21 @@ test("caps codegen lanes by the memory available", () => {
     }),
   ).toBe(7);
   expect(nativeCodegenJobs(bytes, 1, { availableBytes: 64 * 2 ** 30, parallelism: 8 })).toBe(1);
+});
+
+test("SCRIPTC_CODEGEN_JOBS limits the lanes, not the partitions", () => {
+  const bytes = 512 * 1024 * 1024;
+  const partitions = nativeProgramPartitions(bytes, false, 12);
+  process.env["SCRIPTC_CODEGEN_JOBS"] = "6";
+  try {
+    const host = { availableBytes: 128 * 2 ** 30, parallelism: 12 };
+    expect(nativeCodegenJobs(bytes, partitions, host)).toBe(6);
+    expect(nativeProgramPartitions(bytes, false, 12)).toBe(partitions);
+    process.env["SCRIPTC_CODEGEN_JOBS"] = "none";
+    expect(nativeCodegenJobs(bytes, partitions, host)).toBe(12);
+  } finally {
+    delete process.env["SCRIPTC_CODEGEN_JOBS"];
+  }
 });
 
 test("reuses an artifact for the same module name from another directory", async () => {
@@ -638,6 +655,19 @@ test("partitioned objects are emitted, cached and restored together", async () =
   const all = (await readFile(pkg.log, "utf8")).trim().split("\n");
   expect(all).toHaveLength(2);
   expect(all[1]).not.toContain("--cache-dir");
+});
+
+test("an address-significance table is asked for by name and is another artifact", async () => {
+  const pkg = await fakePackage({ features: ["address-significance"] });
+  await emitNativeArtifact(request(pkg.root, pkg.packageJson, join(pkg.root, "plain.o")));
+  await emitNativeArtifact({ ...request(pkg.root, pkg.packageJson, join(pkg.root, "table.o")), addressSignificance: true });
+  const calls = (await readFile(pkg.log, "utf8")).trim().split("\n");
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).not.toContain("--addrsig");
+  expect(calls[1]).toContain("--addrsig table");
+  const older = await fakePackage();
+  await emitNativeArtifact({ ...request(older.root, older.packageJson, join(older.root, "older.o")), addressSignificance: true });
+  expect(await readFile(older.log, "utf8")).not.toContain("--addrsig");
 });
 
 test("LLVM text parts are written as one file and the helper reads a private copy", async () => {

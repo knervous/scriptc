@@ -8,6 +8,9 @@
  *      <out>/profile.json            the program's own sites (and dependencies' when deps is "inline")
  *      <out>/deps/<package>.json     one per dependency when deps is "separate"
  *      <out>/report.json             what the run saw: counts, coverage, the actions that gained, unreached functions
+ *      <out>/refusals.json           what the compiler refuses in the program as written, by shape (profile/refusals.ts);
+ *                                    written even when the record build fails; a run asked for a report then puts this
+ *                                    list in <out>/report.html and stops there
  *      <out>/project-gen.json        the manifest: config and input hashes, and each output's hash
  *
  * Idempotent: a run whose config and input files hash as the manifest records does nothing. Outputs hold decisions
@@ -20,18 +23,27 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { FunctionDecision } from "./functions.js";
 import { explorePage, type ExploreResult } from "./explore-page.js";
 import { SITE_SLOTS, VALUE_KINDS, type ProfileSiteInfo } from "../ir/profile-record.js";
 import type { PartialFence } from "../partial/partial.js";
+import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
+import { getCatchSetting, setCatchSetting, withSyntaxRewritten } from "../frontend/program.js";
+import { packageOfPath, packageResolver } from "./packages.js";
+import type { ObservedParam } from "../migrate/profile-rules.js";
+import { refusalReport, type RefusalReport } from "./refusals.js";
 
 export const PROFILE_SCHEMA = "scriptw-profile/2";
 const MANIFEST_SCHEMA = "scriptw-project-gen/1";
 
 export interface ProjectGenConfig {
-  /** The program's entry (TypeScript, JavaScript, or a bundle). */
+  /** The program's entry (TypeScript, JavaScript, or a bundle). `scriptw project-gen` also takes a package here. */
   entry: string;
+  /** Set for a package: the entry is its generated program (package-program.ts), and `root` the project it is in. */
+  package?: string;
+  root?: string;
   /** The target directory (default .scriptw/gen beside the entry). */
   out?: string;
   /** node_modules code: its own profile per package ("separate", the default), in profile.json ("inline"), or none. */
@@ -54,6 +66,9 @@ export interface ProjectGenConfig {
   /** The record build as a partial build (default true): code the compiler refuses is fenced (it throws if reached) and
    * the rest is still recorded and explored. False fails the run on the first refusal. */
   partial?: boolean;
+  /** Published types for the packages compiled in (profile/published-types.ts): "npm" (the default) also asks npm for an
+   * @types package that is not installed, and keeps it in the build cache; "installed" stays on this machine; "off". */
+  types?: "npm" | "installed" | "off";
   /** The migration assistant (profile/assistant.ts): typed edits at this level, measured. Also run by `report` and
    * `apply`, at "exact" unless this says otherwise. */
   migrate?: "exact" | "assume";
@@ -69,10 +84,15 @@ export interface ProjectGenConfig {
 
 /** One site's decision. `type`: the kind it always (by `monomorphic`) saw; else `kinds`, what it saw, sorted. */
 export interface DecidedSite extends Omit<ProfileSiteInfo, "file" | "fn"> { file: string; fn: string; type?: string; kinds?: string[] }
-export interface Profile { schema: typeof PROFILE_SCHEMA; root: string; scope: string; sites: DecidedSite[]; unreached: string[] }
+/** `functions`: what a counted native run showed (profile/functions.ts). `root`: the directory, from this file's, their files are
+ * named from; a profile without them has ".". */
+export interface Profile { schema: typeof PROFILE_SCHEMA; root: string; scope: string; sites: DecidedSite[]; unreached: string[]; functions?: FunctionDecision[] }
 
 export interface ProjectGenResult { upToDate: boolean; out: string; written: string[]; report?: Report }
-interface Report { exploration: Omit<ExploreResult, "dump" | "errors" | "steps"> & { sites: number; functions: number; reached: number }; steps: ExploreResult["steps"]; errors: string[]; fences: PartialFence[]; ms: { record: number; explore: number; total: number } }
+/** JavaScript the compiler refused and compiled as a runtime error (a build's fences file), grouped; and the ones this run
+ * reached, with how often each threw. */
+interface ThrowingCode extends RefusalReport { reached: { error: string; times: number }[] }
+interface Report { throws?: ThrowingCode; exploration: Omit<ExploreResult, "dump" | "errors" | "steps"> & { sites: number; functions: number; reached: number }; steps: ExploreResult["steps"]; errors: string[]; fences: PartialFence[]; ms: { record: number; explore: number; total: number } }
 
 const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 const stable = (v: unknown) => JSON.stringify(v, null, 1) + "\n";
@@ -80,6 +100,7 @@ const stable = (v: unknown) => JSON.stringify(v, null, 1) + "\n";
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Writes `text` at `path` unless the file already holds it; answers whether it wrote. */
+const slashed = (path: string): string => path.split(sep).join("/");
 function put(path: string, text: string): boolean {
   if (existsSync(path) && readFileSync(path, "utf8") === text) return false;
   mkdirSync(dirname(path), { recursive: true });
@@ -87,22 +108,11 @@ function put(path: string, text: string): boolean {
   return true;
 }
 
-/** The package a position belongs to: from the path (node_modules/<pkg>/), else from esbuild's module comments. */
-function packageResolver(text: string, file: string): (at: number) => string | null {
-  const fromPath = (p: string): string | null => {
-    const m = /(?:^|[\\/])node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(p);
-    return m ? m[1]!.split(sep).join("/") : null;
-  };
-  const own = fromPath(file);
-  if (own !== null) return () => own;
-  const marks: [number, string | null][] = [];
-  for (const m of text.matchAll(/^\/\/ (\S+\.(?:[cm]?js|[cm]?ts|jsx|tsx))$/gm)) marks.push([m.index!, fromPath(m[1]!)]);
-  if (!marks.length) return () => null;
-  return (at) => {
-    let lo = 0, hi = marks.length - 1, best: string | null = null;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (marks[mid]![0] <= at) { best = marks[mid]![1]; lo = mid + 1; } else hi = mid - 1; }
-    return best;
-  };
+/** What a counted native run put into an earlier profile, which this run keeps. */
+function countedFunctions(path: string): Pick<Partial<Profile>, "root" | "functions"> {
+  if (!existsSync(path)) return {};
+  const { root, functions } = JSON.parse(readFileSync(path, "utf8")) as Profile;
+  return functions === undefined ? {} : { root, functions };
 }
 
 function pageHtml(sources: Iterable<string>, page: string | undefined): string {
@@ -115,7 +125,8 @@ globalThis.__scriptwProfile = {
   coverage: () => (ex.__prof_cov ? ex.__prof_cov() : 0),
   dump: () => { if (!ex.__prof_n) return { sites: 0, data: [] }; const n = ex.__prof_n(), data = new Array(n * ${SITE_SLOTS}); for (let i = 0; i < data.length; i++) data[i] = ex.__prof_get(i); return { sites: n, data }; },
 };
-try { await mod.main(); } catch (e) { console.error("main threw: " + (e instanceof WebAssembly.Exception && ex.exnText ? ex.exnText(e.getArg(ex.exn, 0)) : e)); throw e; }
+globalThis.__scriptwProfile.text = (e) => String(e instanceof WebAssembly.Exception && ex.exnText ? ex.exnText(e.getArg(ex.exn, 0)) : e && e.message !== undefined ? e.message : e);
+try { await mod.main(); } catch (e) { console.error("main threw: " + (e instanceof WebAssembly.Exception ? globalThis.__scriptwProfile.text(e) : e)); throw e; }
 </script>`;
   if (page) { const html = readFileSync(page, "utf8"); return html.includes("</body>") ? html.replace("</body>", `${loader}\n</body>`) : html + loader; }
   // The elements the program looks up: an id lookup, or any string that is a bare id selector (`mount("#app")`). Each
@@ -145,11 +156,11 @@ async function serve(dir: string, html: string): Promise<{ url: string; close: (
 
 /** Runs project-gen. `compileRecord` builds the record build at the path it is given, with the config's options. */
 export async function projectGen(config: ProjectGenConfig,
-  compileRecord: (entry: string, outPath: string, options: Record<string, unknown>) => Promise<{ ok: boolean; message?: string; fences?: PartialFence[] }>,
+  compileRecord: (entry: string, outPath: string, options: Record<string, unknown>) => Promise<{ ok: boolean; message?: string; fences?: PartialFence[]; refusals?: readonly ScrDiagnostic[] }>,
   opts: { force?: boolean; log?: (line: string) => void } = {}): Promise<ProjectGenResult> {
   const log = opts.log ?? (() => {});
   const entry = resolve(config.entry);
-  const root = dirname(entry);
+  const root = config.root ?? dirname(entry);
   const out = resolve(config.out ?? join(root, ".scriptw", "gen"));
   const deps = config.deps ?? "separate";
   const threshold = config.monomorphic ?? 0.99;
@@ -169,10 +180,41 @@ export async function projectGen(config: ProjectGenConfig,
   }
 
   const dir = mkdtempSync(join(tmpdir(), "scriptw-project-gen-"));
+  // This run reads the sources as the project checks them; the edits it plans are what turn the setting on.
+  const catches = getCatchSetting();
+  setCatchSetting("project");
   try {
     const t0 = Date.now();
-    const rec = await compileRecord(entry, join(dir, "app.wasm"), { ...config.compile, ...(config.partial === false ? {} : { partial: true }) });
-    if (!rec.ok) throw new Error(`project-gen: the record build failed${rec.message ? `: ${rec.message}` : ""}`);
+    const record = () => compileRecord(entry, join(dir, "app.wasm"), { ...config.compile, ...(config.partial === false ? {} : { partial: true }) });
+    let rec = await record();
+    // JavaScript whose JSDoc does not type-check: with native any those types are comments (frontend/program.ts).
+    const inJs = (d: ScrDiagnostic): boolean => d.code === "SC0001" && /\.[cm]?jsx?$/.test(d.loc?.file ?? "");
+    if (!rec.ok && config.compile?.["experimentalTsNativeAny"] === undefined && rec.refusals?.some(inJs)) {
+      const asked = config, typed = rec;
+      config = { ...config, compile: { ...config.compile, experimentalTsNativeAny: true } };
+      rec = await record();
+      if (rec.ok || (rec.refusals?.length ?? 0) < typed.refusals!.length) log(`project-gen: ${typed.refusals!.filter(inJs).length} type errors in JavaScript files; read again with --native-any, which a build of this program needs too`);
+      else { config = asked; rec = typed; }
+    }
+    let refused = "", refusals: RefusalReport | null = null;
+    if (rec.refusals?.length) {
+      const read = new Map<string, string>();
+      const textOf = (f: string): string => { let t = read.get(f); if (t === undefined) read.set(f, t = withSyntaxRewritten(f, onDisk(f) ?? "")); return t; };
+      const r = refusalReport(rec.refusals, (f, offset) => textOf(f).slice(0, offset).split("\n").length, (f) => relative(root, f).split(sep).join("/"));
+      refusals = r;
+      put(join(out, "refusals.json"), stable(r));
+      refused = `${r.refusals} refusals at ${r.places} places (${r.roots} of them roots) in ${r.files.length} files, grouped in ${relative(process.cwd(), join(out, "refusals.json"))}`;
+      log(`project-gen: ${refused}`);
+    } else rmSync(join(out, "refusals.json"), { force: true });
+    // A report was asked for, and the refusals are one: a large typed program's fenced build often does not type-check.
+    if (!rec.ok && refusals && config.report) {
+      const page = join(out, "report.html"), { renderRefusalReport } = await import("./report-html.js");
+      put(page, renderRefusalReport(refusals, slashed(relative(process.cwd(), entry)), slashed(relative(process.cwd(), out)) || ".", new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC", rec.message ?? "the build failed"));
+      log(`project-gen: report ${page} (the refusals only: the fenced build failed, so nothing was explored)`);
+      if (config.report === true && !process.env["CI"]) (await import("./assistant.js")).openInBrowser(page);
+      return { upToDate: false, out, written: [join(out, "refusals.json"), page] };
+    }
+    if (!rec.ok) throw new Error(`project-gen: the record build failed${rec.message ? `: ${rec.message}` : ""}${refused ? `\n${refused}` : ""}`);
     const fences = rec.fences ?? [];
     for (const f of fences) log(`project-gen: fenced ${f.kind} ${f.name} (${f.module ?? relative(root, f.file)}:${f.line}): ${f.code}`);
     const table = JSON.parse(readFileSync(join(dir, "app.wasm.profile-sites.json"), "utf8")) as { sites: ProfileSiteInfo[] };
@@ -181,9 +223,12 @@ export async function projectGen(config: ProjectGenConfig,
     const texts = new Map<string, string>();
     for (const file of new Set(table.sites.map((x) => x.file))) { const t = onDisk(file); if (t !== undefined) texts.set(file, t); }
     const html = pageHtml(texts.values(), config.page ? resolve(root, config.page) : undefined);
+    const lineAt = (f: string, offset: number): number => (texts.get(f) ?? onDisk(f) ?? "").slice(0, offset).split("\n").length;
+    const fenceFile = onDisk(join(dir, "app.wasm.fences.json"));
+    const deferred = fenceFile === undefined ? [] : (JSON.parse(fenceFile) as { frontend: ScrDiagnostic[] }).frontend;
     const server = await serve(dir, html);
     let run: ExploreResult;
-    try { run = await explorePage({ url: server.url, ...config.explore, ...(config.browser ? { browser: config.browser } : {}), log }); }
+    try { run = await explorePage({ url: server.url, ...config.explore, ...(config.package ? { package: true } : {}), ...(config.browser ? { browser: config.browser } : {}), log }); }
     finally { await server.close(); }
     const tExplore = Date.now() - t0 - tRecord;
 
@@ -223,17 +268,55 @@ export async function projectGen(config: ProjectGenConfig,
     const emit = (name: string, text: string) => { if (put(join(out, name), text)) written.push(join(out, name)); outputs[name] = sha(text); };
     const order = (a: DecidedSite, b: DecidedSite) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start || a.kind.localeCompare(b.kind) || (a.index ?? 0) - (b.index ?? 0) || (a.side ?? 0) - (b.side ?? 0);
     for (const [name, sc] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
-      const profile: Profile = { schema: PROFILE_SCHEMA, root: ".", scope: name || "program", sites: sc.sites.sort(order), unreached: [...sc.fns].filter((f) => !sc.reached.has(f)).sort() };
+      const counted = name ? {} : countedFunctions(join(out, "profile.json"));
+      const profile: Profile = { schema: PROFILE_SCHEMA, root: ".", scope: name || "program", sites: sc.sites.sort(order), unreached: [...sc.fns].filter((f) => !sc.reached.has(f)).sort(), ...counted };
       emit(name ? `deps/${name}.json` : "profile.json", stable(profile));
     }
+    // The published types of the packages compiled in, and the declaration files beside the program's own JavaScript,
+    // compared with what the run saw.
+    let published: ObservedParam[] = [];
+    const compiledIn = config.compile?.["npmStatic"], packages = deps !== "exclude" && Array.isArray(compiledIn) ? compiledIn as string[] : [];
+    const local = [...texts].flatMap(([f, text]) => {
+      const js = packageOfPath(slashed(f)) ? null : /\.([cm]?)js$/.exec(f), types = js && `${f.slice(0, -js[0].length)}.d.${js[1]}ts`;
+      return types && existsSync(types) ? [{ file: f, text, types }] : [];
+    });
+    if (config.types !== "off" && packages.length + local.length) {
+      const { publishedTypes } = await import("./published-types.js");
+      const { comparePublished, declarationFiles, publishedParams, publishedSignatures } = await import("../migrate/published-rules.js");
+      const found = packages.length ? await publishedTypes(packages, root, { lookup: config.types ?? "npm", log }) : [], rows: unknown[] = [];
+      const take = (row: object, named: string, sources: [string, string][], declarations: Iterable<readonly [string, string]>, declaredIn?: string): void => {
+        const signatures = publishedSignatures(declarations);
+        const params = sources.flatMap(([f, text]) => publishedParams(f, text, signatures)).map((x) => ({ ...x, file: rel(x.file), ...(declaredIn ? { declaredIn } : {}) }));
+        const open = params.filter((x) => !x.documented), documented = params.length - open.length;
+        // A package run calls functions with made-up values, which say nothing about what a program passes.
+        const match = comparePublished(open, run.called && !declaredIn ? [] : [...scopes.values()].flatMap((sc) => sc.sites));
+        // What the run saw in the program's own code becomes an edit by itself (assistant.ts).
+        published.push(...(declaredIn ? [] : match.agreed), ...match.unseen);
+        rows.push({ ...row, params: { documented, agreed: match.agreed.length, unseen: match.unseen.length, differ: match.differ.map((d) => ({ at: `${d.file}:${lineAt(resolve(root, d.file), d.start)}`, param: d.param, published: d.type, saw: d.saw })) } });
+        log(`project-gen: types of ${named}: ${params.length} parameters typed, ${documented} of them by its JSDoc already${run.called ? `, ${open.length} new` : `, ${match.agreed.length} as the run saw them, ${match.unseen.length} it did not reach, ${match.differ.length} it saw otherwise (left out)`}`);
+      };
+      for (const t of found) {
+        const { dir: at, ...row } = t;
+        if (at === undefined) rows.push(row);
+        else take(row, `${t.package}${t.types ? ` (${t.types}${t.from === "npm" ? ", from npm" : ""})` : ""}`, [...texts].filter(([f]) => packageOfPath(slashed(f)) === t.package && /\.[cm]?jsx?$/.test(f)), declarationFiles(at));
+      }
+      for (const { file, text, types } of local) take({ file: rel(file), types: rel(types) }, `${rel(file)} (${basename(types)})`, [[file, text]], [[types, readFileSync(types, "utf8")]], basename(types));
+      const none = found.filter((t) => t.from === "none");
+      if (none.length) log(`project-gen: no published types for ${none.map((t) => `${t.package} (${t.why})`).join(", ")}`);
+      emit("types.json", stable(rows));
+    }
     const { dump: _d, errors, steps, ...exploration } = run;
-    const report: Report = { exploration: { ...exploration, sites: table.sites.length, functions, reached }, steps, errors, fences, ms: { record: tRecord, explore: tExplore, total: Date.now() - t0 } };
+    // What those errors say: a package run counts every one its calls threw; a page run's reach the console.
+    const thrown = (run.called?.errors ?? errors.map((e): [string, number] => [e, 1])).filter(([e]) => /\[SC\d+/.test(e)).map(([error, times]) => ({ error, times }));
+    const throws: ThrowingCode | undefined = deferred.length ? { ...refusalReport(deferred, lineAt, rel), reached: thrown } : undefined;
+    if (throws) log(`project-gen: ${throws.places} places in JavaScript the compiler refuses throw when they run; this run reached ${thrown.length}${thrown.length ? `, most often (${thrown[0]!.times}): ${thrown[0]!.error.slice(0, 160)}` : ""}`);
+    const report: Report = { ...(throws ? { throws } : {}), exploration: { ...exploration, sites: table.sites.length, functions, reached }, steps, errors, fences, ms: { record: tRecord, explore: tExplore, total: Date.now() - t0 } };
     put(join(out, "report.json"), stable(report));
     if (config.migrate !== undefined || (config.report !== undefined && config.report !== false) || (config.apply !== undefined && config.apply !== "none")) {
       const { assist } = await import("./assistant.js");
       const profiles = [...scopes].map(([name, sc]) => ({ scope: name || "program", sites: sc.sites, unreached: [...sc.fns].filter((f) => !sc.reached.has(f)) }));
       const a = await assist({ entry, root, out, options: { ...(config.migrate ? { migrate: config.migrate } : {}), ...(config.report !== undefined ? { report: config.report } : {}), ...(config.apply ? { apply: config.apply } : {}), ...(config.allowDirty ? { allowDirty: true } : {}) },
-        compile: config.compile ?? {}, sites: table.sites, texts, profiles, exploration: report.exploration, steps, ms: { record: tRecord, explore: tExplore }, errors, log, t0 });
+        compile: config.compile ?? {}, sites: table.sites, texts, profiles, published, exploration: report.exploration, steps, ms: { record: tRecord, explore: tExplore }, errors, log, t0 });
       for (const w of a.written) if (!written.includes(w)) written.push(w);
     }
     const inputs: Record<string, string> = {};
@@ -241,5 +324,5 @@ export async function projectGen(config: ProjectGenConfig,
     if (put(manifestPath, stable({ schema: MANIFEST_SCHEMA, config: configHash, inputs, outputs }))) written.push(manifestPath);
     log(`project-gen: ${run.actions} actions, ${reached}/${functions} functions reached, ${run.stopped} (record ${tRecord} ms, explore ${tExplore} ms); ${written.length ? `wrote ${written.map((w) => relative(out, w)).join(", ")}` : "outputs unchanged"}`);
     return { upToDate: false, out, written, report };
-  } finally { if (process.env["SCRIPTW_PROJECT_GEN_KEEP"] === "1") log(`project-gen: kept ${dir}`); else rmSync(dir, { recursive: true, force: true }); }
+  } finally { setCatchSetting(catches); if (process.env["SCRIPTW_PROJECT_GEN_KEEP"] === "1") log(`project-gen: kept ${dir}`); else rmSync(dir, { recursive: true, force: true }); }
 }

@@ -490,6 +490,8 @@ pub enum SystemColor {
     Marktext,
     Selecteditem,
     Selecteditemtext,
+    /// [fork] Chrome's and Safari's focus ring colour, which pages name in `outline`.
+    WebkitFocusRingColor,
 
     // Deprecated system colors.
     Activeborder,

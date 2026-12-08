@@ -11,6 +11,8 @@
  * - `host: "<set>"`: that set of the pack (`full`, `ui`, `headless`, `offline`, or a set the pack adds); `generic` is
  *   `full`;
  * - `hostLib` (or SCRIPTC_HOST_LIB): an embedder's own archive, with `hostLinkArgs` (or SCRIPTC_HOST_LINK_ARGS);
+ *   `hostLibWasm` names the same host built with its `wasm` service, linked in its place when the program reaches
+ *   `WebAssembly` (host-features.ts), so a program that never does links no wasmtime;
  * - `host: "quickjs"`: no host island; the engine island links as it did before the host island existed.
  *
  * There is no weak default scr_host_ops: the platform linkers disagree on a weak definition inside a static archive,
@@ -25,7 +27,7 @@ import { everyStmtList } from "../ir/traverse.js";
 import { RuntimePackError } from "./runtime-pack-core.js";
 import type { NativeTargetSpec } from "./targets.js";
 import {
-  HOST_SERVICES,
+  OPAQUE_SERVICES,
   isHostService,
   parseHostFeatures,
   selectHostSet,
@@ -49,8 +51,17 @@ export interface HostLinkOptions {
   reach?: HostReach;
   /** An embedder's archive defining scr_host_ops(), in place of the host pack's. */
   hostLib?: string;
+  /** The same archive built with the `wasm` service: linked instead of `hostLib` when the program reaches
+   * `WebAssembly`. */
+  hostLibWasm?: string;
+  /** The same archive built with the `net` and `wasm` services: linked instead of both when the program can reach the
+   * network beyond its own files and schemes (host-features.ts `beyondApp`). */
+  hostLibNet?: string;
   /** Link arguments the embedder's archive needs (frameworks, system libraries). */
   hostLinkArgs?: readonly string[];
+  /** With `auto` and a host pack: a program that reaches `wasm` takes the `wasm-jit` service too (the pack's set with
+   * wasmtime's JIT). */
+  wasmJit?: boolean;
 }
 
 export const HOST_PACK_SCHEMA = "scriptw.host-pack.v1";
@@ -69,6 +80,17 @@ export interface HostPackManifestV2 {
   exports?: string[];
   /** The services each typed `host:` module needs; a module not listed needs every service. */
   modules?: Record<string, HostService[]>;
+  /** project-gen --electron --native's host (build-host-pack.mjs `--sets ...,electron`), beside the sets and never
+   * chosen by set selection: `host` without WebAssembly, `wasm` its build with it, `net` with it and the network,
+   * `wasm-jit` with its JIT and the network, and their own link arguments. */
+  electron?: HostPackElectron;
+}
+
+export interface HostPackElectron {
+  archives: Partial<Record<"host" | "wasm" | "net" | "wasm-jit", { path: string; sha256: string }>>;
+  linkArgs: string[];
+  /** The WebAssembly precompiler (scriptc-wasm-aot) built with the archives, in a pack with a wasm archive. */
+  precompiler?: { path: string; sha256: string };
 }
 
 /** A host pack's manifest (`host-pack.json`), schema v1: the `generic` archive (every service) and `headless` (the
@@ -98,7 +120,7 @@ export interface HostLink {
   abi: number | null;
   /** The host's entry points the link roots (HostPackManifest.exports). */
   exports: string[];
-  /** The pack set that links (host-features.ts), or absent for an embedder's archive. */
+  /** The pack set that links (host-features.ts); for an embedder's archive, "net" or "wasm" when its hostLibNet or hostLibWasm build links, else absent. */
   set?: string;
 }
 
@@ -203,6 +225,21 @@ function servicesOk(v: unknown): boolean {
   return Array.isArray(v) && v.every((s) => typeof s === "string" && isHostService(s));
 }
 
+function electronOk(v: unknown): boolean {
+  const e = v as Partial<HostPackElectron> | null;
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    typeof e.archives === "object" &&
+    e.archives !== null &&
+    Object.keys(e.archives).length > 0 &&
+    Object.entries(e.archives).every(([k, a]) => (k === "host" || k === "wasm" || k === "net" || k === "wasm-jit") && archiveEntryOk(a)) &&
+    Array.isArray(e.linkArgs) &&
+    e.linkArgs.every((a) => typeof a === "string") &&
+    (e.precompiler === undefined || archiveEntryOk(e.precompiler))
+  );
+}
+
 function parseHostPackManifestV2(value: unknown, where: string): HostPackManifestV2 {
   const m = value as Partial<HostPackManifestV2>;
   if (
@@ -219,7 +256,8 @@ function parseHostPackManifestV2(value: unknown, where: string): HostPackManifes
     (m.exports !== undefined &&
       (!Array.isArray(m.exports) || !m.exports.every((s) => typeof s === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(s)))) ||
     (m.modules !== undefined &&
-      (typeof m.modules !== "object" || m.modules === null || !Object.values(m.modules).every(servicesOk)))
+      (typeof m.modules !== "object" || m.modules === null || !Object.values(m.modules).every(servicesOk))) ||
+    (m.electron !== undefined && !electronOk(m.electron))
   ) {
     throw invalid(`${where} is not a valid host pack manifest`);
   }
@@ -235,7 +273,8 @@ export function hostPackSets(
     return Object.entries(manifest.sets).map(([name, set]) => ({ name, path: set.path, sha256: set.sha256, services: set.services }));
   }
   const out: (HostSetChoice & { path: string; sha256: string })[] = [];
-  if (manifest.archives.generic) out.push({ name: "full", ...manifest.archives.generic, services: [...HOST_SERVICES] });
+  // A v1 pack predates the wasm service.
+  if (manifest.archives.generic) out.push({ name: "full", ...manifest.archives.generic, services: [...OPAQUE_SERVICES] });
   if (manifest.archives.headless) out.push({ name: "headless", ...manifest.archives.headless, services: ["net"] });
   return out;
 }
@@ -273,13 +312,26 @@ export async function resolveHostLink(options: {
       options.host.hostLinkArgs !== undefined
         ? [...options.host.hostLinkArgs]
         : (env["SCRIPTC_HOST_LINK_ARGS"] ?? "").split(/\s+/).filter((a) => a !== "");
-    const archive = resolve(hostLib);
+    // The embedder's other builds, by what the program names (host-features.ts): the network, else WebAssembly.
+    const reach = options.host.reach;
+    const set = options.host.hostLibNet !== undefined && reach?.beyondApp !== undefined ? "net"
+      : options.host.hostLibWasm !== undefined && reach?.services.includes("wasm") === true ? "wasm" : undefined;
+    const archive = resolve(set === "net" ? options.host.hostLibNet! : set === "wasm" ? options.host.hostLibWasm! : hostLib);
+    if (options.host.explainHost === true || env["SCRIPTC_EXPLAIN_HOST"] === "1") {
+      const f = set === "net" ? reach?.beyondApp : set === "wasm" ? reach?.first.wasm : undefined;
+      const without = [...(options.host.hostLibNet === undefined ? [] : ["the network"]), ...(options.host.hostLibWasm === undefined ? [] : ["WebAssembly"])];
+      process.stderr.write(
+        set !== undefined
+          ? `host archive ${archive} (${set}: ${f === undefined ? "reached" : `${f.name} (${where(f.loc)})`})\n`
+          : `host archive ${archive}${without.length === 0 ? "" : ` (the program does not reach ${without.join(" or ")})`}\n`,
+      );
+    }
     try {
       await readFile(archive);
     } catch {
       throw new RuntimePackError(`the host archive ${archive} could not be read`, "missing");
     }
-    return { archive, linkArgs, dependencyPaths: [archive], abi: null, exports: [] };
+    return { archive, linkArgs, dependencyPaths: [archive], abi: null, exports: [], ...(set !== undefined ? { set } : {}) };
   }
   const platform = hostPackPlatform(options.target);
   if (platform === null) {
@@ -332,6 +384,9 @@ export async function resolveHostLink(options: {
       throw new RuntimePackError((error as Error).message, "invalid");
     }
     const reach = options.host.reach ?? { services: [], modules: [], opaque: { what: "a link without the program's reach", loc: { file: "", start: 0, end: 0 } }, first: {}, firstModule: {} };
+    if (options.host.wasmJit === true && reach.services.includes("wasm") && !request.add.includes("wasm-jit")) {
+      request = { ...request, add: [...request.add, "wasm-jit" as const] };
+    }
     let selection;
     try {
       selection = selectHostSet({
@@ -396,10 +451,17 @@ export function hostCacheIdentity(host: HostLinkOptions, env: NodeJS.ProcessEnv 
     host.host === undefined || host.host === "auto" ? null : `choice=${host.host === "generic" ? "full" : host.host}`,
     host.hostFeatures === undefined || host.hostFeatures.length === 0 ? null : `features=${[...host.hostFeatures].join(",")}`,
     host.hostLib === undefined ? null : `lib=${resolve(host.hostLib)}`,
+    host.hostLibWasm === undefined ? null : `libwasm=${resolve(host.hostLibWasm)}`,
+    host.hostLibNet === undefined ? null : `libnet=${resolve(host.hostLibNet)}`,
+    host.wasmJit === true ? "wasm-jit" : null,
     host.hostLinkArgs === undefined ? null : `link=${host.hostLinkArgs.join("\x1f")}`,
     ...["SCRIPTC_HOST_LIB", "SCRIPTC_HOST_LINK_ARGS", "SCRIPTW_HOST_PACK", "SCRIPTC_HOST_FEATURES"].map((name) =>
       env[name] === undefined || env[name] === "" ? null : `${name}=${env[name]}`,
     ),
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? undefined : parts.join("\0");
+}
+
+function where(loc: { file: string; start: number }): string {
+  return `${loc.file}@${loc.start}`;
 }

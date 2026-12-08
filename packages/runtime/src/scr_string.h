@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* scriptc runtime — strings: layout, lone surrogates (WTF-8), concatenation
  * and comparison (scr_string.c). Included by scr_runtime.h, which says where
  * new declarations go. */
@@ -197,6 +198,22 @@ bool scr_bytes_encoding_is_utf8(const ScrStr *enc);
 ScrStr *scr_str_alloc_raw(size_t len, size_t cap);
 ScrStr *scr_str_regrow(ScrStr *s, size_t newcap);
 
+/* Node 24's maximum string length in UTF-16 code units: V8's
+ * String::kMaxLength and buffer.constants.MAX_STRING_LENGTH (2^29 - 24).
+ * A result past it throws Node's catchable RangeError "Invalid string
+ * length" instead of trapping the process. SCR_STR_MAX_CAP (2^31 - 1
+ * bytes) sits above the longest UTF-8 encoding of a string at this limit
+ * (three bytes per BMP unit, four per astral pair: under 1.7 GiB). The
+ * macro is overridable so runtime tests can force the limit with a small
+ * value. */
+#ifndef SCR_STR_MAX_UNITS
+#define SCR_STR_MAX_UNITS ((size_t)UINT32_C(0x1fffffe8))
+#endif
+
+/* Whether a string holding `units` UTF-16 code units fits the maximum
+ * length. */
+static inline bool scr_str_units_fit(size_t units) { return units <= SCR_STR_MAX_UNITS; }
+
 static inline ScrStr *scr_str_retain(ScrStr *s) {
   if (s->rc != SIZE_MAX) s->rc++;
   return s;
@@ -344,6 +361,8 @@ ScrStr *scr_str_concat_mixed_move(ScrStr *head, ScrStr *const *parts, const doub
 ScrStr *scr_str_concat_f64(ScrStr *a, double x);
 
 bool scr_str_eq(ScrStr *a, ScrStr *b);
+/* The position of `key` among `count` names, or -1 (the compiler's tables of member names). */
+int32_t scr_key_index(ScrStr *key, ScrStr *const *names, int32_t count);
 
 /* memcmp byte order == code-point order, which differs from JS UTF-16
  * code-unit order for non-BMP characters against U+E000..U+FFFF and for
@@ -351,8 +370,16 @@ bool scr_str_eq(ScrStr *a, ScrStr *b);
  * scr_str_cmp_u16. */
 int scr_str_cmp(ScrStr *a, ScrStr *b);
 /* a.localeCompare(b) with no locales/options: Node's root-locale order for
- * Latin-script text, code-point order outside it (scr_string.c). */
+ * Latin-script text; outside it the host's collation when there is a host
+ * (scr_host_locale_compare), else code-point order (scr_string.c). */
 double scr_str_locale_compare(ScrStr *a, ScrStr *b);
+/* The host's `Intl.Collator(locales, options).compare(a, b)`; NULL in a
+ * program without a host. Locales and options are ScrDyn values, NULL for
+ * undefined. False when the host has no collation (no exception is left
+ * pending when both are NULL). */
+extern bool (*scr_host_locale_compare)(ScrStr *a, ScrStr *b, const void *locales, const void *options, double *out);
+/* The same with `numeric` and `sensitivity` (scr_string.c has the encoding). */
+double scr_str_locale_compare_with(ScrStr *a, ScrStr *b, double options);
 
 /* ECMAScript string ordering: compare UTF-16 code units even though ScrStr
  * stores WTF-8. Returns <0, 0, >0. */

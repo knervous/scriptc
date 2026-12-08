@@ -1480,15 +1480,54 @@ function lowerNetServerMethodCall(lowerer: Lowerer, call: ts.CallExpression,
       lowerer.noLowering(`address with ${args.length} arguments`, call, "address() takes no arguments");
     }
     const result = lowerer.mapTypeOf(lowerer.typeOf(call));
-    if (!result || !isAddressInfoRecord(lowerer, result)) {
+    if (result && isAddressInfoRecord(lowerer, result)) {
+      const receiver = coerceToHandle(lowerer, access.expression, NETSERVER_T);
+      return { kind: "libCall", fn: "net.serverAddress", args: [receiver], type: result, loc };
+    }
+    // @types/node's `string | AddressInfo | null`: the record while the server listens, null otherwise, as Node
+    // answers. The string arm is a Unix-socket server's path, and this frontend lowers no listen(path).
+    const arms = result?.kind === "union" ? (lowerer.unions.get(result.unionId)?.arms ?? []) : [];
+    const record = arms.find((arm) => isAddressInfoRecord(lowerer, arm));
+    const nullTag = result?.kind === "union" ? lowerer.armTag(result.unionId, NULL_T) : -1;
+    if (!result || result.kind !== "union" || record === undefined || nullTag < 0) {
       lowerer.noLowering(
         "address() where the result is not the {address, family, port} record",
         call,
         "the AddressInfo shape is the supported result",
       );
     }
+    const unionId = result.unionId;
     const receiver = coerceToHandle(lowerer, access.expression, NETSERVER_T);
-    return { kind: "libCall", fn: "net.serverAddress", args: [receiver], type: result, loc };
+    const local = lowerer.declareHiddenLocal("%addressServer", NETSERVER_T);
+    const server = varRef(local.id, NETSERVER_T, loc);
+    return {
+      kind: "seqExpr",
+      stmts: [{ kind: "varDecl", localId: local.id, init: receiver, loc }],
+      result: {
+        kind: "ternary",
+        cond: { kind: "libCall", fn: "net.serverListening", args: [server], type: BOOL, loc },
+        then: {
+          kind: "unionWrap",
+          unionId,
+          tag: lowerer.armTag(unionId, record),
+          value: { kind: "libCall", fn: "net.serverAddress", args: [server], type: record, loc },
+          type: result,
+          loc,
+        },
+        else_: {
+          kind: "unionWrap",
+          unionId,
+          tag: nullTag,
+          value: { kind: "unitLit", unit: "null", type: NULL_T, loc },
+          type: result,
+          loc,
+        },
+        type: result,
+        loc,
+      },
+      type: result,
+      loc,
+    };
   }
   lowerer.noLowering(
     `Server.${name}`,

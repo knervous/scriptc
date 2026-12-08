@@ -458,9 +458,9 @@
       "apiEntries": 280,
       "static": {
         "supported": 7,
-        "partial": 98,
+        "partial": 100,
         "refused": 0,
-        "not-implemented": 175,
+        "not-implemented": 173,
         "by-design": 0,
         "unreviewed": 0,
         "not-applicable": 0
@@ -36731,9 +36731,9 @@
         "inherited": true
       },
       "static": {
-        "status": "not-implemented",
-        "detail": "No static compiler lowering is registered for this API yet.",
-        "verification": "registry-gap"
+        "status": "partial",
+        "detail": "Implemented for the call shapes accepted by the compiler lowering.",
+        "verification": "test-backed"
       },
       "dynamic": {
         "status": "partial",
@@ -37095,9 +37095,9 @@
         "inherited": true
       },
       "static": {
-        "status": "not-implemented",
-        "detail": "No static compiler lowering is registered for this API yet.",
-        "verification": "registry-gap"
+        "status": "partial",
+        "detail": "Implemented for the call shapes accepted by the compiler lowering.",
+        "verification": "test-backed"
       },
       "dynamic": {
         "status": "partial",

@@ -176,6 +176,11 @@ static void scr_dyn_display_buf(ScrJsonBuf *b, const ScrDyn *d, bool to_string) 
     scr_dyn_isl_tostr_buf(b, d);
     return;
   case SCR_DYN_TYPED_REF: {
+    bool converted = false;
+    ScrDyn *primitive = to_string ? scr_dyn_class_primitive(d, "string", &converted) : NULL;
+    if (primitive) scr_dyn_display_buf(b, primitive, to_string);
+    scr_dyn_release(primitive);
+    if (converted) return;
     /* ToString of a class instance that converts through
      * Object.prototype.toString shows its Symbol.toStringTag getter's
      * string. */
@@ -222,6 +227,60 @@ static void dyn_throw_not_fn(const char *what) {
   scr_jb_puts(&b, what);
   scr_jb_puts(&b, " is not a function");
   scr_throw_error(SCR_ERR_TYPE, scr_jb_finish(&b));
+}
+
+/* Whether String.prototype defines `method` (Symbol keys aside). */
+static bool dyn_string_prototype_defines(const char *method) {
+  static const char *const names[] = {
+    "anchor", "at", "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt", "concat", "constructor", "endsWith",
+    "fixed", "fontcolor", "fontsize", "includes", "indexOf", "isWellFormed", "italics", "lastIndexOf", "link", "localeCompare",
+    "match", "matchAll", "normalize", "padEnd", "padStart", "repeat", "replace", "replaceAll", "search", "slice", "small",
+    "split", "startsWith", "strike", "sub", "substr", "substring", "sup", "toLocaleLowerCase", "toLocaleUpperCase",
+    "toLowerCase", "toString", "toUpperCase", "toWellFormed", "trim", "trimEnd", "trimLeft", "trimRight", "trimStart", "valueOf",
+  };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    if (strcmp(method, names[i]) == 0) return true;
+  return false;
+}
+
+/* A call of a member Object.prototype gives the receiver (`o.hasOwnProperty(k)`,
+ * `n.toString(16)`), made when the receiver's own chain has no such member.
+ * `self` is the value the program called it on. Answers through `*handled`. */
+static ScrDyn *dyn_inherited_call(ScrDyn *recv, ScrDyn *self, const char *method, ScrDyn *const *args, size_t argc,
+                                  const char *what, bool *handled) {
+  size_t len = strlen(method);
+  *handled = true;
+  if (recv->kind != SCR_DYN_OBJ && recv->kind != SCR_DYN_PROXY) {
+    ScrStr *name = scr_str_new(what, strlen(what));
+    bool text = len == 8 && memcmp(method, "toString", 8) == 0;
+    if (text || (len == 14 && memcmp(method, "toLocaleString", 14) == 0 && recv->kind != SCR_DYN_NUM)) {
+      ScrStr *str = scr_dyn_to_string_argument(recv, text && argc ? args[0] : scr_dyn_undefined(), name);
+      scr_str_release(name);
+      if (!str || scr_exc_pending()) { scr_str_release(str); return NULL; }
+      ScrDyn *result = scr_dyn_new_str(str); /* retains */
+      scr_str_release(str);
+      return result;
+    }
+    if (len == 7 && memcmp(method, "valueOf", 7) == 0) {
+      ScrDyn *result = scr_dyn_value_of(recv, name);
+      scr_str_release(name);
+      return result;
+    }
+    scr_str_release(name);
+  }
+  ScrStr *key = scr_str_new(method, len);
+  ScrDyn *member = scr_dyn_inherited_member(recv, key);
+  scr_str_release(key);
+  if (member && !scr_exc_pending() && scr_dyn_is_callable(member)) {
+    scr_dyn_this_push_dyn(self);
+    ScrDyn *result = scr_dyn_call(member, args, argc, what);
+    scr_dyn_this_pop();
+    scr_dyn_release(member);
+    return result;
+  }
+  scr_dyn_release(member);
+  *handled = scr_exc_pending();
+  return NULL;
 }
 
 static void dyn_throw_unsupported(const char *proto, const char *method) {
@@ -272,16 +331,18 @@ static ScrDyn *dyn_call_cb(ScrDyn *cb, ScrDyn *item, size_t i, ScrDyn *recv) {
   return r;
 }
 
-/* The callable-callback gate: JS's "<String(cb)> is not a function". */
+/* Whether scr_dyn_call can call `cb`. An ENGINE function counts: scr_dyn_call's JSVAL arm routes it, converting the
+ * checked-dynamic tree element arguments per the uniform crossing. */
+static bool dyn_cb_callable(ScrDyn *cb) {
+  return scr_dyn_is_callable(cb) || (cb->kind == SCR_DYN_JSVAL && scr_dyn_isl_typeof_is(cb, "function"));
+}
+
+/* The callable-callback gate: JS's "<String(cb)> is not a function". A wrapped
+ * NON-function falls through to the display path: String(cb) renders through
+ * the engine, exactly Node's message. */
 static bool dyn_cb_check(ScrDyn *const *args, size_t argc) {
   ScrDyn *cb = argc > 0 ? args[0] : scr_dyn_undefined();
-  if (scr_dyn_is_callable(cb)) return true;
-  /* An ENGINE function is callable — scr_dyn_call's JSVAL arm routes it
-   * (the loops below call through scr_dyn_call, which converts the checked-dynamic tree
-   * element arguments per the uniform crossing). A wrapped NON-function
-   * falls through to the display path: String(cb) renders through the
-   * engine, exactly Node's message. */
-  if (cb->kind == SCR_DYN_JSVAL && scr_dyn_isl_typeof_is(cb, "function")) return true;
+  if (dyn_cb_callable(cb)) return true;
   ScrJsonBuf b;
   scr_jb_init(&b);
   scr_dyn_display_buf(&b, cb, false);
@@ -426,6 +487,31 @@ static ScrDyn *dyn_borrow_item(ScrDyn *recv, size_t index) {
   ScrDyn *value = dyn_borrow_get(recv, key);
   scr_str_release(key);
   return value;
+}
+
+/* A plain list inside a method that calls back. The callback can hand the
+ * list to typed code, and then it is a capsule of a typed list
+ * (scr_dyn_adopt_whole): its length, an element (+1), and an element's
+ * write (`value` moves in) through whatever it is now. */
+static size_t dyn_loop_len(ScrDyn *recv) {
+  if (recv->kind == SCR_DYN_ARR) return recv->v.arr.len;
+  size_t len = 0;
+  return dyn_borrow_length(recv, &len) ? len : 0;
+}
+static ScrDyn *dyn_loop_item(ScrDyn *recv, size_t index) {
+  return recv->kind == SCR_DYN_ARR ? scr_dyn_retain(recv->v.arr.items[index]) : dyn_borrow_item(recv, index);
+}
+static void dyn_loop_set(ScrDyn *recv, size_t index, ScrDyn *value) {
+  if (recv->kind == SCR_DYN_ARR) {
+    ScrDyn *old = recv->v.arr.items[index];
+    recv->v.arr.items[index] = value;
+    scr_dyn_release(old);
+    return;
+  }
+  ScrStr *key = dyn_borrow_key(index);
+  scr_dyn_key_set(recv, key, value);
+  scr_str_release(key);
+  scr_dyn_release(value);
 }
 
 ScrDyn *scr_dyn_array_proto_call(ScrDyn *recv, ScrStr *method, ScrDyn *args) {
@@ -686,13 +772,8 @@ static bool dyn_arr_sort(ScrDyn *recv, ScrDyn *cmp) {
      * the current length (a shrinking comparator) just release. */
     for (size_t i = 0; i < count + undefined; i++) {
       ScrDyn *next = i < count ? (ScrDyn *)(uintptr_t)work[i] : scr_dyn_retain(scr_dyn_undefined());
-      if (i < recv->v.arr.len) {
-        ScrDyn *old = recv->v.arr.items[i];
-        recv->v.arr.items[i] = next;
-        scr_dyn_release(old);
-      } else {
-        scr_dyn_release(next);
-      }
+      if (i < dyn_loop_len(recv)) dyn_loop_set(recv, i, next);
+      else scr_dyn_release(next);
     }
   } else {
     for (size_t i = 0; i < count; i++) scr_dyn_release((ScrDyn *)(uintptr_t)work[i]);
@@ -887,8 +968,16 @@ ScrDyn *scr_dyn_prepare_method(ScrDyn *recv, const char *method) {
   ScrDyn *own_protocol = NULL;
   if (dyn_fn_own_protocol_member(recv, method, &own_protocol)) return own_protocol;
 #endif
-  if (recv->kind == SCR_DYN_OBJ)
-    return scr_dyn_obj_read(recv, method, strlen(method));
+  if (recv->kind == SCR_DYN_OBJ) {
+    ScrDyn *read = scr_dyn_obj_read(recv, method, strlen(method));
+    if (scr_exc_pending() || (read && read->kind != SCR_DYN_UNDEF)) return read;
+    /* Absent on the object's own chain: the member Object.prototype gives
+     * it (`o.hasOwnProperty(k)`), if any. */
+    ScrStr *key = scr_str_new(method, strlen(method));
+    ScrDyn *member = scr_dyn_inherited_read(recv, key, read ? read : scr_dyn_retain(scr_dyn_undefined()));
+    scr_str_release(key);
+    return member;
+  }
   if (recv->kind == SCR_DYN_ARR && (recv->v.arr.properties || recv->prototype))
     return scr_dyn_arr_custom_member(recv, method, strlen(method));
   if (recv->kind == SCR_DYN_PROXY) {
@@ -915,6 +1004,147 @@ ScrDyn *scr_dyn_invoke_prepared(ScrDyn *recv, ScrDyn *callee, const char *method
   ScrDyn *result = scr_dyn_call(callee, args, argc, what);
   scr_dyn_this_pop();
   return result;
+}
+
+static bool dyn_is_regex(const ScrDyn *value);
+static ScrDyn *dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args, size_t argc);
+
+/* s.replace / s.replaceAll of a string pattern with a function replacement:
+ * fn(match, offset, s) for each occurrence. */
+static ScrDyn *dyn_string_replace_call(ScrDyn *recv, ScrStr *pattern, ScrDyn *fn, bool all) {
+  ScrStr *s = recv->v.str;
+  double len = scr_str_utf16_len(s), step = scr_str_utf16_len(pattern), from = 0;
+  ScrStr *acc = scr_str_new("", 0);
+  for (double at = scr_str_index_of(s, pattern, 0); at >= 0;) {
+    ScrDyn *args[3] = {scr_dyn_new_str(pattern), scr_dyn_new_num(at), scr_dyn_retain(recv)};
+    ScrDyn *result = scr_dyn_call(fn, args, 3, "replacer");
+    for (size_t i = 0; i < 3; i++) scr_dyn_release(args[i]);
+    ScrStr *text = result ? scr_dyn_string_coerce_js(result) : NULL;
+    scr_dyn_release(result);
+    if (!text) { scr_str_release(acc); return NULL; }
+    ScrStr *gap = scr_str_slice(s, from, at);
+    ScrStr *joined = scr_str_concat(acc, gap);
+    scr_str_release(acc);
+    scr_str_release(gap);
+    acc = scr_str_concat(joined, text);
+    scr_str_release(joined);
+    scr_str_release(text);
+    from = at + step;
+    double next = at + (step > 0 ? step : 1);
+    if (!all || next > len) break;
+    at = scr_str_index_of(s, pattern, next);
+  }
+  ScrStr *tail = scr_str_slice(s, from, len);
+  ScrStr *joined = scr_str_concat(acc, tail);
+  scr_str_release(acc);
+  scr_str_release(tail);
+  ScrDyn *r = scr_dyn_new_str(joined);
+  scr_str_release(joined);
+  return r;
+}
+
+/* The String.prototype methods that take a search value, for the arguments
+ * the fast paths do not read: a RegExp, a function replacement, a value that
+ * needs ToString. `*handled` is false when the caller should go on. */
+static ScrDyn *dyn_string_pattern_method(ScrDyn *recv, const char *method, ScrDyn *const *args, size_t argc,
+                                         const char *what, bool *handled) {
+  *handled = false;
+  ScrDyn *pattern = argc ? args[0] : scr_dyn_undefined();
+  bool replace = false, split = false, search = false;
+  switch (method[0]) {
+    case 'm':
+      search = dyn_name_is(method, "match") || dyn_name_is(method, "matchAll");
+      if (!search) return NULL;
+      break;
+    case 'r':
+      replace = dyn_name_is(method, "replace") || dyn_name_is(method, "replaceAll");
+      if (!replace) return NULL;
+      break;
+    case 's':
+      search = dyn_name_is(method, "search");
+      split = dyn_name_is(method, "split");
+      if (!search && !split && !dyn_name_is(method, "startsWith")) return NULL;
+      break;
+    case 'e':
+      if (!dyn_name_is(method, "endsWith")) return NULL;
+      break;
+    case 'i':
+      if (!dyn_name_is(method, "indexOf") && !dyn_name_is(method, "includes")) return NULL;
+      break;
+    case 'l':
+      if (!dyn_name_is(method, "lastIndexOf") && !dyn_name_is(method, "localeCompare")) return NULL;
+      break;
+    default:
+      return NULL;
+  }
+  if (search || ((replace || split) && dyn_is_regex(pattern))) {
+    *handled = true;
+    ScrDyn *out = dyn_regex_string_method(recv->v.str, method, args, argc);
+    if (!out || !dyn_name_is(method, "matchAll")) return out;
+    ScrDyn *rows = scr_dyn_invoke(out, "values", NULL, 0, what);
+    scr_dyn_release(out);
+    return rows;
+  }
+  if (!replace && !split) {
+    if (pattern->kind == SCR_DYN_STR) return NULL;
+    *handled = true;
+    if ((dyn_name_is(method, "includes") || method[0] == 's' || method[0] == 'e') && dyn_is_regex(pattern)) {
+      char message[96];
+      int length = snprintf(message, sizeof message,
+                            "First argument to String.prototype.%s must not be a regular expression", method);
+      scr_throw_error_msg(SCR_ERR_TYPE, message, (size_t)length);
+      return NULL;
+    }
+    ScrStr *text = scr_dyn_string_coerce_js(pattern);
+    if (!text) return NULL;
+    ScrDyn *converted[4] = {scr_dyn_new_str(text)};
+    size_t n = argc > 4 ? 4 : argc ? argc : 1;
+    for (size_t i = 1; i < n; i++) converted[i] = args[i];
+    scr_str_release(text);
+    ScrDyn *out = scr_dyn_invoke(recv, method, converted, n, what);
+    scr_dyn_release(converted[0]);
+    return out;
+  }
+  if (split && argc <= 1 && (pattern->kind == SCR_DYN_STR || pattern->kind == SCR_DYN_UNDEF)) return NULL;
+  *handled = true;
+  if (split) {
+    double limit = 4294967295.0;
+    if (argc > 1 && args[1]->kind != SCR_DYN_UNDEF && !scr_dyn_number_coerce_js(args[1], &limit)) return NULL;
+    ScrStr *separator = scr_dyn_string_coerce_js(pattern);
+    if (!separator) return NULL;
+    ScrDyn *out = scr_dyn_new_arr();
+    if (pattern->kind == SCR_DYN_UNDEF) {
+      if (limit != 0) scr_dyn_arr_push(out, scr_dyn_retain(recv));
+    } else {
+      ScrArr *parts = scr_str_split_limit(recv->v.str, separator, limit);
+      size_t n = (size_t)scr_arr_len(parts);
+      for (size_t i = 0; i < n; i++) {
+        ScrStr *part = scr_arr_get_ref(parts, (double)i);
+        scr_dyn_arr_push(out, scr_dyn_new_str(part));
+        scr_str_release(part);
+      }
+      scr_arr_release(parts);
+    }
+    scr_str_release(separator);
+    return out;
+  }
+  bool all = dyn_name_is(method, "replaceAll");
+  ScrStr *text = scr_dyn_string_coerce_js(pattern);
+  if (!text) return NULL;
+  ScrDyn *with = argc > 1 ? args[1] : scr_dyn_undefined();
+  ScrDyn *out = NULL;
+  if (scr_dyn_is_callable(with)) out = dyn_string_replace_call(recv, text, with, all);
+  else {
+    ScrStr *rep = scr_dyn_string_coerce_js(with);
+    if (rep) {
+      ScrStr *done = scr_str_replace_literal(recv->v.str, text, rep, all);
+      out = scr_dyn_new_str(done);
+      scr_str_release(done);
+      scr_str_release(rep);
+    }
+  }
+  scr_str_release(text);
+  return out;
 }
 
 ScrDyn *scr_dyn_invoke(ScrDyn *recv, const char *method,
@@ -1208,9 +1438,10 @@ static ScrDyn *dyn_arr_callback_method(ScrDyn *recv, int mid, ScrDyn *const *arg
     ScrDyn *visible_recv = callback_recv ? callback_recv : recv;
     for (size_t i = len; i > 0; i--) {
       size_t index = i - 1;
-      ScrDyn *item = index < recv->v.arr.len
-        ? scr_dyn_retain(recv->v.arr.items[index])
+      ScrDyn *item = index < dyn_loop_len(recv)
+        ? dyn_loop_item(recv, index)
         : scr_dyn_retain(scr_dyn_undefined());
+      if (!item) return NULL;
       ScrDyn *result = dyn_call_cb(args[0], item, index, visible_recv);
       if (!result) { scr_dyn_release(item); return NULL; }
       bool matched = scr_dyn_truthy(result);
@@ -1242,9 +1473,9 @@ static ScrDyn *dyn_arr_callback_method(ScrDyn *recv, int mid, ScrDyn *const *arg
     ScrDyn *visible_recv = callback_recv ? callback_recv : recv;
     for (size_t step = 0; step < n; step++) {
       size_t i = step;
-      if (i >= recv->v.arr.len) continue;
-      ScrDyn *item = scr_dyn_retain(recv->v.arr.items[i]);
-      ScrDyn *r = dyn_call_cb(cb, item, i, visible_recv);
+      if (i >= dyn_loop_len(recv)) continue;
+      ScrDyn *item = dyn_loop_item(recv, i);
+      ScrDyn *r = item ? dyn_call_cb(cb, item, i, visible_recv) : NULL;
       if (!r) { scr_dyn_release(item); scr_dyn_release(out); return NULL; }
       if ((mid == DYN_M_map)) {
         scr_dyn_arr_push(out, r); /* ownership moves in */
@@ -1279,7 +1510,7 @@ static ScrDyn *dyn_arr_callback_method(ScrDyn *recv, int mid, ScrDyn *const *arg
     ScrDyn *cb = args[0];
     ScrDyn *out = scr_dyn_new_arr();
     size_t n = recv->v.arr.len;
-    for (size_t i = 0; i < n && i < recv->v.arr.len; i++) {
+    for (size_t i = 0; i < n && i < dyn_loop_len(recv); i++) {
       if (!dyn_borrow_present(recv, i)) { if (scr_exc_pending()) { scr_dyn_release(out); return NULL; } continue; }
       ScrDyn *item = dyn_borrow_item(recv, i);
       if (!item) { scr_dyn_release(out); return NULL; }
@@ -1327,6 +1558,31 @@ static ScrDyn *dyn_arr_callback_method(ScrDyn *recv, int mid, ScrDyn *const *arg
   return NULL;
 }
 
+/* The array methods whose answer holds what the callback returned. Over an
+ * island array a compiled callback's results would cross into the island
+ * and back, where a compiled record becomes an island object its own type
+ * no longer accepts; the loop here keeps them as they are. */
+static bool dyn_keeps_callback_results(int mid) {
+  return mid == DYN_M_map || mid == DYN_M_flatMap || mid == DYN_M_reduce || mid == DYN_M_reduceRight;
+}
+
+/* An island array's elements as a dyn array (+1); NULL for another island
+ * value and for an array with holes, which the island's own methods skip. */
+static ScrDyn *dyn_isl_dense_view(ScrDyn *recv) {
+  ScrDyn *view = scr_dyn_isl_array_view(recv);
+  if (!view) return NULL;
+  for (size_t i = 0; i < view->v.arr.len; i++) {
+    if (view->v.arr.items[i]->kind != SCR_DYN_UNDEF) continue;
+    ScrStr *key = dyn_borrow_key(i);
+    bool present = scr_dyn_jsval_ops()->has(recv->v.jsval.cell, key) > 0;
+    scr_str_release(key);
+    if (present) continue;
+    scr_dyn_release(view);
+    return NULL;
+  }
+  return view;
+}
+
 static ScrDyn *scr_dyn_invoke_impl(
     ScrDyn *recv, const char *method, int mid, ScrDyn *const *args, size_t argc,
     const char *what, ScrDyn *callback_recv) {
@@ -1362,6 +1618,15 @@ static ScrDyn *scr_dyn_invoke_impl(
    * and the result wraps back scalar-normalized. `what` is unused — the
    * engine's message names the failure. */
   if (recv->kind == SCR_DYN_JSVAL) {
+    if (argc && args[0]->kind == SCR_DYN_FUNC && dyn_keeps_callback_results(mid)) {
+      ScrDyn *view = dyn_isl_dense_view(recv);
+      if (view) {
+        ScrDyn *result = scr_dyn_invoke_impl(view, method, mid, args, argc, what, recv);
+        scr_dyn_release(view);
+        return result;
+      }
+      if (scr_exc_pending()) return NULL;
+    }
     return scr_dyn_jsval_ops()->invoke(recv->v.jsval.cell, method, args, argc, what);
   }
   if (recv->kind == SCR_DYN_PROXY) {
@@ -1453,7 +1718,14 @@ static ScrDyn *scr_dyn_invoke_impl(
       scr_dyn_release(m);
       return r;
     }
+    bool absent = !m || m->kind == SCR_DYN_UNDEF;
     scr_dyn_release(m);
+    if (scr_exc_pending()) return NULL;
+    if (absent) {
+      bool handled;
+      ScrDyn *inherited = dyn_inherited_call(recv, callback_recv ? callback_recv : recv, method, args, argc, what, &handled);
+      if (handled) return inherited;
+    }
     dyn_throw_not_fn(what);
     return NULL;
   }
@@ -1501,7 +1773,15 @@ static ScrDyn *scr_dyn_invoke_impl(
           scr_dyn_release(own);
           return r;
         }
-        scr_dyn_release(own);
+      }
+      bool absent = !own || own->kind == SCR_DYN_UNDEF;
+      scr_dyn_release(own);
+      if (scr_exc_pending()) return NULL;
+      if (absent) {
+        /* `fn.hasOwnProperty(k)`, a class's own statics included. */
+        bool handled;
+        ScrDyn *inherited = dyn_inherited_call(recv, callback_recv ? callback_recv : recv, method, args, argc, what, &handled);
+        if (handled) return inherited;
       }
     }
     dyn_throw_not_fn(what);
@@ -1520,12 +1800,17 @@ static ScrDyn *scr_dyn_invoke_impl(
     scr_str_release(text);
     return result;
   }
-  if (recv->kind == SCR_DYN_NUM && (mid == DYN_M_toExponential)) {
-    if (argc && args[0]->kind != SCR_DYN_UNDEF) {
-      dyn_throw_unsupported("Number", method);
-      return NULL;
-    }
-    ScrStr *text = scr_num_to_exponential(recv->v.num);
+  /* toPrecision(precision) and toExponential(fractionDigits), as a Number wrapper's (scr_js_wrapper.c): an undefined
+   * argument is the default form (ToString, the shortest mantissa), any other is ToNumber'd first; the formatters
+   * truncate it, print a non-finite receiver as it is, and throw the RangeError outside their range. */
+  if (recv->kind == SCR_DYN_NUM && (mid == DYN_M_toPrecision || mid == DYN_M_toExponential)) {
+    bool present = argc > 0 && args[0]->kind != SCR_DYN_UNDEF;
+    double digits = 0;
+    if (present && !scr_dyn_number_coerce_js(args[0], &digits)) return NULL;
+    ScrStr *text = mid == DYN_M_toPrecision ? scr_num_to_precision(recv->v.num, digits, present)
+                   : present ? scr_num_to_exponential_digits(recv->v.num, digits)
+                             : scr_num_to_exponential(recv->v.num);
+    if (scr_exc_pending()) { scr_str_release(text); return NULL; }
     ScrDyn *result = scr_dyn_new_str(text);
     scr_str_release(text);
     return result;
@@ -1533,6 +1818,9 @@ static ScrDyn *scr_dyn_invoke_impl(
 
   if (recv->kind == SCR_DYN_STR) {
     ScrStr *s = recv->v.str;
+    bool pattern_handled;
+    ScrDyn *pattern_result = dyn_string_pattern_method(recv, method, args, argc, what, &pattern_handled);
+    if (pattern_handled) return pattern_result;
     if ((mid == DYN_M_slice)) {
       double start = dyn_index_arg(args, argc, 0, 0, what);
       if (scr_exc_pending()) return NULL;
@@ -1556,8 +1844,21 @@ static ScrDyn *scr_dyn_invoke_impl(
       scr_str_release(unit);
       return r;
     }
-    if ((mid == DYN_M_concat) ||
-        (mid == DYN_M_indexOf) || (mid == DYN_M_lastIndexOf) ||
+    if (mid == DYN_M_concat) {
+      ScrStr *acc = scr_str_retain(s);
+      for (size_t i = 0; i < argc; i++) {
+        ScrStr *part = scr_dyn_string_coerce_js(args[i]);
+        if (!part) { scr_str_release(acc); return NULL; }
+        ScrStr *joined = scr_str_concat(acc, part);
+        scr_str_release(acc);
+        scr_str_release(part);
+        acc = joined;
+      }
+      ScrDyn *r = scr_dyn_new_str(acc); /* retains */
+      scr_str_release(acc);
+      return r;
+    }
+    if ((mid == DYN_M_indexOf) || (mid == DYN_M_lastIndexOf) ||
         (mid == DYN_M_includes)) {
       if (((mid == DYN_M_indexOf) || (mid == DYN_M_lastIndexOf) ||
            (mid == DYN_M_includes)) &&
@@ -1572,8 +1873,8 @@ static ScrDyn *scr_dyn_invoke_impl(
       return NULL;
     }
     /* The common String.prototype methods, with string (and index) arguments: an island-held or untyped string's
-     * methods (the typed path calls the same runtime functions). Another argument kind (a RegExp pattern, a
-     * replacer function, a `$` pattern in a replacement) is the loud unsupported answer. */
+     * methods (the typed path calls the same runtime functions). dyn_string_pattern_method has already answered the
+     * pattern methods and converted the other search arguments. */
     ScrStr *arg0 = argc >= 1 && args[0]->kind == SCR_DYN_STR ? args[0]->v.str : NULL;
     bool arg0_absent = argc == 0 || args[0]->kind == SCR_DYN_UNDEF;
     ScrStr *str_result = NULL;
@@ -1582,7 +1883,41 @@ static ScrDyn *scr_dyn_invoke_impl(
     else if (dyn_name_is(method, "trimEnd") || dyn_name_is(method, "trimRight")) str_result = scr_str_trim_end(s);
     else if (dyn_name_is(method, "toLowerCase")) str_result = scr_str_to_lower(s);
     else if (dyn_name_is(method, "toUpperCase")) str_result = scr_str_to_upper(s);
-    else if (dyn_name_is(method, "toString")) return scr_dyn_retain(recv);
+    else if (dyn_name_is(method, "toString") || dyn_name_is(method, "valueOf")) return scr_dyn_retain(recv);
+    /* The default locale: an explicit one is the loud unsupported answer. */
+    else if (dyn_name_is(method, "toLocaleLowerCase") && arg0_absent) str_result = scr_str_to_lower(s);
+    else if (dyn_name_is(method, "toLocaleUpperCase") && arg0_absent) str_result = scr_str_to_upper(s);
+    else if (dyn_name_is(method, "localeCompare") && arg0 && (argc < 2 || args[1]->kind == SCR_DYN_UNDEF) &&
+             (argc < 3 || args[2]->kind == SCR_DYN_UNDEF))
+      return scr_dyn_new_num(scr_str_locale_compare(s, arg0));
+    /* With locales or options: the host's collation, else the unsupported answer below. */
+    else if (dyn_name_is(method, "localeCompare") && arg0 && scr_host_locale_compare) {
+      double order;
+      if (!scr_host_locale_compare(s, arg0, args[1], argc > 2 ? args[2] : NULL, &order)) return NULL;
+      return scr_dyn_new_num(order);
+    }
+    else if (dyn_name_is(method, "codePointAt")) {
+      double at = dyn_index_arg(args, argc, 0, 0, what);
+      if (scr_exc_pending()) return NULL;
+      if (at < 0 || at >= scr_str_utf16_len(s)) return scr_dyn_retain(scr_dyn_undefined());
+      double lead = scr_str_char_code_at(s, at);
+      double trail = lead >= 0xD800 && lead < 0xDC00 ? scr_str_char_code_at(s, at + 1) : 0;
+      return scr_dyn_new_num(trail >= 0xDC00 && trail < 0xE000 ? (lead - 0xD800) * 1024 + (trail - 0xDC00) + 0x10000 : lead);
+    }
+    else if (dyn_name_is(method, "normalize") && (arg0 || arg0_absent)) {
+      ScrStr *form = arg0 ? scr_str_retain(arg0) : scr_str_new("NFC", 3);
+      str_result = scr_str_normalize(s, form);
+      scr_str_release(form);
+      if (!str_result) return NULL;
+    }
+    else if (dyn_name_is(method, "substr")) {
+      double start = dyn_index_arg(args, argc, 0, 0, what);
+      if (scr_exc_pending()) return NULL;
+      bool has_length = argc >= 2 && args[1]->kind != SCR_DYN_UNDEF;
+      double length = dyn_index_arg(args, argc, 1, 0, what);
+      if (scr_exc_pending()) return NULL;
+      str_result = scr_str_substr(s, start, length, has_length);
+    }
     else if (dyn_name_is(method, "startsWith") && arg0) {
       double position = dyn_index_arg(args, argc, 1, 0, what);
       if (scr_exc_pending()) return NULL;
@@ -1633,64 +1968,19 @@ static ScrDyn *scr_dyn_invoke_impl(
       }
       scr_arr_release(parts);
       return out;
-    } else if ((dyn_name_is(method, "replace") || dyn_name_is(method, "replaceAll")) && arg0 && argc >= 2 &&
-               args[1]->kind == SCR_DYN_STR && !memchr(args[1]->v.str->data, '$', args[1]->v.str->len)) {
-      /* A string pattern and a literal replacement: the first (or every) occurrence, left to right. */
-      bool all = dyn_name_is(method, "replaceAll");
-      ScrStr *with = args[1]->v.str;
-      double len = scr_str_utf16_len(s), step = scr_str_utf16_len(arg0);
-      ScrStr *acc = scr_str_new("", 0);
-      double from = 0;
-      for (;;) {
-        double at = scr_str_index_of(s, arg0, from);
-        if (at < 0 || at > len) break;
-        ScrStr *head = scr_str_slice(s, from, at);
-        ScrStr *joined = scr_str_concat(acc, head);
-        scr_str_release(acc);
-        scr_str_release(head);
-        acc = scr_str_concat(joined, with);
-        scr_str_release(joined);
-        from = at + step;
-        if (!all) break;
-        if (step == 0) {
-          /* An empty pattern matches between every code unit: carry one across. */
-          if (from >= len) { from = len + 1; break; }
-          ScrStr *unit = scr_str_slice(s, from, from + 1);
-          ScrStr *grown = scr_str_concat(acc, unit);
-          scr_str_release(acc);
-          scr_str_release(unit);
-          acc = grown;
-          from += 1;
-        }
-      }
-      if (from <= len) {
-        ScrStr *tail = scr_str_slice(s, from, len);
-        ScrStr *joined = scr_str_concat(acc, tail);
-        scr_str_release(acc);
-        scr_str_release(tail);
-        acc = joined;
-      }
-      ScrDyn *r = scr_dyn_new_str(acc);
-      scr_str_release(acc);
-      return r;
     }
     if (str_result) {
       ScrDyn *r = scr_dyn_new_str(str_result); /* retains */
       scr_str_release(str_result);
       return r;
     }
-    static const char *const string_proto[] = {
-      "anchor", "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt", "constructor", "endsWith",
-      "fixed", "fontcolor", "fontsize", "isWellFormed", "italics", "link", "localeCompare", "match", "matchAll",
-      "normalize", "padEnd", "padStart", "repeat", "replace", "replaceAll", "search", "small", "split", "startsWith",
-      "strike", "sub", "substr", "substring", "sup", "toLocaleLowerCase", "toLocaleUpperCase", "toWellFormed",
-    };
-    for (size_t i = 0; i < sizeof string_proto / sizeof *string_proto; i++) {
-      if (dyn_name_is(method, string_proto[i])) {
-        dyn_throw_unsupported("String", method);
-        return NULL;
-      }
+    if (dyn_string_prototype_defines(method)) {
+      dyn_throw_unsupported("String", method);
+      return NULL;
     }
+    bool handled;
+    ScrDyn *inherited = dyn_inherited_call(recv, recv, method, args, argc, what, &handled);
+    if (handled) return inherited;
     dyn_throw_not_fn(what);
     return NULL;
   }
@@ -1976,9 +2266,31 @@ static ScrDyn *scr_dyn_invoke_impl(
     if ((mid == DYN_M_join)) {
       ScrJsonBuf b;
       scr_jb_init(&b);
+      /* The result is a JS string: count its UTF-16 units against Node's
+       * maximum and fail with its catchable RangeError instead of growing
+       * past the string capacity. */
+      scr_jb_limit_units(&b);
       ScrStr *separator = argc > 0 && args[0]->kind != SCR_DYN_UNDEF
         ? scr_dyn_string_coerce_js(args[0]) : scr_str_new(",", 1);
-      if (!separator) return NULL; /* nothing written yet */
+      if (!separator) {
+        /* The separator's coercion threw: release the builder and its unit
+         * state, or repeated caught failures would exhaust the state stack
+         * and disable later joins' length checks. */
+        scr_jb_abandon(&b);
+        return NULL;
+      }
+      size_t sep_units = scr_jb_utf16_units(separator->data, separator->len);
+      /* An array with no elements at all evaluates no element coercion, so
+       * the separators can be refused before the loop (a sparse array's
+       * length can be enormous). When elements exist, the loop converts them
+       * in order and an element's exception must win, as Node's does. */
+      if (recv->v.arr.len == 0 && recv->v.arr.properties == NULL && len > 1 &&
+          sep_units > SCR_STR_MAX_UNITS / (len - 1)) {
+        scr_str_release(separator);
+        scr_jb_abandon(&b);
+        scr_jb_string_too_long();
+        return NULL;
+      }
       for (size_t i = 0; i < len; i++) {
         if (i > 0) scr_jb_write(&b, separator->data, separator->len);
         ScrDyn *e = scr_dyn_arr_at(recv, (double)i);
@@ -2141,8 +2453,9 @@ static ScrDyn *scr_dyn_invoke_impl(
       ScrDyn *visible_recv = callback_recv ? callback_recv : recv;
       for (size_t step = 0; step < len; step++) {
         size_t i = backward ? len - 1 - step : step;
-        if (i >= recv->v.arr.len) continue;
-        ScrDyn *item = scr_dyn_retain(recv->v.arr.items[i]);
+        if (i >= dyn_loop_len(recv)) continue;
+        ScrDyn *item = dyn_loop_item(recv, i);
+        if (!item) { scr_dyn_release(acc); return NULL; }
         if (!acc) { acc = item; continue; }
         ScrDyn *index = scr_dyn_new_num((double)i);
         ScrDyn *call_args[] = { acc, item, index, visible_recv };
@@ -2170,7 +2483,7 @@ static ScrDyn *scr_dyn_invoke_impl(
       ScrDyn *cb = args[0];
       ScrDyn *out = scr_dyn_new_arr();
       size_t n = recv->v.arr.len;
-      for (size_t i = 0; i < n && i < recv->v.arr.len; i++) {
+      for (size_t i = 0; i < n && i < dyn_loop_len(recv); i++) {
         if (!dyn_borrow_present(recv, i)) { if (scr_exc_pending()) { scr_dyn_release(out); return NULL; } continue; }
         ScrDyn *item = dyn_borrow_item(recv, i);
         if (!item) { scr_dyn_release(out); return NULL; }
@@ -2217,7 +2530,7 @@ static ScrDyn *scr_dyn_invoke_impl(
     }
     if ((mid == DYN_M_sort)) {
       ScrDyn *cmp = argc > 0 ? args[0] : scr_dyn_undefined();
-      if (cmp->kind != SCR_DYN_UNDEF && cmp->kind != SCR_DYN_FUNC) {
+      if (cmp->kind != SCR_DYN_UNDEF && !dyn_cb_callable(cmp)) {
         /* V8 appends the received value's string image. */
         ScrJsonBuf b;
         scr_jb_init(&b);
@@ -2226,19 +2539,19 @@ static ScrDyn *scr_dyn_invoke_impl(
         scr_throw_error(SCR_ERR_TYPE, scr_jb_finish(&b));
         return NULL;
       }
-      if (len > 1 && !dyn_arr_sort(recv, cmp->kind == SCR_DYN_FUNC ? cmp : NULL)) return NULL;
+      if (len > 1 && !dyn_arr_sort(recv, cmp->kind == SCR_DYN_UNDEF ? NULL : cmp)) return NULL;
       return scr_dyn_retain(recv);
     }
     if ((mid == DYN_M_toSorted)) {
       ScrDyn *cmp = argc > 0 ? args[0] : scr_dyn_undefined();
-      if (cmp->kind != SCR_DYN_UNDEF && cmp->kind != SCR_DYN_FUNC) {
+      if (cmp->kind != SCR_DYN_UNDEF && !dyn_cb_callable(cmp)) {
         static const char message[] = "The comparison function must be either a function or undefined";
         scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
         return NULL;
       }
       ScrDyn *out = scr_dyn_new_arr();
       for (size_t i = 0; i < len; i++) if (!dyn_arr_copy_item(out, recv, i, false)) { scr_dyn_release(out); return NULL; }
-      if (len > 1 && !dyn_arr_sort(out, cmp->kind == SCR_DYN_FUNC ? cmp : NULL)) {
+      if (len > 1 && !dyn_arr_sort(out, cmp->kind == SCR_DYN_UNDEF ? NULL : cmp)) {
         scr_dyn_release(out);
         return NULL;
       }
@@ -2374,8 +2687,13 @@ static ScrDyn *scr_dyn_invoke_impl(
     }
   }
 
-  /* NUM/BOOL/BYTES-remainder: the name is no method of this kind — JS's
-   * own answer. */
+  /* NUM/BOOL/BYTES-remainder: a member Object.prototype gives it, else the
+   * name is no method of this kind — JS's own answer. */
+  {
+    bool handled;
+    ScrDyn *inherited = dyn_inherited_call(recv, callback_recv ? callback_recv : recv, method, args, argc, what, &handled);
+    if (handled) return inherited;
+  }
   dyn_throw_not_fn(what);
   return NULL;
 }
@@ -2602,6 +2920,9 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
     bool compatible = false;
     if (!strcmp(prototype->data, "String")) compatible = receiver->kind != SCR_DYN_UNDEF && receiver->kind != SCR_DYN_NULL;
     else if (!strcmp(prototype->data, "Number")) compatible = receiver->kind == SCR_DYN_NUM;
+    else if (!strcmp(prototype->data, "Boolean")) compatible = receiver->kind == SCR_DYN_BOOL;
+    else if (!strcmp(prototype->data, "BigInt")) compatible = receiver->kind == SCR_DYN_BIGINT;
+    else if (!strcmp(prototype->data, "Symbol")) compatible = receiver->kind == SCR_DYN_SYMBOL;
     else if (receiver->kind == SCR_DYN_HANDLE) {
       const ScrDynHandleOps *ops = scr_dyn_handle_ops_of(receiver);
       compatible = !strcmp(ops->cls, prototype->data);
@@ -2609,6 +2930,11 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
     if (!compatible) {
       static const char message[] = "Builtin prototype method called on incompatible receiver";
       scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
+    } else if (!strcmp(method->data, "valueOf") && receiver->kind != SCR_DYN_HANDLE && receiver->kind != SCR_DYN_STR) {
+      result = scr_dyn_retain(receiver);
+    } else if (!strcmp(method->data, "toString") && (receiver->kind == SCR_DYN_BOOL || receiver->kind == SCR_DYN_SYMBOL)) {
+      ScrStr *value = receiver->kind == SCR_DYN_BOOL ? scr_dyn_string_coerce_js(receiver) : scr_dyn_string_constructor(receiver);
+      if (value) { result = scr_dyn_new_str(value); scr_str_release(value); }
     } else if (!strcmp(method->data, "toString") && receiver->kind == SCR_DYN_NUM) {
       ScrStr *value = scr_dyn_to_string_argument(receiver, argc ? args[0] : scr_dyn_undefined(), method);
       if (value) { result = scr_dyn_new_str(value); scr_str_release(value); }
@@ -2623,8 +2949,7 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
         if (text) {
           ScrDyn *string = scr_dyn_new_str(text);
           scr_str_release(text);
-          if (!strcmp(method->data, "slice")) result = scr_dyn_invoke(string, method->data, args, argc, method->data);
-          else dyn_throw_unsupported("String", method->data);
+          result = scr_dyn_invoke(string, method->data, args, argc, method->data);
           scr_dyn_release(string);
         }
       }
@@ -2850,6 +3175,14 @@ __attribute__((weak)) bool scr_dyn_native_regex_is(const ScrDyn *value) {
   return false;
 }
 __attribute__((weak)) void scr_regex_release(ScrRegex *value) { (void)value; }
+__attribute__((weak)) ScrDyn *scr_dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args,
+                                                          size_t argc) {
+  (void)s;
+  (void)method;
+  (void)args;
+  (void)argc;
+  return NULL;
+}
 static bool dyn_regex_available(void) { return scr_dyn_regex_unit_linked != 0; }
 #else
 extern ScrRegex *scr_regex_new_checked(const ScrDyn *pattern, const ScrDyn *flags)
@@ -2857,11 +3190,21 @@ extern ScrRegex *scr_regex_new_checked(const ScrDyn *pattern, const ScrDyn *flag
 extern ScrDyn *scr_dyn_native_regex(ScrRegex *value) __attribute__((weak));
 extern bool scr_dyn_native_regex_is(const ScrDyn *value) __attribute__((weak));
 extern void scr_regex_release(ScrRegex *value) __attribute__((weak));
+extern ScrDyn *scr_dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args, size_t argc)
+    __attribute__((weak));
 static bool dyn_regex_available(void) {
   return scr_regex_new_checked != NULL && scr_dyn_native_regex != NULL &&
          scr_dyn_native_regex_is != NULL && scr_regex_release != NULL;
 }
 #endif
+
+static bool dyn_is_regex(const ScrDyn *value) { return dyn_regex_available() && scr_dyn_native_regex_is(value); }
+
+static ScrDyn *dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args, size_t argc) {
+  if (dyn_regex_available()) return scr_dyn_regex_string_method(s, method, args, argc);
+  dyn_throw_unsupported("String", method);
+  return NULL;
+}
 
 /* `new RegExp(pattern, flags)` and `RegExp(pattern, flags)` through the
  * interned constructor: the same native engine the regex literals and the
@@ -3054,6 +3397,21 @@ ScrStr *scr_dyn_object_tag_of(const ScrDyn *d) {
  * defines them: types with their own toString or valueOf keep theirs. */
 enum { DYN_INHERIT_VALUE_OF = 1, DYN_INHERIT_TO_STRING = 2, DYN_INHERIT_OWN = 4, DYN_INHERIT_ALL = 7 };
 
+/* A method of String, Number or Boolean.prototype read on a primitive as a value (`typeof value.toFixed`), or NULL. */
+static ScrDyn *dyn_primitive_method(const ScrDyn *d, const ScrStr *key) {
+  static const char *const number[] = { "toExponential", "toFixed", "toLocaleString", "toPrecision", "toString", "valueOf" };
+  const char *owner = d->kind == SCR_DYN_STR ? "String" : d->kind == SCR_DYN_NUM ? "Number" : d->kind == SCR_DYN_BOOL ? "Boolean" : NULL;
+  if (!owner || strcmp(key->data, dyn_s14) == 0) return NULL;
+  bool defined = d->kind == SCR_DYN_STR && dyn_string_prototype_defines(key->data);
+  for (size_t i = d->kind == SCR_DYN_BOOL ? 4 : 0; d->kind != SCR_DYN_STR && i < sizeof number / sizeof *number; i++)
+    if (strcmp(key->data, number[i]) == 0) defined = true;
+  if (!defined) return NULL;
+  ScrStr *prototype = scr_str_new(owner, strlen(owner));
+  ScrDyn *method = scr_dyn_builtin_method(prototype, key);
+  scr_str_release(prototype);
+  return method;
+}
+
 static ScrDyn *dyn_inherited_from(const char *ctor, int methods, const ScrStr *key) {
   if (strcmp(key->data, dyn_s14) == 0) return ctor ? dyn_global_ctor(ctor) : NULL;
   bool applies = (strcmp(key->data, dyn_s23) == 0 && (methods & DYN_INHERIT_VALUE_OF)) ||
@@ -3203,13 +3561,14 @@ ScrDyn *scr_dyn_inherited_member(const ScrDyn *d, const ScrStr *key) {
   case SCR_DYN_STR:
   case SCR_DYN_BOOL:
   case SCR_DYN_BIGINT:
-  case SCR_DYN_SYMBOL:
+  case SCR_DYN_SYMBOL: {
     /* A primitive's wrapper object inherits Object.prototype's own methods
      * (ToObject on the receiver), so `(1).isPrototypeOf({})` answers false
-     * rather than "is not a function". The wrapper's own toString and
-     * valueOf come from the wrapper prototypes, which the primitive
-     * lowerings answer. */
-    return dyn_inherited_from(NULL, DYN_INHERIT_OWN, key);
+     * rather than "is not a function". The wrapper's own methods come from
+     * the wrapper prototypes. */
+    ScrDyn *own = dyn_primitive_method(d, key);
+    return own ? own : dyn_inherited_from(NULL, DYN_INHERIT_OWN, key);
+  }
   default:
     return NULL;
   }

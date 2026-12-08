@@ -12,15 +12,26 @@
  * - `rtc`: `RTCPeerConnection` and its kin. `rtc` brings `net`.
  * - `net`: `fetch` (the page's, and a static fetch), `XMLHttpRequest`, `WebSocket`, `EventSource`,
  *   `navigator.sendBeacon`.
+ * - `wasm`: `WebAssembly` (wasmtime: about 1 MB of host, precompiled modules only). Reached by the global's name, or by
+ *   the string "WebAssembly" anywhere in the program (a computed read spells it somewhere).
+ * - `wasm-jit`: `wasm` with wasmtime's JIT (Cranelift, about 8 MB more), so a module no precompiled file matches (one
+ *   made or downloaded at run time) compiles when it is loaded. Never reached by a name: a program asks for it
+ *   (`--host-features wasm-jit`, or the `wasmJit` option when it reaches `wasm`). It brings `wasm`.
  * - a typed `host:` module: the services the pack lists for it, else every service.
  *
  * A read the pass cannot name (a computed global read, the global object itself used as a value, the native dyn
- * model's opaque global reads) needs every service: the selection is then the pack's full set. */
+ * model's opaque global reads) needs every service but `wasm` (OPAQUE_SERVICES): the selection is then the pack's
+ * full set. `wasm` follows its name alone, so a program that reads globals opaquely and never names WebAssembly links
+ * no wasmtime; one that builds the name from pieces finds `WebAssembly` undefined (--host-features wasm adds it). */
 import type { IrExpr, IrModule, SrcLoc } from "../ir/ir.js";
 import { everyStmtList } from "../ir/traverse.js";
 
-export const HOST_SERVICES = ["window", "gpu", "audio", "net", "rtc"] as const;
+export const HOST_SERVICES = ["window", "gpu", "audio", "net", "rtc", "wasm", "wasm-jit"] as const;
 export type HostService = (typeof HOST_SERVICES)[number];
+
+/** What a read the pass cannot name needs: every service but `wasm` (and its JIT form), which the pass sees by its
+ * name. */
+export const OPAQUE_SERVICES: readonly HostService[] = HOST_SERVICES.filter((s) => s !== "wasm" && s !== "wasm-jit");
 
 /** A service and the services it brings with it. */
 export const HOST_SERVICE_IMPLIES: Readonly<Record<HostService, readonly HostService[]>> = {
@@ -29,6 +40,8 @@ export const HOST_SERVICE_IMPLIES: Readonly<Record<HostService, readonly HostSer
   audio: [],
   net: [],
   rtc: ["net"],
+  wasm: [],
+  "wasm-jit": ["wasm"],
 };
 
 export function isHostService(name: string): name is HostService {
@@ -67,9 +80,12 @@ export const HOST_GLOBAL_SERVICES: Readonly<Record<string, HostService>> = {
   RTCSessionDescription: "rtc",
   RTCIceCandidate: "rtc",
   fetch: "net",
+  // Node's fetch in an Electron app's main process (CompileBaseOptions.nodeFetchModules).
+  scriptcNodeFetch: "net",
   XMLHttpRequest: "net",
   WebSocket: "net",
   EventSource: "net",
+  WebAssembly: "wasm",
 };
 
 /** Member names (on any page value) and the service each needs. */
@@ -104,10 +120,25 @@ const OPAQUE_GLOBAL_FNS = new Set([
 /** Library calls that read one global by its name (their first argument). */
 const NAMED_GLOBAL_FNS = new Set(["global.bindingRead", "global.bindingValue", "global.bindingHas", "dyn.globalConstructor"]);
 
+/** Whether a URL that starts with `text` stays in the app: relative, or of a scheme that is not the network's. A start
+ * too short to tell is not. */
+function staysInApp(text: string): boolean {
+  return /^(?:\/(?![\/\\])[^]|\.\.?\/|[?#]|(?!(?:https?|wss?):)[a-z][a-z0-9+.-]*:)/i.test(text);
+}
+
+/** The text an expression's string starts with, as far as the IR shows it. */
+function leadingText(e: IrExpr | undefined): string {
+  while (e?.kind === "jsMarshal" || e?.kind === "strConcat") e = e.kind === "jsMarshal" ? e.value : e.left;
+  return e?.kind === "strLit" ? e.value : "";
+}
+
 /** What one program reaches. */
 export interface HostReach {
   /** The services the program's names need, before implications. */
   services: HostService[];
+  /** The first use of the network that is not a fetch whose written URL stays in the app: what a page served from the
+   * app's own files or scheme needs the network for (an Electron app). Absent when there is none. */
+  beyondApp?: { name: string; loc: SrcLoc };
   /** The typed `host:` modules it calls. */
   modules: string[];
   /** Why the program needs every service (the first such read), or null. */
@@ -117,16 +148,33 @@ export interface HostReach {
   firstModule: Record<string, SrcLoc>;
 }
 
+/** What two programs linked together reach (a page program and one of its worker pieces). The first one's reads
+ * name a service both need. */
+export function mergeHostReach(a: HostReach, b: HostReach): HostReach {
+  return {
+    services: HOST_SERVICES.filter((s) => a.services.includes(s) || b.services.includes(s)),
+    modules: [...new Set([...a.modules, ...b.modules])].sort(),
+    opaque: a.opaque ?? b.opaque,
+    ...(a.beyondApp ?? b.beyondApp ? { beyondApp: (a.beyondApp ?? b.beyondApp)! } : {}),
+    first: { ...b.first, ...a.first },
+    firstModule: { ...b.firstModule, ...a.firstModule },
+  };
+}
+
 /** The host services a module's IR reaches (the module the backend links). */
 export function hostReach(mod: Pick<IrModule, "functions">): HostReach {
   const services = new Set<HostService>();
   const first: HostReach["first"] = {};
   const firstModule: Record<string, SrcLoc> = {};
   let opaque: HostReach["opaque"] = null;
-  const need = (s: HostService | undefined, name: string, loc: SrcLoc): void => {
+  let beyondApp: HostReach["beyondApp"];
+  // The `fetch` of each call whose URL stays in the app.
+  const inApp = new Set<IrExpr>();
+  const need = (s: HostService | undefined, name: string, loc: SrcLoc, node?: IrExpr): void => {
     if (s === undefined) return;
     services.add(s);
     first[s] ??= { name, loc };
+    if (s === "net" && !(node !== undefined && inApp.has(node))) beyondApp ??= { name: name === "scriptcNodeFetch" ? "fetch" : name, loc };
   };
   const opaqueRead = (what: string, loc: SrcLoc): void => {
     opaque ??= { what, loc };
@@ -140,6 +188,7 @@ export function hostReach(mod: Pick<IrModule, "functions">): HostReach {
       expr: (node) => {
         if (node.kind === "jsOp") {
           const receiver = node.args[0];
+          if (node.op === "callFn" && receiver?.kind === "jsOp" && receiver.op === "globalGet" && receiver.name === "fetch" && staysInApp(leadingText(node.args[1]))) inApp.add(receiver);
           if ((node.op === "getProp" || node.op === "setProp" || node.op === "callMethod" || node.op === "optCallMethod") && node.name !== undefined) {
             need(HOST_MEMBER_SERVICES[node.name], node.name, node.loc);
             if (isAlias(receiver)) {
@@ -151,7 +200,10 @@ export function hostReach(mod: Pick<IrModule, "functions">): HostReach {
             const tag = node.args[1];
             if (tag?.kind === "strLit" && tag.value.toLowerCase() === "canvas") need("window", "createElement(\"canvas\")", node.loc);
           }
-          if (node.op === "globalGet" && node.name !== undefined) need(HOST_GLOBAL_SERVICES[node.name], node.name, node.loc);
+          if (node.op === "globalGet" && node.name !== undefined) need(HOST_GLOBAL_SERVICES[node.name], node.name, node.loc, node);
+        } else if (node.kind === "strLit" && node.value === "WebAssembly") {
+          // A computed read (`globalThis["WebAssembly"]`, a glue's `typeof` test through a helper) spells the name.
+          need("wasm", '"WebAssembly"', node.loc);
         } else if (node.kind === "libCall") {
           if (node.fn.startsWith("fetch.")) need("net", "fetch", node.loc);
           else if (node.fn === "host.call") {
@@ -181,7 +233,7 @@ export function hostReach(mod: Pick<IrModule, "functions">): HostReach {
       stmt: () => true,
     });
   }
-  return { services: HOST_SERVICES.filter((s) => services.has(s)), modules: Object.keys(firstModule).sort(), opaque, first, firstModule };
+  return { services: HOST_SERVICES.filter((s) => services.has(s)), modules: Object.keys(firstModule).sort(), opaque, ...(beyondApp === undefined ? {} : { beyondApp }), first, firstModule };
 }
 
 /** `--host-features`: `name` adds a service, `-name` removes one. */
@@ -236,8 +288,13 @@ export function selectHostSet(options: {
   const reasons: string[] = [];
   let wanted: HostService[];
   if (options.reach.opaque !== null) {
-    wanted = [...HOST_SERVICES];
-    reasons.push(`every service: ${options.reach.opaque.what} (${where(options.reach.opaque.loc)})`);
+    wanted = [...OPAQUE_SERVICES];
+    reasons.push(`every service but wasm: ${options.reach.opaque.what} (${where(options.reach.opaque.loc)})`);
+    if (options.reach.services.includes("wasm")) {
+      wanted.push("wasm");
+      const f = options.reach.first.wasm;
+      if (f !== undefined) reasons.push(`wasm: ${f.name} (${where(f.loc)})`);
+    }
   } else {
     wanted = [...options.reach.services];
     for (const s of options.reach.services) {
@@ -248,8 +305,8 @@ export function selectHostSet(options: {
       const listed = options.moduleServices?.[m];
       const loc = options.reach.firstModule[m]!;
       if (listed === undefined) {
-        wanted = [...HOST_SERVICES];
-        reasons.push(`every service: host module ${m}, which the pack does not describe (${where(loc)})`);
+        wanted = [...OPAQUE_SERVICES, ...(wanted.includes("wasm") ? ["wasm" as const] : [])];
+        reasons.push(`every service but wasm: host module ${m}, which the pack does not describe (${where(loc)})`);
       } else {
         wanted.push(...listed);
         if (listed.length > 0) reasons.push(`${listed.join(", ")}: host module ${m} (${where(loc)})`);

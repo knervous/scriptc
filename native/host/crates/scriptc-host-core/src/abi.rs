@@ -16,10 +16,12 @@ pub const KIND_STRING: u32 = 4;
 pub const KIND_OBJECT: u32 = 5;
 pub const KIND_CLOSURE: u32 = 6;
 pub const KIND_PROGRAM: u32 = 7;
+/// ABI 4: a BigInt; flag 1 with the value in `ref` (an i64's two's complement), else its decimal text in str/len.
+pub const KIND_BIGINT: u32 = 8;
 
 pub const OK: i32 = 0;
 pub const THREW: i32 = 1;
-const ABI: u32 = 3;
+const ABI: u32 = 4;
 /// The header this crate was built against (build.rs): its `SCR_HOST_ABI`, its `ScrHostOps` field names in order, its
 /// path.
 pub const HEADER_ABI: &str = env!("SCR_HOST_ABI_HEADER");
@@ -192,6 +194,10 @@ unsafe extern "C" fn report_uncaught(from_promise: bool) -> i32 {
     // A worker's: printed, and an `error` event on its Worker object.
     if crate::workers::in_worker() {
         crate::workers::uncaught(if from_promise { "a worker's promise" } else { "a worker's task" });
+        return 1;
+    }
+    // The layer's policy first (an Electron main process ends on one at load).
+    if crate::layer::get().uncaught(from_promise) {
         return 1;
     }
     crate::dom::report_exception(if from_promise { "a promise" } else { "a task" });
@@ -463,6 +469,8 @@ pub fn closure_release(id: u64) {
 /// program, and the loop reports it.
 pub fn call_closure(id: u64, args: &[Value]) -> Result<Value, ()> {
     let _trace = calls::closure_span();
+    // The program runs now: the typed arrays it handed over that the host has not copied yet are copied first.
+    values::copy_all_bytes();
     let wire: Vec<HostVal> = args.iter().map(|a| to_wire_borrowed(a)).collect();
     let mut out = HostVal::UNDEFINED;
     let status = unsafe { scr_host_closure_call(id, wire.len() as i32, wire.as_ptr(), &mut out) };
@@ -471,6 +479,19 @@ pub fn call_closure(id: u64, args: &[Value]) -> Result<Value, ()> {
     }
     // The result is the program's; its string is copied, a reference retained, before the next call.
     Ok(unsafe { from_wire(&out) })
+}
+
+/// Calls a compiled closure with wire arguments (borrowed): true with `out` its result (borrowed until the next call
+/// into the program), false when it threw (its exception pending in the program). The WebAssembly fast path's imports.
+pub fn call_closure_wire(id: u64, args: &[HostVal], out: &mut HostVal) -> bool {
+    let _trace = calls::closure_span();
+    unsafe { scr_host_closure_call(id, args.len() as i32, args.as_ptr(), out) == OK }
+}
+
+/// A wire value read as the host's own (strings copied; references borrowed, not retained): a native subscriber's
+/// settlement, for one.
+pub unsafe fn value_from_wire(v: &HostVal) -> Value {
+    unsafe { from_wire(v) }
 }
 
 /// A wire value read as the host's own (strings copied; references borrowed, not retained).
@@ -486,6 +507,9 @@ unsafe fn from_wire(v: &HostVal) -> Value {
         KIND_OBJECT => Value::Object(v.r#ref),
         KIND_CLOSURE => Value::Closure(v.r#ref),
         KIND_PROGRAM => Value::Program(v.r#ref),
+        KIND_BIGINT if v.flag != 0 => Value::BigInt(objects::BigInt::Small(v.r#ref as i64)),
+        // The island writes canonical decimal text; anything else is a runtime bug, read as 0n.
+        KIND_BIGINT => Value::BigInt(objects::BigInt::parse_decimal(unsafe { wire_str(v.str, v.len) }).unwrap_or(objects::BigInt::Small(0))),
         _ => Value::Undefined,
     }
 }
@@ -515,6 +539,8 @@ pub fn to_wire_borrowed(v: &Value) -> HostVal {
         Value::Object(r) => { out.kind = KIND_OBJECT; out.r#ref = *r; }
         Value::Closure(r) => { out.kind = KIND_CLOSURE; out.r#ref = *r; }
         Value::Program(r) => { out.kind = KIND_PROGRAM; out.r#ref = *r; }
+        Value::BigInt(objects::BigInt::Small(n)) => { out.kind = KIND_BIGINT; out.flag = 1; out.r#ref = *n as u64; }
+        Value::BigInt(objects::BigInt::Big(text)) => { out.kind = KIND_BIGINT; out.str = text.as_ptr(); out.len = text.len(); }
     }
     out
 }
@@ -531,6 +557,14 @@ fn to_wire_owned(v: Value) -> HostVal {
             if scratch.len() > 64 { scratch.drain(..32); }
             scratch.push(s);
             to_wire_borrowed(&Value::Str(String::new())).with_str(scratch.last().unwrap())
+        }),
+        // A BigInt's text stays readable as a string's does (the runtime parses it at once).
+        Value::BigInt(objects::BigInt::Big(text)) => SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            if scratch.len() > 64 { scratch.drain(..32); }
+            scratch.push(text);
+            let text = scratch.last().unwrap();
+            HostVal { kind: KIND_BIGINT, str: text.as_ptr(), len: text.len(), ..HostVal::UNDEFINED }
         }),
         other => to_wire_borrowed(&other),
     }
@@ -550,8 +584,14 @@ fn finish(out: *mut HostVal, result: Result<Value, String>) -> i32 {
     match result {
         Ok(v) => { unsafe { *out = to_wire_owned(v) }; OK }
         // A value the operation threw (`throw`) rather than a TypeError's message.
-        Err(_) if THROWN.with(|t| t.borrow().is_some()) => finish_throw(out, THROWN.with(|t| t.borrow_mut().take()).unwrap()),
-        Err(msg) => { unsafe { *out = to_wire_owned(Value::Str(msg)) }; THREW }
+        Err(_) if THROWN.with(|t| t.borrow().is_some()) => {
+            let v = THROWN.with(|t| t.borrow_mut().take()).unwrap();
+            if objects::tracing_unanswered() {
+                objects::unanswered(&format!("(threw {})", crate::values::inspect(&v, 0).unwrap_or_else(|| objects::to_display(&v))));
+            }
+            finish_throw(out, v)
+        }
+        Err(msg) => { objects::unanswered(&format!("(threw TypeError: {msg})")); unsafe { *out = to_wire_owned(Value::Str(msg)) }; THREW }
     }
 }
 
@@ -563,6 +603,17 @@ thread_local! {
 pub fn throw(v: Value) -> String {
     THROWN.with(|t| *t.borrow_mut() = Some(v));
     String::new()
+}
+
+/// The value an operation's failure threw ([`throw`]), taken (a promise rejects with it instead).
+pub fn take_thrown() -> Option<Value> {
+    THROWN.with(|t| t.borrow_mut().take())
+}
+
+/// An operation's failure written to `out` as [`finish`] writes it (the WebAssembly fast path's traps): THREW.
+#[cfg(feature = "wasm")]
+pub(crate) fn fail(out: *mut HostVal, msg: String) -> i32 {
+    finish(out, Err(msg))
 }
 
 /// A thrown host value (an Error object) rather than a TypeError message.
@@ -604,6 +655,12 @@ unsafe extern "C" fn op_global_get(name: *const u8, len: usize, out: *mut HostVa
 
 unsafe extern "C" fn op_get_prop(obj: u64, name: *const u8, len: usize, out: *mut HostVal) -> i32 {
     let name = unsafe { wire_str(name, len) };
+    // A member of a WebAssembly exports object, by its index (wasm.rs's fast path).
+    #[cfg(feature = "wasm")]
+    if let Some(v) = crate::wasm::fast_get(obj, name) {
+        unsafe { *out = to_wire_owned(v) };
+        return OK;
+    }
     let _trace = calls::span(|| format!("get {}.{}", objects::trace_label(obj), calls::member(name)));
     let _op = objects::Op::enter();
     finish(out, objects::get(obj, name))
@@ -618,6 +675,11 @@ unsafe extern "C" fn op_set_prop(obj: u64, name: *const u8, len: usize, value: *
 }
 
 unsafe extern "C" fn op_call(f: u64, this: u64, argc: i32, argv: *const HostVal, out: *mut HostVal) -> i32 {
+    // An exported WebAssembly function of numbers: straight to wasmtime (wasm.rs's fast path).
+    #[cfg(feature = "wasm")]
+    if let Some(status) = unsafe { crate::wasm::fast_call(f, argc, argv, out) } {
+        return status;
+    }
     let _trace = calls::span(|| format!("call {}", objects::trace_label(f)));
     let _op = objects::Op::enter();
     finish(out, objects::call(f, (this != 0).then_some(this), &unsafe { args(argc, argv) }))
@@ -625,6 +687,10 @@ unsafe extern "C" fn op_call(f: u64, this: u64, argc: i32, argv: *const HostVal,
 
 unsafe extern "C" fn op_call_method(obj: u64, name: *const u8, len: usize, argc: i32, argv: *const HostVal, out: *mut HostVal) -> i32 {
     let name = unsafe { wire_str(name, len) };
+    #[cfg(feature = "wasm")]
+    if let Some(status) = unsafe { crate::wasm::fast_call_method(obj, name, argc, argv, out) } {
+        return status;
+    }
     let _trace = calls::span(|| format!("call {}.{}()", objects::trace_label(obj), name));
     let _op = objects::Op::enter();
     finish(out, objects::call_method(obj, name, &unsafe { args(argc, argv) }))
@@ -646,12 +712,33 @@ unsafe extern "C" fn op_is_callable(obj: u64) -> i32 {
     objects::is_callable(obj) as i32
 }
 
+/// The process is ending: the program's exit list (the runtime's atexit work) may still release host values it holds,
+/// after this thread's storage is gone (macOS destroys a thread's thread-locals in exit() before the atexit handlers
+/// run), so those counts are dropped. A layer that calls exit() sets it first ([`exiting`]).
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says the process is about to exit (before `std::process::exit`): the program's later retains and releases are
+/// dropped.
+pub fn exiting() {
+    EXITING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn is_exiting() -> bool {
+    EXITING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 unsafe extern "C" fn op_retain(obj: u64) {
+    if is_exiting() {
+        return;
+    }
     calls::count("retain (program)", 0);
     objects::retain(obj)
 }
 
 unsafe extern "C" fn op_release(obj: u64) {
+    if is_exiting() {
+        return;
+    }
     let _trace = calls::span(|| "release (program)".to_string());
     objects::release(obj)
 }
@@ -660,10 +747,13 @@ unsafe extern "C" fn op_io_pending() -> bool {
     timers::pending()
         || values::jobs_pending()
         || modules::pending()
+        || modules::main_fetches_due()
         || crate::layer::get().io_pending()
+        || page_gpu_pending()
         || crate::page::popstate_owed()
         || crate::render_thread::canvases_pending()
         || crate::channels::pending()
+        || crate::idb::pending()
         || rtc_pending()
         || audio_pending()
 }
@@ -701,6 +791,27 @@ fn audio_run() -> bool {
     #[cfg(not(all(windows, feature = "audio")))]
     {
         false
+    }
+}
+
+/// A page program's GPU stream waits on a ticket (page_gpu.rs).
+fn page_gpu_pending() -> bool {
+    #[cfg(feature = "gpu")]
+    {
+        crate::page_gpu::pending() || crate::web_gpu::pending()
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        false
+    }
+}
+
+/// The page's GPU stream's tickets: the device polled, the completed ones settled (page_gpu.rs).
+fn page_gpu_poll() {
+    #[cfg(feature = "gpu")]
+    {
+        crate::page_gpu::poll();
+        crate::web_gpu::poll();
     }
 }
 
@@ -748,7 +859,10 @@ const TICKET_TURN_MS: f64 = 1.0;
 /// flight) no longer than the loop allows nor past the earliest timer, then the due timers and what they queued.
 unsafe extern "C" fn op_io_poll(max_wait_ms: f64) {
     let _op = objects::Op::enter();
-    values::run_jobs();
+    // Reactions that ran may have handed the program work (a host promise's settle resumes an `await`): the turn
+    // returns to the program without sleeping. Slept on, each such hand-over waited out the loop's whole cap (50 ms
+    // with workers): a worker's reply that settled an IPC call reached the page about 170 ms later.
+    let handed = values::run_jobs();
     // history.back/forward/go's popstate: a task of its own.
     if crate::page::popstate_owed() {
         crate::page::deliver_popstate();
@@ -762,11 +876,11 @@ unsafe extern "C" fn op_io_poll(max_wait_ms: f64) {
         return;
     }
     // A message task (channels.rs) waits: no sleep.
-    let mut wait = if values::jobs_pending() || crate::channels::pending() || rtc_due() || audio_due() { 0.0 } else { max_wait_ms.max(0.0) };
+    let mut wait = if handed || values::jobs_pending() || crate::channels::pending() || crate::idb::due() || modules::main_fetches_due() || rtc_due() || audio_due() { 0.0 } else { max_wait_ms.max(0.0) };
     if let Some(t) = timers::until_next_ms() {
         wait = wait.min(t);
     }
-    let tickets = crate::layer::get().io_pending();
+    let tickets = crate::layer::get().io_pending() || page_gpu_pending();
     if tickets {
         wait = wait.min(TICKET_TURN_MS);
     }
@@ -777,20 +891,24 @@ unsafe extern "C" fn op_io_poll(max_wait_ms: f64) {
         modules::wait(crate::window::frame_wait_ms().map_or(wait, |p| wait.min(p)));
     } else if wait > 0.0 && timers::pending() {
         timers::sleep(wait);
-    } else if wait > 0.0 && (crate::render_thread::canvases_pending() || tickets) {
-        // A render thread waits on the page's canvas: the hand-over wakes it. A ticket wait sleeps the short turn.
+    } else if wait > 0.0 && (crate::render_thread::canvases_pending() || tickets || crate::idb::pending()) {
+        // A render thread waits on the page's canvas: the hand-over wakes it. A ticket wait sleeps the short turn. A
+        // transaction waits for another thread's: its end rings.
         modules::sleep(wait);
     }
     crate::render_thread::poll_canvases();
-    // GPU ticket waits (a layer's GPU waits): the device polled, the completed ones settled.
+    modules::run_main_fetches();
+    // GPU ticket waits (a layer's GPU waits, the page's stream's): the device polled, the completed ones settled.
     crate::layer::get().io_poll();
+    page_gpu_poll();
     // A throw is pending in the program: the loop reports it before anything else runs.
-    if crate::channels::run() || rtc_run() || audio_run() || crate::page::poll_visual_viewport() || timers::run_due() {
+    if crate::channels::run() || crate::idb::run() || rtc_run() || audio_run() || crate::page::poll_visual_viewport() || timers::run_due() {
         return;
     }
     // Once more after the turn's tasks and its frame ([`settle_after_frame`]).
     if settle_after_frame() {
         crate::layer::get().io_poll();
+        page_gpu_poll();
     }
     values::run_jobs();
 }
@@ -1223,9 +1341,15 @@ unsafe extern "C" fn op_new_bytes(elem: u32, data: *const u8, len: usize, out: *
 unsafe extern "C" fn op_new_bytes_owned(elem: u32, data: *const u8, len: usize, storage: *mut u8, owner: *mut std::ffi::c_void, out: *mut HostVal) -> i32 {
     let _trace = calls::span(|| "new_bytes_owned (typed array copied in)".to_string());
     calls::count("typed array copied in", len);
-    let _op = objects::Op::enter();
-    let bytes = if data.is_null() || len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(data, len) }.to_vec() };
-    finish(out, Ok(values::new_bytes_owned(elem, bytes, values::Storage { at: storage, len, owner })))
+    let _op = objects::Op::enter_bytes();
+    // The bytes are the storage's (the runtime hands its own array): the copy waits until the host needs it
+    // (values::new_bytes_lazy). Bytes other than the storage are copied now.
+    if data == storage as *const u8 {
+        finish(out, Ok(values::new_bytes_lazy(elem, values::Storage { at: storage, len, owner })))
+    } else {
+        let bytes = if data.is_null() || len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(data, len) }.to_vec() };
+        finish(out, Ok(values::new_bytes_owned(elem, bytes, values::Storage { at: storage, len, owner })))
+    }
 }
 
 unsafe extern "C" fn op_bytes_view(obj: u64, elem: *mut u32, data: *mut *const u8, len: *mut usize) -> i32 {
@@ -1275,7 +1399,8 @@ unsafe extern "C" fn op_module_call(module: *const u8, module_len: usize, name: 
 
 unsafe extern "C" fn op_type_probe(obj: u64, probe: *const u8, len: usize) -> i32 {
     let _trace = calls::span(|| "type_probe".to_string());
-    values::type_probe(obj, unsafe { name_of(probe, len) }) as i32
+    let probe = unsafe { name_of(probe, len) };
+    (if probe == "takesMessage" { objects::takes_message(obj) } else { values::type_probe(obj, probe) }) as i32
 }
 
 unsafe extern "C" fn op_inspect(obj: u64, out: *mut HostVal) -> i32 {
@@ -1339,6 +1464,7 @@ pub fn layout_json() -> String {
         ("SCR_HV_OBJECT", KIND_OBJECT),
         ("SCR_HV_CLOSURE", KIND_CLOSURE),
         ("SCR_HV_PROGRAM", KIND_PROGRAM),
+        ("SCR_HV_BIGINT", KIND_BIGINT),
     ];
     format!(
         "{{\"abi\":{ABI},\"ScrHostVal\":{{\"size\":{},\"fields\":[{}]}},\"ScrHostOps\":{{\"size\":{},\"fields\":[{}]}},\"constants\":{{{},\"SCR_HOST_OK\":{OK},\"SCR_HOST_THREW\":{THREW}}}}}",

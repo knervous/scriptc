@@ -1191,10 +1191,12 @@ export class GcTypes {
 
   /** $classval (CLASSOBJ_*): $fnbase's fields, then {cid, proto, caps}. */
   private classObjType(className: string): void {
-    // Engine dyn has no class values: collection skips them (a local nothing reads,
-    // deadClassvals, needs no slot) and a real use fails in valueType.
-    if (!this.nativeDyn) return;
     this.klass(className);
+    // Without native dyn a class value is never an untyped value, so its class id is all it needs.
+    if (!this.nativeDyn) {
+      this.slot("plainclass", (b, i) => b.setStructType(i, [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: false }]));
+      return;
+    }
     // $classval extends $fnbase, and a supertype must precede its subtypes in
     // the recursion group: a class value can be required before the base slots.
     this.fnbaseSlots();
@@ -1211,7 +1213,7 @@ export class GcTypes {
   }
   slotsHas(key: string): boolean { return this.slots.has(key); }
   /** (ref null $classval). */
-  classObjRef(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("classval")!]!, true); }
+  classObjRef(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get(this.nativeDyn ? "classval" : "plainclass")!]!, true); }
 
   box(t: IrType): void {
     const key = `box:${GcTypes.typeKey(t)}`;
@@ -1257,7 +1259,7 @@ export class GcTypes {
           if (!this.unionAudit) return this.repTemp(b, t.unionId);
           return b.getTempRefType(this.htIndex(b, this.slots.get(`audit:${t.unionId}`)!), true);
         }
-        const index = this.slots.get(t.kind === "union" ? "union" : t.kind === "classval" ? "classval" : t.kind === "func" ? "closure" : GcTypes.typeKey(t));
+        const index = this.slots.get(t.kind === "union" ? "union" : t.kind === "classval" ? (this.nativeDyn ? "classval" : "plainclass") : t.kind === "func" ? "closure" : GcTypes.typeKey(t));
         if (index === undefined) return this.unsupported(`type ${t.kind}`);
         return b.getTempRefType(this.htIndex(b, index), true);
       }
@@ -1367,7 +1369,7 @@ export class GcTypes {
       case "bytes": return this.bytesRef();
       case "map": return this.mapOf(t.key, t.value).ref;
       case "set": return this.mapOf(t.elem, null).ref;
-      case "classval": return this.slots.has("classval") ? this.classObjRef() : this.unsupported("type classval");
+      case "classval": return this.slots.has(this.nativeDyn ? "classval" : "plainclass") ? this.classObjRef() : this.unsupported("type classval");
       default: return this.unsupported(`type ${t.kind}`);
     }
   }

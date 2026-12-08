@@ -11,7 +11,17 @@ import { buildBytesSortFn } from "../lower-array-sort.js";
 import { isSafeToDiscard } from "../expressions/evaluation-safety.js";
 import { lowerDynObjectLiteral } from "../expressions/object-literals.js";
 import { defaultAfterUndefined, lowerOptionalArgument, lowerStaticallyUndefinedArgument } from "../optional-arguments.js";
-import { lowerBytesPredicateCall, lowerCheckedArrayFrom } from "../lower-containers.js";
+import { type BytesCallbackMethod, lowerBytesCallbackCall, lowerBytesPredicateCall, lowerBytesReduceCall, lowerCheckedArrayFrom } from "../lower-containers.js";
+
+const BYTES_CALLBACK_METHODS: ReadonlySet<string> = new Set<BytesCallbackMethod>(["forEach", "map", "find", "findLast", "findIndex", "findLastIndex", "indexOf", "lastIndexOf", "includes"]);
+
+/** Whether the member a call names resolves against Node's Buffer interface (its own indexOf, includes, toString...). */
+function declaredOnBufferInterface(lowerer: Lowerer, access: ts.PropertyAccessExpression): boolean {
+  const nameSym = lowerer.checker.getSymbolAtLocation(access.name);
+  return nameSym !== undefined && lowerer.checker.declarationsOf(nameSym).some(
+    (d) => ts.isInterfaceDeclaration(d.parent) && d.parent.name.text === "Buffer",
+  );
+}
 import { boolLit, varRef } from "../../../ir/build.js";
 
 /** TypedArray.prototype.sort and toSorted (buildBytesSortFn). The receiver/comparator expressions are evaluated
@@ -227,6 +237,28 @@ function pageBufferViewOf(lowerer: Lowerer, expr: ts.NewExpression, name: string
     else_: { kind: "libCall", fn: "arrayBuffer.is", args: [ref(0)], type: BOOL, loc }, type: BOOL, loc };
   return { kind: "seqExpr", stmts: held.map((h) => ({ kind: "varDecl", localId: h.local.id, init: h.value, loc }) as IrStmt),
     result: { kind: "ternary", cond: isPage, then: page, else_: compiled, type: DYN, loc }, type: DYN, loc };
+}
+
+/** The native host island (the LLVM browser lane): `new T(x)` over an untyped x, decided at run time. A compiled
+ * ArrayBuffer, one the host handed back by reference (a WebAssembly.Memory's buffer: wasm-bindgen's
+ * `new Uint8Array(wasm.memory.buffer)`, Emscripten's `new Int32Array(wasmMemory.buffer)`), takes the typed
+ * construction, a view aliasing it; anything else (a length, an array, a host value) the page's constructor, its result
+ * copied out, as before. The argument is evaluated once. Null for a constructor without a compiled form. */
+export function untypedArgViewOf(lowerer: Lowerer, expr: ts.NewExpression, name: string): IrExpr | null {
+  const elem = own(BYTES_CTORS, name);
+  const arg = expr.arguments?.[0];
+  if (!elem || !arg) return null;
+  const loc = locOf(expr);
+  const held = lowerer.declareHiddenLocal("%untypedView", DYN);
+  const ref = (): IrExpr => varRef(held.id, DYN, loc);
+  const views = { u8c: "arrayBuffer.viewU8C", i8: "arrayBuffer.viewI8", u16: "arrayBuffer.viewU16", i16: "arrayBuffer.viewI16", u8: "arrayBuffer.viewU8", u32: "arrayBuffer.viewU32", i32: "arrayBuffer.viewI32", f32: "arrayBuffer.viewF32", f64: "arrayBuffer.viewF64", f16: "arrayBuffer.viewF16" } as const;
+  const type = bytesOf(elem);
+  const compiled: IrExpr = { kind: "libCall", fn: views[elem], args: [ref(), dynUndefinedExpr(loc), dynUndefinedExpr(loc)], type, loc };
+  // The page's construction, copied out as the page path's result is where it is used.
+  const page = lowerer.coerceToExpected({ kind: "jsOp", op: "construct", type: JSVAL, loc,
+    args: [{ kind: "jsOp", op: "globalGet", name, args: [], type: JSVAL, loc }, lowerer.jsvalIn(ref(), arg)] }, type);
+  return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: held.id, init: lowerer.coerceInto(arg, lowerer.lowerExpr(arg), DYN), loc }],
+    result: { kind: "ternary", cond: { kind: "libCall", fn: "arrayBuffer.is", args: [ref()], type: BOOL, loc }, then: compiled, else_: page, type, loc }, type, loc };
 }
 
 /** The typed-array constructor a JavaScript binding aliases: its one declaration is a variable initialized to the
@@ -742,6 +774,15 @@ export function lowerBytesMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   // `t.some(f)`, `t.every(f)`, `t.filter(f)` (no thisArg): the callback loop.
   if ((name === "some" || name === "every" || name === "filter") && nArgs === 1 && !ts.isSpreadElement(call.arguments[0]!)) {
     return lowerBytesPredicateCall(lowerer, call, access, receiverIr, name);
+  }
+  // `t.reduce(f, z?)`, `t.reduceRight(f, z?)`: the accumulating loop.
+  if ((name === "reduce" || name === "reduceRight") && (nArgs === 1 || nArgs === 2) && !call.arguments.some(ts.isSpreadElement)) {
+    return lowerBytesReduceCall(lowerer, call, access, receiverIr, name);
+  }
+  // The callback and needle methods TypedArray declares (forEach, map, the finds, and indexOf, lastIndexOf and includes
+  // without a fromIndex). A Buffer's own indexOf and includes (Buffer-declared: byte and string search) lower below.
+  if (BYTES_CALLBACK_METHODS.has(name) && nArgs === 1 && !ts.isSpreadElement(call.arguments[0]!) && !declaredOnBufferInterface(lowerer, access)) {
+    return lowerBytesCallbackCall(lowerer, call, access, receiverIr, name as BytesCallbackMethod);
   }
   // Encoded stream callbacks can receive strings even when JavaScript's
   // contextual inference still describes their parameter as a Buffer.
@@ -1681,7 +1722,12 @@ function lowerBufferStaticValue(lowerer: Lowerer, call: ts.CallExpression,
         const enc: IrExpr = { kind: "strLit", value: encName, type: STRING, loc };
         return { kind: "libCall", fn: "buffer.byteLenStr", args: [s, enc], type: F64, loc };
       }
-      if ((srcIr === null || srcIr.kind === "dyn") && (!args[1] || ts.isStringLiteralLike(args[1]))) {
+      // An untyped value, or a union of the accepted kinds (`string | Uint8Array`, a JavaScript parameter its call
+      // sites fill with both), sizes at run time as Node does: a string in the encoding, a byte view by its length,
+      // anything else Node's TypeError.
+      const dynamicSource = srcIr === null || srcIr.kind === "dyn" || (srcIr.kind === "jsval" && nativeDyn()) ||
+        (srcIr.kind === "union" && lowerer.dynConvertible(srcIr));
+      if (dynamicSource && (!args[1] || ts.isStringLiteralLike(args[1]) || lowerer.typeOf(args[1]).isStringLiteralType())) {
         const encoding: IrExpr = { kind: "strLit", value: args[1] ? bufEncoding(lowerer, "Buffer.byteLength", args[1]) : "utf8", type: STRING, loc };
         return { kind: "libCall", fn: "buffer.byteLenDyn", args: [lowerer.lowerExprExpecting(args[0]!, DYN), encoding], type: F64, loc };
       }

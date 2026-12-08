@@ -1,0 +1,7 @@
+hit 60,60 DIV#a
+hit 220,170 DIV#a-neg
+hit 270,170 DIV#a-neg
+hit 180,100 DIV#a-top
+hit 250,100 DIV#b
+hit 100,180 DIV#a
+hit 30,230 DIV#c

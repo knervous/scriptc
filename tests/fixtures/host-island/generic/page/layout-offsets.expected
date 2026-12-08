@@ -1,0 +1,13 @@
+root: parent body at 10,12
+child: parent root at 20,24
+grand: parent child at 6,4
+hidden: parent null at 0,0
+fixed: parent null at 5,7
+body: parent null at 0,0
+html: parent null at 0,0
+root -> child: 20
+child -> root: 10
+child -> hidden: 4
+hidden -> child: 2
+child -> child: 0
+root -> detached: disconnected +implementation-specific

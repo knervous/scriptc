@@ -8,6 +8,8 @@ import { serializeModule } from "../ir/serialize.js";
 import { writeFileSync } from "node:fs";
 import { fenceSpeculativeWasiFunctions, moduleWasiUnavailableSurface, targetRefusalDiag } from "../backend/target-diagnostics.js";
 import type { LowerResult, LowerStats } from "../frontend/lowering/lowerer.js";
+import { fenceInvalidFunctions } from "../frontend/lowering/partial-stubs.js";
+import { deferredSink, tsFencesEnabled } from "../frontend/browser-target.js";
 import type { FrontendFactory } from "../frontend/pipeline.js";
 import type { CompilationTiming } from "../timing.js";
 
@@ -43,7 +45,7 @@ export function prepareExecutableModule(
     if (fe.preflight.length > 0) return fail(fe.preflight);
 
     try {
-      const link = (opts as { wasmLink?: { exports?: string[]; ffiModule?: string } }).wasmLink;
+      const link = (opts as { wasmLink?: { exports?: string[]; ffiModule?: string; sharedRuntime?: unknown } }).wasmLink;
       // The LLVM lane's piece exports (nativeExports) are roots the same way.
       const nativeExports = (opts as { nativeExports?: readonly { name: string }[] }).nativeExports;
       const linkExports = [...(link?.exports ?? []), ...(nativeExports ?? []).map((e) => e.name)];
@@ -56,6 +58,7 @@ export function prepareExecutableModule(
         ...(opts.objectUnit ? { objectUnit: opts.objectUnit } : {}),
         ...(ffi !== null ? { ffiImports: ffi.functions } : {}),
         // A piece linked against another module's FFI surface declares only the bindings it uses.
+        ...(link?.sharedRuntime ? { sharedRuntime: true } : {}),
         ...(ffi !== null && (link?.ffiModule !== undefined || (nativeExports?.length ?? 0) > 0) ? { ffiManifestCapacity: true } : {}),
       });
       timing("lower");
@@ -70,7 +73,11 @@ export function prepareExecutableModule(
     }
     if (lowered.module === null) return fail(lowered.diagnostics);
 
-    const validation = validateModule(lowered.module);
+    let validation = validateModule(lowered.module);
+    if (validation.length > 0 && tsFencesEnabled()) {
+      deferredSink()?.([...lowered.runtimeFences, ...fenceInvalidFunctions(lowered.module, validation)]);
+      validation = validateModule(lowered.module);
+    }
     timing("ir-validate");
     if (validation.length > 0) {
       // Debug aid: SCRIPTC_DUMP_INVALID_IR=<path> writes the rejected IR.

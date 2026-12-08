@@ -41,6 +41,7 @@ export function fixtureIndex(dirs = fixtureDirs) {
   for (const dir of dirs) {
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith(".ts")) continue; // as the gate always listed them: an ambient `<name>.d.ts` beside the fixtures is one too
+      if (f.startsWith(".")) continue; // generated beside the fixtures (domain-gate.mjs's domain entries), never a fixture
       const name = f.slice(0, -3);
       if (index.has(name)) throw new Error(`fixture ${name} is in both ${path.dirname(index.get(name))} and ${dir}`);
       index.set(name, path.join(dir, f));

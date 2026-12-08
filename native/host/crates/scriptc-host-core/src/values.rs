@@ -73,16 +73,132 @@ enum Reaction {
     Then { on_ok: Value, on_err: Value, derived: u64 },
     Finally { f: Value, derived: u64 },
     Native { settled: Settled, ctx: usize },
+    /// The host's own reaction ([`on_settled`]).
+    Host(Box<dyn FnOnce(bool, &Value)>),
     /// A promise resolved with this one takes its state.
     Adopt { target: u64 },
+    /// One input of `Promise.all` / `allSettled` / `race` / `any` settled (its index in the input).
+    Combine { join: std::rc::Rc<Join>, index: usize },
+}
+
+/// A `Promise.all` / `allSettled` / `race` / `any` over host values: its result promise (held until it settles) and
+/// what its inputs have settled with so far.
+struct Join {
+    kind: &'static str,
+    target: u64,
+    results: RefCell<Vec<Value>>,
+    remaining: std::cell::Cell<usize>,
+    done: std::cell::Cell<bool>,
+}
+
+impl Join {
+    fn finish(&self, rejected: bool, v: &Value) {
+        if self.done.replace(true) {
+            return;
+        }
+        settle(self.target, rejected, v);
+        objects::release(self.target);
+    }
+
+    /// Input `index` settled: the combinator's rule.
+    fn input(&self, index: usize, rejected: bool, v: &Value) {
+        if self.done.get() {
+            return;
+        }
+        let record = |slot: Value| {
+            let old = std::mem::replace(&mut self.results.borrow_mut()[index], slot);
+            release_value(old);
+            self.remaining.set(self.remaining.get() - 1);
+            self.remaining.get() == 0
+        };
+        match (self.kind, rejected) {
+            ("race", _) | ("all", true) | ("any", false) => self.finish(rejected, v),
+            ("all", false) => {
+                if record(kept(v)) {
+                    let all = new_array(&self.results.borrow());
+                    self.finish(false, &all);
+                }
+            }
+            ("any", true) => {
+                if record(kept(v)) {
+                    let err = new_error("AggregateError", "All promises were rejected");
+                    if let Value::Object(e) = err {
+                        let errors = new_array(&self.results.borrow());
+                        let _ = set(e, "errors", errors);
+                    }
+                    self.finish(true, &err);
+                }
+            }
+            (_, rejected) => {
+                let o = new_object();
+                if let Value::Object(r) = o {
+                    let _ = set(r, "status", Value::Str(if rejected { "rejected" } else { "fulfilled" }.into()));
+                    let _ = set(r, if rejected { "reason" } else { "value" }, kept(v));
+                }
+                if record(kept(&o)) {
+                    let all = new_array(&self.results.borrow());
+                    self.finish(false, &all);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Join {
+    fn drop(&mut self) {
+        for v in self.results.get_mut().drain(..) {
+            release_value(v);
+        }
+    }
+}
+
+/// `Promise.all` / `allSettled` / `race` / `any` over host values (the page's Promise, which compiled code calls when
+/// its inputs are host promises): a non-promise input counts as fulfilled, on a later turn as `Promise.resolve`'s does.
+fn promise_join(kind: &'static str, input: &Value) -> Result<Value, String> {
+    let items = match input {
+        Value::Object(r) if is_array(*r) => items_of(*r),
+        Value::Object(r) => match builtin_call("Array", "from", &[Value::Object(*r)])? {
+            Value::Object(a) => items_of(a),
+            _ => Vec::new(),
+        },
+        _ => return Err(format!("{} is not iterable", objects::to_display(input))),
+    };
+    let out = new_promise();
+    let Value::Object(target) = out else { return Ok(out) };
+    if items.is_empty() {
+        match kind {
+            "all" | "allSettled" => settle(target, false, &new_array(&[])),
+            "any" => settle(target, true, &new_error("AggregateError", "All promises were rejected")),
+            _ => {}
+        }
+        return Ok(out);
+    }
+    objects::retain(target);
+    let join = std::rc::Rc::new(Join {
+        kind,
+        target,
+        results: RefCell::new(vec![Value::Undefined; items.len()]),
+        remaining: std::cell::Cell::new(items.len()),
+        done: std::cell::Cell::new(false),
+    });
+    for (index, item) in items.iter().enumerate() {
+        let reaction = Reaction::Combine { join: join.clone(), index };
+        match item {
+            Value::Object(p) if is_promise(*p) => react(*p, reaction),
+            other => JOBS.with(|j| j.borrow_mut().push_back((reaction, false, kept(other)))),
+        }
+    }
+    Ok(out)
 }
 
 enum Data {
-    Object { props: Vec<Prop>, error: bool },
+    /// `frozen`: Object.freeze's state (a WebAssembly exports object's): its properties never change.
+    Object { props: Vec<Prop>, error: bool, frozen: bool },
     /// The elements, and named properties set on the array (a template's `raw`, an expando).
     Array(Vec<Value>, Vec<(String, Value)>),
-    /// A typed array: the host's copy, and for one the program handed over, the program's own storage.
-    Bytes { elem: u32, data: Vec<u8>, storage: Option<Storage> },
+    /// A typed array: the host's copy, and for one the program handed over, the program's own storage. `lazy`: the
+    /// copy is not made yet (`new_bytes_lazy`): `data` is empty and the bytes are the storage's until it is.
+    Bytes { elem: u32, data: Vec<u8>, storage: Option<Storage>, lazy: bool },
     Promise(PromiseData),
     /// An iterator over an array (live: it reads the array at each step) or a snapshot.
     Iterator { array: Option<u64>, items: Vec<Value>, index: usize },
@@ -90,6 +206,8 @@ enum Data {
 
 thread_local! {
     static STORE: RefCell<HashMap<u64, Data>> = RefCell::new(HashMap::new());
+    /// Typed arrays whose copy is not made yet (`new_bytes_lazy`), by reference.
+    static LAZY: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// Promise reactions due on the next turn of the event loop: the reaction, how its promise settled, the value.
     static JOBS: RefCell<VecDeque<(Reaction, bool, Value)>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -132,7 +250,18 @@ pub fn free(r: u64) {
             held.extend(items);
             held.extend(named.into_iter().map(|(_, v)| v));
         }
-        Data::Bytes { storage, .. } => drop(storage),
+        Data::Bytes { storage, lazy, .. } => {
+            // Out of the list too: the number is given out again, and the next array under it would be listed twice.
+            if lazy {
+                LAZY.with(|l| {
+                    let mut l = l.borrow_mut();
+                    if let Some(at) = l.iter().rposition(|x| *x == r) {
+                        l.swap_remove(at);
+                    }
+                });
+            }
+            drop(storage)
+        }
         Data::Promise(p) => {
             if let Some((_, v)) = p.settled { held.push(v) }
             for reaction in p.reactions { drop_reaction(reaction) }
@@ -151,19 +280,73 @@ fn drop_reaction(reaction: Reaction) {
     match reaction {
         Reaction::Then { on_ok, on_err, derived } => { release_value(on_ok); release_value(on_err); objects::release(derived) }
         Reaction::Finally { f, derived } => { release_value(f); objects::release(derived) }
-        Reaction::Native { .. } => {}
+        Reaction::Native { .. } | Reaction::Host(_) => {}
         Reaction::Adopt { target } => objects::release(target),
+        // The join's own Drop lets its results go; its target is released when it settles.
+        Reaction::Combine { .. } => {}
     }
 }
 
 fn with<T>(r: u64, f: impl FnOnce(&mut Data) -> T) -> Option<T> {
-    STORE.with(|s| s.borrow_mut().get_mut(&r).map(f))
+    STORE.with(|s| {
+        s.borrow_mut().get_mut(&r).map(|d| {
+            make_copy(d);
+            f(d)
+        })
+    })
+}
+
+/// A lazy typed array's copy, made from the program's storage (once; nothing for any other value).
+fn make_copy(d: &mut Data) {
+    if let Data::Bytes { data, storage: Some(s), lazy, .. } = d
+        && *lazy
+    {
+        // SAFETY: the program's storage, held alive by the owner this value keeps (+1).
+        *data = if s.at.is_null() || s.len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(s.at, s.len) }.to_vec() };
+        *lazy = false;
+    }
+}
+
+/// Makes the copy of each lazy typed array the host holds beyond the program's own reference (a count above 1: a
+/// host structure keeps it), at the end of the operation that took it, so the host keeps the bytes the program handed
+/// over, as when they were copied in at once. One only the program holds is left lazy, and dropped without a copy.
+pub fn copy_held_bytes() {
+    copy_lazy(|r| objects::count(r) > 1);
+}
+
+/// Makes the copy of every lazy typed array still alive: before the program runs again during a host operation (a
+/// callback), which could change the bytes the host has not read yet.
+pub fn copy_all_bytes() {
+    copy_lazy(|r| objects::count(r) > 0);
+}
+
+fn copy_lazy(now: impl Fn(u64) -> bool) {
+    if LAZY.with(|l| l.borrow().is_empty()) {
+        return;
+    }
+    let refs = LAZY.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let mut still = Vec::new();
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        for r in refs {
+            let Some(d) = s.get_mut(&r) else { continue };
+            if !matches!(d, Data::Bytes { lazy: true, .. }) {
+                continue;
+            }
+            if now(r) {
+                make_copy(d);
+            } else {
+                still.push(r);
+            }
+        }
+    });
+    LAZY.with(|l| l.borrow_mut().extend(still));
 }
 
 // ── construction ─────────────────────────────────────────────────────────
 
 pub fn new_object() -> Value {
-    alloc(Data::Object { props: Vec::new(), error: false })
+    alloc(Data::Object { props: Vec::new(), error: false, frozen: false })
 }
 
 /// An array of `items` (each retained here).
@@ -172,7 +355,7 @@ pub fn new_array(items: &[Value]) -> Value {
 }
 
 pub fn new_bytes(elem: u32, data: Vec<u8>) -> Value {
-    alloc(Data::Bytes { elem, data, storage: None })
+    alloc(Data::Bytes { elem, data, storage: None, lazy: false })
 }
 
 /// A compiled typed array's storage, held while a host typed array made from it lives (the runtime's ScrBytes, +1).
@@ -194,17 +377,38 @@ impl Drop for Storage {
 }
 
 pub fn new_bytes_owned(elem: u32, data: Vec<u8>, storage: Storage) -> Value {
-    alloc(Data::Bytes { elem, data, storage: Some(storage) })
+    alloc(Data::Bytes { elem, data, storage: Some(storage), lazy: false })
+}
+
+/// A typed array the program hands over, with its copy not made yet: the copy is made from the program's storage
+/// when the host first reads its bytes, when the host still holds it at the end of the operation that took it
+/// ([`copy_held_bytes`]), or before the program runs again during that operation ([`copy_all_bytes`]). A value only
+/// passed through to [`bytes_storage`] (a host function that reads or writes the program's array in place) and then
+/// dropped is never copied.
+pub fn new_bytes_lazy(elem: u32, storage: Storage) -> Value {
+    let v = alloc(Data::Bytes { elem, data: Vec::new(), storage: Some(storage), lazy: true });
+    if let Value::Object(r) = v {
+        LAZY.with(|l| l.borrow_mut().push(r));
+    }
+    v
 }
 
 /// The program's own storage behind a typed array it handed over (a page function writes such an array in place):
 /// its address and byte length, valid while `r` lives. None for a host-made typed array.
 pub fn bytes_storage(r: u64) -> Option<(*mut u8, usize)> {
-    with(r, |d| match d {
-        Data::Bytes { storage: Some(s), .. } => Some((s.at, s.len)),
+    // Not through `with`: the program's storage needs no copy of it.
+    STORE.with(|s| match s.borrow().get(&r) {
+        Some(Data::Bytes { storage: Some(s), .. }) => Some((s.at, s.len)),
         _ => None,
     })
-    .flatten()
+}
+
+/// A typed array's element kind.
+pub fn elem_of(r: u64) -> Option<u32> {
+    STORE.with(|s| match s.borrow().get(&r) {
+        Some(Data::Bytes { elem, .. }) => Some(*elem),
+        _ => None,
+    })
 }
 
 /// The element kind a typed-array constructor makes (ArrayBuffer: plain bytes).
@@ -255,7 +459,7 @@ pub fn typed_array_construct(name: &str, args: &[Value]) -> Result<Value, String
 
 pub fn new_error(name: &str, message: &str) -> Value {
     let prop = |key: &str, v: &str| Prop { key: key.into(), slot: Slot::Data(Value::Str(v.into())), enumerable: false };
-    alloc(Data::Object { props: vec![prop("name", name), prop("message", message), prop("stack", &format!("{name}: {message}"))], error: true })
+    alloc(Data::Object { props: vec![prop("name", name), prop("message", message), prop("stack", &format!("{name}: {message}"))], error: true, frozen: false })
 }
 
 pub fn new_promise() -> Value {
@@ -271,10 +475,17 @@ fn iter_result(value: Value, done: bool) -> Value {
             Prop { key: "done".into(), slot: Slot::Data(Value::Bool(done)), enumerable: true },
         ],
         error: false,
+        frozen: false,
     })
 }
 
 /// An iterator over a snapshot (values retained here).
+/// An iterator over a host list (a NodeList, a DOMTokenList), which reads the list at every step: a live list changes under it.
+pub fn new_list_iterator(list: u64) -> Value {
+    objects::retain(list);
+    alloc(Data::Iterator { array: Some(list), items: Vec::new(), index: 0 })
+}
+
 pub fn new_snapshot_iterator(items: Vec<Value>) -> Value {
     for v in &items {
         retain_value(v);
@@ -304,8 +515,32 @@ pub fn is_promise(r: u64) -> bool {
     with(r, |d| matches!(d, Data::Promise(_))).unwrap_or(false)
 }
 
+/// The name of a plain value's constructor (None for an iterator).
+pub fn constructor_name(r: u64) -> Option<String> {
+    let name = with(r, |d| match d {
+        Data::Object { error: true, .. } => None,
+        Data::Object { .. } => Some("Object".to_string()),
+        Data::Array(..) => Some("Array".to_string()),
+        Data::Bytes { elem, .. } => Some(elem_name(*elem).to_string()),
+        Data::Promise(_) => Some("Promise".to_string()),
+        Data::Iterator { .. } => Some(String::new()),
+    })?;
+    match name {
+        Some(n) => (!n.is_empty()).then_some(n),
+        // An Error: the constructor of its name, Error for any other.
+        None => Some(match get(r, "name") {
+            Ok(Some(Value::Str(n))) if objects::ERROR_CTORS.contains(&n.as_str()) => n,
+            _ => "Error".to_string(),
+        }),
+    }
+}
+
 /// The brand tests the checked-dynamic tree narrows with (util.types names).
 pub fn type_probe(r: u64, probe: &str) -> bool {
+    // An object of the page's own interfaces (a node, an event), not a value: the runtime's page records.
+    if probe == "platformObject" {
+        return !STORE.with(|s| s.borrow().contains_key(&r));
+    }
     with(r, |d| match (d, probe) {
         (Data::Bytes { .. }, "isTypedArray" | "isArrayBufferView") => true,
         (Data::Bytes { elem, .. }, _) => probe.strip_prefix("is") == Some(elem_name(*elem)),
@@ -323,6 +558,34 @@ pub fn bytes_view(r: u64) -> Option<(u32, *const u8, usize)> {
         _ => None,
     })
     .flatten()
+}
+
+unsafe extern "C" {
+    fn scr_host_program_bytes(program: u64, data: *mut *const u8, len: *mut usize) -> i32;
+}
+
+/// A compiled ArrayBuffer the program handed over: its bytes in place, valid until the program runs again. None for the
+/// program's other objects.
+pub fn program_bytes(program: u64) -> Option<(*const u8, usize)> {
+    let (mut data, mut len) = (std::ptr::null(), 0usize);
+    (unsafe { scr_host_program_bytes(program, &mut data, &mut len) } != 0).then_some((data, len))
+}
+
+/// A BufferSource's bytes, copied: a typed array or DataView, the host's or the program's, or an ArrayBuffer, which the
+/// program hands over as its own object. None for any other value.
+pub fn source_bytes(v: &Value) -> Option<Vec<u8>> {
+    match v {
+        // The program's storage as it is now, where the value is a view of it.
+        Value::Object(r) => match bytes_storage(*r) {
+            Some((_, 0)) => Some(Vec::new()),
+            // SAFETY: the program's storage, valid while the argument lives.
+            Some((at, len)) => Some(unsafe { std::slice::from_raw_parts(at, len) }.to_vec()),
+            None => bytes_of(*r).map(|(_, data)| data),
+        },
+        // SAFETY: the program does not run before the copy is made.
+        Value::Program(r) => program_bytes(*r).map(|(at, len)| if len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(at, len) }.to_vec() }),
+        _ => None,
+    }
 }
 
 /// A typed array's bytes, copied.
@@ -371,6 +634,11 @@ pub fn has_own(r: u64, name: &str) -> bool {
         _ => false,
     })
     .unwrap_or(false)
+}
+
+/// A typed array's elements as numbers (geometry.rs reads DOMMatrix's number lists through it).
+pub fn typed_array_numbers(elem: u32, data: &[u8]) -> Vec<f64> {
+    data.chunks_exact(elem_size(elem)).map(|b| read_elem(elem, b)).collect()
 }
 
 fn read_elem(elem: u32, b: &[u8]) -> f64 {
@@ -469,6 +737,10 @@ pub fn set(r: u64, name: &str, value: Value) -> Result<(), String> {
     retain_value(&value);
     // Ok: the values the write displaced, released once the borrow is over.
     let outcome: Result<Vec<Value>, (Value, String)> = with(r, |d| match d {
+        Data::Object { frozen: true, props, .. } => Err((
+            value,
+            if props.iter().any(|p| p.key == name) { format!("Cannot assign to read only property '{name}' of object '[object Object]'") } else { format!("Cannot add property {name}, object is not extensible") },
+        )),
         Data::Object { props, .. } => match props.iter_mut().find(|p| p.key == name) {
             Some(Prop { slot: Slot::Getter(_), .. }) => Err((value, format!("Cannot set property {name} of #<Object> which has only a getter"))),
             Some(Prop { slot: Slot::Data(old), .. }) => Ok(vec![std::mem::replace(old, value)]),
@@ -519,10 +791,32 @@ pub fn set(r: u64, name: &str, value: Value) -> Result<(), String> {
     }
 }
 
+/// `delete o[name]`: whether the property is gone afterwards. A deleted array element reads as undefined.
+pub fn remove(r: u64, name: &str) -> bool {
+    let (gone, old) = with(r, |d| match d {
+        Data::Object { props, frozen, .. } => match props.iter().position(|p| p.key == name) {
+            Some(_) if *frozen => (false, None),
+            Some(i) => (true, Some(match props.remove(i).slot { Slot::Data(v) | Slot::Getter(v) => v })),
+            None => (true, None),
+        },
+        Data::Array(items, named) => match array_index(name) {
+            Some(i) => (true, items.get_mut(i).map(|v| std::mem::replace(v, Value::Undefined))),
+            None => (name != "length", named.iter().position(|(k, _)| k == name).map(|i| named.remove(i).1)),
+        },
+        Data::Bytes { elem, data, .. } => (array_index(name).is_none_or(|i| i >= data.len() / elem_size(*elem)), None),
+        _ => (true, None),
+    })
+    .unwrap_or((true, None));
+    if let Some(v) = old {
+        release_value(v);
+    }
+    gone
+}
+
 pub fn define_getter(r: u64, name: &str, getter: Value) -> Result<(), String> {
     retain_value(&getter);
     let old = with(r, |d| match d {
-        Data::Object { props, .. } => {
+        Data::Object { props, frozen: false, .. } => {
             let prop = Prop { key: name.into(), slot: Slot::Getter(getter), enumerable: true };
             match props.iter_mut().find(|p| p.key == name) {
                 Some(p) => Ok(Some(std::mem::replace(p, prop))),
@@ -539,18 +833,29 @@ pub fn define_getter(r: u64, name: &str, getter: Value) -> Result<(), String> {
     }
 }
 
+/// Object.freeze for a plain object: its properties never change from now on (a write throws, as in strict code).
+pub fn freeze(r: u64) {
+    with(r, |d| {
+        if let Data::Object { frozen, .. } = d {
+            *frozen = true;
+        }
+    });
+}
+
 // ── methods ──────────────────────────────────────────────────────────────
 
 const ARRAY_METHODS: &[&str] = &[
     "push", "pop", "shift", "unshift", "slice", "concat", "indexOf", "includes", "join", "reverse", "forEach", "map", "filter", "find",
-    "findIndex", "some", "every", "reduce", "at", "toString", "keys", "values", "entries",
+    "findIndex", "some", "every", "reduce", "at", "toString", "keys", "values", "entries", "splice", "sort", "fill",
+    "lastIndexOf", "findLast", "findLastIndex", "flat", "flatMap", "reduceRight",
 ];
 
 pub fn has_method(r: u64, name: &str) -> bool {
     with(r, |d| match d {
         Data::Object { .. } => matches!(name, "toString" | "hasOwnProperty"),
         Data::Array(..) => ARRAY_METHODS.contains(&name),
-        Data::Bytes { .. } => matches!(name, "slice" | "subarray" | "fill" | "set" | "toString"),
+        Data::Bytes { .. } => matches!(name, "slice" | "subarray" | "fill" | "set" | "toString" | "some" | "every" | "forEach"
+            | "find" | "findIndex" | "reduce" | "includes" | "indexOf" | "join" | "at"),
         Data::Promise(_) => matches!(name, "then" | "catch" | "finally"),
         Data::Iterator { .. } => name == "next",
     })
@@ -566,7 +871,7 @@ pub fn call_value(f: &Value, this: Option<u64>, args: &[Value]) -> Result<Value,
     }
 }
 
-fn callable(v: &Value) -> bool {
+pub fn callable(v: &Value) -> bool {
     match v {
         Value::Closure(_) => true,
         Value::Object(r) => objects::is_callable(*r),
@@ -574,7 +879,7 @@ fn callable(v: &Value) -> bool {
     }
 }
 
-fn items_of(r: u64) -> Vec<Value> {
+pub(crate) fn items_of(r: u64) -> Vec<Value> {
     with(r, |d| match d {
         Data::Array(items, _) => items.clone(),
         _ => Vec::new(),
@@ -595,19 +900,56 @@ pub fn strict_equal(a: &Value, b: &Value) -> bool {
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Number(x), Value::Number(y)) => x == y,
         (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Object(x), Value::Object(y)) | (Value::Closure(x), Value::Closure(y)) | (Value::Program(x), Value::Program(y)) => x == y,
         _ => false,
     }
 }
 
-fn truthy(v: &Value) -> bool {
+pub(crate) fn truthy(v: &Value) -> bool {
     match v {
         Value::Undefined | Value::Null => false,
         Value::Bool(b) => *b,
         Value::Number(n) => !(*n == 0.0 || n.is_nan()),
         Value::Str(s) => !s.is_empty(),
+        Value::BigInt(b) => *b != objects::BigInt::Small(0),
         _ => true,
     }
+}
+
+/// ToNumber, for the values the host holds (an object's valueOf is not called: NaN).
+pub(crate) fn to_number(v: &Value) -> f64 {
+    match v {
+        Value::Number(n) => *n,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Null => 0.0,
+        Value::Str(s) => string_to_number(s),
+        _ => f64::NAN,
+    }
+}
+
+fn string_to_number(s: &str) -> f64 {
+    let t = s.trim();
+    if t.is_empty() {
+        return 0.0;
+    }
+    let (sign, body) = match t.as_bytes()[0] {
+        b'-' => (-1.0, &t[1..]),
+        b'+' => (1.0, &t[1..]),
+        _ => (1.0, t),
+    };
+    if body == "Infinity" {
+        return sign * f64::INFINITY;
+    }
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = t.strip_prefix(prefix) {
+            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |n| n as f64);
+        }
+    }
+    if !body.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) {
+        return f64::NAN;
+    }
+    t.parse::<f64>().unwrap_or(f64::NAN)
 }
 
 /// A relative index argument (slice, at): ToIntegerOrInfinity, negatives from the end, clamped to [0, len].
@@ -664,7 +1006,11 @@ pub fn call_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> 
             })
             .flatten();
             let value = match step {
-                Some((Some(a), at)) => items_of(a).get(at).cloned(),
+                Some((Some(a), at)) if is_array(a) => with(a, |d| match d { Data::Array(items, _) => items.get(at).cloned(), _ => None }).flatten(),
+                Some((Some(list), at)) => match objects::get(list, "length")? {
+                    Value::Number(n) if (at as f64) < n => Some(objects::get(list, &at.to_string())?),
+                    _ => None,
+                },
                 Some((None, at)) => with(r, |d| match d { Data::Iterator { items, .. } => items.get(at).cloned(), _ => None }).flatten(),
                 None => None,
             };
@@ -720,6 +1066,62 @@ fn array_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> {
             objects::release_value_after_return(v.clone());
             Ok(v)
         }
+        "splice" => {
+            let added: Vec<Value> = args.iter().skip(2).map(kept).collect();
+            let removed = with(r, |d| match d {
+                Data::Array(items, _) => {
+                    let start = rel_index(args.first(), items.len(), 0);
+                    let most = items.len() - start;
+                    let count = match args.get(1) {
+                        _ if args.is_empty() => 0,
+                        None => most,
+                        Some(Value::Number(n)) if !n.is_nan() => n.trunc().clamp(0.0, most as f64) as usize,
+                        Some(_) => 0,
+                    };
+                    items.splice(start..start + count, added).collect()
+                }
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
+            let out = new_array(&removed);
+            for v in removed { release_value(v) }
+            Ok(out)
+        }
+        "fill" => {
+            let value = arg(0);
+            let old: Vec<Value> = with(r, |d| match d {
+                Data::Array(items, _) => {
+                    let (start, end) = (rel_index(args.get(1), items.len(), 0), rel_index(args.get(2), items.len(), items.len()));
+                    items[start..end.max(start)].iter_mut().map(|v| std::mem::replace(v, kept(&value))).collect()
+                }
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
+            for v in old { release_value(v) }
+            Ok(Value::Object(r))
+        }
+        "sort" => {
+            let compare = arg(0);
+            if !matches!(compare, Value::Undefined) && !callable(&compare) {
+                return Err("The comparison function must be either a function or undefined".into());
+            }
+            let (mut items, missing): (Vec<Value>, Vec<Value>) = items_of(r).into_iter().partition(|v| !matches!(v, Value::Undefined));
+            for v in &items { retain_value(v) }
+            let sorted = merge_sort(&mut items, &mut |a, b| match &compare {
+                Value::Undefined => Ok(objects::to_display(a).encode_utf16().le(objects::to_display(b).encode_utf16())),
+                f => call_value(f, None, &[a.clone(), b.clone()]).map(|v| !matches!(v, Value::Number(n) if n > 0.0)),
+            });
+            if sorted.is_ok() {
+                let old = with(r, |d| match d {
+                    Data::Array(slots, _) => std::mem::replace(slots, items.iter().map(kept).chain(missing).collect()),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+                for v in old { release_value(v) }
+            }
+            for v in items { release_value(v) }
+            sorted.map(|()| Value::Object(r))
+        }
         "slice" => {
             let items = items_of(r);
             let start = rel_index(args.first(), items.len(), 0);
@@ -741,6 +1143,10 @@ fn array_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> {
             let items = items_of(r);
             let found = items.iter().position(|v| if name == "includes" { same_value_zero(v, &needle) } else { strict_equal(v, &needle) });
             Ok(if name == "includes" { Value::Bool(found.is_some()) } else { Value::Number(found.map_or(-1.0, |i| i as f64)) })
+        }
+        "lastIndexOf" => {
+            let needle = arg(0);
+            Ok(Value::Number(items_of(r).iter().rposition(|v| strict_equal(v, &needle)).map_or(-1.0, |i| i as f64)))
         }
         "at" => {
             let items = items_of(r);
@@ -786,25 +1192,55 @@ fn array_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> {
                 _ => Value::Number(-1.0),
             })
         }
+        "findLast" | "findLastIndex" => {
+            let f = arg(0);
+            if !callable(&f) {
+                return Err(format!("{} is not a function", objects::to_display(&f)));
+            }
+            for (i, v) in items_of(r).into_iter().enumerate().rev() {
+                if truthy(&call_value(&f, None, &[v.clone(), Value::Number(i as f64), Value::Object(r)])?) {
+                    return Ok(if name == "findLast" { v } else { Value::Number(i as f64) });
+                }
+            }
+            Ok(if name == "findLast" { Value::Undefined } else { Value::Number(-1.0) })
+        }
+        "flat" => {
+            let depth = match args.first() { Some(Value::Number(n)) => *n, _ => 1.0 };
+            let mut out = Vec::new();
+            flatten(r, depth, &mut out);
+            Ok(new_array(&out))
+        }
+        "flatMap" => {
+            let mapped = array_method(r, "map", args)?;
+            let Value::Object(m) = mapped else { return Ok(mapped) };
+            let mut out = Vec::new();
+            flatten(m, 1.0, &mut out);
+            let flat = new_array(&out);
+            release_value(Value::Object(m));
+            Ok(flat)
+        }
         "some" | "every" => {
             let every = name == "every";
             let mut answer = every;
             each(&arg(0), Box::new(|_, _, result| if truthy(&result) != every { answer = !every; false } else { true }))?;
             Ok(Value::Bool(answer))
         }
-        "reduce" => {
+        "reduce" | "reduceRight" => {
             let f = arg(0);
             if !callable(&f) {
                 return Err(format!("{} is not a function", objects::to_display(&f)));
             }
-            let items = items_of(r);
+            let mut items: Vec<(usize, Value)> = items_of(r).into_iter().enumerate().collect();
+            if name == "reduceRight" {
+                items.reverse();
+            }
             let (mut acc, start) = match args.get(1) {
                 Some(init) => (init.clone(), 0),
                 None if items.is_empty() => return Err("Reduce of empty array with no initial value".into()),
-                None => (items[0].clone(), 1),
+                None => (items[0].1.clone(), 1),
             };
             retain_value(&acc);
-            for (i, v) in items.iter().enumerate().skip(start) {
+            for (i, v) in items.into_iter().skip(start) {
                 let next = call_value(&f, None, &[acc.clone(), v.clone(), Value::Number(i as f64), Value::Object(r)]);
                 let next = match next { Ok(n) => n, Err(e) => { release_value(acc); return Err(e) } };
                 retain_value(&next);
@@ -814,6 +1250,35 @@ fn array_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> {
             Ok(acc)
         }
         _ => Err(format!("{name} is not a function")),
+    }
+}
+
+/// A stable sort whose comparison may throw; `in_order(a, b)` answers whether a may stay before b.
+fn merge_sort(items: &mut Vec<Value>, in_order: &mut dyn FnMut(&Value, &Value) -> Result<bool, String>) -> Result<(), String> {
+    if items.len() < 2 {
+        return Ok(());
+    }
+    let mut right = items.split_off(items.len() / 2);
+    let mut left = std::mem::take(items);
+    let outcome = merge_sort(&mut left, in_order).and_then(|()| merge_sort(&mut right, in_order));
+    let (mut l, mut r) = (left.into_iter().peekable(), right.into_iter().peekable());
+    let mut failed = outcome.err();
+    while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
+        let first = failed.is_some() || in_order(a, b).unwrap_or_else(|e| { failed = Some(e); true });
+        items.extend(if first { l.next() } else { r.next() });
+    }
+    items.extend(l);
+    items.extend(r);
+    failed.map_or(Ok(()), Err)
+}
+
+/// The elements of `r` with nested host arrays opened up to `depth` levels.
+fn flatten(r: u64, depth: f64, out: &mut Vec<Value>) {
+    for v in items_of(r) {
+        match v {
+            Value::Object(o) if depth >= 1.0 && is_array(o) => flatten(o, depth - 1.0, out),
+            other => out.push(other),
+        }
     }
 }
 
@@ -856,6 +1321,61 @@ fn bytes_method(r: u64, name: &str, args: &[Value]) -> Result<Value, String> {
             Ok(Value::Undefined)
         }
         "toString" => Ok(Value::Str(data.chunks(size).map(|c| objects::number_to_string(read_elem(elem, c))).collect::<Vec<_>>().join(","))),
+        "join" => {
+            let sep = match args.first() { None | Some(Value::Undefined) => ",".to_string(), Some(v) => objects::to_display(v) };
+            Ok(Value::Str(data.chunks(size).map(|c| objects::number_to_string(read_elem(elem, c))).collect::<Vec<_>>().join(&sep)))
+        }
+        "at" => {
+            let i = match args.first() { Some(Value::Number(n)) if !n.is_nan() => n.trunc(), _ => 0.0 };
+            let i = if i < 0.0 { len as f64 + i } else { i };
+            Ok(if i >= 0.0 && (i as usize) < len { Value::Number(read_elem(elem, &data[i as usize * size..(i as usize + 1) * size])) } else { Value::Undefined })
+        }
+        "includes" | "indexOf" => {
+            let needle = match args.first() { Some(Value::Number(n)) => Some(*n), _ => None };
+            let found = needle.and_then(|n| data.chunks(size).map(|c| read_elem(elem, c)).position(|v| v == n || (name == "includes" && v.is_nan() && n.is_nan())));
+            Ok(if name == "includes" { Value::Bool(found.is_some()) } else { Value::Number(found.map_or(-1.0, |i| i as f64)) })
+        }
+        // The callback methods, over the elements as they are at the call (each with its index and the array).
+        "some" | "every" | "forEach" | "find" | "findIndex" | "reduce" => {
+            let f = args.first().cloned().unwrap_or(Value::Undefined);
+            if !callable(&f) {
+                return Err(format!("{} is not a function", objects::to_display(&f)));
+            }
+            let values: Vec<f64> = data.chunks(size).map(|c| read_elem(elem, c)).collect();
+            if name == "reduce" {
+                let (mut acc, start) = match args.get(1) {
+                    Some(init) => (init.clone(), 0),
+                    None if values.is_empty() => return Err("Reduce of empty array with no initial value".into()),
+                    None => (Value::Number(values[0]), 1),
+                };
+                retain_value(&acc);
+                for (i, v) in values.iter().enumerate().skip(start) {
+                    let next = call_value(&f, None, &[acc.clone(), Value::Number(*v), Value::Number(i as f64), Value::Object(r)]);
+                    let next = match next { Ok(n) => n, Err(e) => { release_value(acc); return Err(e) } };
+                    retain_value(&next);
+                    release_value(std::mem::replace(&mut acc, next));
+                }
+                objects::release_value_after_return(acc.clone());
+                return Ok(acc);
+            }
+            for (i, v) in values.iter().enumerate() {
+                let result = call_value(&f, None, &[Value::Number(*v), Value::Number(i as f64), Value::Object(r)])?;
+                let hit = truthy(&result);
+                match name {
+                    "some" if hit => return Ok(Value::Bool(true)),
+                    "every" if !hit => return Ok(Value::Bool(false)),
+                    "find" if hit => return Ok(Value::Number(*v)),
+                    "findIndex" if hit => return Ok(Value::Number(i as f64)),
+                    _ => {}
+                }
+            }
+            Ok(match name {
+                "some" => Value::Bool(false),
+                "every" => Value::Bool(true),
+                "findIndex" => Value::Number(-1.0),
+                _ => Value::Undefined,
+            })
+        }
         _ => Err(format!("{name} is not a function")),
     }
 }
@@ -924,6 +1444,16 @@ pub fn subscribe(r: u64, settled: Settled, ctx: usize) -> bool {
     true
 }
 
+/// Runs `then` with promise `r`'s outcome (rejected, value) once it settles, as a reaction job. False when `r` is no
+/// promise.
+pub fn on_settled(r: u64, then: impl FnOnce(bool, &Value) + 'static) -> bool {
+    if !is_promise(r) {
+        return false;
+    }
+    react(r, Reaction::Host(Box::new(then)));
+    true
+}
+
 /// Resolves (or rejects) promise `r` with `value` (borrowed): the first settlement wins; fulfilling with another
 /// host promise adopts its state.
 pub fn settle(r: u64, rejected: bool, value: &Value) {
@@ -961,9 +1491,13 @@ pub fn jobs_pending() -> bool {
     JOBS.with(|j| !j.borrow().is_empty())
 }
 
-/// Runs the promise reactions due now (and those they queue), in order.
-pub fn run_jobs() {
+/// Runs the promise reactions due now (and those they queue), in order. Answers whether any ran: a reaction may have
+/// handed the program work (a compiled promise it fulfilled, a closure it called) that the loop should run before it
+/// sleeps.
+pub fn run_jobs() -> bool {
+    let mut ran = false;
     while let Some((reaction, rejected, value)) = JOBS.with(|j| j.borrow_mut().pop_front()) {
+        ran = true;
         match reaction {
             Reaction::Then { on_ok, on_err, derived } => {
                 let handler = if rejected { &on_err } else { &on_ok };
@@ -989,14 +1523,17 @@ pub fn run_jobs() {
                 let wire = abi::to_wire_borrowed(&value);
                 unsafe { settled(ctx as *mut std::ffi::c_void, rejected as i32, &wire) };
             }
+            Reaction::Host(then) => then(rejected, &value),
             Reaction::Adopt { target } => {
                 settle(target, rejected, &value);
                 objects::release(target);
             }
+            Reaction::Combine { join, index } => join.input(index, rejected, &value),
         }
         release_value(value);
         objects::settle();
     }
+    ran
 }
 
 /// Runs a reaction's handler and settles the derived promise with its outcome (a throw rejects it); `finally`
@@ -1019,6 +1556,9 @@ fn run_handler(f: &Value, args: &[Value], derived: u64, pass: Option<(bool, &Val
 
 /// A value as console.log prints it (Node's util.inspect, single-line): strings quoted inside containers.
 pub fn inspect(v: &Value, depth: usize) -> Option<String> {
+    if let Value::BigInt(b) = v {
+        return Some(format!("{}n", b.to_decimal()));
+    }
     let Value::Object(r) = v else { return None };
     let nested = |x: &Value| match x {
         Value::Str(s) => format!("'{}'", s.replace('\'', "\\'")),
@@ -1124,6 +1664,7 @@ fn json_put(v: &Value, key: &str, indent: &str, depth: usize, stack: &mut Vec<u6
         Value::Number(n) if n.is_finite() => out.push_str(&objects::number_to_string(*n)),
         Value::Number(_) => out.push_str("null"),
         Value::Str(s) => json_quote(s, out),
+        Value::BigInt(_) => return Err("Do not know how to serialize a BigInt".into()),
         Value::Object(r) => {
             if objects::is_callable(*r) {
                 return Ok(false);
@@ -1373,27 +1914,61 @@ pub fn builtin_call(object: &str, name: &str, args: &[Value]) -> Result<Value, S
         }
         // Freezing is not modelled: the value comes back as is.
         ("Object", "freeze" | "seal" | "preventExtensions") => Ok(arg(0)),
+        ("Object", "getPrototypeOf") => crate::prototypes::prototype_of(&arg(0)),
+        ("Object", "defineProperty") => crate::prototypes::define(&arg(0), &objects::to_display(&arg(1)), [arg(2), arg(3), arg(4)]),
+        ("Object", "getOwnPropertyDescriptor") => crate::prototypes::own_descriptor(&arg(0), &objects::to_display(&arg(1))),
         ("Object", "hasOwn") => Ok(Value::Bool(has_own(target(&arg(0))?, &objects::to_display(&arg(1))))),
+        ("Reflect", "deleteProperty") => Ok(Value::Bool(objects::remove(target(&arg(0))?, &objects::to_display(&arg(1))))),
         ("Array", "isArray") => Ok(Value::Bool(matches!(arg(0), Value::Object(r) if is_array(r)))),
-        ("Array", "of") => Ok(new_array(args)),
-        ("Array", "from") => match arg(0) {
-            Value::Object(r) if is_array(r) => Ok(new_array(&items_of(r))),
-            Value::Object(r) => match iterator(r) {
-                Some(Value::Object(it)) => {
-                    let mut items = Vec::new();
-                    loop {
-                        let step = call_method(it, "next", &[])?;
-                        let Value::Object(s) = step else { break };
-                        if truthy(&get_or_undefined(s, "done")) { break }
-                        items.push(get_or_undefined(s, "value"));
-                    }
-                    Ok(new_array(&items))
+        ("Promise", "all" | "allSettled" | "race" | "any") => promise_join(match name { "all" => "all", "allSettled" => "allSettled", "race" => "race", _ => "any" }, &arg(0)),
+        ("Promise", "resolve") => match arg(0) {
+            Value::Object(r) if is_promise(r) => Ok(Value::Object(r)),
+            v => {
+                let p = new_promise();
+                if let Value::Object(r) = p {
+                    settle(r, false, &v);
                 }
-                _ => Ok(new_array(&[])),
-            },
-            Value::Str(s) => Ok(new_array(&s.chars().map(|c| Value::Str(c.to_string())).collect::<Vec<_>>())),
-            _ => Ok(new_array(&[])),
+                Ok(p)
+            }
         },
+        ("Promise", "reject") => {
+            let p = new_promise();
+            if let Value::Object(r) = p {
+                settle(r, true, &arg(0));
+            }
+            Ok(p)
+        }
+        ("Array", "of") => Ok(new_array(args)),
+        // Any iterable (a DOM list too), else an array-like by its length; the second argument maps each element.
+        ("Array", "from") => {
+            let mut items = match arg(0) {
+                Value::Object(r) if is_array(r) => items_of(r),
+                Value::Object(r) => match objects::iterator(r) {
+                    Ok(Value::Object(it)) => {
+                        let mut items = Vec::new();
+                        loop {
+                            let step = call_method(it, "next", &[])?;
+                            let Value::Object(s) = step else { break };
+                            if truthy(&get_or_undefined(s, "done")) { break }
+                            items.push(get_or_undefined(s, "value"));
+                        }
+                        items
+                    }
+                    _ => match objects::get(r, "length") {
+                        Ok(Value::Number(n)) if n >= 1.0 => (0..n as usize).map(|i| objects::get(r, &i.to_string())).collect::<Result<Vec<_>, _>>()?,
+                        _ => Vec::new(),
+                    },
+                },
+                Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
+                _ => Vec::new(),
+            };
+            if callable(&arg(1)) {
+                for (i, v) in items.iter_mut().enumerate() {
+                    *v = call_value(&arg(1), None, &[v.clone(), Value::Number(i as f64)])?;
+                }
+            }
+            Ok(new_array(&items))
+        }
         _ => Err(format!("{object}.{name} is not a function")),
     }
 }

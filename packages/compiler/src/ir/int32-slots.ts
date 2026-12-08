@@ -21,7 +21,7 @@ import {
   type IrNodeIndex,
   type IrNodeKind,
 } from "./node-index.js";
-import { findInitializerBindings, withInitializerBindings } from "./initializer-bindings.js";
+import { findInitializerBindings, recordsEvaluationError, withInitializerBindings } from "./initializer-bindings.js";
 import {
   checkableInt32Allocations,
   int32ArrayGroups,
@@ -1521,6 +1521,7 @@ export function analyzeInt32Slots(mod: IrModule, inputs: Int32SlotInputs = {}): 
     for (const s of body) {
       if (s.kind === "assign") initialized.add(s.localId);
       else if (s.kind === "block" && !s.labels?.length) initializers(s.body);
+      else if (s.kind === "tryCatch" && recordsEvaluationError(s)) initializers(s.tryBody);
     }
   };
   for (const fn of mod.functions) if (fn.name.startsWith("%init")) initializers(fn.body);

@@ -1,4 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { nativePageWithoutEngine } from "../../frontend/browser-target.js";
+import { classRefTest, numberedClass } from "./class-capsules.js";
+import type { LlClassMeta } from "./classes.js";
 import { emitPerKeyOrder } from "./key-orders.js";
 import { typedRefConstructor } from "./shapes.js";
 import { bindLiveArrayOps } from "./expr-stream-bridges.js";
@@ -92,7 +95,7 @@ import type { LlStreamTypedRefAdapter } from "./expr-context.js";
  * at any depth of arrays, Maps, Sets and promises: checked conversions to
  * `number[][]` and `(number | undefined)[][]` need separate helpers, though
  * the two types share a typeKey. */
-function checkedConversionKey(t: IrType): string {
+export function checkedConversionKey(t: IrType): string {
   switch (t.kind) {
     case "array":
       return `array<${checkedConversionKey(t.elem)}>${t.optionalElements ? "?" : ""}`;
@@ -222,6 +225,31 @@ export const DYN_KIND = {
   SYMBOL: 15,
 } as const;
 
+/** Whether a boxed field value is undefined (i1). */
+export function boxedUndefined(sizeType: string, B: BlockBuilder, boxed: string): string {
+  const p = B.tmp();
+  const kind = B.tmp();
+  const unset = B.tmp();
+  B.line(`${p} = getelementptr inbounds i8, ptr ${boxed}, i64 ${sizeType === "i32" ? 4 : 8} ; ->kind`);
+  B.line(`${kind} = load i32, ptr ${p}`);
+  B.line(`${unset} = icmp eq i32 ${kind}, ${DYN_KIND.UNDEF}`);
+  return unset;
+}
+
+/** A native page's record field held untyped or as a page value: its unset slot is plain undefined, so the record's untyped
+ * views take undefined for a missing key, as they do for an undefined-armed union (fieldAbsentTestIn). */
+export const unsetIsUndefined = (t: IrType): boolean => (t.kind === "dyn" || t.kind === "jsval") && nativePageWithoutEngine();
+
+/** Branches past the caller's next emission when such a field's boxed value is undefined; null for other fields. */
+export function skipIfUnsetUntyped(sizeType: string, B: BlockBuilder, t: IrType, boxed: string): string | null {
+  if (!unsetIsUndefined(t)) return null;
+  const skip = B.newLabel("tdr.unset");
+  const set = B.newLabel("tdr.given");
+  B.condBr(boxedUndefined(sizeType, B, boxed), skip, set);
+  B.startBlock(set);
+  return skip;
+}
+
 /** The fields of a Map/Set header in order (scr_map.h ScrMap; the %ScrMapIx
  * type of emit-module.ts). A null type is the target's size type. */
 const MAP_HEADER_FIELDS: readonly { name: string; type: string | null }[] = [
@@ -291,6 +319,9 @@ export interface DynHost extends WalkerHost {
   /** The shared adapter record: live array capsules read its `arrayOps`, so a
    * narrower return type would hand the native compiler a copy without it. */
   liveDynRefAdapter(t: IrType): LlStreamTypedRefAdapter;
+  /** The function that boxes a class instance under its own class (class-capsules.ts), or null. */
+  classCapsuleBoxer(t: IrType): string | null;
+  classMeta(): Map<string, LlClassMeta>;
   /** See moduleUsesDynBuiltinStream. */
   usesDynBuiltinStream?(): boolean;
   /** The JavaScript object model build is on: an array it holds may keep
@@ -304,6 +335,8 @@ export interface DynHost extends WalkerHost {
   liveDynUnionRefAdapter(t: IrType & { kind: "union" }): string;
   /** The module has declaration-typed boundary casts (IrModule.declBoundary). */
   declBoundary?(): boolean;
+  /** Every check from untyped to typed shares its source (IrModule.sharedChecks). */
+  sharedChecks?(): boolean;
   /** The program links the adoption unit (RuntimeFeatures declAdopt): a
    * typed slot's checked conversion keeps one identity with the dynamic
    * value it was converted from (dynCheckAdoptingHelper). */
@@ -313,6 +346,8 @@ export interface DynHost extends WalkerHost {
    * conversion reads them there; a kind in ISLAND_ADOPTED_KINDS converts
    * through its island-aware functions. */
   nodeIslands?(): boolean;
+  /** LlvmTargetOptions.hostIsland: page objects are host values. */
+  hostIsland?(): boolean;
   dynPromiseAdapter(t: IrType): string;
   isErrorClass(className: string): boolean;
   classSubtypes(className: string): readonly string[];
@@ -380,6 +415,8 @@ export interface BoxedView {
 }
 
 const FN_ATTRS = "#0";
+/** The runtime's undefined (scr_json.c). */
+const DYN_UNDEFINED = "@scr_dyn_undefined_box";
 
 /** scr_dyn_builtin_stream_check's kind for a runtime stream class (the
  * numbering of scr_dyn_builtin_class.c), or null. */
@@ -604,6 +641,122 @@ export class LlDyn {
   private recordBuilt(B: BlockBuilder, name: string, value: string): void {
     this.host.declare(`declare void @scr_dyn_build_add(ptr, ptr, ptr)`);
     B.line(`call void @scr_dyn_build_add(ptr %d, ptr @${name}, ptr ${value})`);
+  }
+
+  /* ── page records ───────────────────────────────────────────────
+   * A page object checked into a record of the program's own interface
+   * keeps its identity (the host island's table of page records,
+   * scr_host_island.c): converted again it answers the same record, and the
+   * record converts back to the page object. Only the host island has the
+   * table; another program emits none of this. */
+
+  /** Whether a page object may stand behind a record of this shape. A tuple is an array, and an index-signature record
+   * is checked as a copy of the object's own keys. */
+  private mayBePageRecord(shape: IrRecordShape): boolean {
+    return this.host.hostIsland?.() === true && !shape.tuple && !shape.indexValue;
+  }
+
+  /** %r0 is made and has no members yet. A page object whose record is being filled right now (it reached itself
+   * through a member) is that record. `builder` names the helper in a recursive shape's session (recordBuilt). */
+  private pageRecordBegin(B: BlockBuilder, t: IrType, key: string, builder: string | null, releaseR: () => void): void {
+    const host = this.host;
+    if (t.kind === "record") this.pageShapes.add(t.shapeId);
+    host.declare(`declare ptr @scr_page_record_begin(ptr, ptr, ptr)`);
+    const held = B.tmp(), found = B.tmp(), kept = B.tmp();
+    const lHeld = B.newLabel("dcr.page"), lFill = B.newLabel("dcr.fill");
+    B.line(`${held} = call ptr @scr_page_record_begin(ptr %r0, ptr %d, ptr ${host.cstr(key)})`);
+    B.line(`${found} = icmp ne ptr ${held}, null`);
+    B.condBr(found, lHeld, lFill);
+    B.startBlock(lHeld);
+    B.line(`${kept} = call ptr ${vAdapters(host, t).retain}(ptr ${held})`);
+    if (builder !== null) this.recordRekey(B, builder, held);
+    releaseR();
+    B.terminate(`ret ptr ${held}`);
+    B.startBlock(lFill);
+  }
+
+  /** %r0 has its members: the conversion's result, which is the page object's earlier record when it has one. */
+  private pageRecordSettle(B: BlockBuilder, t: IrType & { kind: "record" }, base: number, builder: string | null): string {
+    const host = this.host;
+    const struct = `%${mangleRecordStruct(t.shapeId)}`;
+    const shape = host.recordsById.get(t.shapeId)!;
+    if (shape.fields.length === 0) return "%r0";
+    const rc = vAdapters(host, t);
+    host.declare(`declare ptr @scr_page_record_settle(ptr, ptr, ${this.S}, ${this.S}, ptr, ptr)`);
+    const out = B.tmp(), first = B.tmp(), end = B.tmp(), size = B.tmp();
+    B.line(`${first} = ptrtoint ptr getelementptr (${struct}, ptr null, i32 0, i32 ${base}) to ${this.S}`);
+    B.line(`${end} = ptrtoint ptr getelementptr (${struct}, ptr null, i32 1) to ${this.S}`);
+    B.line(`${size} = sub ${this.S} ${end}, ${first}`);
+    B.line(`${out} = call ptr @scr_page_record_settle(ptr %r0, ptr %d, ${this.S} ${first}, ${this.S} ${size}, ptr ${rc.retain}, ptr ${rc.release})`);
+    if (builder !== null) this.recordRekey(B, builder, out);
+    return out;
+  }
+
+  /** Shapes a checked conversion may fill from a page object, and the member writes to tell the page of. */
+  private readonly pageShapes = new Set<string>();
+  private readonly pageWrites = new Map<string, { name: string; shapeId: string; field: string }>();
+
+  /** The helper (ptr record) to call after a write to `field`: it hands the new value on to the page object the record
+   * stands for. Null where no page object can stand behind the shape. */
+  pageWriteHelper(shapeId: string, field: string): string | null {
+    const shape = this.host.recordsById.get(shapeId);
+    if (!shape || field === KEY_ORDER_FIELD || !this.mayBePageRecord(shape)) return null;
+    const key = `${shapeId}.${field}`;
+    let write = this.pageWrites.get(key);
+    if (!write) this.pageWrites.set(key, (write = { name: this.host.contentSymbol("sc_prw_", key), shapeId, field }));
+    return write.name;
+  }
+
+  /** The bodies of the page-write helpers, once every function and conversion is emitted: empty (inlined away) for a
+   * shape that no conversion fills from a page object. A body may ask for conversions of its own. */
+  finishPageWrites(): void {
+    const host = this.host;
+    const done = new Set<string>();
+    for (let more = true; more; ) {
+      more = false;
+      for (const { name, shapeId, field } of [...this.pageWrites.values()]) {
+        if (done.has(name) || !this.pageShapes.has(shapeId)) continue;
+        done.add(name);
+        more = true;
+        const shape = host.recordsById.get(shapeId)!;
+        const at = shape.fields.findIndex((f) => f.name === field);
+        const type = shape.fields[at]!.type;
+        host.declare(`declare zeroext i1 @scr_page_record_is(ptr)`);
+        host.declare(`declare void @scr_page_record_write(ptr, ptr, ptr)`);
+        const B = new BlockBuilder();
+        const page = B.tmp(), p = B.tmp();
+        const lPage = B.newLabel("prw.page"), lDone = B.newLabel("prw.done");
+        B.line(`${page} = call zeroext i1 @scr_page_record_is(ptr %v)`);
+        B.condBr(page, lPage, lDone);
+        B.startBlock(lPage);
+        B.line(`${p} = getelementptr inbounds %${mangleRecordStruct(shapeId)}, ptr %v, i64 0, i32 ${at + host.nullableUnions.fieldBase(shapeId)}`);
+        let value: string;
+        if (host.inlineUnions.record(type)) {
+          const { tag, bits } = loadInlineUnion(B, p);
+          value = stackUnionBox(B, host.sizeType, tag, bits);
+        } else {
+          value = B.tmp();
+          B.line(`${value} = load ${llFieldType(type, false)}, ptr ${p}`);
+          if (llFieldType(type, false) === "i8") {
+            const bit = B.tmp();
+            B.line(`${bit} = trunc i8 ${value} to i1`);
+            value = bit;
+          }
+        }
+        B.line(`call void @scr_page_record_write(ptr %v, ptr ${host.cstr(field)}, ptr ${this.toDynExpr(B, type, value)})`);
+        B.br(lDone);
+        B.startBlock(lDone);
+        B.terminate(`ret void`);
+        this.defs.push(`define internal void @${name}(ptr %v) ${FN_ATTRS} { ; a page object's .${llvmCommentText(field)}`, B.render(), `}`, ``);
+      }
+    }
+    for (const { name } of this.pageWrites.values())
+      if (!done.has(name)) this.defs.push(`define internal void @${name}(ptr %v) alwaysinline ${FN_ATTRS} {`, `entry:`, `  ret void`, `}`, ``);
+  }
+
+  private recordRekey(B: BlockBuilder, builder: string, value: string): void {
+    this.host.declare(`declare void @scr_dyn_build_rekey(ptr, ptr, ptr)`);
+    B.line(`call void @scr_dyn_build_rekey(ptr %d, ptr @${builder}, ptr ${value})`);
   }
 
   /** Whether a builder of `def` may pick a plain object's arm by its literal
@@ -1248,6 +1401,7 @@ export class LlDyn {
 
   /** `call ptr @scr_dyn_retain_v(x)` (+1; immortals skip). */
   private retainDyn(B: BlockBuilder, x: string): string {
+    if (x === DYN_UNDEFINED) return x;
     this.host.declare(`declare ptr @scr_dyn_retain_v(ptr)`);
     const t = B.tmp();
     B.line(`${t} = call ptr @scr_dyn_retain_v(ptr ${x})`);
@@ -1255,11 +1409,9 @@ export class LlDyn {
   }
 
   /** THE immortal undefined dyn value (borrowed — retain to own). */
-  private undef(B: BlockBuilder): string {
-    this.host.declare(`declare ptr @scr_dyn_undefined()`);
-    const t = B.tmp();
-    B.line(`${t} = call ptr @scr_dyn_undefined()`);
-    return t;
+  private undef(): string {
+    this.host.declare(`${DYN_UNDEFINED} = external global i8`);
+    return DYN_UNDEFINED;
   }
 
   /** scr_dyn_obj_get with a compile-time key: borrowed member or null. */
@@ -1281,11 +1433,12 @@ export class LlDyn {
     B: BlockBuilder,
     value: string,
     t: IrType & { kind: "union" },
+    untypedKey = false,
   ): string | null {
     const def = this.host.unionsById.get(t.unionId);
     const utag = def ? def.arms.findIndex((arm) => arm.kind === "undefinedT") : -1;
     if (utag < 0) return null;
-    const absent = this.host.fieldAbsentTestIn(B, value, t.unionId);
+    const absent = this.host.fieldAbsentTestIn(B, value, t.unionId, untypedKey);
     const lSkip = B.newLabel("tdr.absent");
     const lSet = B.newLabel("tdr.set");
     B.condBr(absent, lSkip, lSet);
@@ -2048,7 +2201,15 @@ export class LlDyn {
     const outer = B.newLabel("dcu.outer");
     const same = B.tmp();
     B.line(`${same} = icmp eq i32 ${kind}, ${container}`);
-    B.condBr(same, deep, outer);
+    if (host.hostIsland?.() === true) {
+      // A page object says what it lacks in the same way.
+      const page = B.newLabel("dcu.page");
+      const isPage = B.tmp();
+      B.condBr(same, deep, page);
+      B.startBlock(page);
+      B.line(`${isPage} = icmp eq i32 ${kind}, ${DYN_KIND.JSVAL}`);
+      B.condBr(isPage, deep, outer);
+    } else B.condBr(same, deep, outer);
     B.startBlock(deep);
     const built = B.tmp();
     B.line(`${built} = call ptr @${this.dynCheckHelper(arm)}(ptr %d, ptr %path)`);
@@ -2101,6 +2262,18 @@ export class LlDyn {
    * key constant itself: return its instance (+1) without comparing names
    * or calling the capsule's retain adapter. Other values continue. */
   private exactClassCapsule(B: BlockBuilder, t: IrType & { kind: "object" }): void {
+    // A numbered class: the instance of it or of a subclass, by its class number (class-capsules.ts).
+    const numbered = numberedClass({ classMeta: this.host.classMeta() }, t);
+    if (numbered !== null) {
+      const hit = B.newLabel("dc.class.hit"), miss = B.newLabel("dc.class.miss");
+      B.condBr(classRefTest({ classMeta: this.host.classMeta() }, B, "%d", numbered, false), hit, miss);
+      B.startBlock(hit);
+      const object = this.payloadOf(B, "%d", "ptr"), retained = B.tmp();
+      B.line(`${retained} = call ptr ${vAdapters(this.host, t).retain}(ptr ${object})`);
+      B.terminate(`ret ptr ${retained}`);
+      B.startBlock(miss);
+      return;
+    }
     const key = typeKey(t);
     const present = B.tmp();
     const inspect = B.newLabel("dc.exact.inspect");
@@ -2144,6 +2317,8 @@ export class LlDyn {
    * instance it holds is a `Sub`, the answer `instanceof` gives: where this
    * test refuses a capsule, a class slot goes on to heldInstanceBranch. */
   private typedRefMatches(B: BlockBuilder, t: IrType): string {
+    const numbered = numberedClass({ classMeta: this.host.classMeta() }, t);
+    if (numbered !== null) return classRefTest({ classMeta: this.host.classMeta() }, B, "%d", numbered, false);
     return this.typedRefMatchesAny(
       B,
       isDynTypedRefType(t)
@@ -2156,7 +2331,7 @@ export class LlDyn {
    * capsule can hold an instance of `t` although typedRefMatches refuses
    * it. Empty for any other type and for a class without ancestors. */
   private capsuleHolders(t: IrType): readonly string[] {
-    return isDynTypedRefType(t) ? this.host.classHolders(t.className) : [];
+    return isDynTypedRefType(t) && numberedClass({ classMeta: this.host.classMeta() }, t) === null ? this.host.classHolders(t.className) : [];
   }
 
   /** In a block where `%d` is a capsule typedRefMatches refused for the
@@ -2305,6 +2480,24 @@ export class LlDyn {
     const view = B.tmp(), found = B.tmp();
     const lView = B.newLabel("isl.arr"), lNot = B.newLabel("isl.not");
     B.line(`${view} = call ptr @scr_dyn_isl_array_view(ptr %d)`);
+    B.line(`${found} = icmp ne ptr ${view}, null`);
+    B.condBr(found, lView, lNot);
+    B.startBlock(lView);
+    const r = again(view);
+    B.line(`call void @scr_dyn_release_v(ptr ${view})`);
+    B.terminate(`ret ${retTy} ${r}`);
+    B.startBlock(lNot);
+  }
+
+  /** An island object (`%d` a JSVAL node) is tested and checked as the dyn object of its own enumerable keys (an
+   * index-signature record walks them all): `again` runs this helper on that view, whose answer the block returns;
+   * other values fall through. A read that throws leaves the exception pending and the helper answers `pending`. */
+  private islandObjectView(B: BlockBuilder, again: (view: string) => string, retTy: "i1" | "ptr"): void {
+    this.host.declare(`declare ptr @scr_dyn_isl_object_view(ptr)`);
+    this.host.declare(`declare void @scr_dyn_release_v(ptr)`);
+    const view = B.tmp(), found = B.tmp();
+    const lView = B.newLabel("isl.obj"), lNot = B.newLabel("isl.onot");
+    B.line(`${view} = call ptr @scr_dyn_isl_object_view(ptr %d)`);
     B.line(`${found} = icmp ne ptr ${view}, null`);
     B.condBr(found, lView, lNot);
     B.startBlock(lView);
@@ -2559,6 +2752,12 @@ export class LlDyn {
         // A tuple matches a JSON ARRAY of EXACTLY its arity, positionally.
         if (shape.tuple) {
           const byIndex = [...shape.fields].sort((a, b) => Number(a.name) - Number(b.name));
+          // A host island's array (message data, a host call's answer): matched as the array of its own elements.
+          this.islandArrayView(B, (view) => {
+            const r = B.tmp();
+            B.line(`${r} = call zeroext i1 @${name}(ptr ${view})`);
+            return r;
+          }, "i1");
           const { source, owned } = this.arraySource(B, () => B.terminate(`ret i1 false`));
           const isArr = B.tmp();
           B.line(`${isArr} = icmp eq i32 ${this.kindOf(B, source)}, ${DYN_KIND.ARR}`);
@@ -2597,6 +2796,12 @@ export class LlDyn {
         let src = "%d";
         let srcOwned: string | null = null;
         if (shape.indexValue) {
+          // A host island's object (a page or native host's plain value): matched as the object of its own keys.
+          this.islandObjectView(B, (view) => {
+            const r = B.tmp();
+            B.line(`${r} = call zeroext i1 @${name}(ptr ${view})`);
+            return r;
+          }, "i1");
           const picked = this.objectSource(
             B,
             () => B.terminate(`ret i1 false`),
@@ -2636,6 +2841,17 @@ export class LlDyn {
         }
         B.condBr(readable, l0, fail);
         B.startBlock(l0);
+        if (this.mayBePageRecord(shape) && shape.fields.length > 0) {
+          // A page object that has a record of this type has the members.
+          this.host.declare(`declare zeroext i1 @scr_page_record_known(ptr, ptr)`);
+          const known = B.tmp();
+          const lKnown = B.newLabel("dm.page"), lRead = B.newLabel("dm.read");
+          B.line(`${known} = call zeroext i1 @scr_page_record_known(ptr %d, ptr ${this.host.cstr(key)})`);
+          B.condBr(known, lKnown, lRead);
+          B.startBlock(lKnown);
+          B.terminate(`ret i1 true`);
+          B.startBlock(lRead);
+        }
         // dyn ('unknown') fields match ANY value, present or missing. The
         // order index is no key.
         for (const f of shape.fields) {
@@ -3505,6 +3721,12 @@ export class LlDyn {
     return name;
   }
 
+  /** The check of a value that crosses with no conversion of its own in the module: an argument untyped code passes to
+   * a typed function, or the result of an untyped one. It shares its source where the program's checks do. */
+  sharingCheck(t: IrType, borrowed: boolean): string {
+    return this.host.sharedChecks?.() !== true || isDynTypedRefType(t) ? this.dynCheckHelper(t) : this.dynCheckAdoptingHelper(t, false, borrowed);
+  }
+
   dynCheckHelper(t: IrType, preserveRefs = false, soleOwner = false): string {
     // A `(T | undefined)[]` stored as T elements also takes undefined ones.
     const key = checkedConversionKey(t);
@@ -3967,11 +4189,12 @@ export class LlDyn {
         break;
       }
       case "bytes": {
-        host.declare(`declare zeroext i1 @scr_dyn_bytes_is(ptr, i32)`);
+        // A page typed array of the kind exits as a copy (`const back = crypto.getRandomValues(bytes)` held in `any`).
+        host.declare(`declare ptr @scr_dyn_bytes_take(ptr, i32)`);
+        const r = B.tmp();
+        B.line(`${r} = call ptr @scr_dyn_bytes_take(ptr %d, i32 ${BYTES_ELEM_NUM[t.elem]})`);
         const matched = B.tmp();
-        B.line(
-          `${matched} = call zeroext i1 @scr_dyn_bytes_is(ptr %d, i32 ${BYTES_ELEM_NUM[t.elem]})`,
-        );
+        B.line(`${matched} = icmp ne ptr ${r}, null`);
         const yes = B.newLabel("dc.bytes");
         const no = B.newLabel("dc.bytes.fail");
         B.condBr(matched, yes, no);
@@ -3979,9 +4202,6 @@ export class LlDyn {
         B.line(`call void @scr_dyn_check_fail(ptr %path, ptr ${want}, ptr %d)`);
         B.terminate(`ret ptr null`);
         B.startBlock(yes);
-        host.declare(`declare ptr @scr_dyn_bytes_unbox(ptr)`);
-        const r = B.tmp();
-        B.line(`${r} = call ptr @scr_dyn_bytes_unbox(ptr %d)`);
         B.terminate(`ret ptr ${r}`);
         break;
       }
@@ -4039,6 +4259,18 @@ export class LlDyn {
         const lGo = B.newLabel("dce.g");
         B.condBr(hasMarker, lGo, lFail);
         B.startBlock(lFail);
+        // An instance whose class took Error as its base at run time (errorInstance's test admits it): the Error standing for it.
+        host.declare(`declare ptr @scr_dyn_inherited_error(ptr)`);
+        const inherited = B.tmp();
+        B.line(`${inherited} = call ptr @scr_dyn_inherited_error(ptr %d)`);
+        const isInherited = B.tmp();
+        B.line(`${isInherited} = icmp ne ptr ${inherited}, null`);
+        const lInherited = B.newLabel("dce.i");
+        const lNone = B.newLabel("dce.n");
+        B.condBr(isInherited, lInherited, lNone);
+        B.startBlock(lInherited);
+        B.terminate(`ret ptr ${inherited}`);
+        B.startBlock(lNone);
         B.line(`call void @scr_dyn_check_fail(ptr %path, ptr ${want}, ptr %d)`);
         B.terminate(`ret ptr null`);
         B.startBlock(lGo);
@@ -4114,6 +4346,12 @@ export class LlDyn {
         if (shape.tuple) {
           const byIndex = [...shape.fields].sort((a, b) => Number(a.name) - Number(b.name));
           const arityWant = host.cstr(`array of length ${byIndex.length}`);
+          // A host island's array: checked as the array of its own elements.
+          this.islandArrayView(B, (view) => {
+            const r = B.tmp();
+            B.line(`${r} = call ptr @${name}(ptr ${view}, ptr %path)`);
+            return r;
+          }, "ptr");
           const { source, owned } = this.arraySource(B, () => B.terminate(`ret ptr null`));
           requireKind(DYN_KIND.ARR, "dct", source);
           const len = this.lenOf(B, source);
@@ -4166,6 +4404,12 @@ export class LlDyn {
         let src = "%d";
         let srcOwned: string | null = null;
         if (shape.indexValue) {
+          // A host island's object (a page or native host's plain value): checked as the object of its own keys.
+          this.islandObjectView(B, (view) => {
+            const r = B.tmp();
+            B.line(`${r} = call ptr @${name}(ptr ${view}, ptr %path)`);
+            return r;
+          }, "ptr");
           const picked = this.objectSource(
             B,
             () => B.terminate(`ret ptr null`),
@@ -4227,6 +4471,8 @@ export class LlDyn {
         }
         B.line(`%r0 = call ptr @${mangleRecordNew(t.shapeId)}()`);
         if (recursive) this.recordBuilt(B, name, "%r0");
+        const pageRecord = this.mayBePageRecord(shape);
+        if (pageRecord) this.pageRecordBegin(B, t, key, recursive ? name : null, releaseR);
         // The order index stays 0: the source's own order is kept below
         // when it differs from the table.
         for (const f of shape.fields) {
@@ -4410,7 +4656,9 @@ export class LlDyn {
           B.startBlock(lDone);
         }
         this.releaseIslandSource(B, src, srcOwned);
-        B.terminate(`ret ptr %r0`);
+        B.terminate(
+          `ret ptr ${pageRecord ? this.pageRecordSettle(B, t, base, recursive ? name : null) : "%r0"}`,
+        );
         break;
       }
       case "array": {
@@ -5196,6 +5444,13 @@ export class LlDyn {
         if (!isDynTypedRefType(t)) {
           throw new InternalCompilerError(`llvm emitter bug: to-dyn of runtime class ${className}`);
         }
+        const boxer = host.classCapsuleBoxer(t);
+        if (boxer !== null) {
+          const capsule = B.tmp();
+          B.line(`${capsule} = call ptr ${boxer}(ptr %v)`);
+          B.terminate(`ret ptr ${capsule}`);
+          break;
+        }
         const adapter = host.liveDynRefAdapter(t);
         const rc = vAdapters(host, t);
         const keyLit = host.cstr(typeKey(t));
@@ -5243,6 +5498,18 @@ export class LlDyn {
         if (codec !== null) {
           this.textCodecToDyn(B, t, shape, codec);
           break;
+        }
+        if (this.mayBePageRecord(shape)) {
+          // The record of a page object is that object.
+          host.declare(`declare ptr @scr_page_record_value(ptr)`);
+          const page = B.tmp(), found = B.tmp();
+          const lPage = B.newLabel("td.page"), lRecord = B.newLabel("td.record");
+          B.line(`${page} = call ptr @scr_page_record_value(ptr %v)`);
+          B.line(`${found} = icmp ne ptr ${page}, null`);
+          B.condBr(found, lPage, lRecord);
+          B.startBlock(lPage);
+          B.terminate(`ret ptr ${page}`);
+          B.startBlock(lRecord);
         }
         // A copy linked to its source converts as its composed record.
         emitLinkedRecordBranches(host, B, t.shapeId, "%v", (sourceT, composed) => {
@@ -5418,16 +5685,19 @@ export class LlDyn {
             // An ABSENT optional field contributes no key.
             const lSkip =
               f.type.kind === "union"
-                ? this.skipIfAbsent(B, fv, f.type)
+                ? this.skipIfAbsent(B, fv, f.type, true)
                 : this.skipIfDynAbsent(B, fv, f.optional, f.type);
             const conv = B.tmp();
             B.line(`${conv} = call ptr @${this.toDynHelper(f.type)}(${this.valTy(f.type)} ${fv})`);
+            // The boxed undefined is immortal, so an unset field's is dropped without a release.
+            const lUnset = skipIfUnsetUntyped(host.sizeType, B, f.type, conv);
             B.line(
               `call void @scr_dyn_obj_set(ptr ${d}, ptr ${host.cstr(f.name)}, ${host.sizeType} ${klen}, ptr ${conv}) ; ${llvmCommentText(f.name)}`,
             );
-            if (lSkip !== null) {
-              B.br(lSkip);
-              B.startBlock(lSkip);
+            for (const label of [lUnset, lSkip]) {
+              if (label === null) continue;
+              B.br(label);
+              B.startBlock(label);
             }
           }
         };
@@ -5595,7 +5865,7 @@ export class LlDyn {
             B.terminate(`br i1 ${undefinedState}, label %${undefinedLabel}, label %${valueLabel}`);
           }
           B.startBlock(undefinedLabel);
-          const retained = this.retainDyn(B, this.undef(B));
+          const retained = this.retainDyn(B, this.undef());
           B.line(`call void @scr_dyn_arr_push(ptr ${d}, ptr ${retained})`);
           B.terminate(`br label %${doneLabel}`);
           B.startBlock(valueLabel);
@@ -5650,7 +5920,7 @@ export class LlDyn {
         def.arms.forEach((arm, i) => {
           B.startBlock(labels[i]!);
           if (arm.kind === "undefinedT") {
-            const u = this.undef(B);
+            const u = this.undef();
             const r = this.retainDyn(B, u);
             B.terminate(`ret ptr ${r}`);
           } else if (arm.kind === "nullT") {
@@ -5797,7 +6067,7 @@ export class LlDyn {
     switch (inner.kind) {
       case "void":
       case "undefinedT": {
-        const u = this.undef(B);
+        const u = this.undef();
         fulfill(this.retainDyn(B, u));
         break;
       }
@@ -6411,7 +6681,7 @@ export class LlDyn {
     const kd = this.kindOf(B, "%d");
     const kParts = this.strParts(B, "%k");
     const retainUndef = (): void => {
-      const u = this.undef(B);
+      const u = this.undef();
       const r = this.retainDyn(B, u);
       B.terminate(`ret ptr ${r}`);
     };
@@ -6947,6 +7217,15 @@ export class LlDyn {
       );
       B.terminate(`ret ptr ${stepped}`);
       B.startBlock(lView);
+      // A typed list or tuple hands over its elements without a view.
+      host.declare(`declare ptr @scr_dyn_typed_ref_take(ptr, ${host.sizeType})`);
+      const taken = B.tmp(), viewed = B.tmp(), lTaken = B.newLabel("din.tk"), lViewed = B.newLabel("din.vd");
+      B.line(`${taken} = call ptr @scr_dyn_typed_ref_take(ptr %d, ${host.sizeType} %n)`);
+      B.line(`${viewed} = icmp eq ptr ${taken}, null`);
+      B.condBr(viewed, lViewed, lTaken);
+      B.startBlock(lTaken);
+      B.terminate(`ret ptr ${taken}`);
+      B.startBlock(lViewed);
       host.declare(`declare ptr @scr_dyn_typed_ref_materialize(ptr)`);
       host.declare(`declare void @scr_dyn_release_v(ptr)`);
       const materialized = B.tmp();
@@ -7056,7 +7335,7 @@ export class LlDyn {
         B.line(`store ptr ${r}, ptr ${itemSlot}`);
         B.br(lPush);
         B.startBlock(lMiss);
-        const u = this.undef(B);
+        const u = this.undef();
         const r2 = this.retainDyn(B, u);
         B.line(`store ptr ${r2}, ptr ${itemSlot}`);
         B.br(lPush);
@@ -7087,7 +7366,7 @@ export class LlDyn {
         B.line(`store ptr ${r}, ptr ${itemSlot}`);
         B.br(lPush);
         B.startBlock(lMiss);
-        const u = this.undef(B);
+        const u = this.undef();
         const r2 = this.retainDyn(B, u);
         B.line(`store ptr ${r2}, ptr ${itemSlot}`);
         B.br(lPush);
@@ -7152,7 +7431,7 @@ export class LlDyn {
         B.line(`store ptr ${r}, ptr ${itemSlot}`);
         B.br(lPush);
         B.startBlock(lMiss);
-        const u = this.undef(B);
+        const u = this.undef();
         const r2 = this.retainDyn(B, u);
         B.line(`store ptr ${r2}, ptr ${itemSlot}`);
         B.br(lPush);
@@ -7291,7 +7570,7 @@ export class LlDyn {
       if (typedRest && i === t.params.length - 1) {
         const packed = packTail(i);
         const a = B.tmp();
-        B.line(`${a} = call ${this.valTy(p)} @${this.dynCheckHelper(p)}(ptr ${packed}, ptr null)`);
+        B.line(`${a} = call ${this.valTy(p)} @${this.sharingCheck(p, false)}(ptr ${packed}, ptr null)`);
         host.declare(`declare void @scr_dyn_release(ptr)`);
         B.line(`call void @scr_dyn_release(ptr ${packed})`);
         this.pendingBail(
@@ -7327,7 +7606,7 @@ export class LlDyn {
       B.line(`store ptr ${av}, ptr ${adSlot}`);
       B.br(lj);
       B.startBlock(lMiss);
-      const u = this.undef(B);
+      const u = this.undef();
       B.line(`store ptr ${u}, ptr ${adSlot}`);
       B.br(lj);
       B.startBlock(lj);
@@ -7369,11 +7648,11 @@ export class LlDyn {
         B.line(`store ${host.sizeType} ${i}, ptr ${ip}`);
         let a: string;
         if (p.kind === "record") {
-          a = this.checkedRecordConversion(B, p, ad, pathSlot);
+          a = this.checkedRecordConversion(B, p, ad, pathSlot, false, this.sharingCheck(p, true));
         } else {
           a = B.tmp();
           B.line(
-            `${a} = call ${this.valTy(p)} @${this.dynCheckHelper(p)}(ptr ${ad}, ptr ${pathSlot})`,
+            `${a} = call ${this.valTy(p)} @${this.sharingCheck(p, true)}(ptr ${ad}, ptr ${pathSlot})`,
           );
         }
         this.pendingBail(
@@ -7438,7 +7717,7 @@ export class LlDyn {
     if (t.ret.kind === "void") {
       B.line(`call void ${fn}(${callArgs})`);
       this.pendingBail(B, "dfkr", () => {}, "ptr null");
-      const u = this.undef(B);
+      const u = this.undef();
       const r = this.retainDyn(B, u);
       B.terminate(`ret ptr ${r}`);
     } else if (t.ret.kind === "dyn") {
@@ -8264,7 +8543,7 @@ export class LlDyn {
       // wrapper throws the catchable TypeError here (path "$").
       const out = B.tmp();
       B.line(
-        `${out} = call ${this.valTy(t.ret)} @${this.dynCheckHelper(t.ret)}(ptr ${r}, ptr null)`,
+        `${out} = call ${this.valTy(t.ret)} @${this.sharingCheck(t.ret, false)}(ptr ${r}, ptr null)`,
       );
       B.line(`call void @scr_dyn_release(ptr ${r})`);
       B.terminate(`ret ${this.valTy(t.ret)} ${out}`);

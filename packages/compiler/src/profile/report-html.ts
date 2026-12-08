@@ -1,6 +1,7 @@
 /* project-gen's report page (docs/profile-pipeline.md, "Migration assistant"): one static HTML file, no network, no
  * script, from the run's own record. It says what the run did, what it found, what is left, and what the typed result
  * gains and costs. Every number comes from the record; a section with nothing measured says so instead of estimating. */
+import type { RefusalReport } from "./refusals.js";
 
 export type ModuleState = "static" | "dynamic" | "fenced" | "excluded";
 
@@ -49,6 +50,49 @@ function gauge(label: string, sites: number, base: number): string {
   const share = base > 0 ? Math.min(1, sites / base) : 0;
   return `<div class="gauge"><div class="gauge-label">${esc(label)}</div><div class="bar"><span style="width:${(share * 100).toFixed(1)}%"></span></div><div class="gauge-value">${n(sites)} <small>dynamic sites${base > 0 && sites !== base ? ` (${pct(sites, base)} of as written)` : ""}</small></div></div>`;
 }
+
+const pageHead = (entry: string): string => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>project-gen: ${esc(entry)}</title>
+<style>
+:root { color-scheme: light dark; --fg: #1d1f24; --muted: #5d6470; --line: #e3e5ea; --bg: #fff; --panel: #f6f7f9; --accent: #3b6fd8; --ok: #2f8a4c; --warn: #b7791f; --bad: #c0392b; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e8ec; --muted: #9aa1ad; --line: #2c3038; --bg: #15171b; --panel: #1c1f25; --accent: #7aa2ff; --ok: #5cc184; --warn: #e0b050; --bad: #ef6f61; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 24px 80px; }
+header { border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 8px; }
+header h1 { margin: 0 0 4px; font-size: 22px; }
+header p { margin: 0; color: var(--muted); }
+nav { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0 0; font-size: 14px; }
+nav a { color: var(--accent); text-decoration: none; }
+h2 { font-size: 18px; margin: 36px 0 10px; }
+h3 { font-size: 15px; margin: 22px 0 8px; }
+.lede { font-size: 16px; }
+.note, small, .hint { color: var(--muted); }
+code { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+summary { cursor: pointer; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.tile b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 13px; }
+.gauges { display: grid; gap: 10px; margin: 16px 0; }
+.gauge { display: grid; grid-template-columns: 90px 1fr 260px; align-items: center; gap: 12px; }
+.bar { height: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); }
+.gauge-value { font-variant-numeric: tabular-nums; }
+.pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; }
+.pill.static { color: var(--ok); } .pill.dynamic { color: var(--accent); } .pill.fenced { color: var(--warn); } .pill.excluded { color: var(--bad); }
+.steps li { margin: 4px 0; }
+.locs { margin: 6px 0; padding-left: 20px; }
+footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style></head>
+<body><main>
+`;
 
 export function renderAssistantReport(r: AssistantReport): string {
   const m = r.measure;
@@ -136,51 +180,32 @@ ${a.refused.length ? `<h3>Not written</h3><ul class="locs">${a.refused.map((f) =
 ${a.stale.length ? `<h3>Stale overlay copies ignored</h3><ul class="locs">${a.stale.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
 </section>`;
 
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>project-gen: ${esc(r.entry)}</title>
-<style>
-:root { color-scheme: light dark; --fg: #1d1f24; --muted: #5d6470; --line: #e3e5ea; --bg: #fff; --panel: #f6f7f9; --accent: #3b6fd8; --ok: #2f8a4c; --warn: #b7791f; --bad: #c0392b; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e6e8ec; --muted: #9aa1ad; --line: #2c3038; --bg: #15171b; --panel: #1c1f25; --accent: #7aa2ff; --ok: #5cc184; --warn: #e0b050; --bad: #ef6f61; } }
-* { box-sizing: border-box; }
-body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
-main { max-width: 1040px; margin: 0 auto; padding: 32px 24px 80px; }
-header { border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 8px; }
-header h1 { margin: 0 0 4px; font-size: 22px; }
-header p { margin: 0; color: var(--muted); }
-nav { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0 0; font-size: 14px; }
-nav a { color: var(--accent); text-decoration: none; }
-h2 { font-size: 18px; margin: 36px 0 10px; }
-h3 { font-size: 15px; margin: 22px 0 8px; }
-.lede { font-size: 16px; }
-.note, small, .hint { color: var(--muted); }
-code { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 14px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; }
-.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
-summary { cursor: pointer; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
-.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-.tile b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
-.tile span { color: var(--muted); font-size: 13px; }
-.gauges { display: grid; gap: 10px; margin: 16px 0; }
-.gauge { display: grid; grid-template-columns: 90px 1fr 260px; align-items: center; gap: 12px; }
-.bar { height: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.bar span { display: block; height: 100%; background: var(--accent); }
-.gauge-value { font-variant-numeric: tabular-nums; }
-.pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; }
-.pill.static { color: var(--ok); } .pill.dynamic { color: var(--accent); } .pill.fenced { color: var(--warn); } .pill.excluded { color: var(--bad); }
-.steps li { margin: 4px 0; }
-.locs { margin: 6px 0; padding-left: 20px; }
-footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
-</style></head>
-<body><main>
-<header><h1>project-gen report</h1><p><code>${esc(r.entry)}</code> · ${esc(r.when)} · level <code>${r.level}</code> · apply <code>${r.apply}</code></p>
+  return `${pageHead(r.entry)}<header><h1>project-gen report</h1><p><code>${esc(r.entry)}</code> · ${esc(r.when)} · level <code>${r.level}</code> · apply <code>${r.apply}</code></p>
 <nav><a href="#summary">Summary</a><a href="#did">What it did</a><a href="#found">What it found</a><a href="#gaps">Gaps</a><a href="#benefit">Benefit</a><a href="#cost">Cost</a>${r.apply === "none" ? "" : `<a href="#applied">Applied</a>`}</nav></header>
 ${summary}${did}${found}${gaps}${benefit}${cost}${applied}
 <footer>Written by scriptw project-gen into <code>${esc(r.out)}</code>. The machine-readable record of the same run is <code>assistant.json</code> (and the exploration's, <code>report.json</code>).</footer>
+</main></body></html>
+`;
+}
+
+/** The page of a run that stops at the compiler's refusals: a large typed program whose fenced build does not type-check has
+ * nothing to explore, and what it is refused for is the list to work from. */
+export function renderRefusalReport(r: RefusalReport, entry: string, out: string, when: string, why: string): string {
+  const rows = (groups: readonly RefusalReport["groups"][number][]): string => `<table><tr><th class="num">Places</th><th class="num">Refusals</th><th>Code</th><th>What, and one place</th></tr>
+${groups.map((g) => `<tr><td class="num">${n(g.places)}</td><td class="num">${n(g.refusals)}</td><td><code>${esc(g.code)}</code></td><td>${esc(g.shape)}<br><small>${esc(g.example)}</small></td></tr>`).join("\n")}</table>`;
+  const roots = r.groups.filter((g) => !g.followOn), rest = r.groups.filter((g) => g.followOn);
+  return `${pageHead(entry)}<header><h1>project-gen report</h1><p><code>${esc(entry)}</code> · ${esc(when)}</p></header>
+<section id="summary"><h2>Summary</h2>
+<p class="lede">The compiler refuses this program as written, so the page was not run and no types were recorded.</p>
+<div class="tiles">
+  <div class="tile"><b>${n(r.roots)}</b><span>places to fix first</span></div>
+  <div class="tile"><b>${n(r.places)}</b><span>places refused in all; the others only use something refused elsewhere</span></div>
+  <div class="tile"><b>${n(r.files.length)}</b><span>files with a refusal</span></div>
+</div>
+<details><summary>Why the build with the refused code fenced off did not finish</summary><p><code>${esc(why)}</code></p></details></section>
+<section id="refusals"><h2>What it refuses</h2>${rows(roots)}</section>
+${rest.length ? `<section id="follow"><h2>What follows from those</h2>${rows(rest)}</section>` : ""}
+<footer>Written by scriptw project-gen into <code>${esc(out)}</code>. The machine-readable list is <code>refusals.json</code>. Fixing one place can uncover others behind it.</footer>
 </main></body></html>
 `;
 }

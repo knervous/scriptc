@@ -38,6 +38,8 @@ export interface NativeLinkPlan {
   staticLink?: boolean;
   /** Program code large enough for text on huge pages (huge-text.ts). */
   hugeText?: boolean;
+  /** Compiled for size (`smallCode`): equal functions fold where lld.ts says the linker can. */
+  small?: boolean;
   /** The program's start-up functions by symbol, first-reach order: the linker
    * places their code first (function-layout.ts). */
   startupSymbols?: readonly string[];
@@ -58,6 +60,7 @@ export async function createNativeLinkPlan(options: {
   profileLayout?: boolean;
   /** `false` keeps 4 KiB segment alignment for large program code. */
   hugeText?: boolean;
+  small?: boolean;
   startupSymbols?: readonly string[];
   programObjectDependencies?: readonly NativeArtifactDependency[];
   env?: NodeJS.ProcessEnv;
@@ -134,6 +137,12 @@ export async function createNativeLinkPlan(options: {
     ...(host !== undefined && host.exports.length > 0
       ? { driverFlags: [...inputs.driverFlags, ...host.exports.map((symbol) => `-Wl,--undefined=${symbol}`)] }
       : {}),
+    // An executable with a host island exports nothing anyone looks up, and a Mach-O one would keep the names of every
+    // symbol the host's archive left global (3 MB of them after its LTO).
+    ...(options.small === true && host !== undefined && options.target.platform === "darwin"
+      ? { driverFlags: [...inputs.driverFlags, "-Wl,-exported_symbols_list,/dev/null"] }
+      : {}),
+    ...(options.small === true ? { small: true } : {}),
     ...(options.staticLink === true ? { staticLink: true } : {}),
     ...(hugeText ? { hugeText: true } : {}),
     ...(options.startupSymbols === undefined || options.startupSymbols.length === 0

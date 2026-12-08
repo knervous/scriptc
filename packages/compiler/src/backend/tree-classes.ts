@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Which classes can drop their reference-count word (see
  * out/unique-ownership/DESIGN.md).
  *
@@ -124,6 +125,7 @@ export function planTreeClasses(mod: IrModule, facts: TreeClassFacts): TreeClass
     if (traced.shapes.has(`object:${name}`)) reject("is on a cycle or reaches one");
     if (published?.classGuarded(name) === true) reject("is published to package code");
     if (mod.declBoundary === true) reject("the module boxes values at declaration boundaries");
+    if (mod.sharedChecks === true) reject("untyped code shares the module's values");
     if (reasons.length > 0) {
       finish();
       continue;

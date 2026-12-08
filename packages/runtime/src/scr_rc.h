@@ -376,7 +376,7 @@ void scr_cyc_free(void *obj); /* frees the block, header included */
 #include <stdlib.h>
 #if defined(SCR_RC_AUDIT) || defined(__SANITIZE_ADDRESS__) || defined(__wasi__) ||          \
     defined(__wasm__) || defined(SCR_NO_SMALL_ALLOC) || UINTPTR_MAX != UINT64_MAX ||           \
-    (defined(SCR_THREAD_INSTANCES) && !defined(SCR_WORKER_INSTANCES) && (defined(SCR_LIB) || !defined(_WIN32)))
+    (defined(SCR_THREAD_INSTANCES) && !defined(SCR_WORKER_INSTANCES) && (defined(SCR_LIB) || !(defined(_WIN32) || defined(__APPLE__))))
 #define SCR_SMALL_ALLOC 0
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
@@ -557,7 +557,7 @@ typedef struct ScrSaState {
  * the weak dispose hook (ScrThreadHot below): on Darwin every distinct
  * thread-local costs a call per function that touches it, and allocation
  * and free paths touch all four. */
-#ifdef SCR_WORKERS
+#if defined(SCR_WORKERS) || defined(SCR_THREAD_SLOT)
 /* The per-thread state of the allocation and free fast paths, in one
  * thread-local block; its layout is an ABI (llvm/alloc.ts addresses the
  * fields at fixed offsets from one llvm.threadlocal.address). */
@@ -567,7 +567,42 @@ typedef struct ScrThreadHot {
   size_t cyc_old_freed;
   void (*weak_dispose_hook)(void *);
 } ScrThreadHot;
+#ifdef SCR_THREAD_SLOT
+/* What hot paths read and write per thread, in one block (scr_core.h). The
+ * first fields are an ABI: emitted code reads them (llvm/thread-state.ts).
+ * A block lives until its thread's last round of exit destructors. */
+typedef struct ScrThreadState {
+  uint32_t exc_flag;     /* nonzero exactly while the active cell is pending */
+  uint32_t exits;        /* rounds of exit destructors seen */
+  uintptr_t stack_guard; /* scr_stack_guard */
+  struct ScrExcCell *exc_active;
+  struct ScrDyn *dyn_free_arr, *dyn_free_obj, *dyn_free_misc;
+  size_t dyn_free_count;
+  void *dyn_this_stack;
+  size_t dyn_this_n, dyn_this_cap;
+  unsigned destroy_depth;
+  void *destroy_pending;
+  size_t destroy_count, destroy_capacity;
+  ScrThreadHot hot;
+  struct ScrDyn *dyn_free_leaf;
+} ScrThreadState;
+_Static_assert(offsetof(ScrThreadState, exc_flag) == 0 && offsetof(ScrThreadState, stack_guard) == 8,
+               "llvm/thread-state.ts reads ScrThreadState fields at these offsets");
+ScrThreadState *scr_thread_state_claim(void);
+/* A thread's block never moves, so calls within a function merge (const). */
+static inline __attribute__((const, always_inline)) ScrThreadState *scr_thread_state(void) {
+  uintptr_t slot = scr_thread_slot, thread;
+  if (__builtin_expect(slot != 0, 1)) {
+    __asm__("mrs %0, TPIDRRO_EL0" : "=r"(thread));
+    ScrThreadState *state = *(ScrThreadState **)((thread & ~(uintptr_t)7) + slot);
+    if (__builtin_expect(state != NULL, 1)) return state;
+  }
+  return scr_thread_state_claim();
+}
+#define scr_thread_hot (scr_thread_state()->hot)
+#else
 extern _Thread_local ScrThreadHot scr_thread_hot;
+#endif
 #define scr_sa (scr_thread_hot.sa)
 #define scr_cyc_live (scr_thread_hot.cyc_live)
 #define scr_cyc_old_freed (scr_thread_hot.cyc_old_freed)
@@ -636,6 +671,14 @@ void scr_sa_free_foreign(void *p);
 #else
 #define SCR_SA_FREE_FOREIGN(p) free(p)
 #endif
+#endif
+
+#if defined(SCR_THREAD_INSTANCES) && !defined(SCR_LIB)
+/* The emitted code's inline-cache tables, per thread in a thread-instanced
+ * executable: on the calling thread's first use `*caches` (a thread-local
+ * slot) gets a zeroed block of `size` bytes, pointing `before` bytes in.
+ * The block goes with its thread. A no-op once the slot is set. */
+void scr_thread_caches(void **caches, size_t before, size_t size);
 #endif
 
 #if defined(SCR_MUSL) && !defined(SCR_LIB)
@@ -766,7 +809,7 @@ size_t scr_mem_block_size(const void *p);
  * (llvm/alloc.ts), which do the same three things: header (the registry
  * id; the rest starts zero: SCR_CYC_BLACK, SCR_CYC_NURSERY, unbuffered),
  * live count, block. */
-#ifndef SCR_WORKERS
+#if !defined(SCR_WORKERS) && !defined(SCR_THREAD_SLOT)
 extern SCR_TL size_t scr_cyc_live;
 extern SCR_TL size_t scr_cyc_old_freed;
 extern SCR_TL void (*scr_weak_dispose_hook)(void *);

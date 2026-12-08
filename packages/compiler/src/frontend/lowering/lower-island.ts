@@ -1,4 +1,6 @@
-import { nativeAnyEnabled, browserTarget, hostHandlesEnabled, nativeDyn } from "../browser-target.js";
+import { readsUntypedResult } from "./js-untyped-results.js";
+import { nativeAnyEnabled, browserTarget, hostHandlesEnabled, nativeDyn, nativePageWithoutEngine } from "../browser-target.js";
+import { importCallSpecifier } from "./import-call.js";
 import { dynCallArgs } from "./lower-calls.js";
 import { pageExitDeclared } from "./lower-exprs.js";
 import { isOpaqueCrossingType } from "../../ir/ir.js";
@@ -90,11 +92,15 @@ import {
   /** The typed-array kinds lib.dom spells with a buffer type argument. */
   const VIEW_TYPE_NAMES = new Set(["ArrayBufferView", "DataView", "Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array",
     "Uint32Array", "Int32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]);
-  /** Page methods that WRITE into the array they are handed and whose declared parameter admits only ArrayBuffer-backed
-   * views: a copy would take the write, so a compiled typed array there is refused (a project decision, 2026-10-19). */
-  const WRITE_INTO_UNSHARED = new Set(["AnalyserNode.getByteFrequencyData", "AnalyserNode.getByteTimeDomainData",
+  /** Page methods that WRITE into the array they are handed, at once, and answer nothing, where the declared parameter
+   * admits only ArrayBuffer-backed views: the page writes into a copy, which is copied back (lowerPageWriteBackCall). */
+  const WRITE_BACK = new Set(["AnalyserNode.getByteFrequencyData", "AnalyserNode.getByteTimeDomainData",
     "AnalyserNode.getFloatFrequencyData", "AnalyserNode.getFloatTimeDomainData", "AudioBuffer.copyFromChannel",
-    "BiquadFilterNode.getFrequencyResponse", "IIRFilterNode.getFrequencyResponse", "Crypto.getRandomValues", "ReadableStreamBYOBReader.read"]);
+    "BiquadFilterNode.getFrequencyResponse", "IIRFilterNode.getFrequencyResponse"]);
+  const WRITE_BACK_NAMES = new Set([...WRITE_BACK].map((name) => name.slice(name.indexOf(".") + 1)));
+  /** The same, but answering the array or writing later: a copy would take the write, so a compiled typed array there is
+   * refused (a project decision, 2026-10-19). */
+  const WRITE_INTO_UNSHARED = new Set([...WRITE_BACK, "Crypto.getRandomValues", "ReadableStreamBYOBReader.read"]);
 
   /** Whether the page position `node` flows into admits only ArrayBuffer-backed views: lib.dom's BufferSource
    * (`ArrayBufferView<ArrayBuffer> | ArrayBuffer`, WebIDL without [AllowShared]) and the typed arrays it spells with
@@ -140,6 +146,26 @@ import {
     return unsharedOnly;
   }
 
+  /** The first argument of `postMessage(…)` or `x.postMessage(…)` under native any on the native page lane: it crosses by
+   * reference, and the host reads the message itself, where a copy made of host objects would lose shared references and
+   * not end on a cycle. */
+  function isPostedMessage(node: ts.Node): boolean {
+    if (!nativePageWithoutEngine() || !nativeAnyEnabled()) return false;
+    const call = node.parent;
+    if (call === undefined || !ts.isCallExpression(call) || call.arguments[0] !== node) return false;
+    const callee = call.expression;
+    return (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "") === "postMessage";
+  }
+
+  /** Native any on the native page lane: a typed object on its way to the page (a host function's argument, a property of a
+   * page object, the console) as the value untyped code holds, so both take one route. The JSON route loses undefined,
+   * functions and class instances. Null where the lane or the type keeps its own route. */
+  export function untypedForPage(lowerer: Lowerer, e: IrExpr): IrExpr | null {
+    if (!nativePageWithoutEngine() || !nativeAnyEnabled()) return null;
+    if (e.type.kind !== "union" && e.type.kind !== "object" && e.type.kind !== "record" && e.type.kind !== "array") return null;
+    return lowerer.dynConvertible(e.type) ? lowerer.coerceToExpected(e, DYN) : null;
+  }
+
   /** The page method `node` is an argument of, as `Interface.member`, when lib.dom declares it. */
   function stdlibCalleeOf(lowerer: Lowerer, node: ts.Node): string | null {
     const call = node.parent;
@@ -150,6 +176,41 @@ import {
     if (!declaration || !owner || !ts.isInterfaceDeclaration(owner) || !declaration.getSourceFile().isDeclarationFile) return null;
     const name = declaration.name;
     return name && ts.isIdentifier(name) ? `${owner.name.text}.${name.text}` : null;
+  }
+
+  /** `analyser.getByteFrequencyData(data)` with a compiled typed array: the page gets what any ArrayBuffer-only position
+   * gets (a copy over a shared memory, else the view), and the compiled array then takes its elements. */
+  export function lowerPageWriteBackCall(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
+    const access = call.expression;
+    if (!ts.isPropertyAccessExpression(access) || !WRITE_BACK_NAMES.has(access.name.text) || !browserTarget() || call.questionDotToken || access.questionDotToken) return null;
+    const first = call.arguments[0], callee = first ? stdlibCalleeOf(lowerer, first) : null;
+    if (callee === null || !WRITE_BACK.has(callee) || call.arguments.some((arg) => lowerer.exprSubstitutions.has(arg))) return null;
+    const loc = locOf(call), written: { array: IrExpr; page: IrExpr }[] = [], held: ts.Expression[] = [];
+    try {
+      for (const arg of call.arguments) {
+        if (!pageWantsUnsharedView(lowerer, arg)) continue;
+        const value = lowerer.lowerExpr(arg);
+        if (value.type.kind !== "bytes") continue;
+        const array = lowerer.declareHiddenLocal("%written", value.type), page = lowerer.declareHiddenLocal("%writtenPage", JSVAL);
+        const arrayRef: IrExpr = { kind: "varRef", localId: array.id, type: value.type, loc }, pageRef: IrExpr = { kind: "varRef", localId: page.id, type: JSVAL, loc };
+        written.push({ array: arrayRef, page: pageRef });
+        held.push(arg);
+        lowerer.exprSubstitutions.set(arg, () => ({ kind: "seqExpr", stmts: [
+          { kind: "varDecl", localId: array.id, init: value, loc },
+          { kind: "varDecl", localId: page.id, init: { kind: "jsMarshal", value: arrayRef, type: JSVAL, unshared: true, loc }, loc },
+        ], result: pageRef, type: JSVAL, loc }));
+      }
+      if (written.length === 0) return null;
+      const result = lowerer.lowerExpr(call);
+      const answer = result.type.kind === "void" ? null : lowerer.declareHiddenLocal("%writtenResult", result.type);
+      return { kind: "seqExpr", stmts: [
+        answer ? { kind: "varDecl", localId: answer.id, init: result, loc } : { kind: "exprStmt", expr: result, loc },
+        ...written.map(({ array, page }): IrStmt => ({ kind: "exprStmt", loc, expr: { kind: "jsOp", op: "callMethod", name: "set",
+          args: [{ kind: "jsMarshal", value: array, type: JSVAL, loc }, page], type: JSVAL, loc } })),
+      ], result: answer ? { kind: "varRef", localId: answer.id, type: result.type, loc } : dynUndefinedExpr(loc), type: answer ? result.type : DYN, loc };
+    } finally {
+      for (const arg of held) lowerer.exprSubstitutions.delete(arg);
+    }
   }
 
   export function jsvalIn(lowerer: Lowerer, e: IrExpr, node: ts.Node): IrExpr {
@@ -199,6 +260,13 @@ import {
     if (isUnitType(e.type)) {
       return { kind: "jsOp", op: e.type.kind === "undefinedT" ? "undefLit" : "nullLit", args: [], type: JSVAL, loc: e.loc };
     }
+    // A void value (`anyFn(log())`): the call runs for its effect, and the engine's undefined crosses.
+    if (e.type.kind === "void") {
+      return {
+        kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: e, loc: e.loc }],
+        result: { kind: "jsOp", op: "undefLit", args: [], type: JSVAL, loc: e.loc }, type: JSVAL, loc: e.loc,
+      };
+    }
     if (e.type.kind === "dyn") {
       // A CHECKED-DYNAMIC value entering the island: the dyn tree
       // deep-copies into engine values — exactly coerceToExpected's
@@ -209,8 +277,10 @@ import {
       const p = node.parent;
       const callArg = p !== undefined && (ts.isCallExpression(p) || ts.isNewExpression(p)) && (p.arguments ?? []).includes(node as ts.Expression);
       const store = browserTarget() && nativeDyn() && !nativeAnyEnabled() && !callArg;
-      return { kind: "jsMarshal", value: e, type: JSVAL, ...(store ? { bufferStore: true as const } : {}), loc: e.loc };
+      return { kind: "jsMarshal", value: e, type: JSVAL, ...(store ? { bufferStore: true as const } : {}), ...(isPostedMessage(node) ? { opaque: true as const } : {}), loc: e.loc };
     }
+    const crossed = untypedForPage(lowerer, e);
+    if (crossed) return { kind: "jsMarshal", value: crossed, type: JSVAL, ...(isPostedMessage(node) ? { opaque: true as const } : {}), loc: e.loc };
     // Closures cross INTO the island as host functions — THE package
     // callback pattern (`.action((a, b) => ...)`). Unannotated params stay
     // 'any' (contextual typing against package signatures) and pass through
@@ -2847,8 +2917,8 @@ export function lowerStaticReadableStreamReaderCall(
   export function lowerDynamicImportCall(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
     if (call.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
     const loc = locOf(call);
-    const arg = call.arguments[0];
-    if (arg === undefined || !ts.isStringLiteralLike(arg)) {
+    const arg = importCallSpecifier(lowerer, call);
+    if (arg === null) {
       lowerer.unsupported(
         "SC1090",
         call,
@@ -2865,15 +2935,15 @@ export function lowerStaticReadableStreamReaderCall(
     if (lowerer.dynamic && browserTarget() && res?.kind === "program-module") {
       return lowerOwnStaticModuleImport(lowerer, call, arg);
     }
+    if (res?.kind === "static-builtin") {
+      return lowerStaticNamespaceImport(lowerer, call, {
+        kind: "moduleNs",
+        moduleId: `builtin:${res.module}`,
+      });
+    }
     if (!lowerer.dynamic) {
       if (res?.kind === "program-module") {
         return lowerOwnStaticModuleImport(lowerer, call, arg);
-      }
-      if (res?.kind === "static-builtin") {
-        return lowerStaticNamespaceImport(lowerer, call, {
-          kind: "moduleNs",
-          moduleId: `builtin:${res.module}`,
-        });
       }
       lowerer.requireDynamicApi("'import()'", call);
       throw new PoisonError();
@@ -3508,11 +3578,14 @@ export function lowerStaticReadableStreamReaderCall(
     // An untyped argument converts by ToNumber (undefined is NaN, null and false 0, a string its number, an
     // object its valueOf), never by the checked number cast, as Math's functions do: every argument evaluates
     // first, then each converts in order.
+    const untypedNumber = (a: ts.Expression): boolean => {
+      const type = lowerer.typeOf(a), mapped = lowerer.mapTypeOf(type);
+      // JavaScript may pass anything here; TypeScript only what its checker calls a number or untyped.
+      if (isJsSourceFile(a.getSourceFile())) return mapped?.kind !== "f64" || readsUntypedResult(lowerer.checker, a);
+      return mapped?.kind === "dyn" || mapped?.kind === "jsval" || !browserTarget() && !lowerer.dynamic && (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+    };
     const numberArgs = (): { stmts: IrStmt[]; args: IrExpr[] } => {
-      const untyped = call.arguments.map((a) => {
-        const k = lowerer.mapTypeOf(lowerer.typeOf(a))?.kind;
-        return k === "dyn" || k === "jsval";
-      });
+      const untyped = call.arguments.map(untypedNumber);
       if (!untyped.some(Boolean)) return { stmts: [], args: call.arguments.map((a) => lowerer.lowerExprExpecting(a, F64)) };
       const stmts: IrStmt[] = [];
       const held = call.arguments.map((a, i) => {
@@ -3535,6 +3608,53 @@ export function lowerStaticReadableStreamReaderCall(
       return { stmts, args: converted };
     };
     const withStmts = (stmts: IrStmt[], result: IrExpr): IrExpr => stmts.length ? { kind: "seqExpr", stmts, result, type: F64, loc } : result;
+    /** One list of the numbers in `held` (values, and lists to spread), each untyped value converted by ToNumber in order, and
+     * the function over it. */
+    const overNumbers = (stmts: IrStmt[], held: readonly { value: IrExpr; spread: boolean }[], fn: Extract<IrExpr, { kind: "libCall" }>["fn"]): IrExpr => {
+      const numbers = lowerer.declareHiddenLocal("%mathNumbers", arrayOf(F64));
+      const ref: IrExpr = { kind: "varRef", localId: numbers.id, type: arrayOf(F64), loc };
+      stmts.push({ kind: "varDecl", localId: numbers.id, init: { kind: "arrayLit", elems: [], type: arrayOf(F64), loc }, loc });
+      const push = (value: IrExpr): IrStmt => ({ kind: "exprStmt", loc, expr: { kind: "arrIntrinsic", method: "push", receiver: ref, type: F64, loc,
+        args: [value.type.kind === "dyn" ? { kind: "libCall", fn: "dyn.toNumberCoerce", args: [value], type: F64, loc } : value] } });
+      for (const { value, spread } of held) {
+        if (!spread) { stmts.push(push(value)); continue; }
+        const at = lowerer.declareHiddenLocal("%mathIndex", F64);
+        at.mutable = true;
+        const atRef: IrExpr = { kind: "varRef", localId: at.id, type: F64, loc };
+        const [length, element]: [IrExpr, IrExpr] = value.type.kind === "dyn"
+          ? [{ kind: "libCall", fn: "dyn.arrLen", args: [value], type: F64, loc }, { kind: "libCall", fn: browserTarget() ? "dyn.arrayIndexGet" : "dyn.arrAt", args: [value, atRef], type: DYN, loc }]
+          : [{ kind: "arrIntrinsic", method: "length", receiver: value, args: [], type: F64, loc }, { kind: "arrayGet", arr: value, index: atRef, type: F64, loc }];
+        stmts.push({ kind: "varDecl", localId: at.id, init: { kind: "numLit", value: 0, type: F64, loc }, loc }, { kind: "while", loc,
+          cond: { kind: "bin", op: "<", left: atRef, right: length, type: BOOL, loc },
+          body: [push(element), { kind: "assign", localId: at.id, value: { kind: "bin", op: "+", left: atRef, right: { kind: "numLit", value: 1, type: F64, loc }, type: F64, loc }, loc }] });
+      }
+      return { kind: "seqExpr", stmts, type: F64, loc, result: { kind: "libCall", fn, args: [ref], type: F64, loc } };
+    };
+    /** The values an untyped source spreads: the iterator protocol collects every one first. */
+    const collected = (source: IrExpr): IrExpr => lowerCheckedArrayFrom(lowerer, source, loc, undefined, undefined, false, { kind: "strLit", value: "", type: STRING, loc });
+    const hold = (stmts: IrStmt[], value: IrExpr): IrExpr => {
+      const local = lowerer.declareHiddenLocal("%mathArg", value.type);
+      stmts.push({ kind: "varDecl", localId: local.id, init: value, loc });
+      return { kind: "varRef", localId: local.id, type: value.type, loc };
+    };
+    // A spread among the arguments and an untyped one, where the compiled program holds untyped values itself: every
+    // argument evaluates before the first converts.
+    if (staticMath && (name === "hypot" || name === "max" || name === "min") && call.arguments.some((a) => ts.isSpreadElement(a)) && (nativeDyn() || !browserTarget() && !lowerer.dynamic)) {
+      const untypedList = (list: ts.Expression): boolean => {
+        const type = lowerer.typeOf(list), mapped = lowerer.mapTypeOf(type);
+        return mapped?.kind === "dyn" || (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 || isJsSourceFile(list.getSourceFile()) && !(mapped?.kind === "array" && mapped.elem.kind === "f64");
+      };
+      if (call.arguments.some((a) => ts.isSpreadElement(a) ? untypedList(a.expression) : untypedNumber(a))) {
+        const stmts: IrStmt[] = [];
+        const held = call.arguments.map((a) => {
+          if (!ts.isSpreadElement(a)) return { value: hold(stmts, untypedNumber(a) ? lowerer.coerceInto(a, lowerer.lowerExpr(a), DYN) : lowerer.lowerExprExpecting(a, F64)), spread: false };
+          const list: IrExpr = untypedList(a.expression) ? collected(lowerer.coerceInto(a.expression, lowerer.lowerExpr(a.expression), DYN))
+            : { kind: "arrayLit", elems: [lowerer.lowerExprExpecting(a.expression, arrayOf(F64))], spreads: [0], type: arrayOf(F64), loc };
+          return { value: hold(stmts, list), spread: true };
+        });
+        return overNumbers(stmts, held, name === "hypot" ? staticMath.fn : name === "max" ? "math.maxArr" : "math.minArr");
+      }
+    }
     if (staticMath && name === "hypot") {
       if (call.arguments.every((a) => !ts.isSpreadElement(a))) {
         const { stmts, args } = numberArgs();
@@ -3604,27 +3724,8 @@ export function lowerStaticReadableStreamReaderCall(
       // protocol collects every value first), then each value takes ToNumber
       // in order, then the fold.
       if (src.type.kind === "dyn" && nativeDyn()) {
-        const values = lowerer.declareHiddenLocal("%mathSpread", DYN);
-        const numbers = lowerer.declareHiddenLocal("%mathNumbers", arrayOf(F64));
-        const at = lowerer.declareHiddenLocal("%mathIndex", F64);
-        at.mutable = true;
-        const atRef: IrExpr = { kind: "varRef", localId: at.id, type: F64, loc };
-        const valuesRef: IrExpr = { kind: "varRef", localId: values.id, type: DYN, loc };
-        const numbersRef: IrExpr = { kind: "varRef", localId: numbers.id, type: arrayOf(F64), loc };
-        const stmts: IrStmt[] = [
-          { kind: "varDecl", localId: values.id, init: lowerCheckedArrayFrom(lowerer, src, loc, undefined, undefined, false, { kind: "strLit", value: "", type: STRING, loc }), loc },
-          { kind: "varDecl", localId: numbers.id, init: { kind: "arrayLit", elems: [], type: arrayOf(F64), loc }, loc },
-          { kind: "varDecl", localId: at.id, init: { kind: "numLit", value: 0, type: F64, loc }, loc },
-          { kind: "while", loc,
-            cond: { kind: "bin", op: "<", left: atRef, right: { kind: "libCall", fn: "dyn.arrLen", args: [valuesRef], type: F64, loc }, type: BOOL, loc },
-            body: [
-              { kind: "exprStmt", loc, expr: { kind: "arrIntrinsic", method: "push", receiver: numbersRef, type: F64, loc,
-                args: [{ kind: "libCall", fn: "dyn.toNumberCoerce", args: [{ kind: "libCall", fn: "dyn.arrayIndexGet", args: [valuesRef, atRef], type: DYN, loc }], type: F64, loc }] } },
-              { kind: "assign", localId: at.id, value: { kind: "bin", op: "+", left: atRef, right: { kind: "numLit", value: 1, type: F64, loc }, type: F64, loc }, loc },
-            ] },
-        ];
-        return { kind: "seqExpr", stmts, type: F64, loc,
-          result: { kind: "libCall", fn: name === "max" ? "math.maxArr" : "math.minArr", args: [numbersRef], type: F64, loc } };
+        const stmts: IrStmt[] = [], value = hold(stmts, collected(src));
+        return overNumbers(stmts, [{ value, spread: true }], name === "max" ? "math.maxArr" : "math.minArr");
       }
       // A numeric tuple (`Math.max(...emitter.colour)` of a `[number, number, number]`) rebuilds as a number[] first.
       if (src.type.kind === "record" && lowerer.shapes.get(src.type.shapeId)?.tuple === true) src = lowerer.widthCoerce(src, arrayOf(F64)) ?? src;

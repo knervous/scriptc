@@ -781,6 +781,10 @@ export const BUILTIN_MODULE_FNS: Record<string, Record<string, BuiltinModuleFn |
     mkdir: { fn: "fsp.mkdir", params: [STRING], result: { kind: "promise", inner: VOID } },
     readdir: { fn: "fsp.readdir", params: [STRING], result: { kind: "promise", inner: arrayOf(STRING) } },
     rm: { fn: "fsp.rm", params: [STRING], result: { kind: "promise", inner: VOID } },
+    // accessSync's settled-promise twin; the omitted mode completes to F_OK (0) in the accessSync special case.
+    access: { fn: "fsp.access", params: [STRING, F64], result: { kind: "promise", inner: VOID } },
+    // mkdtempSync's settled-promise twin; the options form (encoding) lands on the arity fence.
+    mkdtemp: { fn: "fsp.mkdtemp", params: [STRING], result: { kind: "promise", inner: STRING }, valueParams: exactValueParams(STRING) },
     stat: { fn: "fsp.stat", params: [STRING], result: { kind: "promise", inner: STATS_T } },
     realpath: { fn: "fsp.realpath", params: [STRING], result: { kind: "promise", inner: STRING } },
     lstat: { fn: "fsp.lstat", params: [STRING], result: { kind: "promise", inner: STATS_T } },
@@ -1111,6 +1115,9 @@ export const BUILTIN_MODULE_FN_ALIASES: Record<string, Record<string, readonly I
     mkdirSync: ["fs.mkdirModeSync", "fs.mkdirRecursiveSync", "fs.mkdirRecursiveModeSync"],
     // The { recursive, force } and maxRetries/retryDelay option lowerings.
     rmSync: ["fs.rmOptsSync", "fs.rmRetrySync"],
+    // The { throwIfNoEntry } probes (`Stats | undefined`).
+    statSync: ["fs.statProbeSync"],
+    lstatSync: ["fs.lstatProbeSync"],
     // The { withFileTypes: true } Dirent form.
     readdirSync: ["fs.readdirTypesSync"],
     // The JS-source validation-ladder variant (lowerFsLadderCall): the
@@ -1128,8 +1135,10 @@ export const BUILTIN_MODULE_FN_ALIASES: Record<string, Record<string, readonly I
     // The Buffer form (no encoding).
     readFile: ["fsp.readFileBytes"],
     readlink: ["fsp.readlinkStr", "fsp.readlinkBuffer"],
-    // The string-data { mode } options form.
-    writeFile: ["fsp.writeFileMode"],
+    // The string-data { mode } options form and the bytes-data form.
+    writeFile: ["fsp.writeFileMode", "fsp.writeFileBytes"],
+    // The { recursive, force } and maxRetries/retryDelay option lowerings.
+    rm: ["fsp.rmOpts", "fsp.rmRetry"],
     // The { withFileTypes: true } Dirent form.
     readdir: ["fsp.readdirTypes"],
   },
@@ -2011,3 +2020,10 @@ export const BUILTIN_MODULE_FENCE_HINTS: Record<string, Record<string, string | 
     }
     return viaNode;
   }
+
+/** A page call or construct's `calleeName`: the callee as the source writes it, for the TypeError when the page has no
+ * such function. A callee written over several lines, or at length, is left unnamed. */
+export function calleeNamed(callee: ts.Expression): { calleeName?: string } {
+  const text = callee.getText();
+  return text.length <= 80 && !text.includes("\n") ? { calleeName: text } : {};
+}

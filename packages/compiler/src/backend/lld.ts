@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -26,23 +27,24 @@ export function resolveCommandFile(
  * The ld.lld that `-fuse-ld=lld` selects for the compiler driver `driver`:
  * in the directory of the driver's executable (where clang looks first) or
  * on PATH. Linking still falls back to the driver's default linker when a
- * link with lld fails.
+ * link with lld fails. `name` is ld64.lld for a Darwin link.
  */
 export function resolvedLldFile(
   driver: string,
   env: NodeJS.ProcessEnv = process.env,
+  name: "ld.lld" | "ld64.lld" = "ld.lld",
 ): string | null {
   const file = resolveCommandFile(driver, env);
   if (file === null) return null;
   try {
     for (const directory of new Set([dirname(file), dirname(realpathSync(file))])) {
-      const candidate = join(directory, "ld.lld");
+      const candidate = join(directory, name);
       if (isFile(candidate)) return candidate;
     }
   } catch {
     return null;
   }
-  return resolveCommandFile("ld.lld", env);
+  return resolveCommandFile(name, env);
 }
 
 /** Whether the compiler driver `driver` finds ld.lld for `-fuse-ld=lld`. */
@@ -59,6 +61,27 @@ export function lldLinkerArgs(
   return platform === "linux" && env["SCRIPTC_LINKER"] === undefined && driverFindsLld(driver, env)
     ? ["-fuse-ld=lld"]
     : [];
+}
+
+/**
+ * The lld link of a program compiled for size (`smallCode`), or none where
+ * the driver finds no lld: functions with the same code become one. Only
+ * functions whose address the program cannot compare fold (`--icf=safe`),
+ * which lld reads from the objects' address-significance tables; the
+ * program's objects have one when this answers (`addressSignificance`), and
+ * the runtime's and the host's functions keep their addresses. Linux only.
+ * The macOS lld (seen in 23.1.5) also folds functions that differ only in
+ * which variables they refer to: of `a * 10 + d` and `b * 10 + c` one is
+ * left, with `safe` as with `all`. The targets zig links are left out: its
+ * driver takes no such option.
+ */
+export function foldingLinkerArgs(
+  target: { readonly platform: string; readonly defaultLinker: string },
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (env["SCRIPTC_LINKER"] !== undefined || target.defaultLinker === "zig") return [];
+  if (target.platform !== "linux") return [];
+  return resolvedLldFile(target.defaultLinker, env) === null ? [] : ["-fuse-ld=lld", "-Wl,--icf=safe"];
 }
 
 /**

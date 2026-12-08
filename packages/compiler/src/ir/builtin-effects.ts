@@ -1243,6 +1243,7 @@ const MAY_THROW_LIB_FNS_PART_4: readonly IrLibFn[] = [
   "dyn.iterator",
   "dyn.asyncIteratorOpen",
   "dyn.iteratorResult",
+  "dyn.promiseConstruct",
   "dyn.iteratorStep",
   "dyn.mapSeedEntries",
   "dyn.mapSeedEntry",
@@ -1299,6 +1300,13 @@ const MAY_THROW_LIB_FNS_PART_4: readonly IrLibFn[] = [
   "dyn.arrayLikeProtoCall",
   "process.chdir",
   "process.chdirDyn",
+  // A working directory that was removed.
+  "process.cwd",
+  "path.resolve",
+  "path.relative",
+  "path.win32Resolve",
+  "path.win32Relative",
+  "path.win32ToNamespacedPath",
   // A worker's scr_process_abort raises Node's catchable
   // ERR_WORKER_UNSUPPORTED_OPERATION, which the program may catch; the main
   // thread settles stdout and raises SIGABRT, so the check after the call

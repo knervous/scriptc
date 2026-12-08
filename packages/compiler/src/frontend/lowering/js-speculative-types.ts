@@ -55,7 +55,8 @@ const union = (a: Kinds | null, b: Kinds | null): Kinds | null => a === null || 
 const is = (a: Kinds | null, k: ScalarKind): boolean => a !== null && a.size === 1 && a.has(k);
 const within = (a: Kinds | null, allowed: Kinds): boolean => a !== null && [...a].every((k) => allowed.has(k));
 
-interface Write { kind: "assign" | "compound" | "opaque"; op?: ts.SyntaxKind; value?: ts.Expression; target?: ts.Expression }
+/** `source`: what an opaque write takes its value from (a destructured value, a for-of list, the object of a for-in). */
+interface Write { kind: "assign" | "compound" | "opaque"; op?: ts.SyntaxKind; value?: ts.Expression; target?: ts.Expression; source?: ts.Expression; keys?: boolean }
 
 const NUMERIC_BINARY = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
@@ -262,7 +263,7 @@ export class SurelyKinds {
   }
 
   /** Every write to `sym` in its declaring file (an ES binding is never written from another module). */
-  private writesOf(sym: ts.Symbol): Write[] {
+  writesOf(sym: ts.Symbol): readonly Write[] {
     const decl = this.checker.valueDeclarationOf(sym);
     if (!decl) return [];
     const sf = decl.getSourceFile();
@@ -278,9 +279,9 @@ export class SurelyKinds {
         if (!list) t.set(s, list = []);
         list.push(w);
       };
-      const opaquePattern = (p: ts.Node): void => {
-        if (ts.isIdentifier(p)) { note(p, { kind: "opaque" }); return; }
-        ts.forEachChild(p, opaquePattern);
+      const opaquePattern = (p: ts.Node, source: ts.Expression, keys = false): void => {
+        if (ts.isIdentifier(p)) { note(p, { kind: "opaque", source, keys }); return; }
+        ts.forEachChild(p, (child) => opaquePattern(child, source, keys));
       };
       const visit = (n: ts.Node): void => {
         if (ts.isBinaryExpression(n)) {
@@ -289,7 +290,7 @@ export class SurelyKinds {
           while (ts.isParenthesizedExpression(left)) left = left.expression;
           if (op === ts.SyntaxKind.EqualsToken) {
             if (ts.isIdentifier(left)) note(left, { kind: "assign", value: n.right });
-            else if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) opaquePattern(left);
+            else if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) opaquePattern(left, n.right);
           } else if (op >= ts.SyntaxKind.FirstCompoundAssignment && op <= ts.SyntaxKind.LastCompoundAssignment && ts.isIdentifier(left)) {
             note(left, { kind: "compound", op, value: n.right });
           }
@@ -299,7 +300,7 @@ export class SurelyKinds {
           while (ts.isParenthesizedExpression(operand)) operand = operand.expression;
           note(operand, { kind: "compound", op: n.operator });
         } else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
-          opaquePattern(n.initializer);
+          opaquePattern(n.initializer, n.expression, ts.isForInStatement(n));
         } else if (ts.isFunctionDeclaration(n) && n.name) {
           // A same-name function declaration or a later var redeclaration is a write the scan cannot follow.
         }

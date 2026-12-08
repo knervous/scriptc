@@ -1,6 +1,7 @@
 /* The threads=shared loader (docs/capabilities.md §4.3, §4.4): one module, an instance on this thread (the owner) and
- * one in each of N workers, every instance on one shared WebAssembly.Memory. Node runs the workers as worker_threads;
- * a page runs them as module Workers and must be cross-origin isolated.
+ * one in each of N workers, every instance on one shared WebAssembly.Memory. Node (and Electron's main and utility
+ * processes) runs the workers as worker_threads; a page or worker, an Electron renderer included, runs them as module
+ * Workers and must be cross-origin isolated.
  *
  * The module is compiled once here and posted to the workers, so they share its code. Each worker instantiates it on
  * the shared memory, runs its top-level code (main) and then answers calls of its exports, one at a time, in the order
@@ -10,6 +11,7 @@
  * No static Node imports: pages load it as is. */
 
 import { instantiateWasmGc, linkedCompileOptions, type WasmGcHostOptions, type WasmGcInstance } from "./host.js";
+import { hostRealm } from "./capabilities.js";
 import { requireThreads, threadedModule, threadMemory } from "./threads.js";
 
 export interface WasmGcThreadsOptions extends Omit<WasmGcHostOptions, "threads"> {
@@ -42,7 +44,8 @@ export interface WasmGcThreads {
 
 interface Port { post(message: unknown): void; onMessage(f: (data: any) => void): void; onError(f: (error: unknown) => void): void; terminate(): Promise<void> }
 
-const isNode = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
+// An Electron renderer with nodeIntegration is a web realm: module Workers, never worker_threads (capabilities.ts).
+const isNode = hostRealm() === "node";
 // A computed specifier: bundlers for pages leave it alone.
 const NODE_WORKER_THREADS = "node:worker_threads";
 

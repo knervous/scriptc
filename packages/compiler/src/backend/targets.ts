@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import type { NativeOptimization } from "./optimization.js";
 import { release } from "node:os";
 
@@ -323,6 +324,10 @@ const WINDOWS_X64_HELPER: NativeHelperSpec = {
   backend: "X86",
 };
 
+/** scr_fetch.c asks for the embedding host's transport through a weak reference. ld refuses an undefined one in an
+ * executable unless the symbol is named here, and a program without a host then reads NULL. */
+export const DARWIN_OPTIONAL_SYMBOL_ARGS: readonly string[] = ["-Wl,-U,_scr_host_fetch_transport"];
+
 export const MACOS_ARM64_TARGET: NativeTargetSpec = {
   name: "macos-arm64",
   llvmTriple: "arm64-apple-macosx14.0.0",
@@ -339,7 +344,7 @@ export const MACOS_ARM64_TARGET: NativeTargetSpec = {
   architecture: "arm64",
   platform: "darwin",
   outputSuffixes: { asm: ".s", obj: ".o", exe: "" },
-  executableLinkerArgs: ["-target", "arm64-apple-macosx14.0.0", "-pthread", "-Wl,-dead_strip"],
+  executableLinkerArgs: ["-target", "arm64-apple-macosx14.0.0", "-pthread", "-Wl,-dead_strip", ...DARWIN_OPTIONAL_SYMBOL_ARGS],
   defaultLinker: "clang",
   defaultLinkerArgs: [],
   runtimeSystemLibraries: ["System"],
@@ -368,7 +373,7 @@ export const MACOS_X64_TARGET: NativeTargetSpec = {
   architecture: "x64",
   platform: "darwin",
   outputSuffixes: { asm: ".s", obj: ".o", exe: "" },
-  executableLinkerArgs: ["-target", "x86_64-apple-macosx14.0.0", "-pthread", "-Wl,-dead_strip"],
+  executableLinkerArgs: ["-target", "x86_64-apple-macosx14.0.0", "-pthread", "-Wl,-dead_strip", ...DARWIN_OPTIONAL_SYMBOL_ARGS],
   defaultLinker: "clang",
   defaultLinkerArgs: [],
   runtimeSystemLibraries: ["System"],

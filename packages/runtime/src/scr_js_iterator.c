@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* %Iterator%, %Iterator.prototype% and %WrapForValidIteratorPrototype%
  * (ES2025 iterator helpers) as live objects, linked only into programs
  * that reach `Iterator` or `Iterator.prototype` as a value.
@@ -350,7 +351,7 @@ bool scr_js_iterator_instance_of(ScrDyn *value) {
     scr_dyn_release(view);
     return found;
   }
-  for (const ScrDyn *current = value->prototype; current; current = current->prototype)
+  for (const ScrDyn *current = scr_dyn_own_prototype(value); current; current = current->prototype)
     if (current == scr_js_iterator_proto) return true;
   return false;
 }

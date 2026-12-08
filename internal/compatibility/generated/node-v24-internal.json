@@ -507,9 +507,9 @@
       "apiEntries": 280,
       "static": {
         "supported": 7,
-        "partial": 98,
+        "partial": 100,
         "refused": 0,
-        "not-implemented": 175,
+        "not-implemented": 173,
         "by-design": 0,
         "unreviewed": 0,
         "not-applicable": 0
@@ -53570,8 +53570,14 @@
         "inherited": true
       },
       "static": {
-        "status": "not-implemented",
-        "evidence": "compiler-unmatched:fs"
+        "status": "partial",
+        "evidence": "surface-manifest:node-builtin.fs.promises.access",
+        "tests": [
+          "tests/corpus/1403-buffer-fs.ts",
+          "tests/corpus/2595-fs-arg-ladders.cjs",
+          "tests/corpus/2919-fs-function-values.ts",
+          "tests/corpus/2920-fs-promises-function-values.ts"
+        ]
       },
       "dynamic": {
         "status": "partial",
@@ -53969,8 +53975,14 @@
         "inherited": true
       },
       "static": {
-        "status": "not-implemented",
-        "evidence": "compiler-unmatched:fs"
+        "status": "partial",
+        "evidence": "surface-manifest:node-builtin.fs.promises.mkdtemp",
+        "tests": [
+          "tests/corpus/1403-buffer-fs.ts",
+          "tests/corpus/2595-fs-arg-ladders.cjs",
+          "tests/corpus/2919-fs-function-values.ts",
+          "tests/corpus/2920-fs-promises-function-values.ts"
+        ]
       },
       "dynamic": {
         "status": "partial",

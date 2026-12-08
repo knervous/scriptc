@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* scriptc runtime — unions and the void*-signature RC adapters (scr_union.c).
  * Included by scr_runtime.h, which says where new declarations go. */
 #ifndef SCR_UNION_H
@@ -41,6 +42,17 @@ typedef struct ScrUnion {
 _Static_assert(offsetof(ScrUnion, arm_trace) == 2 * sizeof(size_t) + 2 * sizeof(void *),
                "inline RC fast paths read ScrUnion.arm_trace at 32 (64-bit) / 16 (32-bit)");
 
+/* How many integers from 0 up have a shared box, as a checked-dynamic value
+ * (scr_dyn_new_num) and as a union's number arm (scr_union_new_f64). The
+ * tables are zero pages until used, which needs a system that maps them on
+ * demand: none on 32-bit targets. */
+#ifndef SCR_INT_BOXES
+#if UINTPTR_MAX > 0xffffffffu && !defined(SCR_RC_AUDIT)
+#define SCR_INT_BOXES 65536
+#else
+#define SCR_INT_BOXES 0
+#endif
+#endif
 ScrUnion *scr_union_new_f64(uint32_t tag, double v);  /* returns +1 */
 ScrUnion *scr_union_new_bool(uint32_t tag, bool v);   /* returns +1 */
 /* Takes ownership of v (+1 moves in); retain/release must be non-NULL;

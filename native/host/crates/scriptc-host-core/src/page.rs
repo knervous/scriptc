@@ -31,8 +31,16 @@ pub enum PageObj {
     /// true: localStorage, false: sessionStorage.
     Storage(bool),
     MediaQuery(u32),
-    /// `window.crypto`: randomUUID().
+    /// `window.crypto`: randomUUID(), getRandomValues() and `subtle`.
     Crypto,
+    /// `crypto.subtle`: digest() (SHA-1, SHA-256, SHA-384, SHA-512). Its key operations are not there yet.
+    SubtleCrypto,
+    /// `window.customElements`: the names a program defined. Making such an element is refused (dom.rs createElement):
+    /// a class that extends a page class does not compile yet.
+    CustomElements,
+    /// `document.implementation` and a `DOMParser`: documents outside the page (dom.rs inert.rs).
+    DomImplementation,
+    DomParser,
     /// `navigator.storage`: the origin private file system (opfs.rs).
     StorageManager,
     /// `window.visualViewport`: the viewport as the window has it (no pinch zoom natively).
@@ -213,6 +221,74 @@ pub fn page_url() -> url::Url {
     .unwrap_or_else(crate::modules::page)
 }
 
+/// Schemes the layer registered as standard ones, as http is (Electron's `registerSchemesAsPrivileged` with
+/// `standard: true`): their URLs' origin is `scheme://host[:port]`. Any other scheme's origin is opaque.
+static STANDARD_SCHEMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn register_standard_scheme(scheme: &str) {
+    let mut schemes = STANDARD_SCHEMES.write().unwrap_or_else(|e| e.into_inner());
+    if !schemes.iter().any(|s| s == scheme) {
+        schemes.push(scheme.to_string());
+    }
+}
+
+fn is_standard_scheme(scheme: &str) -> bool {
+    STANDARD_SCHEMES.read().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == scheme)
+}
+
+/// A URL's origin as text (`new URL(u).origin`, `window.origin`): "null" for an opaque one, a file: URL's included.
+pub fn origin_of(u: &url::Url) -> String {
+    if u.scheme() == "blob" {
+        return url::Url::parse(u.path()).map_or_else(|_| "null".into(), |inner| origin_of(&inner));
+    }
+    match u.host_str() {
+        Some(host) if is_standard_scheme(u.scheme()) => match u.port() {
+            Some(port) => format!("{}://{host}:{port}", u.scheme()),
+            None => format!("{}://{host}", u.scheme()),
+        },
+        _ => u.origin().ascii_serialization(),
+    }
+}
+
+/// A document's origin as `location.origin` and a frame's `origin` give it: [`origin_of`], but `file://` for a file.
+pub fn location_origin(u: &url::Url) -> String {
+    if u.scheme() == "file" { "file://".into() } else { origin_of(u) }
+}
+
+/// Whether two URLs have one origin. An opaque origin (a file: URL's included) is the same as no other.
+pub fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    let origin = origin_of(a);
+    origin != "null" && origin == origin_of(b)
+}
+
+/// A file: page has universal access (Electron's default for them): its origin is `file://` and it may take any address.
+static FILE_PAGES_PRIVILEGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn privilege_file_pages() {
+    FILE_PAGES_PRIVILEGED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether the page was loaded from a file with universal access (the document's own URL: its address may have moved).
+fn privileged_file_page() -> bool {
+    FILE_PAGES_PRIVILEGED.load(std::sync::atomic::Ordering::Acquire) && crate::modules::page().scheme() == "file"
+}
+
+/// The page's origin (`window.origin`): the document's own, wherever pushState moved its address.
+fn page_origin() -> String {
+    if privileged_file_page() { "file://".into() } else { origin_of(&crate::modules::page()) }
+}
+
+/// Whether a document at `current` may take `next` as its address (pushState, replaceState), as Chromium decides it: a
+/// document with an origin, anywhere in it (under the same user and password); a file: document or one with an opaque
+/// origin, only with another query or fragment, unless it has universal access.
+fn may_take_address(current: &url::Url, next: &url::Url) -> bool {
+    if privileged_file_page() {
+        return true;
+    }
+    let place = |u: &url::Url| (u.scheme().to_string(), u.username().to_string(), u.password().map(String::from), u.host_str().map(String::from), u.port());
+    place(current) == place(next) && (same_origin(current, next) || current.path() == next.path())
+}
+
 /// A fragment handed to the window from outside (another launch's link, launch.rs), owed as a navigation.
 static OPENED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static OPENED_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -267,6 +343,25 @@ pub fn deliver_popstate() {
     }
 }
 
+thread_local! {
+    /// A host object: each defined custom element's name and class.
+    static CUSTOM_ELEMENTS: Value = {
+        // Made inside an operation, which drops its own count at its end: the registry keeps one.
+        let registry = crate::values::new_object();
+        crate::values::retain_value(&registry);
+        registry
+    };
+}
+
+/// The class `customElements.define` gave a name.
+pub fn custom_element(name: &str) -> Option<Value> {
+    if !name.contains('-') {
+        return None;
+    }
+    let Value::Object(registry) = CUSTOM_ELEMENTS.with(|r| r.clone()) else { return None };
+    if crate::values::has_own(registry, name) { crate::values::get(registry, name).ok().flatten() } else { None }
+}
+
 /// The window members that are these objects.
 pub fn window_object(name: &str) -> Option<PageObj> {
     Some(match name {
@@ -276,6 +371,7 @@ pub fn window_object(name: &str) -> Option<PageObj> {
         "screen" => PageObj::Screen,
         "localStorage" => PageObj::Storage(true),
         "crypto" => PageObj::Crypto,
+        "customElements" => PageObj::CustomElements,
         "sessionStorage" => PageObj::Storage(false),
         "visualViewport" => PageObj::VisualViewport,
         _ => return None,
@@ -308,7 +404,21 @@ pub fn window_get(name: &str) -> Option<Value> {
         "ontouchstart" | "ontouchend" | "ontouchmove" | "ontouchcancel" if touch_points() > 0 => Some(Value::Null),
         // Shared memory and threads are the native host's own (what cross-origin isolation grants a page).
         "crossOriginIsolated" | "isSecureContext" => Some(Value::Bool(true)),
+        "origin" => Some(Value::Str(page_origin())),
         _ => None,
+    }
+}
+
+/// The operating system's part of a browser's user agent there (`Macintosh; Intel Mac OS X 10_15_7`).
+pub fn os_token() -> &'static str {
+    if cfg!(windows) {
+        "Windows NT 10.0; Win64; x64"
+    } else if cfg!(target_os = "android") {
+        "Linux; Android 10; K"
+    } else if cfg!(target_os = "linux") {
+        "X11; Linux x86_64"
+    } else {
+        "Macintosh; Intel Mac OS X 10_15_7"
     }
 }
 
@@ -348,7 +458,7 @@ pub fn get(h: PageObj, name: &str) -> Option<Value> {
             let port = u.port().map(|p| p.to_string()).unwrap_or_default();
             match name {
                 "href" => s(u.as_str()),
-                "origin" => s(&u.origin().ascii_serialization()),
+                "origin" => s(&location_origin(&u)),
                 "protocol" => s(&format!("{}:", u.scheme())),
                 "host" => s(&match u.port() { Some(_) => format!("{}:{port}", u.host_str().unwrap_or("")), None => u.host_str().unwrap_or("").to_string() }),
                 "hostname" => s(u.host_str().unwrap_or("")),
@@ -362,13 +472,10 @@ pub fn get(h: PageObj, name: &str) -> Option<Value> {
         PageObj::Navigator => match name {
             // The operating system's, as a browser there reports it (a page may tell phones and Macs apart by it), then
             // the store that installed this copy, if one did.
-            "userAgent" => s(&format!("Mozilla/5.0 ({}) {}/{}{}", if cfg!(windows) {
-                "Windows NT 10.0; Win64; x64"
-            } else if cfg!(target_os = "android") {
-                "Linux; Android 10; K"
-            } else {
-                "Macintosh; Intel Mac OS X 10_15_7"
-            }, crate::config::get().product, crate::config::get().version, crate::layer::get().user_agent_suffix())),
+            // A layer may set the whole of it (an app's own).
+            "userAgent" => s(&crate::layer::get().user_agent().unwrap_or_else(|| {
+                format!("Mozilla/5.0 ({}) {}/{}{}", os_token(), crate::config::get().product, crate::config::get().version, crate::layer::get().user_agent_suffix())
+            })),
             "platform" => s(if cfg!(windows) { "Win32" } else if cfg!(target_os = "android") { "Linux armv81" } else { "MacIntel" }),
             "language" => s("en-US"),
             "vendor" => s(""),
@@ -376,6 +483,8 @@ pub fn get(h: PageObj, name: &str) -> Option<Value> {
             "maxTouchPoints" => num(touch_points() as f64),
             "onLine" | "cookieEnabled" => Some(Value::Bool(true)),
             "storage" => Some(objects::page_object(PageObj::StorageManager)),
+            #[cfg(feature = "gpu")]
+            "gpu" => Some(crate::web_gpu::navigator_gpu()),
             // The window's (a worker has none).
             "keyboard" if crate::render_thread::is_main_thread() => Some(objects::page_object(PageObj::Keyboard)),
             // The window's (a worker's navigator has none).
@@ -397,7 +506,8 @@ pub fn get(h: PageObj, name: &str) -> Option<Value> {
             "length" => num(with_storage(local, |s| s.entries().len()) as f64),
             _ => None,
         },
-        PageObj::Crypto | PageObj::StorageManager | PageObj::Keyboard | PageObj::Clipboard | PageObj::WakeLock => None,
+        PageObj::Crypto if name == "subtle" => Some(objects::page_object(PageObj::SubtleCrypto)),
+        PageObj::Crypto | PageObj::SubtleCrypto | PageObj::CustomElements | PageObj::DomImplementation | PageObj::DomParser | PageObj::StorageManager | PageObj::Keyboard | PageObj::Clipboard | PageObj::WakeLock => None,
         PageObj::WakeLockSentinel => match name {
             "released" => Some(Value::Bool(!WAKE_LOCK.with(|l| l.get()))),
             "type" => s("screen"),
@@ -437,7 +547,11 @@ pub fn has_method(h: PageObj, name: &str) -> bool {
         PageObj::History => matches!(name, "pushState" | "replaceState" | "back" | "forward" | "go"),
         PageObj::Storage(_) => matches!(name, "getItem" | "setItem" | "removeItem" | "clear" | "key"),
         PageObj::MediaQuery(_) => matches!(name, "addEventListener" | "removeEventListener" | "addListener" | "removeListener"),
-        PageObj::Crypto => name == "randomUUID",
+        PageObj::Crypto => matches!(name, "randomUUID" | "getRandomValues"),
+        PageObj::SubtleCrypto => name == "digest",
+        PageObj::CustomElements => matches!(name, "get" | "define"),
+        PageObj::DomImplementation => name == "createHTMLDocument",
+        PageObj::DomParser => name == "parseFromString",
         PageObj::StorageManager => crate::opfs::storage_has_method(name),
         PageObj::VisualViewport => matches!(name, "addEventListener" | "removeEventListener"),
         // getGamepads: the window's (a worker has none).
@@ -465,13 +579,13 @@ pub fn call(h: PageObj, name: &str, args: &[Value]) -> Result<Value, String> {
         }
         (PageObj::Location, "assign" | "replace") => {
             let page = crate::modules::page();
-            if page_url().join(&arg(0)).is_ok_and(|to| to.origin() == page.origin() && to.path() == page.path()) {
+            if page_url().join(&arg(0)).is_ok_and(|to| same_origin(&to, &page) && to.path() == page.path()) {
                 crate::window::reload();
             }
             Value::Undefined
         }
-        // pushState(state, title, url) / replaceState: the URL, resolved against the current one and of the same
-        // origin, becomes the current entry (pushed after it, or in its place).
+        // pushState(state, title, url) / replaceState: the URL, resolved against the current one, becomes the current
+        // entry (pushed after it, or in its place) when the document may take it ([`may_take_address`]).
         (PageObj::History, "pushState" | "replaceState") => {
             let current = page_url();
             let next = match args.get(2) {
@@ -480,8 +594,8 @@ pub fn call(h: PageObj, name: &str, args: &[Value]) -> Result<Value, String> {
                     crate::abi::throw(crate::values::new_error("SyntaxError", &format!("Failed to execute '{name}' on 'History': A history state object with URL '{}' cannot be created.", arg(2))))
                 })?,
             };
-            if next.origin() != current.origin() {
-                return Err(crate::abi::throw(crate::values::new_error("SecurityError", &format!("Failed to execute '{name}' on 'History': A history state object with URL '{next}' cannot be created in a document with origin '{}'.", current.origin().ascii_serialization()))));
+            if !may_take_address(&current, &next) {
+                return Err(crate::abi::throw(crate::values::new_error("SecurityError", &format!("Failed to execute '{name}' on 'History': A history state object with URL '{next}' cannot be created in a document with origin '{}' and URL '{current}'.", page_origin()))));
             }
             PAGE.with(|p| {
                 let mut p = p.borrow_mut();
@@ -544,7 +658,55 @@ pub fn call(h: PageObj, name: &str, args: &[Value]) -> Result<Value, String> {
                 _ => Value::Undefined,
             }
         }),
+        // Into the program's own storage, as the page writes the array it is handed.
+        (PageObj::Crypto, "getRandomValues") => {
+            let Some(Value::Object(r)) = args.first() else { return Err("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.".into()) };
+            let (at, len) = crate::values::bytes_storage(*r).ok_or("crypto.getRandomValues natively: the array must be the program's own")?;
+            getrandom::fill(unsafe { std::slice::from_raw_parts_mut(at, len) }).map_err(|e| format!("crypto.getRandomValues: {e}"))?;
+            args[0].clone()
+        }
         (PageObj::Crypto, "randomUUID") => Value::Str(crate::web::random_uuid()?),
+        // digest(algorithm, data): a name or `{ name }`, in any case, over the bytes as they are now.
+        (PageObj::SubtleCrypto, "digest") => {
+            let algorithm = match args.first() {
+                Some(Value::Object(r)) => match crate::values::get(*r, "name")? { Some(Value::Str(name)) => name.to_string(), _ => String::new() },
+                _ => arg(0),
+            };
+            let data = args.get(1).and_then(crate::values::source_bytes);
+            let (rejected, value) = match data {
+                None => (true, crate::values::new_error("TypeError", "Failed to execute 'digest' on 'SubtleCrypto': 2nd argument is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.")),
+                Some(data) => match crate::web::digest(&algorithm, &data) {
+                    Some(hash) => (false, crate::values::new_bytes(crate::values::U8, hash)),
+                    None => (true, crate::values::new_error("NotSupportedError", "Unrecognized algorithm name")),
+                },
+            };
+            let promise = crate::values::new_promise();
+            if let Value::Object(r) = &promise {
+                crate::values::settle(*r, rejected, &value);
+            }
+            promise
+        }
+        (PageObj::DomImplementation, "createHTMLDocument") => {
+            let title = args.first().filter(|v| !matches!(v, Value::Undefined)).map(|_| arg(0));
+            Value::Object(objects::node_ref(crate::dom::inert::new_document(title.as_deref())))
+        }
+        (PageObj::DomParser, "parseFromString") => match arg(1).as_str() {
+            "text/html" => Value::Object(objects::node_ref(crate::dom::inert::parse_document(&arg(0)))),
+            other => return Err(format!("DOMParser.parseFromString: '{other}' documents are not supported natively (text/html is)")),
+        },
+        (PageObj::CustomElements, "get") => custom_element(&arg(0)).unwrap_or(Value::Undefined),
+        (PageObj::CustomElements, "define") => {
+            let name = arg(0);
+            if !name.contains('-') || name.chars().any(|c| c.is_ascii_uppercase() || c.is_whitespace()) {
+                return Err(format!("SyntaxError: {name:?} is not a valid custom element name"));
+            }
+            if custom_element(&name).is_some() {
+                return Err(format!("NotSupportedError: the name {name:?} has already been used with this registry"));
+            }
+            let Value::Object(registry) = CUSTOM_ELEMENTS.with(|r| r.clone()) else { return Ok(Value::Undefined) };
+            crate::values::set(registry, &name, args.get(1).cloned().unwrap_or(Value::Undefined))?;
+            Value::Undefined
+        }
         (PageObj::StorageManager, _) => return crate::opfs::storage_call(name),
         (PageObj::VisualViewport, "addEventListener" | "removeEventListener") => {
             if let (Some(kind), Some(Value::Closure(c))) = (args.first(), args.get(1)) {

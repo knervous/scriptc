@@ -1,10 +1,12 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { llvmLaneTarget, nativeAnyEnabled } from "../../frontend/browser-target.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import { arrayClassDescriptor } from "./classes.js";
 import { mangleRecordNew } from "../mangle.js";
 import { emitBigIntWrap } from "./bigint-wrap.js";
 import { FORK_LIB_CALL_DYN_RESULTS, padForkLibCall, widenedForkLibCallResult } from "../../ir/fork-lib-calls.js";
 import { libFnSignatures } from "../../ir/builtin-signatures.js";
+import { emitDynNumberOperator } from "./dyn-numbers.js";
 import { emitBorrowedInput, emitBorrowedInputs } from "./borrowed-inputs.js";
 import { borrowsIteratorInputs, borrowsJsonInputs } from "./checked-value-lifetimes.js";
 import { emitTlsLibCall } from "./lib-tls.js";
@@ -43,10 +45,11 @@ import { caBytes, callRuntime, ptr, rawBytes } from "./lib-abi.js";
 import { emitInlineAtomicsOp } from "./expr-bytes.js";
 import { regexLiteralCaptures } from "./regex-matchers.js";
 import { registerReplay } from "./emit-journal.js";
+import { classRefNumber, numberedClassOfKey } from "./class-capsules.js";
 import { RECORD_SOURCES_GATE } from "./alloc.js";
 
 /** ScrDyn.v.typed_ref.type_key_len: the low 27 bits of its bit-field word. */
-const TYPE_KEY_LEN_MASK = (1 << 27) - 1;
+const TYPE_KEY_LEN_MASK = (1 << 26) - 1;
 
 export function emitAssertInspectLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
   const B = host.B;
@@ -270,7 +273,14 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     return { name: "", type: e.type };
   }
   if (host.coroAwait && e.fn === "async.awaitDyn") {
-    const value = host.emitExpr(e.args[0]!);
+    let value = host.emitExpr(e.args[0]!);
+    if (nativeAnyEnabled() && llvmLaneTarget()) {
+      // An untyped thenable is awaited through a promise that adopts it (dyn.setThenReader).
+      host.declare(`declare ptr @scr_dyn_await_operand(ptr)`);
+      const operand = B.tmp();
+      B.line(`${operand} = call ptr @scr_dyn_await_operand(ptr ${value.name})`);
+      value = host.own({ name: operand, type: e.type });
+    }
     host.declare(`declare ptr @scr_dyn_promise_of(ptr)`);
     const promise = B.tmp();
     const isPromise = B.tmp();
@@ -640,6 +650,14 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     // A literal brand cannot replace the receiver while being evaluated.
     // Generated class dispatch uses these probes repeatedly on one local.
     const value = literal !== null ? host.emitReadReceiver(e.args[0]!) : host.emitExpr(e.args[0]!);
+    const numbered = literal !== null ? numberedClassOfKey(host, literal) : null;
+    if (numbered !== null) {
+      // The pointer test of `typedRefKeyIs` is the exact test too: an instance with a replaced prototype has the number 0.
+      const number = classRefNumber(B, value.name, e.fn !== "dyn.typedRefBrandIs");
+      const same = B.tmp();
+      B.line(`${same} = icmp eq i32 ${number}, ${numbered.pre + 1} ; ${numbered.def.name}`);
+      return { name: same, type: e.type };
+    }
     const keyed = e.fn !== "dyn.typedRefKeyIs";
     const key = keyed ? host.emitExpr(e.args[1]!) : null;
     // Expose the capsule tag to LLVM so class dispatch can skip the whole
@@ -867,6 +885,26 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
       else groups.set(hash, [entry]);
     }
     const value = host.emitReadReceiver(e.args[0]!);
+    const numbers = entries.map((entry) => numberedClassOfKey(host, entry.key));
+    if (numbers.every((meta) => meta !== null)) {
+      // Numbered classes (class-capsules.ts): the number selects the case.
+      const number = classRefNumber(B, value.name, true), slot = B.slot(), done = B.newLabel("class.case.done");
+      B.entryAllocas.push(`${slot} = alloca i32`);
+      B.line(`store i32 0, ptr ${slot}`);
+      const labels = entries.map(() => B.newLabel("class.case.is"));
+      B.terminate(`switch i32 ${number}, label %${done} [ ${numbers.map((meta, i) => `i32 ${meta!.pre + 1}, label %${labels[i]}`).join(" ")} ]`);
+      entries.forEach((entry, i) => {
+        B.startBlock(labels[i]!);
+        B.line(`store i32 ${entry.caseNumber}, ptr ${slot}`);
+        B.br(done);
+      });
+      B.startBlock(done);
+      const selected = B.tmp(), double = B.tmp();
+      B.line(`${selected} = load i32, ptr ${slot}`);
+      B.line(`${double} = sitofp i32 ${selected} to double`);
+      return { name: double, type: e.type, integer: { name: selected, type: "i32", signed: true,
+        range: { min: 0, max: Math.max(...entries.map((entry) => entry.caseNumber)) } } };
+    }
     host.declare(`declare zeroext i1 @scr_dyn_typed_ref_is_key(ptr, ptr) memory(read)`);
     const slot = B.slot();
     B.entryAllocas.push(`${slot} = alloca i32`);
@@ -1333,15 +1371,19 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
                   ? `${LIB_FN_SYMS[e.fn]}_sloppy`
                   : LIB_FN_SYMS[e.fn]);
   if (sym === undefined) throw new LlvmUnsupportedError(`libCall:${e.fn}`, e.loc);
+  if (HOLDS_OPERANDS_LIB_FNS.has(e.fn)) {
+    const number = emitDynNumberOperator(host, e);
+    if (number !== null) return number;
+  }
   // The runtime's Date functions take and answer time values: a Date
   // operand passes its time value, read at once from the borrowed object,
   // and a Date result is a new Date object.
-  const args = READ_ONLY_STRING_LIB_FNS.has(e.fn)
+  const args = READ_ONLY_STRING_LIB_FNS.has(e.fn) || HOLDS_OPERANDS_LIB_FNS.has(e.fn)
     ? emitBorrowedInputs(host, e.args)
     : e.args.map((a) =>
         a.type.kind === "date"
           ? { name: emitDateTimeArg(host, a), type: F64 }
-          : borrowsJsonInputs(e.fn) || borrowsIteratorInputs(e.fn)
+          : e.fn.startsWith("dyn.") || borrowsJsonInputs(e.fn) || borrowsIteratorInputs(e.fn)
             ? emitBorrowedInput(host, a)
             : host.emitExpr(a),
       );
@@ -1498,7 +1540,11 @@ function emitAssertFailing(
 /** Runtime string functions that only read their string arguments and keep
  * no reference to them: their operands are lent (a comparator's
  * `a.name.localeCompare(b.name)` reads both fields without retaining). */
-const READ_ONLY_STRING_LIB_FNS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["str.localeCompare"]);
+const READ_ONLY_STRING_LIB_FNS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["str.localeCompare", "str.localeCompareOptions"]);
+
+/** The untyped operators whose runtime functions hold both operands themselves before any code of the program runs (scr_json.c),
+ * so an operand only a field or a list owns passes without a count of its own. */
+const HOLDS_OPERANDS_LIB_FNS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["dyn.add", "dyn.arithmetic", "dyn.compare", "dyn.bitwise"]);
 
 /** The most parameters scr_regex_replace_fn calls a replacer with
  * (SCR_REPLACER_MAX_ARITY), the first bit of its string-or-undefined
@@ -1617,6 +1663,15 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     if (typed) return typed;
   }
   if (e.fn === "process.nextTick") return host.emitAsyncContextLibCall(e);
+  if (e.fn === "prof.enter") {
+    // A counted build's counter (profile/functions.ts): monotonic, so a count two threads make at once may be lost.
+    const slot = `getelementptr (i64, ptr @sc_prof_counts, i64 ${(e.args[0] as Extract<IrExpr, { kind: "numLit" }>).value})`;
+    const old = host.B.tmp(), next = host.B.tmp();
+    host.B.line(`${old} = load atomic i64, ptr ${slot} monotonic, align 8`);
+    host.B.line(`${next} = add i64 ${old}, 1`);
+    host.B.line(`store atomic i64 ${next}, ptr ${slot} monotonic, align 8`);
+    return { name: "", type: e.type };
+  }
   // typeof of a number slot: the slot may hold an out-of-range typed-array read's undefined (the reserved
   // undefined NaN, expr-bytes.ts UNDEF_NAN).
   if (e.fn === "num.canon") {
@@ -1635,7 +1690,7 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     host.B.line(`${bits} = bitcast double ${value.name} to i64`);
     host.B.line(`${is} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
     host.B.line(`${out} = select i1 ${is}, ptr ${undef.name}, ptr ${number.name}`);
-    return { name: out, type: e.type };
+    return host.markImmortal({ name: out, type: e.type });
   }
   const nativeDyn = emitNativeDynLibCall(host, e);
   if (nativeDyn) return nativeDyn;
@@ -1940,9 +1995,6 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     case "mime":
     case "sqlite":
       return host.emitGenericLibCall(e);
-    // The record.* forms of the native dyn model lower in lib-native-dyn.ts (emitLibCall asks it first).
-    case "record":
-      throw new InternalCompilerError(`llvm emitter bug: ${e.fn} has no LLVM lowering`);
     case "host":
       return emitHostModuleCall(host, e);
     case "nodeIsland":

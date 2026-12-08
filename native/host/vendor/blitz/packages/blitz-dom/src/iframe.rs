@@ -132,11 +132,10 @@ impl BaseDocument {
             DocumentSrcHandler,
         );
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
-        self.net_provider.fetch(
-            self.id(),
-            stamped_request(url, Some(&signal)),
-            Box::new(handler),
-        );
+        // [fork] A document's load says so, so the embedder can refuse a remote one.
+        let mut request = stamped_request(url, Some(&signal));
+        request.headers.insert("accept", blitz_traits::net::http::HeaderValue::from_static("text/html"));
+        self.net_provider.fetch(self.id(), request, Box::new(handler));
     }
 
     /// Handle a navigation originating from within an iframe's sub-document

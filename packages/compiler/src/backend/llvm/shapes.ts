@@ -714,11 +714,9 @@ interface InlineRcFamily {
  * collector's on_dead bookkeeping) stays in the runtime release, which
  * repeats its own checks, so the fast path never duplicates it.
  *
- * The dyn release buffers a surviving value by kind (scr_dyn_release):
- * the fast path skips scalars and values already in a candidate buffer or
- * never candidates, and calls scr_dyn_release_survivor for the rest, which
- * decides per value (intact documents, ScrDynRegion; capsules and handles
- * without edges).
+ * The dyn release (dynReleaseHelper) keeps inline the values whose header
+ * rules a cycle out; scr_dyn_release decides the rest per value (intact
+ * documents, ScrDynRegion; capsules and handles without edges).
  *
  * The array release inlines the decrement of an array that stays alive
  * and is not headered (`a->cyc`): those are most array releases in
@@ -825,7 +823,7 @@ function requestRcHelper(host: ShapeHost, family: string, op: RcOp): string {
   for (const decl of rcHelperDecls(family, op)) host.declare(decl);
   // Its body is written last (emitInlineRcHelpers), after the requests are
   // collected: a release that can buffer a candidate requests the append
-  // helper now. The dyn release buffers through scr_dyn_release_survivor
+  // helper now. The dyn release buffers through scr_dyn_release
   // instead. The jsword row (JS_RC_ROW) has no collector header; its cells
   // release through dyn's helper.
   if (op === "release" && row.cycle === "always" && family !== "dyn") requestCycleAppend(host);
@@ -966,11 +964,7 @@ function rcHelperDecls(family: string, op: RcOp): string[] {
   if (op === "retain" || row.release === null) return [];
   return [
     `declare void @${row.release}(ptr)`,
-    ...(family === "dyn"
-      ? [`declare void @scr_dyn_release_survivor(ptr)`]
-      : row.cycle === "always"
-        ? [`declare void @scr_cyc_on_release(ptr)`]
-        : []),
+    ...(row.cycle === "always" && family !== "dyn" ? [`declare void @scr_cyc_on_release(ptr)`] : []),
   ];
 }
 
@@ -1038,7 +1032,46 @@ function retainHelper(host: ShapeHost, family: string, row: InlineRcFamily): str
   ];
 }
 
+/** scr_dyn_release's fast path. A large program has hundreds of thousands of
+ * sites, so one keeps only what the common values need: an immortal one and
+ * one that others still hold, whose header rules a cycle out. That is a
+ * scalar (SCR_CYC_ACYCLIC from its allocation, scr_json.c scr_dyn_fresh_buf)
+ * or a value already in a candidate buffer. The last reference and every
+ * possible candidate share the one call. */
+function dynReleaseHelper(host: ShapeHost): string[] {
+  const S = host.sizeType;
+  return [
+    `define internal void @${inlineRcName("dyn", "release")}(ptr %o) ${rcHelperAttrs(host)} { ; scr_dyn_release fast path`,
+    `entry:`,
+    `  %isnull = icmp eq ptr %o, null`,
+    `  br i1 %isnull, label %done, label %check`,
+    `check:`,
+    `  %rc = load ${S}, ptr %o`,
+    `  %imm = icmp eq ${S} %rc, -1`,
+    `  br i1 %imm, label %done, label %owned`,
+    `owned:`,
+    `  %n = sub ${S} %rc, 1`,
+    `  %cbufp = getelementptr i8, ptr %o, ${S} -${host.cycleBufOffset}`,
+    `  %cbuf = load i32, ptr %cbufp`,
+    `  %last = icmp eq ${S} %n, 0`,
+    `  %candidate = icmp sge i32 %cbuf, 0`,
+    `  %runtime = or i1 %last, %candidate`,
+    `  br i1 %runtime, label %slow, label %dec`,
+    `slow:`,
+    `  call void @scr_dyn_release(ptr %o) cold ; the runtime release owns these cases`,
+    `  br label %done`,
+    `dec:`,
+    `  store ${S} %n, ptr %o`,
+    `  br label %done`,
+    `done:`,
+    `  ret void`,
+    `}`,
+    ``,
+  ];
+}
+
 function releaseHelper(host: ShapeHost, family: string, row: InlineRcFamily): string[] {
+  if (family === "dyn") return dynReleaseHelper(host);
   const S = host.sizeType;
   const cycle = row.cycle;
   return [
@@ -1075,45 +1108,24 @@ function releaseHelper(host: ShapeHost, family: string, row: InlineRcFamily): st
           `  br i1 %untraced, label %done, label %root`,
           `root:`,
         ]
-      : family === "dyn"
+      : family === "box"
         ? [
-            // scr_dyn_release buffers a surviving value by kind: always for
-            // functions and proxies, per value for arrays and objects (not
-            // while their document is intact, ScrDynRegion), capsules and
-            // handles, never for scalars. Every kind that can be buffered
-            // takes one path, which keeps each inlined site small: a value
-            // already in a candidate buffer (or never one) stays inline, and
-            // scr_dyn_release_survivor decides the rest.
-            `  %kp = getelementptr i8, ptr %o, ${S} ${S === "i64" ? 8 : 4} ; ScrDyn.kind`,
+            // scr_box_release buffers a surviving box only when its trace
+            // visits the payload (scr_box_traced): a closure (kind 4), or a
+            // class instance whose obj_trace is set.
+            `  %kp = getelementptr i8, ptr %o, ${S} ${S === "i64" ? 8 : 4} ; ScrBox.kind`,
             `  %kind = load i32, ptr %kp`,
-            // SCR_DYN_ARR 4, OBJ 5, FUNC 8, HANDLE 9, TYPED_REF 12, PROXY 13.
-            `  switch i32 %kind, label %done [ i32 4, label %candidate i32 5, label %candidate i32 8, label %candidate i32 9, label %candidate i32 12, label %candidate i32 13, label %candidate ]`,
-            `candidate:`,
-            `  %cbufp = getelementptr i8, ptr %o, ${S} -${host.cycleBufOffset}`,
-            `  %cbuf = load i32, ptr %cbufp`,
-            `  %cqueued = icmp slt i32 %cbuf, 0`,
-            `  br i1 %cqueued, label %done, label %survivor`,
-            `survivor:`,
-            `  call void @scr_dyn_release_survivor(ptr %o)`,
+            `  %func = icmp eq i32 %kind, 4`,
+            `  br i1 %func, label %root, label %objbox`,
+            `objbox:`,
+            `  %otp = getelementptr i8, ptr %o, ${S} ${S === "i64" ? 32 : 16} ; ScrBox.obj_trace`,
+            `  %ot = load ptr, ptr %otp`,
+            `  %untraced = icmp eq ptr %ot, null`,
+            `  br i1 %untraced, label %done, label %root`,
+            `root:`,
           ]
-        : family === "box"
-          ? [
-              // scr_box_release buffers a surviving box only when its trace
-              // visits the payload (scr_box_traced): a closure (kind 4), or a
-              // class instance whose obj_trace is set.
-              `  %kp = getelementptr i8, ptr %o, ${S} ${S === "i64" ? 8 : 4} ; ScrBox.kind`,
-              `  %kind = load i32, ptr %kp`,
-              `  %func = icmp eq i32 %kind, 4`,
-              `  br i1 %func, label %root, label %objbox`,
-              `objbox:`,
-              `  %otp = getelementptr i8, ptr %o, ${S} ${S === "i64" ? 32 : 16} ; ScrBox.obj_trace`,
-              `  %ot = load ptr, ptr %otp`,
-              `  %untraced = icmp eq ptr %ot, null`,
-              `  br i1 %untraced, label %done, label %root`,
-              `root:`,
-            ]
-          : []),
-    ...(cycle === "always" && family !== "dyn"
+        : []),
+    ...(cycle === "always"
       ? cycleRootLines(host, "done")
       : [`  br label %done`]),
     `done:`,

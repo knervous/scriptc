@@ -3,16 +3,12 @@ import type { IrExpr, IrType } from "../../ir/ir.js";
 import { isSafeToRepeat } from "./expressions/evaluation-safety.js";
 import { nodeThrowExpr, type Lowerer } from "./lowerer.js";
 
-/** A checked extraction found a value arm other than the one the checker promised (a narrowing the program invalidated before the read). */
-export const OTHER_ARM_FAILURE_MESSAGE =
-  "a value of another type is not representable in the target union (a value narrowed or asserted past it still held it)";
-
 /** The checked extraction of union arm `tag`, in place: the arm's payload when the tag matches, otherwise the TypeError of the consuming
  * operation (`messageFor` names Node's error for finding another arm, e.g. `o.f is not a function`, or null for the stranded-value
  * message). Null when the operand cannot be evaluated more than once.
  *
- * The failure path stays small for wide unions: arms are grouped by their message (every non-nullish arm without its own shares one), so it
- * tests at most the null and undefined arms before a final throw. */
+ * The failure path stays small for wide unions: arms are grouped by their message, and where several have only their own stranded-value
+ * message, the shared helper of this union and arm (narrowedArmHelper) tells them apart. */
 export function checkedArmExtraction(
   lowerer: Lowerer,
   value: IrExpr,
@@ -28,17 +24,27 @@ export function checkedArmExtraction(
   const loc = value.loc;
   const isTag = (t: number): IrExpr => ({ kind: "unionIsTag", unionId, tag: t, negated: false, value, type: BOOL, loc });
   const groups = new Map<string, number[]>();
+  const stranded = new Set<string>();
   from.arms.forEach((found, t) => {
     if (t === tag) return;
-    const message = messageFor(found) ?? `${isUnitType(found) ? (found.kind === "undefinedT" ? "undefined" : "null") : `a '${lowerer.fmt(found)}' value`} is not representable in the target union (a value narrowed or asserted past it still held it)`;
+    const own = messageFor(found);
+    const message = own ?? `${isUnitType(found) ? (found.kind === "undefinedT" ? "undefined" : "null") : `a '${lowerer.fmt(found)}' value`} is not representable in the target union (a value narrowed or asserted past it still held it)`;
+    if (own === null) stranded.add(message);
     const tags = groups.get(message);
     if (tags) tags.push(t);
     else groups.set(message, [t]);
   });
-  // The largest group needs no test of its own: it is whatever remains.
+  // The last group needs no test of its own: it is whatever remains.
+  let failure: IrExpr | null = null;
+  if (stranded.size > 1) {
+    const helper = lowerer.narrowedArmHelper(unionId, arm, loc);
+    if (helper) {
+      failure = { kind: "call", callee: helper, args: [value], type: arm, loc };
+      for (const message of stranded) groups.delete(message);
+    }
+  }
   const ordered = [...groups].sort((a, b) => a[1].length - b[1].length);
-  const [lastMessage] = ordered.pop()!;
-  let failure: IrExpr = nodeThrowExpr(1, "", lastMessage, arm, loc);
+  if (!failure) failure = nodeThrowExpr(1, "", ordered.pop()![0], arm, loc);
   for (const [message, tags] of ordered.reverse()) {
     let cond = isTag(tags[0]!);
     for (const t of tags.slice(1)) cond = { kind: "logical", op: "||", left: cond, right: isTag(t), type: BOOL, loc };

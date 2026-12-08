@@ -1,7 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedHelperName } from "../stable-names.js";
 import * as ts from "../../ts7/adapter.js";
-import { browserTarget, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, wasmGcLaneTarget } from "../../browser-target.js";
 import { BOOL, DYN, F64, type IrExpr, type IrFunction, type IrStmt, type IrType, STRING, type SrcLoc, UNDEFINED_T, arrayOf, isUnitType, typeEquals, typeKey } from "../../../ir/ir.js";
 import { numLit, strLit, varRef } from "../../../ir/build.js";
 import { locOf } from "../../program.js";
@@ -570,6 +570,48 @@ function lowerStringConcatCall(lowerer: Lowerer, call: ts.CallExpression, access
   return argumentNodes.reduce<IrExpr>((acc, node) => ({ kind: "strConcat", left: acc, right: templateSpanString(lowerer, node), type: STRING, loc }), receiver);
 }
 
+/** `s.substr(start, length)` as `substring` over whole positions: a negative start counts from the end, a negative length
+ * is none, and a missing one reaches the end. */
+function lowerSubstrCall(lowerer: Lowerer, call: ts.CallExpression, receiver: IrExpr, argumentNodes: readonly ts.Expression[]): IrExpr {
+  const loc = locOf(call);
+  const defaults: IrExpr[] = [numLit(0, loc), { kind: "bin", op: "/", left: numLit(1, loc), right: numLit(0, loc), type: F64, loc }];
+  const args = defaults.map((value, i) => lowerPositionArgument(lowerer, argumentNodes[i], value));
+  const key = `str.substr:${args.map((arg) => typeKey(arg.type)).join(":")}`;
+  let helper = lowerer.widthHelpers.get(key);
+  if (!helper) {
+    helper = keyedHelperName(lowerer, "%str.substr", key);
+    const params = [receiver, ...args].map((arg, i) => ({ localId: `arg.${i}`, name: `arg${i}`, type: arg.type }));
+    const text = varRef("arg.0", STRING, loc), start = varRef("start.0", F64, loc), length = varRef("length.0", F64, loc);
+    const add = (left: IrExpr, right: IrExpr): IrExpr => ({ kind: "bin", op: "+", left, right, type: F64, loc });
+    const whole = (i: 0 | 1): IrStmt[] => {
+      const raw = varRef(`raw.${i}`, F64, loc);
+      return [
+        { kind: "varDecl", localId: `raw.${i}`, init: positionNumber(lowerer, varRef(`arg.${i + 1}`, args[i]!.type, loc), defaults[i]!, argumentNodes[i] ?? call, "string position"), loc },
+        { kind: "varDecl", localId: i === 0 ? "start.0" : "length.0", init: {
+          kind: "ternary", cond: { kind: "libCall", fn: "num.isNaN", args: [raw], type: BOOL, loc },
+          then: numLit(0, loc), else_: { kind: "libCall", fn: "math.trunc", args: [raw], type: F64, loc }, type: F64, loc,
+        }, loc },
+      ];
+    };
+    const whenNegative = (localId: string, to: IrExpr): IrStmt => ({ kind: "if",
+      cond: { kind: "bin", op: "<", left: varRef(localId, F64, loc), right: numLit(0, loc), type: BOOL, loc }, then: [{ kind: "assign", localId, value: to, loc }], else_: null, loc });
+    const body: IrStmt[] = [
+      ...whole(0), ...whole(1),
+      whenNegative("start.0", add(start, { kind: "strIntrinsic", method: "length", receiver: text, args: [], type: F64, loc })),
+      whenNegative("start.0", numLit(0, loc)),
+      whenNegative("length.0", numLit(0, loc)),
+      { kind: "return", value: { kind: "strIntrinsic", method: "substring", receiver: text, args: [start, add(start, length)], type: STRING, loc }, loc },
+    ];
+    lowerer.widthHelpers.set(key, helper);
+    lowerer.liftedFns.push({ name: helper, params, returnType: STRING, body, loc, locals: [
+      ...params.map((param) => ({ id: param.localId, name: param.name, type: param.type, mutable: false })),
+      ...["raw.0", "raw.1"].map((id) => ({ id, name: "raw", type: F64, mutable: false })),
+      ...["start.0", "length.0"].map((id) => ({ id, name: id.slice(0, -2), type: F64, mutable: true })),
+    ] });
+  }
+  return { kind: "call", callee: helper, args: [receiver, ...args], type: STRING, loc };
+}
+
 /** `s.slice(1, 4)` and friends → strIntrinsic. Null when this isn't an
  * ambient string method call (caller keeps its generic rejection).
  * Complete position defaults and conversions here before code generation. */
@@ -587,7 +629,8 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   const entry = own(STR_METHODS, access.name.text);
   const indexMethod = STRING_INDEX_METHODS.has(access.name.text) ? access.name.text as "at" | "codePointAt" : null;
   const replaceMethod = STRING_REPLACE_METHODS.has(access.name.text) ? access.name.text as "replace" | "replaceAll" : null;
-  if (!entry && !indexMethod && !replaceMethod) return null;
+  const substr = access.name.text === "substr";
+  if (!entry && !indexMethod && !replaceMethod && !substr) return null;
   // A validated dyn receiver (`pkg.name.replace(...)` on a JSON.parse
   // value) arrives pre-extracted through `dynReceiver`; its checker type
   // is `any`, so the type/symbol gates don't apply — the dyn value's
@@ -607,7 +650,7 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   }
   // The lib declares optional parameters beyond some lowered forms; fence
   // those arities instead of passing arguments the runtime doesn't take.
-  if (argumentNodes.length < (entry?.minArgs ?? 0) || argumentNodes.length > (entry?.maxArgs ?? (replaceMethod ? 2 : 1))) {
+  if (argumentNodes.length < (entry?.minArgs ?? 0) || argumentNodes.length > (entry?.maxArgs ?? (replaceMethod || substr ? 2 : 1))) {
     lowerer.noLowering(
       `.${access.name.text} with ${argumentNodes.length} argument${argumentNodes.length === 1 ? "" : "s"} on strings`,
       call,
@@ -619,6 +662,7 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
   const loc = locOf(call);
   if (replaceMethod) return lowerStringReplacement(lowerer, call, replaceMethod, receiver, argumentNodes);
   if (indexMethod) return lowerStringIndexCall(lowerer, call, indexMethod, receiver, access.expression, argumentNodes);
+  if (substr) return lowerSubstrCall(lowerer, call, receiver, argumentNodes);
   if (!entry) return null;
   if (entry.method === "normalize") {
     const form = argumentNodes[0];
@@ -758,8 +802,8 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
  * the receiver isn't a stdlib string (caller keeps its generic rejection). */
 /** Whether a string method call with no static lowering can run as an untyped receiver's call does (dynInvoke on the
  * string: the WasmGC backend's primitive-method dispatch), so the method's whole JavaScript behavior applies. */
-function stringPrimitiveInvokes(lowerer: Lowerer, access: ts.PropertyAccessExpression): boolean {
-  if (!nativeDyn() || !wasmGcLaneTarget() || llvmLaneTarget() || !lowerer.isStdlibMember(access)) return false;
+function stringPrimitiveInvokes(lowerer: Lowerer, access: ts.PropertyAccessExpression, native = false): boolean {
+  if (!nativeDyn() || !wasmGcLaneTarget() || (llvmLaneTarget() && !(native && nativePageWithoutEngine())) || !lowerer.isStdlibMember(access)) return false;
   return lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind === "string";
 }
 
@@ -781,23 +825,46 @@ function mayHoldObject(lowerer: Lowerer, t: IrType): boolean {
   return true;
 }
 
+/** The `str.localeCompareOptions` code of `a.localeCompare(b, locale, options)` when the runtime's root-locale collation
+ * answers it: the locale `undefined` or an English one, and an options literal of `numeric: <true|false>` and
+ * `sensitivity: "base" | "accent" | "variant"`. Null for anything else, and for the one-argument call. */
+function localeCompareOptions(lowerer: Lowerer, call: ts.CallExpression): number | null {
+  const [, locale, options] = call.arguments;
+  if (locale === undefined || call.arguments.length > 3) return null;
+  const absent = (e: ts.Expression): boolean => ts.isIdentifier(e) && e.text === "undefined" && (lowerer.typeOf(e).flags & ts.TypeFlags.Undefined) !== 0;
+  if (!absent(locale) && !(ts.isStringLiteral(locale) && /^en(-[A-Z]{2})?$/.test(locale.text))) return null;
+  if (options === undefined || absent(options)) return 6;
+  if (!ts.isObjectLiteralExpression(options)) return null;
+  let numeric = 0, levels = 6;
+  for (const property of options.properties) {
+    if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) return null;
+    const value = property.initializer;
+    if (property.name.text === "numeric" && (value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword)) numeric = value.kind === ts.SyntaxKind.TrueKeyword ? 1 : 0;
+    else if (property.name.text === "sensitivity" && ts.isStringLiteral(value) && (value.text === "base" || value.text === "accent" || value.text === "variant")) {
+      levels = value.text === "base" ? 2 : value.text === "accent" ? 4 : 6;
+    } else return null;
+  }
+  return numeric + levels;
+}
+
 function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
   access: ts.PropertyAccessExpression,): IrExpr | null {
   const receiverIr = lowerer.mapTypeOf(lowerer.typeOf(access.expression));
   if (receiverIr?.kind !== "string") return null;
   if (!lowerer.isStdlibMember(access)) return null;
   const loc = locOf(call);
-  // Locales or options under native dyn (WasmGC): the string's own method, as an untyped receiver's call runs it (the
-  // host's localeCompare, which takes them).
-  if (call.arguments.length > 1 && call.arguments.length <= 3 && !call.arguments.some(ts.isSpreadElement) && stringPrimitiveInvokes(lowerer, access)) {
+  // Locales or options under native dyn (WasmGC, and a native page): the string's own method, as an untyped receiver's
+  // call runs it (the host's localeCompare, which takes them).
+  if (call.arguments.length > 1 && call.arguments.length <= 3 && !call.arguments.some(ts.isSpreadElement) && stringPrimitiveInvokes(lowerer, access, true)) {
     return lowerStringPrimitiveInvoke(lowerer, call, access, F64);
   }
-  if (call.arguments.length !== 1) {
+  const options = llvmLaneTarget() ? localeCompareOptions(lowerer, call) : null;
+  if (call.arguments.length !== 1 && options === null) {
     lowerer.noLowering(
       `.localeCompare with ${call.arguments.length} arguments`,
       call,
       "the locales/options parameters select ICU collations that have no lowering — " +
-        "pass exactly the comparison string",
+        (llvmLaneTarget() ? "pass the comparison string alone, or with no locale or an English one and the constant options numeric and sensitivity" : "pass exactly the comparison string"),
     );
   }
   const receiver = lowerMethodReceiver(lowerer, access.expression, STRING, access.name.text);
@@ -807,6 +874,7 @@ function lowerLocaleCompareCall(lowerer: Lowerer, call: ts.CallExpression,
   const arg = lowered.type.kind === "dyn" ? lowerer.ensureString(lowered, call.arguments[0]!) : lowered;
   if (arg.type.kind !== "string") lowerer.badType(call.arguments[0]!, lowerer.typeOf(call.arguments[0]!));
   // The LLVM lane: the runtime's root-locale collation (scr_str_locale_compare), Node's default with no locales.
+  if (llvmLaneTarget() && options !== null && options !== 6) return { kind: "libCall", fn: "str.localeCompareOptions", args: [receiver, arg, numLit(options, loc)], type: F64, loc };
   if (llvmLaneTarget()) return { kind: "libCall", fn: "str.localeCompare", args: [receiver, arg], type: F64, loc };
   const key = "localeCompare";
   let helper = lowerer.arrHofHelpers.get(key);

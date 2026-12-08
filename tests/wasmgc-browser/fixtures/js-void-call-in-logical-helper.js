@@ -16,3 +16,7 @@ export function run() {
   if (refreshComputed(dep.computed)) tested += 10;
   return `${a} ${b} ${refreshed} ${v === undefined} ${tested} ${refreshed}`;
 }
+// A minified namespace: `!` in front of a call that returns nothing.
+var P;
+!function (t) { t.a = 1; }(P || (P = {}));
+console.log("not", P.a, !refreshComputed({}));

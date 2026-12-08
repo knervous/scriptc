@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* scriptc runtime — console (scr_console.c). Included by scr_runtime.h, which
  * says where new declarations go. */
 #ifndef SCR_CONSOLE_H
@@ -69,6 +70,11 @@ void scr_console_error(size_t n, const ScrLogArg *args);
  * runtime that does not understand them. */
 void scr_console_log_parts(size_t n, const ScrLogArg *args);
 void scr_console_error_parts(size_t n, const ScrLogArg *args);
+/* A console.log or console.error whose every argument is a string, joined by
+ * the compiler into one: the line is written without the value formatter.
+ * Borrows the string. */
+void scr_console_log_str(ScrStr *s);
+void scr_console_error_str(ScrStr *s);
 /* console.trace: "Trace" (then ": " and the formatted arguments) on stderr
  * followed by the frames the call captured. The frames are scriptc's own
  * function and file text (SEMANTICS.md divergence 11), as an uncaught

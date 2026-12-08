@@ -1817,12 +1817,10 @@ export function emitRecordExpr(
           name: emitInlineArrayView(host, obj.name, e.className, tail),
           type: e.type,
         });
-      const { ptr, type, inline } = host.classFieldPtr(
-        obj.name,
-        e.className,
-        e.field,
-        "compressed",
-      );
+      const { ptr, type, inline } =
+        host.keyRunAccess?.at === e
+          ? { ptr: host.keyRunAccess.emit(obj.name), type: e.type, inline: false }
+          : host.classFieldPtr(obj.name, e.className, e.field, "compressed");
       if (host.int32Slots.isField(e.className, e.field)) return host.loadInt32Field(ptr, e.type);
       if (inline) return host.own({ name: host.inlineFieldUnion(ptr, type), type: e.type });
       const nullable = host.nullableFieldGet(e);

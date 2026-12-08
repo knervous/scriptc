@@ -527,6 +527,10 @@ typedef struct ScrDynTypedRecordOps {
    * NULL when the program never writes through a dynamic view, and for a
    * field whose storage it cannot replace (an inline union). */
   bool (*set)(void *rec, size_t index, const ScrDyn *value);
+  /* A page program, whose unset fields hold undefined: `has` answers false
+   * for one, and a write of it stores in place too (the key then takes its
+   * declared position). */
+  bool unset_in_place;
 } ScrDynTypedRecordOps;
 /* A record capsule's ops while it answers from the native record (no view
  * created yet), or NULL. */
@@ -541,6 +545,10 @@ void scr_dyn_adopt_shared(ScrDyn *source, ScrDyn *capsule);
 /* The same for a conversion without an assertion: all of `source` becomes
  * one object with the value built from it, or nothing changes. */
 void scr_dyn_adopt_whole(ScrDyn *source, ScrDyn *capsule);
+/* SCRIPTC_TRACE_COPIES=1 reports each check that left a copy where
+ * JavaScript has one object: what was copied, the type it was copied to,
+ * why the two could not be one object, and the calls that led there. */
+void scr_dyn_copy_note(const char *what, const char *type_key, size_t type_key_len, const char *why);
 bool scr_dyn_adoptable(const ScrDyn *source);
 /* A checked conversion into a type an npm package declares failed
  * (scr_type_origin.c, linked by programs with such checks): the pending
@@ -579,26 +587,13 @@ typedef struct ScrDynTypedClassOps {
   size_t accessor_count;
   ScrStr *const *accessor_names; /* immortal member-name strings */
   ScrDyn *(*accessor_get)(void *instance, size_t index);
+  /* Nonzero when the instance records its own properties in a bag the view is made from, so a property only an older
+   * view has was deleted since. */
+  size_t own_bag;
 } ScrDynTypedClassOps;
 
-/* A compiled JavaScript class whose instances record their own properties
- * in a property bag and whose views inherit from the class's prototype
- * data, emitted per class by the compiler. The view of such an instance is
- * a fresh object holding exactly the bag's string-keyed properties, where
- * each declared field among them takes its value from the native slot, and
- * whose prototype is the class's. A method call can therefore resolve
- * without building the view (scr_dyn_typed_ref_bag_method).
- *   bag: the instance's bag, borrowed; NULL or undefined when it has none;
- *   prototype: +1 prototype a fresh view of the instance takes;
- *   names: the declared fields whose values come from native slots;
- *   field: +1 view value of declared field `index`. */
-typedef struct ScrDynTypedBagClassOps {
-  ScrDyn *(*bag)(void *instance);
-  ScrDyn *(*prototype)(void *instance);
-  size_t count;
-  ScrStr *const *names; /* immortal field-name strings */
-  ScrDyn *(*field)(void *instance, size_t index);
-} ScrDynTypedBagClassOps;
+/* A bag-tracked class's field table (scr_fields.h). */
+typedef struct ScrDynTypedBagClassOps ScrDynTypedBagClassOps;
 
 struct ScrDyn {
   size_t rc; /* SIZE_MAX = immortal (unused for dyn; kept per convention) */
@@ -606,7 +601,8 @@ struct ScrDyn {
   /* SCR_DYN_BYTES flavor: true when the value REPRESENTS a Node Buffer
    * (stream chunks, buffer-typed boundary crossings) — Buffer's string
    * coercion and toString() decode utf8, where a plain Uint8Array joins
-   * its elements ("1,2,3"). Everything else ignores it. */
+   * its elements ("1,2,3"). SCR_DYN_OBJ flavor: true for a compiled class
+   * instance's property bag (scr_dyn_class_bag). Everything else ignores it. */
   bool buffer;
   /* SCR_DYN_OBJ flavor: true for Object.create(null)'s dictionary — an
    * object with NO prototype. Method dispatch needs nothing (the checked-dynamic tree's
@@ -715,7 +711,8 @@ struct ScrDyn {
       /* One word keeps this, the largest payload, at its previous size.
        * Dynamic-tier inline caches read record, klass and bag_class as
        * the word's top three bits (backend/llvm/js-ic.ts nativeArray). */
-      uint32_t type_key_len : 27;
+      uint32_t type_key_len : 26;
+      uint32_t numbered : 1; /* two class numbers precede type_key (scr_dyn_new_class_ref) */
       uint32_t traced : 1; /* native referent has a cycle header */
       uint32_t observed : 1; /* native release reports this identity's disposal */
       uint32_t record : 1; /* `array` holds ScrDynTypedRecordOps */
@@ -744,14 +741,36 @@ struct ScrDyn {
   struct ScrDyn *symbol_properties;
   struct ScrDyn *symbol_keys;
 };
+/* A number's or a string's box ends after its one payload word: 32 bytes
+ * with the collector's header, where a whole node takes 128. NOTHING may
+ * read or write such a box past that word: not another payload field, not
+ * the prototype, not the symbol tables, and no box changes to or from these
+ * kinds. Code that does not know the kind asks the accessors below. The
+ * sanitized build (SCR_RC_AUDIT, no pools) allocates boxes at their size, so
+ * AddressSanitizer stops a read past one; tests/corpus/8428 walks numbers
+ * and strings through the runtime's reflection, and an ordinary build reads
+ * the shared integers' neighbors there (no valid pointers). */
+typedef struct ScrDynLeaf {
+  size_t rc;
+  ScrDynKind kind;
+  bool flags[4]; /* buffer … non_extensible; always false */
+  union { double num; ScrStr *str; } v;
+} ScrDynLeaf;
+_Static_assert(offsetof(ScrDynLeaf, kind) == offsetof(ScrDyn, kind) && offsetof(ScrDynLeaf, v) == offsetof(ScrDyn, v) &&
+                   offsetof(ScrDynLeaf, flags) == offsetof(ScrDyn, buffer),
+               "a leaf box is the beginning of a ScrDyn");
+static inline bool scr_dyn_is_leaf(const ScrDyn *d) { return d->kind == SCR_DYN_NUM || d->kind == SCR_DYN_STR; }
+static inline ScrDyn *scr_dyn_own_prototype(const ScrDyn *d) { return scr_dyn_is_leaf(d) ? NULL : d->prototype; }
+static inline ScrDyn *scr_dyn_own_symbols(const ScrDyn *d) { return scr_dyn_is_leaf(d) ? NULL : d->symbol_properties; }
+static inline ScrDyn *scr_dyn_own_symbol_keys(const ScrDyn *d) { return scr_dyn_is_leaf(d) ? NULL : d->symbol_keys; }
 /* Compiled class dispatch reads a capsule's instance and key in place. */
 _Static_assert(offsetof(ScrDyn, v.typed_ref.ptr) == 16, "typed_ref.ptr offset");
 _Static_assert(offsetof(ScrDyn, null_proto) == sizeof(size_t) + sizeof(ScrDynKind) + 1,
                "dyn-to-record conversions read null_proto at byte 13 (9 on wasm32)");
 _Static_assert(offsetof(ScrDyn, v.typed_ref.type_key) == 16 + 3 * sizeof(void *),
                "typed_ref.type_key offset");
-/* Emitted brand probes read type_key_len as the low 27 bits of the 32-bit
- * word after `casts` (native 88, wasm32 52). */
+/* Emitted brand probes read type_key_len as the low 26 bits (and emitted class
+ * tests `numbered` as the next one) of the 32-bit word after `casts` (native 88, wasm32 52). */
 _Static_assert(offsetof(ScrDyn, v.typed_ref.casts) == 16 + 8 * sizeof(void *),
                "typed_ref.casts offset");
 /* The region links ride in payload space the capsule variant already
@@ -1045,7 +1064,7 @@ void scr_dyn_release(ScrDyn *d); /* releases the tree recursively; NULL-tolerant
 /* The runtime class an object inherits from (util.inspect's constructor
  * name, found on its prototype chain), or NULL. */
 static inline const char *scr_dyn_class_name(const ScrDyn *d) {
-  for (const ScrDyn *p = d->prototype; p; p = p->prototype)
+  for (const ScrDyn *p = scr_dyn_own_prototype(d); p; p = p->prototype)
     if (p->kind == SCR_DYN_OBJ && p->v.obj.class_name) return p->v.obj.class_name;
   return NULL;
 }
@@ -1199,6 +1218,12 @@ ScrDyn *scr_dyn_obj_entries(const ScrDyn *v);
 ScrDyn *scr_dyn_undefined(void);
 ScrDyn *scr_dyn_new_null(void);
 ScrDyn *scr_dyn_new_bool(bool b);
+/* The immortal nodes those three answer (scr_json.c), which the compiler also
+ * addresses directly for a literal. */
+extern ScrDyn scr_dyn_undefined_box;
+extern ScrDyn scr_dyn_null_box;
+extern ScrDyn scr_dyn_false_box;
+extern ScrDyn scr_dyn_true_box;
 ScrDyn *scr_dyn_new_num(double n);
 ScrDyn *scr_dyn_native_set_new(const ScrDyn *seed);
 /* The bulk insert of a constructor seed into an existing native Set or Map
@@ -1293,6 +1318,8 @@ ScrDyn *scr_dyn_native_date(ScrDate *date);
 double scr_dyn_native_date_value(const ScrDyn *value);
 ScrDyn *scr_dyn_native_regex(ScrRegex *value);
 bool scr_dyn_native_regex_is(const ScrDyn *value);
+/* A pattern method of an untyped string over a RegExp (scr_regex.c); +1, or NULL with the error pending. */
+ScrDyn *scr_dyn_regex_string_method(ScrStr *s, const char *method, ScrDyn *const *args, size_t argc);
 ScrDyn *scr_dyn_freeze(ScrDyn *value);
 /* scr_dyn_freeze of a value that is not a function (objects, arrays,
  * primitives), for runtime callers freezing data they built. It never
@@ -1362,6 +1389,7 @@ ScrDyn *scr_dyn_negate(const ScrDyn *value);
 /* Internal constructor consumes a retained symbol with its native operations. */
 ScrDyn *scr_dyn_symbol_ref(ScrSym *value, void (*release)(ScrSym *), ScrStr *(*render)(ScrSym *), ScrStr *(*description)(ScrSym *));
 ScrDyn *scr_dyn_new_str(ScrStr *s);
+ScrDyn *scr_dyn_take_str(ScrStr *s); /* consumes s */
 ScrDyn *scr_dyn_new_arr(void);
 ScrDyn *scr_dyn_array_constructor(void);
 /* Gives a builtin constructor value (Object, Array, Error) its builtin
@@ -1549,6 +1577,9 @@ ScrDyn *scr_dyn_get_prototype_for_identity(ScrDyn *object);
  * the values that have a chain. */
 ScrDyn *scr_dyn_class_test_prototype(ScrDyn *object);
 bool scr_dyn_bag_create_field(ScrDyn *bag, const ScrStr *key);
+extern bool scr_dyn_bag_deleted;
+ScrDyn *scr_dyn_class_bag(ScrDyn *bag);
+void scr_dyn_class_bag_replaced(ScrDyn *bag, const ScrDyn *old);
 bool scr_dyn_is_class_capsule(const ScrDyn *d);
 ScrDyn *scr_dyn_get_prototype(ScrDyn *object);
 ScrDyn *scr_dyn_get_own_property_descriptors(ScrDyn *object);
@@ -1644,6 +1675,14 @@ ScrDyn *scr_dyn_new_typed_ref_observed(
     const char *type_key, size_t type_key_len,
     ScrDyn *(*materialize)(void *),
     void (*commit)(void *, const ScrDyn *));
+/* A program class instance boxed under its own class (backend/llvm/class-capsules.ts): two 32-bit numbers precede the key,
+ * the class's number for the exact class test (0 once Object.setPrototypeOf has replaced the instance's prototype) and
+ * the number for a checked conversion. `mode`: 2 traced, 1 observed, 0 neither. */
+ScrDyn *scr_dyn_new_class_ref(
+    void *ptr, void *(*retain)(void *), void (*release)(void *),
+    const char *type_key, size_t type_key_len,
+    ScrDyn *(*materialize)(void *),
+    void (*commit)(void *, const ScrDyn *), int mode);
 bool scr_dyn_typed_ref_is(
     const ScrDyn *d, const char *type_key, size_t type_key_len);
 bool scr_dyn_typed_ref_is_key(const ScrDyn *d, const ScrStr *type_key);
@@ -1764,6 +1803,27 @@ void scr_record_throw_frozen(ScrStr *key, ScrStr *owner, double operation);
 void scr_record_source_move(void *from, void *to);
 ScrDyn *scr_record_source_view(const void *rec);
 ScrDyn *scr_record_source_apply(ScrDyn *snapshot, const void *rec);
+/* Page records (scr_host_island.c): records the program made of page objects its own interfaces type. The dispose
+ * hook's side of their table (scr_json.c): an address entered it, or left it. */
+void scr_page_record_observe(const void *rec, void (*disposed)(void *rec));
+void scr_page_record_unobserve(void);
+/* The page-record entry points the compiler emits (scr_host_island.c). The conversion of a page object `d` to a record of
+ * interface `type` begins (NULL, or the record that page object is filling right now, borrowed) and settles (the record,
+ * or the one the page object already has with the new members swapped in; consumes `rec`). scr_page_record_known:
+ * whether `d` has a record of that type. scr_page_record_is: whether `rec` stands for a page object.
+ * scr_jsval_page_record and scr_page_record_value: that page object (+1), as a cell and as a dyn value, or NULL for any
+ * other record. scr_page_record_write: a member of `rec` was written, and the page object gets the value (consumed). */
+void *scr_page_record_begin(void *rec, const ScrDyn *d, const char *type);
+void *scr_page_record_settle(void *rec, const ScrDyn *d, size_t offset, size_t size, void *(*retain)(void *),
+                             void (*release)(void *));
+bool scr_page_record_known(const ScrDyn *d, const char *type);
+bool scr_page_record_is(const void *rec);
+ScrJsval *scr_jsval_page_record(const void *rec);
+ScrDyn *scr_page_record_value(const void *rec);
+void scr_page_record_write(const void *rec, const char *name, ScrDyn *value);
+/* Called before main by a program whose `any` is a compiled value (scr_host_island.c; the host's side is in
+ * scr_host_island.h). */
+void scr_host_untyped_program(void);
 /* Attach the prototype member names of a class instance capsule
  * (idempotent), so `in` sees its methods and accessors. */
 void scr_dyn_typed_ref_bind_class(ScrDyn *d, const ScrDynTypedClassOps *ops);
@@ -1842,6 +1902,10 @@ ScrDyn *scr_dyn_typed_ref_key_get(const ScrDyn *d, const ScrStr *key);
 /* +1 view of an own element of a bound live array capsule; NULL for a hole
  * or an index at or past its length. */
 ScrDyn *scr_dyn_typed_ref_element(const ScrDyn *d, size_t index);
+/* The first n elements of a capsule an array pattern takes apart, as a new
+ * array (+1), undefined past the end; NULL when the capsule has to answer
+ * through its view. */
+ScrDyn *scr_dyn_typed_ref_take(const ScrDyn *d, size_t n);
 /* d[index] for a numeric index (+1) when the receiver answers it without
  * the property-key string: an in-range element of a dyn array, or a present
  * or explicitly undefined element of a live array capsule. NULL otherwise
@@ -1880,6 +1944,7 @@ void scr_dyn_typed_ref_cache_cast(
     void *(*retain)(void *), void (*release)(void *), bool traced);
 /* Retains a SCR_DYN_BYTES view (+1) for checked extraction. */
 ScrBytes *scr_dyn_bytes_unbox(const ScrDyn *d);
+ScrBytes *scr_dyn_bytes_take(const ScrDyn *d, int elem);
 /* Exact numeric typed-array brand; elem is a ScrBytesElem tag. */
 bool scr_dyn_bytes_is(const ScrDyn *d, int elem);
 bool scr_dyn_typed_array_is(const ScrDyn *d, int elem);
@@ -1995,7 +2060,7 @@ ScrDyn *scr_dyn_from_entries(ScrDyn *entries);
 ScrDyn *scr_dyn_mark_snapshot(ScrDyn *value); /* consumes and returns +1 */
 /* Optional non-owning observers, installed by weak collections (worker
  * executables keep the hook in scr_thread_hot). */
-#ifndef SCR_WORKERS
+#if !defined(SCR_WORKERS) && !defined(SCR_THREAD_SLOT)
 extern SCR_TL void (*scr_weak_dispose_hook)(void *);
 #endif
 void scr_weak_dispose(void *object);
@@ -2009,6 +2074,7 @@ void scr_weak_dispose(void *object);
  * singleton for every other kind and past the end. scr_dyn_arr_at is +1. */
 double scr_dyn_arr_len(const ScrDyn *d);
 ScrDyn *scr_dyn_arr_at(const ScrDyn *d, double i);
+void scr_dyn_arr_index_set(ScrDyn *recv, size_t idx, ScrDyn *value);
 ScrDyn *scr_dyn_arr_named_get(const ScrDyn *d, const ScrStr *key);
 #ifdef SCR_JS_OBJECT_MODEL
 /* Writes canonical index `idx` past the array's dense prefix as an own
@@ -2227,6 +2293,7 @@ ScrDyn *scr_dyn_reflect_apply(ScrDyn *target, ScrDyn *receiver, ScrDyn *argument
  * the exception pending. */
 ScrDyn *scr_dyn_reflect_construct(const ScrDyn *target, const ScrDyn *arguments,
                                   const ScrDyn *new_target, bool explicit_new_target);
+ScrDyn *scr_dyn_reflect_construct_as(const ScrDyn *target, const ScrDyn *arguments, const ScrDyn *new_target);
 ScrDyn *scr_dyn_apply_array_like(const ScrDyn *target, const ScrDyn *receiver, const ScrDyn *arguments, const char *what);
 bool scr_dyn_same_value(const ScrDyn *left, const ScrDyn *right);
 ScrDyn *scr_dyn_builtin_method(const ScrStr *prototype, const ScrStr *method);
@@ -2264,6 +2331,15 @@ ScrBigInt *scr_dyn_bigint_coerce(const ScrDyn *d);
 ScrDyn *scr_dyn_add(const ScrDyn *left, const ScrDyn *right); /* borrowed; +1 or NULL/pending */
 ScrDyn *scr_dyn_arithmetic(const ScrDyn *left, const ScrDyn *right, const ScrStr *operation);
 bool scr_dyn_compare(const ScrDyn *left, const ScrDyn *right, const ScrStr *operation);
+/* The same operators for compiled code that keeps numbers out of boxes (the compiler's dyn-numbers.ts). An operand is a box, or
+ * NULL and the number beside it; bit 1 of `owned` hands over the left box, bit 2 the right. `operation` is NULL for `+`. The
+ * first answers NULL with the number in *number, or a box (+1) for a text or a BigInt. Either may leave an exception pending. */
+ScrDyn *scr_dyn_number_operator(ScrDyn *left, double left_number, ScrDyn *right, double right_number, const ScrStr *operation, int owned, double *number);
+/* list[index] of untyped code (+1). `read` is compiled code's own read, for everything that is no element of a list or a typed
+ * list. The second answers as scr_dyn_number_operator does: NULL with the number, or the element's box. */
+ScrDyn *scr_dyn_element(ScrDyn *list, double index, ScrDyn *(*read)(ScrDyn *, double));
+ScrDyn *scr_dyn_number_element(ScrDyn *list, double index, ScrDyn *(*read)(ScrDyn *, double), double *number);
+bool scr_dyn_number_relation(ScrDyn *left, double left_number, ScrDyn *right, double right_number, const ScrStr *operation, int owned);
 ScrDyn *scr_dyn_bitwise(const ScrDyn *left, const ScrDyn *right, const ScrStr *operation);
 
 /* `d instanceof TypeError` (and the other builtin error classes) on a
@@ -2275,6 +2351,8 @@ bool scr_dyn_err_instanceof(const ScrDyn *d, double kind);
  * runtime Error instances inherit their exact builtin constructor token.
  * The result is owned. */
 ScrDyn *scr_dyn_obj_read(const ScrDyn *d, const char *key, size_t key_len);
+/* The table of the properties put on a function value, made on first use (+1). */
+ScrDyn *scr_dyn_fn_properties(const ScrDyn *function);
 /* The same read with an explicit receiver: an accessor found on `d` runs
  * with `receiver` as `this`. The keyed collection constructor reads the
  * class's adder off %<Class>.prototype% while the new collection is the
@@ -2371,6 +2449,8 @@ ScrError *scr_error_from_dyn(const ScrDyn *d); /* scr_async_dyn.c (gated) */
 /* The cache's runtime-internal access pair (scr_json.c owns the storage;
  * the gated extraction reads/writes through these). */
 ScrError *scr_errdyn_err_of(const ScrDyn *d); /* +1 or NULL */
+ScrError *scr_dyn_inherited_error(ScrDyn *d); /* +1 or NULL */
+bool scr_dyn_is_inherited_error(const ScrDyn *d);
 void scr_error_capture_stack_trace(ScrDyn *target, const char *through, bool skip);
 void scr_errdyn_put(ScrError *e, ScrDyn *d);  /* retains both sides */
 /* Sets an own property on an error: its checked-dynamic node, which casts
@@ -3044,6 +3124,15 @@ ScrPromise *scr_dyn_promise_resolve(const ScrDyn *value, const ScrDyn *reader);
  * resolve job, a throwing `then` read rejects, and any other value
  * fulfills. */
 void scr_dyn_promise_resolve_with(ScrPromise *target, ScrDyn *value);
+ScrPromise *scr_dyn_promise_race(const ScrDyn *entries, const ScrDyn *reader);
+/* new Promise(executor) over an untyped executor. */
+ScrPromise *scr_dyn_promise_construct(ScrDyn *executor);
+void scr_dyn_set_then_reader(ScrDyn *reader);
+void scr_dyn_set_conversion_readers(ScrDyn *to_string, ScrDyn *value_of, ScrDyn *to_primitive);
+/* ToPrimitive of an instance of a program class through its [Symbol.toPrimitive], toString and valueOf (+1). Not handled
+ * where the class declares no method that decides; handled and NULL with the exception pending. */
+ScrDyn *scr_dyn_class_primitive(const ScrDyn *d, const char *hint, bool *handled);
+ScrDyn *scr_dyn_await_operand(ScrDyn *v);
 /* The `then` of a dyn value when it is a thenable (its `then` is a
  * function), +1, and NULL otherwise or when the read threw (the exception
  * stays pending). The stance is the resolution procedure's: an object, a
@@ -3122,7 +3211,30 @@ typedef struct ScrDynJsvalOps {
   /* An engine typed array's elements as fresh native bytes of its own kind (+1): a typed-array constructor's or
    * set()'s source. NULL, nothing pending, when the value is not one (or the op is NULL). */
   ScrBytes *(*bytes_copy)(ScrJsval *cell);
+  /* Reflection over the engine's object: its own property descriptor for `k`, or its prototype when `k` is NULL (+1, or
+   * NULL with the exception pending). NULL when the engine answers neither: the callers refuse such a value. */
+  ScrDyn *(*reflect)(ScrJsval *cell, const ScrStr *k);
+  /* The keys `for (k in o)` visits, as a native dyn array (+1; NULL pending). NULL when the engine lists none: for-in
+   * over its values then throws. */
+  ScrDyn *(*for_in_keys)(ScrJsval *cell);
+  /* Object.defineProperty on the engine's object: `value`, or an accessor's `get` and `set` (borrowed, each NULL when the
+   * descriptor has none). Answers false with an exception pending. NULL keeps the refusal. */
+  bool (*define)(ScrJsval *cell, const ScrStr *k, const ScrDyn *value, const ScrDyn *get, const ScrDyn *set);
+  /* `new cell(...args)` in untyped code (`const { DOMParser } = window; new DOMParser()`). NULL keeps the refusal. */
+  ScrDyn *(*construct)(ScrJsval *cell, ScrDyn *const *args, size_t argc, const ScrStr *what);
+  /* structuredClone(cell) as the engine makes it: +1, or NULL with its DataCloneError pending. NULL keeps the refusal. */
+  ScrDyn *(*clone)(ScrJsval *cell);
+  /* `delete cell[k]`: 1 when the property is gone, 0 when it may not be deleted, -1 with the exception pending. NULL
+   * keeps the refusal. */
+  int (*remove)(ScrJsval *cell, const ScrStr *k);
+  /* `value instanceof cell` in untyped code (`e instanceof win.HTMLElement`): 0/1, -1 with the TypeError pending. NULL
+   * keeps the refusal. */
+  int (*instance_of)(const ScrDyn *value, ScrJsval *cell);
 } ScrDynJsvalOps;
+
+/* `value instanceof callee` where callee is an engine or page value whose table answers it: 0/1 (-1 pending). -2 when it
+ * is no such value. */
+int scr_dyn_jsval_instanceof(const ScrDyn *value, const ScrDyn *callee);
 
 /* The allocator view the gated constructor uses (installs the ops);
  * ownership of `cell` MOVES in (the caller retains first). */
@@ -3150,6 +3262,9 @@ bool scr_dyn_isl_fence(const ScrDyn *d, const char *what);
 ScrDyn *scr_dyn_isl_key_get(const ScrDyn *d, const ScrStr *k);
 /* An island array as a dyn array a checked cast walks (+1), NULL when d is no island array. */
 ScrDyn *scr_dyn_isl_array_view(const ScrDyn *d);
+/* An island object as a dyn object an index-signature record's checked cast walks (+1), NULL when d is no island
+ * object (or with the engine's exception pending). */
+ScrDyn *scr_dyn_isl_object_view(const ScrDyn *d);
 /* The `??`/optional-chain nullish test over a dyn value: UNDEF/NULL
  * native, JSVAL through the engine's own test (defensively — the wrap
  * constructor scalar-normalizes engine null/undefined away), every other

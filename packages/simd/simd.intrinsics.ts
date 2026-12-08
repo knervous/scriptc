@@ -39,7 +39,7 @@ export class v128 {
   /** Four f32 elements starting at element `index`. */
   static load(src: Float32Array, index: number): v128 {
     const out = new Uint8Array(16), view = new DataView(out.buffer);
-    for (let i = 0; i < F32_LANES; i++) view.setFloat32(i * 4, src[index + i], true);
+    for (let i = 0; i < F32_LANES; i++) view.setFloat32(i * 4, src[index + i]!, true);
     return new v128(out);
   }
   static store(dst: Float32Array, index: number, value: v128): void {
@@ -49,7 +49,7 @@ export class v128 {
   /** Four i32 elements starting at element `index`. */
   static loadI32(src: Int32Array, index: number): v128 {
     const out = new Uint8Array(16), view = new DataView(out.buffer);
-    for (let i = 0; i < 4; i++) view.setInt32(i * 4, src[index + i], true);
+    for (let i = 0; i < 4; i++) view.setInt32(i * 4, src[index + i]!, true);
     return new v128(out);
   }
   static storeI32(dst: Int32Array, index: number, value: v128): void {
@@ -59,16 +59,16 @@ export class v128 {
   /** Sixteen bytes starting at `byteOffset`. */
   static loadU8(src: Uint8Array, byteOffset: number): v128 {
     const out = new Uint8Array(16);
-    for (let i = 0; i < 16; i++) out[i] = src[byteOffset + i];
+    for (let i = 0; i < 16; i++) out[i] = src[byteOffset + i]!;
     return new v128(out);
   }
   static storeU8(dst: Uint8Array, byteOffset: number, value: v128): void {
-    for (let i = 0; i < 16; i++) dst[byteOffset + i] = value.lanes[i];
+    for (let i = 0; i < 16; i++) dst[byteOffset + i] = value.lanes[i]!;
   }
   /** Two f64 elements starting at element `index`. */
   static loadF64(src: Float64Array, index: number): v128 {
     const out = new Uint8Array(16), view = new DataView(out.buffer);
-    for (let i = 0; i < 2; i++) view.setFloat64(i * 8, src[index + i], true);
+    for (let i = 0; i < 2; i++) view.setFloat64(i * 8, src[index + i]!, true);
     return new v128(out);
   }
   static storeF64(dst: Float64Array, index: number, value: v128): void {
@@ -78,7 +78,7 @@ export class v128 {
   /** Two f32 elements starting at element `index` into lanes 0 and 1 (`v128.load64_zero`); lanes 2 and 3 are zero. */
   static loadF32x2(src: Float32Array, index: number): v128 {
     const out = new Uint8Array(16), view = new DataView(out.buffer);
-    for (let i = 0; i < 2; i++) view.setFloat32(i * 4, src[index + i], true);
+    for (let i = 0; i < 2; i++) view.setFloat32(i * 4, src[index + i]!, true);
     return new v128(out);
   }
   /** f32 lanes 0 and 1 to two elements starting at element `index` (`v128.store64_lane` 0). */
@@ -91,18 +91,18 @@ export class v128 {
    * scalar path for the false case, where the lane-by-lane bodies would be slow. */
   static available(): boolean { return false; }
 
-  static and(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] & b.lanes[i]; return new v128(o); }
-  static or(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] | b.lanes[i]; return new v128(o); }
-  static xor(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] ^ b.lanes[i]; return new v128(o); }
-  static andnot(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i] & ~b.lanes[i]; return new v128(o); }
-  static not(a: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = ~a.lanes[i]; return new v128(o); }
+  static and(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i]! & b.lanes[i]!; return new v128(o); }
+  static or(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i]! | b.lanes[i]!; return new v128(o); }
+  static xor(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i]! ^ b.lanes[i]!; return new v128(o); }
+  static andnot(a: v128, b: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = a.lanes[i]! & ~b.lanes[i]!; return new v128(o); }
+  static not(a: v128): v128 { const o = new Uint8Array(16); for (let i = 0; i < 16; i++) o[i] = ~a.lanes[i]!; return new v128(o); }
   /** Bits of `a` where `mask` is set, of `b` elsewhere. */
   static bitselect(a: v128, b: v128, mask: v128): v128 {
     const o = new Uint8Array(16);
-    for (let i = 0; i < 16; i++) o[i] = (a.lanes[i] & mask.lanes[i]) | (b.lanes[i] & ~mask.lanes[i]);
+    for (let i = 0; i < 16; i++) o[i] = (a.lanes[i]! & mask.lanes[i]!) | (b.lanes[i]! & ~mask.lanes[i]!);
     return new v128(o);
   }
-  static any_true(a: v128): boolean { for (let i = 0; i < 16; i++) if (a.lanes[i] !== 0) return true; return false; }
+  static any_true(a: v128): boolean { for (let i = 0; i < 16; i++) if (a.lanes[i]! !== 0) return true; return false; }
 }
 
 /* Lane access on the fallback's bytes. */

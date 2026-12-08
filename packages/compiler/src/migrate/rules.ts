@@ -23,6 +23,9 @@ export interface MigrationEdit {
   line: number;
   /** What the edit does, in a few words. */
   summary: string;
+  /** The lines (1-based, inclusive) where the program as written has to have a type error about `unknown`: the edit is for
+   * that error, and without it there is nothing to edit. */
+  forUnknown?: { from: number; to: number };
   /** For an assume edit: what has to hold for it to mean the same. */
   assumption?: string;
   /** For an assume edit: the exact edit to use instead if this one does not type-check. */
@@ -33,6 +36,8 @@ export interface MigrationRule {
   id: string;
   /** What the rule fixes, for `scriptw migrate --rules`. */
   description: string;
+  /** Only for a project whose tsconfig types a catch variable `any`. */
+  catchIsAny?: true;
   find(file: ts.SourceFile, text: string, fileName: string): MigrationEdit[];
 }
 
@@ -270,4 +275,34 @@ const recordLiteralRule: MigrationRule = {
   },
 };
 
-export const RULES: readonly MigrationRule[] = [argumentsRule, objectLiteralRule, dropLooseRule, recordLiteralRule];
+/* ── a catch variable the project types `any` ───────────────────────────────────────────────────────
+ *   catch (e) { log(e.message); }   ->   catch (e: any) { log(e.message); }
+ * The compiler requires `useUnknownInCatchVariables` (SC0002), under which a read such as `e.message` is an error. A
+ * project that turns the setting off types every catch variable `any`; the annotation says the same at each clause, so
+ * it is exact, and the setting can then be turned on. A variable nothing reads needs no annotation, and neither does one
+ * whose reads take an `unknown` (`log(e)`): it stays checked. */
+const catchAnyRule: MigrationRule = {
+  id: "catch-any",
+  description: "a catch variable the project's settings type `any` says so (`catch (e: any)`), and `useUnknownInCatchVariables` can be turned on",
+  catchIsAny: true,
+  find(file, text, fileName) {
+    if (!isTs(fileName)) return [];
+    const edits: MigrationEdit[] = [];
+    const NAMED = new Set<number>([SyntaxKind.PropertyAccessExpression, SyntaxKind.PropertyAssignment, SyntaxKind.MethodDeclaration, SyntaxKind.PropertyDeclaration]);
+    for (const clause of nodes(file as unknown as ts.Node)) {
+      if (clause.kind !== SyntaxKind.CatchClause) continue;
+      const v = clause.variableDeclaration as AnyNode | undefined;
+      if (!v || v.type) continue;
+      const plain = v.name.kind === SyntaxKind.Identifier;
+      const read = !plain || nodes(clause.block as ts.Node).some((n) => n.kind === SyntaxKind.Identifier && n.text === v.name.text &&
+        !(n.parent && NAMED.has(n.parent.kind) && n.parent.name === n));
+      if (!read) continue;
+      edits.push({ rule: this.id, level: "exact", file: fileName, start: v.name.end, end: v.name.end, text: ": any", line: lineOf(text, v.getStart()),
+        forUnknown: { from: lineOf(text, v.getStart()), to: lineOf(text, clause.end) },
+        summary: `${plain ? `'${v.name.text}'` : "the caught value"} is 'any' by annotation, as the project's settings type it` });
+    }
+    return edits;
+  },
+};
+
+export const RULES: readonly MigrationRule[] = [argumentsRule, objectLiteralRule, dropLooseRule, recordLiteralRule, catchAnyRule];

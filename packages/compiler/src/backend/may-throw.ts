@@ -399,7 +399,16 @@ export function computeMayThrow(
           f.throws = true;
           break;
         case "strIntrinsic":
-          if (rec.method === "normalize" || rec.method === "repeat") f.throws = true;
+          // normalize and repeat validate their form/count; padStart and
+          // padEnd can pass the maximum string length (a target past it),
+          // and the runtime throws Node's catchable RangeError there.
+          if (
+            rec.method === "normalize" ||
+            rec.method === "repeat" ||
+            rec.method === "padStart" ||
+            rec.method === "padEnd"
+          )
+            f.throws = true;
           break;
         case "regexIntrinsic":
           // Keep the conservative exception check for these operations;
@@ -1124,6 +1133,10 @@ export function workerTerminationPolls(
 interface StackCheckGraph {
   edges: Map<string, string[]>;
   cyclic: Set<string>;
+  /** The functions with a loop of their own. */
+  loops: Set<string>;
+  /** The functions whose frame may be large, and how many calls of a run each counts as. */
+  weights: Map<string, number>;
 }
 
 const REENTRY = "\0reentry";
@@ -1151,8 +1164,12 @@ function stackCheckGraph(mod: IrModule, nodes?: IrNodeIndex): StackCheckGraph {
   const names = new Set(mod.functions.map((fn) => fn.name));
   const edges = new Map<string, string[]>();
   const targets = new Set<string>();
+  const loops = new Set<string>();
+  const weights = new Map<string, number>();
   const scan = nodes?.scanExcept(CENSUS_SKIPPED_KINDS);
   for (const fn of mod.functions) {
+    const weight = 1 + Math.floor((fn.locals.length + fn.params.length) / LOCALS_PER_CALL);
+    if (weight > 1) weights.set(fn.name, weight);
     const dot = fn.name.indexOf(".");
     if (dot > 0 && memberPrefixes.has(fn.name.slice(0, dot + 1))) targets.add(fn.name);
     const out: string[] = [];
@@ -1172,6 +1189,12 @@ function stackCheckGraph(mod: IrModule, nodes?: IrNodeIndex): StackCheckGraph {
         case "closure":
           targets.add(rec.fnName);
           break;
+        case "while":
+        case "doWhile":
+        case "for":
+        case "forOf":
+          loops.add(fn.name);
+          break;
       }
     };
     eachNodeOfKinds(fn, scan, visit);
@@ -1185,7 +1208,7 @@ function stackCheckGraph(mod: IrModule, nodes?: IrNodeIndex): StackCheckGraph {
   );
   const cyclic = cyclicFunctions(edges);
   cyclic.delete(REENTRY);
-  return { edges, cyclic };
+  return { edges, cyclic, loops, weights };
 }
 
 /** The longest run of calls between unchecked functions of a cycle that
@@ -1193,18 +1216,26 @@ function stackCheckGraph(mod: IrModule, nodes?: IrNodeIndex): StackCheckGraph {
  * check are as deep as the program makes them already, so this keeps the
  * stack used between two checks of the same order. */
 const MAX_UNCHECKED_CYCLE_RUN = 32;
+/** A function counts as one more call of such a run for each this many locals
+ * (2 KiB of frame at 16 bytes each, so a run's locals stay within 64 KiB; a
+ * 512 KiB stack keeps 128 KiB below its guard). */
+const LOCALS_PER_CALL = 128;
 
 /** A small set of functions that meets every cycle of the stack-check graph
  * (a feedback vertex set), chosen greedily: functions that cannot lie on a
  * remaining cycle (no caller or no callee left among the candidates) drop
  * out, a function that calls itself is chosen, and otherwise the function
  * with the most caller-callee pairs, the one that breaks the most cycles,
- * is chosen and removed; ties go to the earlier function. The reentry node
+ * is chosen and removed; ties go to the earlier function. A function that
+ * would be chosen but has one callee left, which it calls outside any loop,
+ * leaves the check to that callee: every cycle through it goes on there, and
+ * a small accessor with a rare slow path (the one callee) stays check-free
+ * where it is inlined. The reentry node
  * is not a function and is never chosen. A last pass in topological order
  * of the unchosen cycle functions adds a check where a run of them would
  * exceed MAX_UNCHECKED_CYCLE_RUN calls. */
 function cycleGuards(graph: StackCheckGraph): Set<string> {
-  const { edges, cyclic } = graph;
+  const { edges, cyclic, loops, weights } = graph;
   const chosen = new Set<string>();
   if (cyclic.size === 0) return chosen;
   const order = new Map<string, number>();
@@ -1296,8 +1327,20 @@ function cycleGuards(graph: StackCheckGraph): Set<string> {
   while (heap.length > 0) {
     const [entryScore, , name] = pop();
     if (!callees.has(name) || entryScore !== score(name) || name === REENTRY) continue;
-    chosen.add(name);
-    remove(name);
+    const [only, second] = callees.get(name)!;
+    let guard = name;
+    if (only !== undefined && second === undefined && only !== REENTRY && !loops.has(name)) {
+      for (const caller of callers.get(name)!) {
+        callees.get(caller)!.add(only);
+        callers.get(only)!.add(caller);
+      }
+      remove(name);
+      settle();
+      if (callees.get(only)?.has(only) !== true) continue;
+      guard = only;
+    }
+    chosen.add(guard);
+    remove(guard);
     settle();
   }
   // Bound the runs of unchecked cycle functions (acyclic once the chosen
@@ -1313,7 +1356,7 @@ function cycleGuards(graph: StackCheckGraph): Set<string> {
   const ready = unchecked.filter((name) => pending.get(name) === 0);
   for (let i = 0; i < ready.length; i++) {
     const name = ready[i]!;
-    let depth = (run.get(name) ?? 0) + (name === REENTRY ? 0 : 1);
+    let depth = (run.get(name) ?? 0) + (name === REENTRY ? 0 : (weights.get(name) ?? 1));
     if (depth > MAX_UNCHECKED_CYCLE_RUN && name !== REENTRY) {
       chosen.add(name);
       depth = 0;

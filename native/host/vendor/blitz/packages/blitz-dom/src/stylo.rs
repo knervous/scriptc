@@ -64,6 +64,7 @@ impl crate::document::BaseDocument {
     /// animations and transitions advance to `now` (their elements restyle); otherwise they stay where they are
     /// ([fork]: a frame's many forced layouts restyled every animated element each time).
     pub fn resolve_stylist(&mut self, now: f64, tick: bool) {
+        self.flush_shadow_styles();
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let guard = &self.guard;
@@ -82,10 +83,57 @@ impl crate::document::BaseDocument {
             .flush(&guards)
             .process_style(root, Some(&self.snapshots));
 
+        // [fork] Whether an ancestor of `id` has `display: none` (its subtree has no boxes).
+        fn under_display_none(nodes: &crate::tree::NodeTree, id: NodeId) -> bool {
+            let mut at = nodes.get(id).and_then(|n| n.parent);
+            while let Some(p) = at {
+                let Some(node) = nodes.get(p) else { return false };
+                if node.primary_styles().is_some_and(|s| s.get_box().clone_display().is_none()) {
+                    return true;
+                }
+                at = node.parent;
+            }
+            false
+        }
+        // [fork] An element whose animations an ancestor's `display: none` ended, shown again: restyled, and the pass
+        // asked to start its animations afresh (Stylo's `needs_animations_update` takes the rule-change flag for that).
+        let mut restart = false;
+        let suspended = std::mem::take(&mut self.suspended_animations);
+        for id in suspended {
+            if !self.nodes.get(id).is_some_and(|n| n.flags.is_in_document()) {
+                continue;
+            }
+            if under_display_none(&self.nodes, id) {
+                self.suspended_animations.push(id);
+            } else {
+                self.nodes[id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+                restart = true;
+            }
+        }
+
         // Mark actively animating nodes as dirty
         let mut sets = self.animations.sets.write();
         for (key, set) in sets.iter_mut() {
             let node_id = NodeId::from_u64(key.node.id() as u64);
+
+            // [fork] Inside a `display: none` element: its animations and transitions end (CSS Animations 1: display
+            // none ends those of the element and its descendants), and start afresh when it shows (above). Was: they
+            // ran on, ticked and restyled every frame for boxes nobody sees (the pin animation-display-none-descendant).
+            if under_display_none(&self.nodes, node_id) {
+                let mut ended = false;
+                for animation in set.animations.iter_mut().filter(|a| a.state != AnimationState::Canceled) {
+                    animation.state = AnimationState::Canceled;
+                    ended = true;
+                }
+                for transition in set.transitions.iter_mut().filter(|t| t.state != AnimationState::Canceled) {
+                    transition.state = AnimationState::Canceled;
+                    ended = true;
+                }
+                if ended && key.pseudo_element.is_none() && !self.suspended_animations.contains(&node_id) {
+                    self.suspended_animations.push(node_id);
+                }
+                continue;
+            }
 
             // Drop animations belonging to nodes that are no longer in the
             // document. A removed element is never restyled, so it would never
@@ -132,7 +180,8 @@ impl crate::document::BaseDocument {
 
         // Build the style context used by the style traversal
         let context = SharedStyleContext {
-            traversal_flags: TraversalFlags::empty(),
+            // [fork] The rule-change flag when an element shown again restarts its animations (above).
+            traversal_flags: if restart { TraversalFlags::ForCSSRuleChanges } else { TraversalFlags::empty() },
             stylist: &self.stylist,
             options: GLOBAL_STYLE_DATA.options.clone(),
             guards,
@@ -302,15 +351,17 @@ impl<'a> TShadowRoot for BlitzNode<'a> {
         self
     }
 
+    // [fork] A ShadowRoot is its wrapper element, whose parent is the host (shadow.rs).
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
-        todo!("Shadow roots not implemented")
+        self.with(self.parent.expect("a shadow root has a host"))
     }
 
     fn style_data<'b>(&self) -> Option<&'b style::stylist::CascadeData>
     where
         Self: 'b,
     {
-        todo!("Shadow roots not implemented")
+        let node: &'a Node = self;
+        node.shadow_cascade_data()
     }
 }
 
@@ -384,7 +435,8 @@ impl<'a> TNode for BlitzNode<'a> {
     }
 
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
-        // TODO: implement shadow DOM
+        // [fork] The wrapper is an element to Stylo, so that styles inherit through it; `containing_shadow` and
+        // `shadow_root` are what make the scopes (shadow.rs).
         None
     }
 }
@@ -406,15 +458,20 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn parent_element(&self) -> Option<Self> {
+        // [fork] Not past a ShadowRoot; a light child's is its host (shadow.rs).
+        if self.tree().has_shadow_roots() {
+            let parent = self.composed_parent()?;
+            return (parent.shadow_root_data().is_none()).then(|| parent.as_element()).flatten();
+        }
         TElement::traversal_parent(self)
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        self.tree().has_shadow_roots() && self.parent.is_some_and(|id| self.with(id).shadow_root_data().is_some())
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        self.containing_shadow_root().map(|root| root.host())
     }
 
     fn is_pseudo_element(&self) -> bool {
@@ -448,8 +505,7 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn first_element_child(&self) -> Option<Self> {
-        let mut children = self.dom_children();
-        children.find(|child| child.is_element())
+        self.dom_child_ids().iter().map(|id| self.with(*id)).find(|child| child.is_element())
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
@@ -511,8 +567,10 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Fullscreen => false,
             NonTSPseudoClass::Hover => self.element_state().contains(ElementState::HOVER),
             NonTSPseudoClass::Indeterminate => false,
-            NonTSPseudoClass::Lang(_) => false,
-            NonTSPseudoClass::CustomState(_) => false,
+            // [fork] By the nearest lang attribute.
+            NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
+            // [fork] What `:host-context()` became (shadow.rs).
+            NonTSPseudoClass::CustomState(ref state) => self.has_host_context(&state.0),
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
             NonTSPseudoClass::PlaceholderShown => false,
             NonTSPseudoClass::ReadWrite => false,
@@ -627,20 +685,21 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        self.dom_children().next().is_none()
+        self.dom_child_ids().is_empty()
     }
 
     fn is_root(&self) -> bool {
         self.parent_node()
+            .filter(|parent| parent.light_children_of().is_none())
             .and_then(|parent| parent.parent_node())
             .is_none()
     }
 
     fn has_custom_state(
         &self,
-        _name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
+        name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
     ) -> bool {
-        false
+        self.has_host_context(name)
     }
 
     fn add_element_unique_hashes(&self, filter: &mut selectors::bloom::BloomFilter) -> bool {
@@ -665,8 +724,19 @@ impl<'a> TElement for BlitzNode<'a> {
         // We cannot currently implement this as we are using the NodeId as the OpaqueElement,
         // and need a reference to the Slab to convert it back into an Element
         //
-        // Luckily it is only needed for shadow dom.
-        todo!();
+        // Luckily it is only needed for shadow dom: an `@scope` without a root, in a sheet of a ShadowRoot. It matches
+        // nothing.
+        None
+    }
+
+    // [fork] From the wrapper inside a ShadowRoot, which has its host's (shadow.rs): `parent_element` stops there.
+    fn inheritance_parent(&self) -> Option<Self> {
+        TElement::traversal_parent(self)
+    }
+
+    // [fork] The wrapper that stands for a ShadowRoot takes the user agent's rule only (shadow.rs).
+    fn matches_user_and_content_rules(&self) -> bool {
+        !self.tree().has_shadow_roots() || self.shadow_root_data().is_none()
     }
 
     fn traversal_children(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
@@ -855,11 +925,11 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        None
+        self.own_shadow_root()
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        None
+        self.containing_shadow_root()
     }
 
     fn get_attr(&self, attr: &style::LocalName, ns: &style::Namespace) -> Option<String> {
@@ -870,16 +940,30 @@ impl<'a> TElement for BlitzNode<'a> {
             .map(|a| a.value.clone())
     }
 
+    // [fork] `xml:lang`, else `lang`.
     fn lang_attr(&self) -> Option<style::selector_parser::AttrValue> {
-        None
+        let attrs = self.attrs()?;
+        let of = |ns: &markup5ever::Namespace| attrs.iter().find(|a| a.name.local == local_name!("lang") && a.name.ns == *ns);
+        of(&ns!(xml)).or_else(|| of(&ns!())).map(|a| a.value.as_str().into())
     }
 
+    // [fork] The element's language is the nearest `lang` attribute's, its own first, through every shadow root above.
     fn match_element_lang(
         &self,
-        _override_lang: Option<Option<style::selector_parser::AttrValue>>,
-        _value: &style::selector_parser::Lang,
+        override_lang: Option<Option<style::selector_parser::AttrValue>>,
+        value: &style::selector_parser::Lang,
     ) -> bool {
-        false
+        let lang = override_lang.unwrap_or_else(|| {
+            let mut at: Option<&Node> = Some(self);
+            while let Some(node) = at {
+                if let Some(lang) = TElement::lang_attr(&node) {
+                    return Some(lang);
+                }
+                at = node.composed_parent();
+            }
+            None
+        });
+        lang.is_some_and(|lang| !lang.is_empty() && style::servo::selector_parser::extended_filtering(&lang, value))
     }
 
     fn is_html_document_body_element(&self) -> bool {

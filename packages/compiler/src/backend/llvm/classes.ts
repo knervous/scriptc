@@ -14,6 +14,7 @@ import { InternalCompilerError } from "../../errors.js";
  * their runtime prefixes ahead of user fields. */
 import type { IrClassDef, IrFunction, IrModule, IrType, IrUnionDef } from "../../ir/ir.js";
 import {
+  isDynTypedRefType,
   isRefCounted,
   RUNTIME_EMITTER_CLASS,
   RUNTIME_EVENT_CLASS,
@@ -40,6 +41,7 @@ import {
   mangleVtStruct,
 } from "../mangle.js";
 import { cycTypeDescriptor, emitObjectAlloc, emitObjectFree } from "./alloc.js";
+import { weakIdsClasses, weakIdsDisposedLines } from "./weak-ids.js";
 import { llvmCommentText } from "./common.js";
 import { INLINE_UNION_FIELD } from "./inline-unions.js";
 import { NullableRefFields } from "./nullable-fields.js";
@@ -100,6 +102,9 @@ export class LlClassMeta {
    * member's struct carries the i32 slot word before its fields
    * (classSlotWordIndex). */
   threadSlot = false;
+  /** The program enters instances of this class, or of a base, in a weak
+   * table (weak-ids.ts): each one tells the table as it is freed. */
+  weakIds = false;
   /** A member of a program-rooted hierarchy on a 64-bit target: instead of
    * a vtable word, the rc word holds the class id (classIdRcWord) in its
    * high 32 bits (CLASS_ID_OFFSET) and the reference count in its low 32
@@ -202,6 +207,14 @@ export function buildClassGraph(
     if (meta !== undefined) slotRoots.add(meta.root);
   }
   for (const meta of metaMap.values()) meta.threadSlot = slotRoots.has(meta.root);
+  const markWeakIds = (meta: LlClassMeta): void => {
+    meta.weakIds = true;
+    meta.children.forEach(markWeakIds);
+  };
+  for (const name of weakIdsClasses(mod)) {
+    const meta = metaMap.get(name);
+    if (meta !== undefined) markWeakIds(meta);
+  }
   const declares = (m: LlClassMeta, method: string): boolean =>
     m.def.methods?.includes(method) ?? false;
   const declaredBelow = (m: LlClassMeta, method: string): boolean =>
@@ -275,6 +288,38 @@ export function classMembershipIntervals(
   const target = classes.get(targetName);
   if (!target) throw new InternalCompilerError(`undeclared class ${targetName}`);
   return target.membership;
+}
+
+/** The classes a value that is statically a `name` can have been boxed as
+ * without being a `name` or one of its subtypes: every class whose
+ * membership shares a class with it (the ancestors, the erased families
+ * along them, and a family whose instantiation sits in `name`'s subtree),
+ * nearest first. Classes rooted at Error are left out: their instances
+ * become dynamic values as errors, never as typed references.
+ *
+ * The list is computed per call and the caller does not retain it: the
+ * emitted test that consumes it embeds the names it needs. Caching the
+ * lists per class retained O(depth) entries for every class — quadratic in
+ * hierarchy depth — for a scan each class pays once either way. */
+export function classHolderNames(
+  classes: ReadonlyMap<string, LlClassMeta>,
+  name: string,
+): string[] {
+  const target = classes.get(name);
+  if (!target) throw new InternalCompilerError(`undeclared class ${name}`);
+  const own = target.membership;
+  return [...classes.values()]
+    .filter(
+      (meta) =>
+        meta.root.def.name !== "%Error" &&
+        isDynTypedRefType({ kind: "object", className: meta.def.name }) &&
+        !own.some((range) => range.pre <= meta.pre && meta.pre <= range.post) &&
+        meta.membership.some((held) =>
+          own.some((range) => held.pre <= range.post && range.pre <= held.post),
+        ),
+    )
+    .sort((a, b) => b.pre - a.pre)
+    .map((meta) => meta.def.name);
 }
 
 /** Runtime class-value tests normally use one interval. Only generic
@@ -1271,11 +1316,12 @@ export function emitClassShapes(
         meta.hierarchy ||
         meta.compact ||
         meta.threadSlot ||
+        meta.weakIds ||
         lifetime ||
         cls.arrayElem !== undefined)
     )
       throw new InternalCompilerError(
-        `llvm emitter bug: tree class ${cls.name} also a ${traced ? "traced" : meta.hierarchy ? "hierarchy" : meta.compact ? "compact" : meta.threadSlot ? "thread-local" : lifetime ? "program-lifetime" : "array"} class`,
+        `llvm emitter bug: tree class ${cls.name} also a ${traced ? "traced" : meta.hierarchy ? "hierarchy" : meta.compact ? "compact" : meta.threadSlot ? "thread-local" : meta.weakIds ? "weakly held" : lifetime ? "program-lifetime" : "array"} class`,
       );
     const isStreamRooted = streamRooted(meta);
     const fieldIndex = (i: number): number => classFieldSlot(meta, i);
@@ -1432,6 +1478,7 @@ export function emitClassShapes(
         lines.push(
           ...segmentPrologueLines(),
           ...loads.flat(),
+          ...(meta.weakIds ? weakIdsDisposedLines(host) : []),
           ...emitObjectFree(host, traced, "weak", "%sg.own", sizeOf),
           ...segmentTeardownLines(ownType, (prefix) =>
             refFields.flatMap((f, t) => release(prefix, f, t)),
@@ -1443,6 +1490,7 @@ export function emitClassShapes(
       if (runtimePrefix) lines.push(...regCall("td", runtimePrefix.drop, ""));
       if (isStreamRooted) lines.push(...stCall("tds", "scr_stream_st_release", ""));
       if (meta.threadSlot) lines.push(...slotForgetLines(host, struct, meta, "tdw"));
+      if (meta.weakIds) lines.push(...weakIdsDisposedLines(host));
       lines.push(...emitObjectFree(host, traced, "weak", null, sizeOf));
     };
 
@@ -1860,7 +1908,8 @@ export function emitClassShapes(
       !meta.compact &&
       runtimePrefix === null &&
       !isStreamRooted &&
-      !meta.threadSlot
+      !meta.threadSlot &&
+      !meta.weakIds
     ) {
       const newSym = mangleClassNew(cls.name);
       if (meta.tree) {
@@ -1953,6 +2002,7 @@ export function emitClassShapes(
         );
       });
       if (meta.threadSlot) gf.push(...slotForgetLines(host, struct, meta, "gfw"));
+      if (meta.weakIds) gf.push(...weakIdsDisposedLines(host));
       if (cls.arrayElem !== undefined) {
         // The elements: traced ones are the collector's, the others are
         // released with the storage (the same test as the trace's).

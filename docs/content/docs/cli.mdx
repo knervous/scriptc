@@ -145,6 +145,9 @@ Verifies and reads the installed precompiled runtime objects and vendor archives
   <dt><code>SCRIPTC_LINKER</code></dt>
   <dd>Platform linker driver for ordinary LLVM executables. The driver receives only the helper-produced program object, precompiled runtime objects/archives, FFI inputs, and system libraries; it locates the platform SDK and CRT inputs but does not compile scriptc-generated or runtime C.</dd>
 
+  <dt><code>SCRIPTC_CODEGEN_JOBS</code></dt>
+  <dd>The most threads native code generation uses at once; by default every hardware thread that memory allows. It does not change the executable.</dd>
+
   <dt><code>SCRIPTC_TARGET</code></dt>
   <dd>Target triple for cross-compilation, e.g. <code>aarch64-linux-gnu.2.36</code>, <code>x86_64-windows-gnu</code>, or <code>wasm32-wasi</code>. WASI builds default to a <code>.wasm</code> output name. See <a href="/platforms">Platform Support</a>.</dd>
 </dl>

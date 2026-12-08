@@ -1,28 +1,36 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import type { IrExpr } from "../../../ir/ir.js";
 import * as ts from "../../ts7/adapter.js";
+import { locOf } from "../../program.js";
 import { PoisonError } from "../lowerer.js";
 import type { Lowerer } from "../lowerer.js";
 
 /**
  * Attempts to lower an expression and returns null when the candidate hits a normal unsupported-feature fence. Diagnostics from declined candidates are discarded, while diagnostics from successful candidates are retained.
+ * Function bodies fence their own refused statements (Lowerer.trialSink), unless an outer capture decides what is kept.
  */
 export function tryLowerExpression(lowerer: Lowerer, node: ts.Expression): IrExpr | null {
-  const saved = lowerer.diagSink;
+  const saved = lowerer.diagSink, savedTrial = lowerer.trialSink, fencesBefore = lowerer.runtimeFences.length, diagsBefore = lowerer.diags.length;
   const captured: typeof lowerer.diags = [];
   lowerer.diagSink = captured;
+  if (saved === null || saved === savedTrial) lowerer.trialSink = captured;
   let result: IrExpr | null;
   try {
     result = lowerer.lowerExpr(node);
   } catch (error) {
     if (error instanceof PoisonError) {
-      lowerer.diagSink = saved;
+      // What the declined expression's own bodies reported goes with it. A function declared elsewhere that this trial was the
+      // first to lower stays compiled, and so do its reports.
+      const { file, start, end } = locOf(node), own = (d: (typeof captured)[number]): boolean => d.loc.file === file && d.loc.start >= start && d.loc.end <= end;
+      lowerer.runtimeFences.push(...lowerer.runtimeFences.splice(fencesBefore).filter((d) => !own(d)));
+      lowerer.diags.push(...lowerer.diags.splice(diagsBefore).filter((d) => d.code !== "SC9001" || !own(d)));
       return null;
     }
-    lowerer.diagSink = saved;
     throw error;
+  } finally {
+    lowerer.diagSink = saved;
+    lowerer.trialSink = savedTrial;
   }
-  lowerer.diagSink = saved;
   for (const diagnostic of captured) lowerer.pushDiag(diagnostic);
   return result;
 }

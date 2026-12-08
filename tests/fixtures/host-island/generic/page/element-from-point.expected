@@ -1,0 +1,7 @@
+viewport true
+box DIV#box
+layout CANVAS#canvas
+drawn SPAN#inner
+clipped CANVAS#canvas SPAN#inner
+outside null
+background HTML

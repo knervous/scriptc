@@ -661,6 +661,7 @@ fn truthy(v: &Value) -> bool {
         Value::Bool(b) => *b,
         Value::Number(n) => *n != 0.0 && !n.is_nan(),
         Value::Str(s) => !s.is_empty(),
+        Value::BigInt(b) => *b != crate::objects::BigInt::Small(0),
         _ => true,
     }
 }
@@ -848,10 +849,7 @@ fn context_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String> {
             Ok(new_buffer(sample_rate as f32, length, channels, None, true))
         }
         "decodeAudioData" => {
-            let bytes = match args.first() {
-                Some(Value::Object(r)) => values::bytes_of(*r).map(|(_, b)| b),
-                _ => None,
-            };
+            let bytes = args.first().and_then(values::source_bytes);
             let Some(bytes) = bytes else {
                 return Err(throw("TypeError", "Failed to execute 'decodeAudioData' on 'BaseAudioContext': parameter 1 is not of type 'ArrayBuffer'."));
             };
@@ -1188,11 +1186,7 @@ fn settle_decoded(promise: u64, decoded: Result<audio_decode::Decoded, String>, 
 pub fn decode_module(context: &Value, bytes: &Value) -> Result<Value, (&'static str, String)> {
     let (_, rate) = context_rate(context).ok_or(("TypeError", "decodeAudio: the context is not an AudioContext".to_string()))?;
     // A copy now: the compiled storage the view reads may change before the decode runs.
-    let bytes = match bytes {
-        Value::Object(r) => values::bytes_of(*r).map(|(_, b)| b),
-        _ => None,
-    }
-    .ok_or(("TypeError", "decodeAudio: the bytes are not a Uint8Array".to_string()))?;
+    let bytes = values::source_bytes(bytes).ok_or(("TypeError", "decodeAudio: the bytes are not a Uint8Array".to_string()))?;
     Ok(decode(bytes, rate, None, None))
 }
 

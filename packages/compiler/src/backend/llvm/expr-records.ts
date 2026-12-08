@@ -14,6 +14,7 @@ import {
 import { LlvmUnsupportedError } from "./unsupported.js";
 import type { LlvmEmitterContext, LlValue } from "./expr-context.js";
 import { f64Lit, llvmCommentText } from "./common.js";
+import { UNDEF_NAN } from "./expr-bytes.js";
 import { borrowableInputs, emitBorrowedInputs, emitBorrowedInput } from "./borrowed-inputs.js";
 import { regexLiteralReplacer, regexLiteralTemplate } from "./expr-primitives.js";
 import { canReplaceWith, regexLiteralCompiles } from "./regex-matchers.js";
@@ -357,8 +358,7 @@ function emitRegexOperation(
     case "match":
     case "exec":
     case "execGroups":
-    case "execSpans":
-    case "matchGroups": {
+    case "execSpans": {
       // +1 string[] or NULL from the runtime; the `string[] | null`
       // union wraps type-directedly, the envGet convention.
       if (e.type.kind !== "union")
@@ -376,12 +376,11 @@ function emitRegexOperation(
         B.line(
           `${raw} = call ptr @scr_regex_exec_groups(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name})`,
         );
-      } else if (e.method === "execSpans" || e.method === "matchGroups") {
+      } else if (e.method === "execSpans") {
         // args[1] selects the read captures, args[2] the lazily read ones.
-        const symbol = e.method === "execSpans" ? "scr_regex_exec_spans" : "scr_regex_match_groups";
-        host.declare(`declare ptr @${symbol}(ptr, ptr, double, double)`);
+        host.declare(`declare ptr @scr_regex_exec_spans(ptr, ptr, double, double)`);
         B.line(
-          `${raw} = call ptr @${symbol}(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name}, double ${args[2]!.name})`,
+          `${raw} = call ptr @scr_regex_exec_spans(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name}, double ${args[2]!.name})`,
         );
       } else {
         const symbol = e.method === "exec" ? "scr_regex_exec" : "scr_regex_match";
@@ -476,6 +475,7 @@ export function emitRecordKeyGet(
   host: LlvmEmitterContext,
   e: IrExpr & { kind: "recordKeyGet" },
 ): LlValue {
+  if (e.miss !== undefined) return emitRecordKeyGetOr(host, e, e.miss);
   const B = host.B;
   // The read runs no user code: both inputs lend for its duration.
   const [obj, k] = emitBorrowedInputs(host, [e.obj, e.key]) as [LlValue, LlValue];
@@ -1049,14 +1049,27 @@ export function keyedRecordReadInto(
     B.br(join);
     return;
   }
-  if (missNaN && resultType.kind === "f64") {
-    // A NaN-coded read: every consumer treats undefined like NaN.
-    B.line(`store double ${f64Lit(NaN)}, ptr ${slot}`);
+  if (missInto !== null) {
+    missInto();
     B.br(join);
     return;
   }
-  // A direct result cannot represent a miss. This is unreachable for
-  // programs whose behavior matches Node, but preserve the missing-key trap.
+  if (resultType.kind === "f64") {
+    // A NaN-coded read (every consumer treats undefined like NaN), else JavaScript's undefined in a number slot.
+    B.line(`store double ${missNaN ? f64Lit(NaN) : UNDEF_NAN}, ptr ${slot}`);
+    B.br(join);
+    return;
+  }
+  if (resultType.kind === "jsval") {
+    host.declare(`declare ptr @scr_jsval_undefined()`);
+    const t = B.tmp();
+    B.line(`${t} = call ptr @scr_jsval_undefined()`);
+    B.line(`store ptr ${t}, ptr ${slot}`);
+    B.br(join);
+    return;
+  }
+  // The compiler's own reads of keys it has listed: a program's read that could miss has a `miss`
+  // (missing-keys.ts).
   host.needsBadKey = true;
   B.line(`call void @sc_bad_key()`);
   B.terminate(`unreachable`);

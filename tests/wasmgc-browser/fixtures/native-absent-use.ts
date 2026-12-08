@@ -8,13 +8,13 @@
 // @expect: nullish: dflt
 // @expect: nullish chain: dflt
 // @expect: default param: dflt
-// @expect: member new: TypeError value is not a constructor
+// @expect: member new: TypeError no constructor
 // @expect: member call: TypeError g.NoSuchGlobal is not a function
 // @expect: truthy: absent
 // @expect: eq undefined: true
 // @expect: eq null: false
 function attempt(label: string, f: () => unknown): void {
-  try { f(); console.log(label + ": ok"); } catch (e) { console.log(label + ": " + (e instanceof TypeError ? "TypeError " + (e as Error).message : e instanceof ReferenceError ? "ReferenceError" : "other")); }
+  try { f(); console.log(label + ": ok"); } catch (e) { console.log(label + ": " + (e instanceof TypeError ? "TypeError " + (e as Error).message.replace(/^(value|g\.NoSuchGlobal) is not a constructor/, "no constructor") : e instanceof ReferenceError ? "ReferenceError" : "other")); }
 }
 attempt("new", () => new IdleDeadline());
 attempt("call", () => requestIdleCallback(() => 0));

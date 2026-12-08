@@ -74,9 +74,11 @@ test("a bounds-versioned body keeps Float32Array reads used in f64 math across a
   // Each read once, outside any loop: as many conversions either way, so the f32 locals stay.
   expect(promotedLocalReads(funcText(text, "once"))).toBe(3);
   // A loop of four literal trips is no loop level, and b0 and b1 are read in the iteration that writes them: all stay
-  // f32 (an f64 copy of the coefficients measured slower in the fork's mat4 multiply-into). The loop is emitted twice
-  // (loop-i32.ts: a copy whose accesses its entry test proves in bounds, and the loop as is), eight reads each.
-  expect(promotedLocalReads(funcText(text, "into"))).toBe(16);
+  // f32. The two stores of an iteration are one in f64x2 lanes, so each of the four coefficients is promoted once, into
+  // its lane before the loop, and b0 and b1 once an iteration.
+  const into = funcText(text, "into");
+  expect(into).toMatch(/\(f64x2\.mul/);
+  expect(promotedLocalReads(into)).toBe(6);
 });
 
 test("an atomic work counter's claims reach a callee as int32, and int32 clamps compare in i32", async () => {

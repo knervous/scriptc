@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): a function returning its parameter checks the result against the parameter default's number type and throws a TypeError for any other argument; JavaScript returns it.
-// @known-defect-expect: stdout: threw TypeError
 // A parameter whose default is a number returns any argument an untyped caller passes.
 import { orZero, viaCall } from "./js-boundary-ret-default-param-helper.js";
 

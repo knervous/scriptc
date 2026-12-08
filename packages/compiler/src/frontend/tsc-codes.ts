@@ -96,9 +96,10 @@ export const JS_RELAXED_TSC_CODES: ReadonlySet<number> = new Set([
   // `new Promise((r) => setTimeout(r))` then `r()`: JavaScript resolves with undefined; tsc wants a JSDoc hint for a
   // resolve called without arguments (2810), which JavaScript source has no reason to carry.
   2810,
-  // JavaScript subclasses may widen fields or add method parameters.
+  // JavaScript subclasses may widen fields, add method parameters or answer
+  // another type (2416 is 2415 told per member).
   // Class lowering checks native storage and override ABIs at each use.
-  2415,
+  2415, 2416,
   // unresolvable modules: Node throws WHEN the require executes — the
   // binding types as any and reached uses fence (never a silent pass)
   2307, 2792,
@@ -109,6 +110,10 @@ export const JS_RELAXED_TSC_CODES: ReadonlySet<number> = new Set([
   // every use meets the lowerer's per-site unknown fences (member reads
   // ride the checked-dynamic tree; unsupported operations fence loudly).
   18046, 2571,
+  // `await` of a value whose `then` is not the one tsc expects (1320) and a
+  // spread of null, undefined or a primitive (2698): JavaScript defines both,
+  // and the await or the spread answers for itself where it is lowered.
+  1320, 2698,
 ]);
 
 /* Arithmetic on an `any` operand (TS2362/2363/2365 fire when the other

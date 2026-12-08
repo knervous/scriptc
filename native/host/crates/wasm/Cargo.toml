@@ -1,0 +1,31 @@
+[package]
+name = "scriptc-wasm"
+description = "The native host's WebAssembly engine (wasmtime): its one configuration, the precompiled modules' names, and the build-time precompiler (scriptc-wasm-aot)"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Cranelift linked: bytes compile at run time (WebAssembly.compile of bytes no precompiled module matches), and the
+# precompiler builds. Without it the engine runs only modules precompiled at build time (Module::deserialize), and
+# carries wasmtime's runtime alone (about 0.8 MB; Cranelift adds about 7.8 MB: docs/electron-native.md).
+jit = ["wasmtime/cranelift"]
+
+[dependencies]
+# Apache-2.0 WITH LLVM-exception. Pinned: a precompiled module loads only into the wasmtime (and the configuration,
+# config()) that wrote it. No default features: no component model, async, cache, profiling, WAT or parallel
+# compilation. gc: externref (the reference types wasm-bindgen's glue uses) needs wasmtime's GC; gc-drc is its
+# default collector. threads: shared memories and atomics (a module built for threads imports a shared memory).
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std", "gc", "gc-drc", "threads"] }
+# The precompiled modules are named by their bytes' SHA-256.
+sha2 = { version = "0.10", default-features = false }
+
+[[bin]]
+name = "scriptc-wasm-aot"
+path = "src/main.rs"
+required-features = ["jit"]

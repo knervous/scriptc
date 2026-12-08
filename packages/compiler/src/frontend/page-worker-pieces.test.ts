@@ -33,6 +33,15 @@ test("both page spellings are found across the relative module graph, in first-s
   ]);
 });
 
+test("each piece says where the program asks for it, counting the lines of comments", () => {
+  const dir = program({
+    "main.ts": `/* two\n   lines */\n// one\nimport "./start.ts";\n`,
+    "start.ts": `\n/**\n * The worker.\n */\nexport const worker = new Worker(new URL("./w.ts", import.meta.url));\n`,
+    "w.ts": "",
+  });
+  expect(pageWorkerPieces(join(dir, "main.ts")).map((p) => p.asked)).toEqual([{ file: join(dir, "start.ts"), line: 5 }]);
+});
+
 test("a program without page workers, and one on node:worker_threads, has no pieces", () => {
   const plain = program({ "main.ts": `// new Worker(new URL("./w.ts", import.meta.url))\nconsole.log(1);\n`, "w.ts": "" });
   expect(pageWorkerPieces(join(plain, "main.ts"))).toEqual([]);
@@ -50,4 +59,24 @@ test("two worker modules with one file stem are refused: the host finds a worker
     "b/w.ts": "",
   });
   expect(() => pageWorkerPieces(join(dir, "main.ts"))).toThrow(/same file name/);
+});
+
+test("modules imported through the tsconfig's paths map are scanned, and packages are not", () => {
+  const dir = program({
+    "tsconfig.json": `{ "extends": "./base.json" }\n`,
+    "base.json": `{\n  // the map lives in the config the project extends\n  "compilerOptions": { "baseUrl": "src", "paths": { "@app/*": ["*"], "@app/exact": ["lib/exact.ts"] } }\n}\n`,
+    "src/main.ts": `import { store } from "@app/lib/store";\nimport "@app/exact";\nimport "pkg";\nstore();\n`,
+    "src/lib/store.ts": `export function store() { return new Worker(new URL("./store.worker.ts", import.meta.url), { type: "module" }); }\n`,
+    "src/lib/store.worker.ts": `self.onmessage = () => {};\n`,
+    "src/lib/exact.ts": `import Exact from "@app/lib/exact.worker.ts?worker";\nnew Exact();\n`,
+    "src/lib/exact.worker.ts": ``,
+    "node_modules/pkg/index.ts": `new Worker(new URL("./pkg.worker.ts", import.meta.url));\n`,
+    "node_modules/pkg/package.json": `{ "name": "pkg", "main": "index.ts" }\n`,
+  });
+  expect(pageWorkerPieces(join(dir, "src/main.ts")).map((p) => p.name)).toEqual(["worker_store_worker", "worker_exact_worker"]);
+});
+
+test("a worker's URL needs no ./ to name the file beside its module", () => {
+  const dir = program({ "main.ts": `new Worker(new URL("w.js", import.meta.url));\nnew Worker(new URL("https://x.example/w.js", import.meta.url));\n`, "w.js": "" });
+  expect(pageWorkerPieces(join(dir, "main.ts")).map((p) => p.source)).toEqual([join(dir, "w.js")]);
 });

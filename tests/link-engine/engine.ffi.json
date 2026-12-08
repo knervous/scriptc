@@ -1,0 +1,11 @@
+{
+  "functions": [
+    { "name": "probeLiveObjects", "symbol": "probe_live_objects", "params": [], "returns": "u32" },
+    { "name": "probeFailedCallbacks", "symbol": "probe_failed_callbacks", "params": [], "returns": "u32" },
+    { "name": "probeLastError", "symbol": "probe_last_error", "params": [], "returns": "shared-bytes" },
+    { "name": "probeNop", "symbol": "probe_nop", "params": ["f64"], "returns": "f64" },
+    { "name": "probeCollect", "symbol": "probe_collect", "params": [], "returns": "void" },
+    { "name": "probeProcessBytes", "symbol": "probe_process_bytes", "params": [], "returns": "f64" }
+  ],
+  "libraries": ["./libengine.a"]
+}

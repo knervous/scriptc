@@ -7,7 +7,8 @@
  *   <out>/overlay.json     per copy: the source's sha256 when the copy was made, and what the copy changes
  *
  * A copy is used only while its source still hashes as recorded: an edited source compiles as written, and the build
- * names it as stale. */
+ * names it as stale. `catchesAnnotated` says the copies annotate every catch variable the program reads, so a project with
+ * `useUnknownInCatchVariables: false` builds. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -24,14 +25,14 @@ export interface OverlayEntry {
   edits: number;
   fences: number;
 }
-export interface OverlayManifest { schema: typeof OVERLAY_SCHEMA; root: string; files: OverlayEntry[] }
+export interface OverlayManifest { schema: typeof OVERLAY_SCHEMA; root: string; files: OverlayEntry[]; catchesAnnotated?: true }
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const slash = (p: string): string => p.split(sep).join("/");
 
 /** Writes the overlay for `copies` (source path → its original text and the copy's text) into `out`, replacing an
  * earlier one. Answers the copies written (absolute paths). */
-export function writeOverlay(out: string, root: string, copies: Map<string, { base: string; text: string; edits: number; fences: number }>): string[] {
+export function writeOverlay(out: string, root: string, copies: Map<string, { base: string; text: string; edits: number; fences: number }>, catchesAnnotated = false): string[] {
   rmSync(join(out, "src"), { recursive: true, force: true });
   const files: OverlayEntry[] = [], written: string[] = [];
   for (const [source, c] of [...copies].sort(([a], [b]) => a.localeCompare(b))) {
@@ -44,15 +45,15 @@ export function writeOverlay(out: string, root: string, copies: Map<string, { ba
     files.push({ path: slash(relative(root, source)), copy, base: sha(c.base), edits: c.edits, fences: c.fences });
     written.push(join(out, copy));
   }
-  const manifest: OverlayManifest = { schema: OVERLAY_SCHEMA, root: slash(relative(out, root)) || ".", files };
-  if (files.length) writeFileSync(join(out, "overlay.json"), JSON.stringify(manifest, null, 1) + "\n");
+  const manifest: OverlayManifest = { schema: OVERLAY_SCHEMA, root: slash(relative(out, root)) || ".", files, ...(catchesAnnotated ? { catchesAnnotated } : {}) };
+  if (files.length || catchesAnnotated) writeFileSync(join(out, "overlay.json"), JSON.stringify(manifest, null, 1) + "\n");
   else rmSync(join(out, "overlay.json"), { force: true });
   return written;
 }
 
 /** The overlay in a project-gen output directory, as a source rewrite: a source whose text still hashes as its copy's
  * base reads as the copy. Null when the directory has no overlay. `used` and `stale` fill in as the build reads files. */
-export function readOverlay(profileDir: string): { rewrite: (path: string, text: string) => string | undefined; used: Set<string>; stale: Set<string>; fences: number } | null {
+export function readOverlay(profileDir: string): { rewrite: (path: string, text: string) => string | undefined; used: Set<string>; stale: Set<string>; fences: number; catchesAnnotated: boolean } | null {
   const out = resolve(profileDir);
   const at = join(out, "overlay.json");
   if (!existsSync(at)) return null;
@@ -74,5 +75,5 @@ export function readOverlay(profileDir: string): { rewrite: (path: string, text:
     seen.set(file, answer);
     return answer;
   };
-  return { rewrite, used, stale, fences: m.files.reduce((a, f) => a + f.fences, 0) };
+  return { rewrite, used, stale, fences: m.files.reduce((a, f) => a + f.fences, 0), catchesAnnotated: m.catchesAnnotated === true };
 }

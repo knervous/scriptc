@@ -1,0 +1,6 @@
+hit 100,90 DIV#inner
+hit 170,125 DIV#deep
+hit 195,125 DIV#inner
+hit 270,60 DIV#outer
+hit 50,45 HTML
+inner opacity 0.5

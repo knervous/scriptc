@@ -17,7 +17,6 @@ use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "writing-mode")]
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
@@ -106,6 +105,9 @@ pub struct Node {
     /// block). The box's `Layout.location` is relative to this node rather than
     /// to its `layout_parent`. `None` for in-flow boxes.
     pub oof_containing_block: Cell<Option<NodeId>>,
+    /// [fork] Whether a stacking context inside this box paints a box lifted past it from a containing block above it
+    /// (layout/paint_tree.rs `attach_hoisted_past_parent`): the hit test looks inside this box at a point outside it.
+    pub(crate) paints_lifted: Cell<bool>,
     /// Anonymous block boxes created for this node during layout construction.
     ///
     /// Anonymous blocks live only in the slab (they are not part of the DOM
@@ -119,6 +121,11 @@ pub struct Node {
     /// stacking context on its last (non-skipped) paint-tree build. Replayed
     /// when the subtree is skipped as clean. Empty for stacking-context roots.
     pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+    /// [fork] On a drawable canvas: what was damaged under it since the embedder last took them
+    /// ([`BaseDocument::take_drawable_changes`]), each once, in the order they were first damaged: the nearest
+    /// `drawable` element above each change on a `content="drawable"` canvas (else its child that holds the change),
+    /// the child on a `layoutsubtree` one ([`Node::mark_damaged`]).
+    pub drawable_changes: RefCell<Vec<NodeId>>,
 
     // Flags
     pub flags: NodeFlags,
@@ -410,12 +417,14 @@ impl Node {
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
+            paints_lifted: Cell::new(false),
             layout_children: RefCell::new(None),
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
             paint_children: RefCell::new(None),
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
+            drawable_changes: RefCell::new(Vec::new()),
 
             flags: NodeFlags::empty(),
             data,
@@ -650,6 +659,31 @@ impl Node {
     pub fn mark_damaged(&self) {
         // [fork] The next resolve has work (`BaseDocument::needs_resolve`).
         self.tree().bump_dirty_generation();
+        // [fork] A drawable canvas above this node notes what the change is under (HTML-in-Canvas: the embedder fires
+        // `paint` with them as changedElements). A `content="drawable"` canvas without `layoutsubtree` notes the
+        // nearest element with a `drawable` attribute between it and the change ("the canvas drawable descendants
+        // which have changed"), or, with none, its child that holds the change (the embedder lists the drawable
+        // elements under that); a `layoutsubtree` canvas notes its child. Walked whole: the early return below stops
+        // at the first ancestor already marked, which may be under the canvas.
+        let (mut child, mut current) = (self.id, self.parent);
+        let mut drawable = self.has_drawable_attr().then_some(self.id);
+        while let Some(parent_id) = current {
+            let parent = &self.tree()[parent_id];
+            if parent.is_drawable_canvas() {
+                let noted = if parent.is_content_drawable_canvas() { drawable.unwrap_or(child) } else { child };
+                let mut changes = parent.drawable_changes.borrow_mut();
+                if !changes.contains(&noted) {
+                    changes.push(noted);
+                }
+                // Drawable elements above this canvas are the next canvas's.
+                drawable = None;
+            }
+            if drawable.is_none() && parent.has_drawable_attr() {
+                drawable = Some(parent_id);
+            }
+            child = parent_id;
+            current = parent.parent;
+        }
         if let Some(flag) = self.damaged_descendants_flag() {
             if flag.swap(true, Ordering::Relaxed) {
                 return;
@@ -692,6 +726,11 @@ impl Node {
         if let Some(stylo) = self.try_stylo_element_data_mut() {
             if let Some(mut data) = stylo.get_mut() {
                 data.damage |= damage;
+                // [fork] Not a restyle's: the element's paint changed beyond what its style shows (compositor
+                // layers, layout/paint_damage.rs).
+                if !damage.is_empty() {
+                    data.damage |= crate::layout::damage::CONTENT_DAMAGE;
+                }
             }
         }
         if !damage.is_empty() {
@@ -1176,6 +1215,10 @@ impl Node {
             if el.name.local == local_name!("button") {
                 flags |= stylo_taffy::StyleFlags::IS_BUTTON;
             }
+            // [fork] A drawable canvas is the containing block of its absolute and fixed descendants.
+            if self.is_drawable_canvas() {
+                flags |= stylo_taffy::StyleFlags::SPAN_ABSOLUTE_CB | stylo_taffy::StyleFlags::SPAN_FIXED_CB;
+            }
             if el.is_button_input() {
                 flags |= stylo_taffy::StyleFlags::IS_BUTTON_INPUT;
             }
@@ -1218,7 +1261,6 @@ impl Node {
 
     /// Whether the node is a flex container with a column `flex-direction`, i.e. aligns its
     /// children's `align-self` in its inline axis.
-    #[cfg(feature = "writing-mode")]
     pub(crate) fn is_column_flex_container(&self) -> bool {
         self.primary_styles().is_some_and(|s| {
             s.clone_display().inside() == DisplayInside::Flex
@@ -1289,7 +1331,7 @@ impl Node {
                 out.push_str(&data.content);
             }
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for child_id in self.children.iter() {
+                for child_id in self.dom_child_ids() {
                     self.with(*child_id).write_text_content(out);
                 }
             }
@@ -1327,6 +1369,35 @@ impl Node {
             .unwrap_or(0)
     }
 
+    /// [fork] HTML-in-Canvas: a `<canvas>` with a `layoutsubtree` attribute or `content="drawable"` (ASCII
+    /// case-insensitive). Its children are laid out inside its content box and hit-tested through the embedder
+    /// ([`Self::hit_subtree`]), but blitz-paint paints none of its descendants: the page draws them into the canvas.
+    /// It keeps its replaced sizing, and it is a containing block for absolute and fixed descendants and a stacking
+    /// context, so nothing inside it is laid out or painted against an ancestor.
+    pub fn is_drawable_canvas(&self) -> bool {
+        self.element_data().is_some_and(|el| {
+            el.name.local == local_name!("canvas")
+                && (el.attr(LocalName::from("layoutsubtree")).is_some()
+                    || el.attr(LocalName::from("content")).is_some_and(|v| v.eq_ignore_ascii_case("drawable")))
+        })
+    }
+
+    /// [fork] Whether this is a `<canvas content="drawable">` without `layoutsubtree` (HTML-in-Canvas's `drawable`
+    /// dialect alone: its drawable elements are those with a `drawable` attribute, at any depth). A canvas with
+    /// `layoutsubtree` keeps that dialect's children, with `content` or not.
+    pub fn is_content_drawable_canvas(&self) -> bool {
+        self.element_data().is_some_and(|el| {
+            el.name.local == local_name!("canvas")
+                && el.attr(LocalName::from("layoutsubtree")).is_none()
+                && el.attr(LocalName::from("content")).is_some_and(|v| v.eq_ignore_ascii_case("drawable"))
+        })
+    }
+
+    /// [fork] Whether this is an element with a `drawable` attribute (HTML-in-Canvas).
+    pub fn has_drawable_attr(&self) -> bool {
+        self.element_data().is_some_and(|el| el.attr(LocalName::from("drawable")).is_some())
+    }
+
     // https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_positioned_layout/Stacking_context#features_creating_stacking_contexts
     pub fn is_stacking_context_root(&self, is_flex_or_grid_item: bool) -> bool {
         let Some(style) = self.primary_styles() else {
@@ -1362,7 +1433,35 @@ impl Node {
             return true;
         }
 
+        // [fork] `backdrop-filter` (Filter Effects 2): its z-indexed descendants stay inside it.
+        if !style.get_effects().backdrop_filter.0.is_empty() {
+            return true;
+        }
+
+        // [fork] A drawable canvas (`is_drawable_canvas`) is a stacking context, so none of its descendants is
+        // lifted past it into an ancestor's paint lists.
+        if self.is_drawable_canvas() {
+            return true;
+        }
+
         if style.get_box().isolation == Isolation::Isolate {
+            return true;
+        }
+
+        // [fork] `will-change` naming a property that would create a stacking context creates one (CSS Will Change 1
+        // §2): transform and its kin, opacity, and those that create one on any box (filter, clip-path, isolation,
+        // mix-blend-mode, mask-image, position).
+        {
+            use style::values::specified::box_::WillChangeBits;
+            let will = style.get_box().will_change.bits;
+            if will.intersects(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL | WillChangeBits::TRANSFORM | WillChangeBits::OPACITY) {
+                return true;
+            }
+        }
+
+        // [fork] A custom property an embedder named (`set_stacking_custom_properties`: an effect it draws on the
+        // element's compositor layer), set on the element itself rather than inherited.
+        if own_stacking_custom_property(self, &style) {
             return true;
         }
 
@@ -1457,14 +1556,19 @@ impl Node {
             .primary_styles()
             .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
 
-        let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
-        let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
-
+        // [fork] The point in this box's border-box space (its transform undone), then its content's (its scroll
+        // added). Was: the scroll added before the transform was undone, and the box's own bounds tested in the
+        // scrolled space from 0, so a point above or left of a scrolled box (over its content scrolled out past its
+        // top) counted as inside it, and an overflow clip let its content take the hit (the pin hit-scroll-clip).
+        let mut bx = x - self.final_layout().location.x;
+        let mut by = y - self.final_layout().location.y;
         if let Some(t) = self.transform().as_deref() {
-            let p = t.inverse() * kurbo::Point::new(x as f64 * scale, y as f64 * scale);
-            x = (p.x / scale) as f32;
-            y = (p.y / scale) as f32;
+            let p = t.inverse() * kurbo::Point::new(bx as f64 * scale, by as f64 * scale);
+            bx = (p.x / scale) as f32;
+            by = (p.y / scale) as f32;
         }
+        let mut x = bx + self.scroll_offset().x as f32;
+        let mut y = by + self.scroll_offset().y as f32;
 
         // [fork] A `display: contents` element has no box of its own (laid out 0x0), but its children are real:
         // the bounds checks below must not refuse the point before they are tested, and the element itself is never
@@ -1474,10 +1578,11 @@ impl Node {
         });
 
         let size = self.final_layout().size;
-        let matches_self = !contents && !(x < 0.0
-            || x > size.width + self.scroll_offset().x as f32
-            || y < 0.0
-            || y > size.height + self.scroll_offset().y as f32);
+        // [fork] Inside the border box, and inside its rounded corners when it has any: a point a corner's curve cuts
+        // away is outside the box, for the box itself and for content it clips (the pin hit-rounded-clip).
+        let matches_self = !contents
+            && !(bx < 0.0 || bx > size.width || by < 0.0 || by > size.height)
+            && self.inside_rounded_corners(bx, by);
 
         let overflow_rect = self.final_layout().scrollable_overflow_rect;
         let matches_content = !(x < 0.0
@@ -1508,8 +1613,20 @@ impl Node {
                 self.id, size.width, size.height, self.paint_children.borrow().as_ref().map_or(0, |c| c.len())
             );
         }
-        if !contents && !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
+        // [fork] A box a lifted box is painted past (`paints_lifted`) is looked inside wherever the point is.
+        if !contents && !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow && !self.paints_lifted.get() {
             return None;
+        }
+        // [fork] A drawable canvas (`is_drawable_canvas`) paints none of its descendants, so the document's hit test
+        // stops at it and the point is the canvas's. The embedder maps the point through the geometry the page drew
+        // each child with and tests that child's subtree ([`Self::hit_subtree`]).
+        if self.is_drawable_canvas() {
+            return (matches_self && !pointer_events_none).then_some(HitResult {
+                node_id: self.id,
+                x,
+                y,
+                is_text: false,
+            });
         }
         // [fork] An element that clips its overflow (`overflow` other than visible) takes no hits for its in-flow
         // content or text outside its box, as it paints none there: a visually hidden 1px label's overflowing text
@@ -1540,6 +1657,10 @@ impl Node {
             x -= content_box_offset.x;
             y -= content_box_offset.y;
         }
+        // [fork] Lifted (hoisted) boxes are placed from the border box (`hoisted_child_position`), as blitz-paint draws
+        // them: the inline root's content-box offset is undone for them, as for out-of-flow children below. Was: taken
+        // off them too, so in an inline root with padding or a border they were hit that far from where they showed.
+        let inline_offset = if self.flags.is_inline_root() { content_box_offset } else { taffy::Point { x: 0.0, y: 0.0 } };
 
         // Positive z_index hoisted children
         if matches_hoisted_content {
@@ -1549,8 +1670,8 @@ impl Node {
                 }
                 for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
                     let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
+                    let x = x + inline_offset.x - pos.x;
+                    let y = y + inline_offset.y - pos.y;
                     if let Some(hit) = self
                         .with(hoisted_child.node_id)
                         .hit_inner(x, y, scale, scrollbar)
@@ -1578,7 +1699,10 @@ impl Node {
                 // against the viewport and do not scroll with it. (A fixed box
                 // whose containing block is a transformed ancestor scrolls with
                 // that ancestor like any other out-of-flow box.)
-                if child_position == taffy::Position::Fixed && self.containing_block().is_none() {
+                // [fork] The root element by `is_root_element` (its layout parent is the document node). Was: a node
+                // with no containing block, which never held, so once the hit test took the window's scroll a fixed
+                // box was hit that far down the page (the pin fixed-scrolled).
+                if child_position == taffy::Position::Fixed && self.is_root_element() {
                     child_x -= self.scroll_offset().x as f32;
                     child_y -= self.scroll_offset().y as f32;
                     let viewport_scroll = self.tree().viewport_scroll();
@@ -1596,8 +1720,8 @@ impl Node {
             if let Some(hoisted) = &self.stacking_context {
                 for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
                     let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
+                    let x = x + inline_offset.x - pos.x;
+                    let y = y + inline_offset.y - pos.y;
                     if let Some(hit) = self
                         .with(hoisted_child.node_id)
                         .hit_inner(x, y, scale, scrollbar)
@@ -1653,6 +1777,81 @@ impl Node {
         }
 
         None
+    }
+
+    /// [fork] Whether this is the root element (the document node's element child): its fixed-position boxes stand
+    /// against the viewport.
+    pub fn is_root_element(&self) -> bool {
+        self.is_element() && self.parent.is_some_and(|p| matches!(self.with(p).data, NodeData::Document(_)))
+    }
+
+    /// [fork] Whether a stacking context inside this box paints a box lifted past it (`paints_lifted`): blitz-paint
+    /// does not cull it by its own extent, which leaves that box out.
+    pub fn paints_lifted(&self) -> bool {
+        self.paints_lifted.get()
+    }
+
+    /// [fork] Whether this box clips its descendants' overflow as blitz-paint draws it (`overflow` other than visible,
+    /// `contain: paint`); the root element's overflow goes to the viewport.
+    pub(crate) fn clips_overflow(&self) -> bool {
+        use style::values::computed::{Contain, Overflow};
+        if self.is_root_element() {
+            return false;
+        }
+        self.primary_styles().is_some_and(|s| {
+            let b = s.get_box();
+            !matches!(b.overflow_x, Overflow::Visible) || !matches!(b.overflow_y, Overflow::Visible) || b.clone_contain().contains(Contain::PAINT)
+        })
+    }
+
+    /// [fork] Whether (x, y), a point in this box's border box (CSS px), is inside its rounded corners: outside the
+    /// ellipse of any corner whose radii are both above zero, in that corner's radii box, it is not. A box without
+    /// rounded corners holds every point.
+    fn inside_rounded_corners(&self, x: f32, y: f32) -> bool {
+        use style::values::computed::CSSPixelLength;
+        let Some(style) = self.primary_styles() else { return true };
+        let size = self.final_layout().size;
+        let (w, h) = (CSSPixelLength::new(size.width), CSSPixelLength::new(size.height));
+        let b = style.get_border();
+        let radii = |r: &style::values::computed::BorderCornerRadius| (r.0.width.0.resolve(w).px(), r.0.height.0.resolve(h).px());
+        // CSS scales the radii down together when two on a side sum past it.
+        let corners = [radii(&b.border_top_left_radius), radii(&b.border_top_right_radius), radii(&b.border_bottom_right_radius), radii(&b.border_bottom_left_radius)];
+        let fit = |len: f32, a: f32, b: f32| if a + b > len && a + b > 0.0 { len / (a + b) } else { 1.0 };
+        let f = fit(size.width, corners[0].0, corners[1].0)
+            .min(fit(size.width, corners[3].0, corners[2].0))
+            .min(fit(size.height, corners[0].1, corners[3].1))
+            .min(fit(size.height, corners[1].1, corners[2].1));
+        let outside = |dx: f32, dy: f32, (rx, ry): (f32, f32)| {
+            let (rx, ry) = (rx * f, ry * f);
+            rx > 0.0 && ry > 0.0 && dx < rx && dy < ry && {
+                let (u, v) = ((rx - dx) / rx, (ry - dy) / ry);
+                u * u + v * v > 1.0
+            }
+        };
+        !(outside(x, y, corners[0])
+            || outside(size.width - x, y, corners[1])
+            || outside(size.width - x, size.height - y, corners[2])
+            || outside(x, size.height - y, corners[3]))
+    }
+
+    /// [fork] The hit test of this node's subtree at (x, y), a point in its own border box in CSS px, before its
+    /// scroll and without its own transform: a drawable canvas's embedder maps a canvas point through the geometry
+    /// the page drew a child with (the child's image is its border box) and tests the child here. The node itself
+    /// is hit where nothing in it is; `None` outside it and its overflow.
+    pub fn hit_subtree(&self, x: f32, y: f32, scale: f64) -> Option<HitResult> {
+        // `hit_inner` takes a point in the layout parent's space: it subtracts the location, adds the scroll and
+        // then applies the inverse of the node's own transform. Feed it the point that comes out as (x, y).
+        let scroll = self.scroll_offset();
+        let (mut lx, mut ly) = (x as f64 + scroll.x, y as f64 + scroll.y);
+        if let Some(t) = self.transform().as_deref() {
+            let p = *t * kurbo::Point::new(lx * scale, ly * scale);
+            lx = p.x / scale;
+            ly = p.y / scale;
+        }
+        let location = self.final_layout().location;
+        let px = lx - scroll.x + location.x as f64;
+        let py = ly - scroll.y + location.y as f64;
+        self.hit_inner(px as f32, py as f32, scale, &mut None)
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).
@@ -1861,7 +2060,9 @@ impl Node {
                         union(&mut line_rect, x0, y0, x1, y1);
                     }
                     PositionedLayoutItem::InlineBox(inline_box) => {
-                        if !is_in_target(NodeId::from_u64(inline_box.id)) {
+                        if crate::layout::inline::is_inline_spacer(inline_box.id)
+                            || !is_in_target(NodeId::from_u64(inline_box.id))
+                        {
                             continue;
                         }
                         let x0 = inline_box.x;
@@ -2122,4 +2323,32 @@ mod test {
             "Button should be enabled by default"
         );
     }
+}
+
+/// [fork] The custom properties (names without the leading `--`) that make an element a stacking context when it sets
+/// them itself ([`set_stacking_custom_properties`]).
+static STACKING_CUSTOM_PROPERTIES: std::sync::RwLock<Vec<crate::Atom>> = std::sync::RwLock::new(Vec::new());
+
+/// [fork] Names custom properties (without the leading `--`) that make an element that sets one a stacking context, as
+/// `will-change` does: an embedder's own effect drawn on the element's compositor layer (which must be one), such as
+/// the host's `--layer-effect`. A value the element inherits unchanged from its parent does not count, nor `none`.
+pub fn set_stacking_custom_properties(names: &[&str]) {
+    *STACKING_CUSTOM_PROPERTIES.write().unwrap_or_else(|e| e.into_inner()) = names.iter().map(|n| crate::Atom::from(*n)).collect();
+}
+
+fn own_stacking_custom_property(node: &Node, style: &style::properties::ComputedValues) -> bool {
+    let names = STACKING_CUSTOM_PROPERTIES.read().unwrap_or_else(|e| e.into_inner());
+    if names.is_empty() {
+        return false;
+    }
+    let parent = node.parent.and_then(|p| node.with(p).primary_styles());
+    names.iter().any(|name| {
+        let Some(own) = style.custom_properties().get_for_cssom(name) else { return false };
+        let own = own.to_variable_value().css;
+        if own.trim().is_empty() || own.trim() == "none" {
+            return false;
+        }
+        let inherited = parent.as_ref().and_then(|p| p.custom_properties().get_for_cssom(name)).map(|v| v.to_variable_value().css);
+        inherited.as_deref() != Some(own.as_str())
+    })
 }

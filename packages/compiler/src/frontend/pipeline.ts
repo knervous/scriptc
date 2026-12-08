@@ -6,14 +6,15 @@ import type { SrcLoc } from "../ir/ir.js";
 import type { NpmStaticStatus } from "../coverage/report.js";
 import { entryFunctionExports, type EntryExportInfo } from "./lib-exports.js";
 import { entryContractFacts, type ContractFacts } from "./lib-contract.js";
-import { canonicalBuiltinModule, checkPreflight, isNodeTypesPath, locOf, requiresOf, resolveNpmImport, type LoadResult } from "./program.js";
-import { npmStaticIneligibleReason, npmStaticOffenders, npmStaticPackageOfPath } from "./npm-static.js";
-import { clearResolveCaches, resolveBareModule } from "./resolve.js";
+import { canonicalBuiltinModule, checkPreflight, isNodeTypesPath, locOf, requiresOf, resolveImport, resolveNpmImport, type LoadResult } from "./program.js";
+import { clearNpmStaticOrigins, noteNpmStaticOrigin, npmStaticIneligibleReason, npmStaticOffenders, npmStaticPackageOfPath, setNpmStaticFallbacks } from "./npm-static.js";
+import { clearResolveCaches, resolveBareModule, resolveRelativeModule } from "./resolve.js";
 import { isJsSourceFileName } from "./tsc-codes.js";
 import { isRelativeSpecifier, packageNameOfSpecifier } from "./workspace-registry.js";
 import { lowerToIr, type LowerOptions, type LowerResult } from "./lowering/lowerer.js";
 import type { FrontendServices } from "./services.js";
-import { isImportDeclaration, isExportDeclaration, isStringLiteral } from "./ts7/adapter.js";
+import { isCallExpression, isImportDeclaration, isExportDeclaration, isStringLiteral, isStringLiteralLike, SyntaxKind, walkPreorder } from "./ts7/adapter.js";
+import { isHostModule, nativeAnyEnabled, nativePageWithoutEngine } from "./browser-target.js";
 
 export interface ProgramLoadOptions {
   npmStatic?: readonly string[];
@@ -86,10 +87,38 @@ export type FrontendFactory = (
  *     skipped — it fails the bar by name, not as a generic import fence;
  *   - `judged` dedups across fixpoint iterations and `sites` records
  *     each package's first import site, the SC4020 anchor. */
+type ProgramFile = LoadResult["moduleOrder"][number];
+
+/** The program's modules for auto detection: Node's evaluation order (the entry's static imports), then the modules
+ * reached only through a literal `import()` (a page script a host loads when its page opens), with their own imports.
+ * The evaluation order alone left those out, and the packages they import went unjudged. */
+function reachedModules(load: LoadResult): ProgramFile[] {
+  const files: ProgramFile[] = [...load.moduleOrder, load.entry];
+  const seen = new Set(files);
+  for (let i = 0; i < files.length; i++) {
+    const sf = files[i]!;
+    walkPreorder(sf, (n) => {
+      let spec: string | null = null;
+      if ((isImportDeclaration(n) || isExportDeclaration(n)) && n.moduleSpecifier && isStringLiteral(n.moduleSpecifier) &&
+          !(isImportDeclaration(n) ? n.importClause?.isTypeOnly === true : n.isTypeOnly)) spec = n.moduleSpecifier.text;
+      else if (isCallExpression(n) && n.expression.kind === SyntaxKind.ImportKeyword && n.arguments[0] !== undefined && isStringLiteralLike(n.arguments[0])) spec = n.arguments[0].text;
+      if (spec !== null) {
+        const dep = resolveImport(load.program, sf, spec);
+        if (dep !== null && !dep.isDeclarationFile && !seen.has(dep)) {
+          seen.add(dep);
+          files.push(dep);
+        }
+      }
+      return undefined;
+    });
+  }
+  return files;
+}
+
 function detectAutoPackages(
   load: LoadResult,
   statuses: NpmStaticStatus[],
-  mode: "auto" | "lib" = "auto",
+  mode: "auto" | "lib" | "deps" = "auto",
   judged?: Set<string>,
   sites?: Map<string, SrcLoc>,
 ): string[] {
@@ -99,7 +128,9 @@ function detectAutoPackages(
   // monorepo's packages/*/node_modules, unreachable from the entry's own
   // walk-up) answers "no runtime JS" for perfectly ordinary installs.
   const seen = new Map<string, { typesFile: string; fromFile: string }>();
-  for (const sf of [...load.moduleOrder, load.entry]) {
+  // "deps": auto's closure over the opted-in packages' own edges (their files are program modules now), for a build
+  // with no engine to serve a package it does not compile.
+  for (const sf of mode === "lib" ? [...load.moduleOrder, load.entry] : reachedModules(load)) {
     if (mode === "auto" && sf.fileName.includes("/node_modules/")) continue;
     const edges: { spec: string; loc: SrcLoc }[] = [];
     for (const stmt of sf.statements) {
@@ -107,27 +138,45 @@ function detectAutoPackages(
         (isImportDeclaration(stmt) || isExportDeclaration(stmt)) &&
         stmt.moduleSpecifier && isStringLiteral(stmt.moduleSpecifier)
       ) {
+        // `import type` and `export type … from` have no runtime edge: the package's declarations type them, and
+        // compiling its JavaScript for them would hide those declarations and pull in code nothing runs.
+        if (isImportDeclaration(stmt) ? stmt.importClause?.isTypeOnly === true : stmt.isTypeOnly) continue;
         edges.push({ spec: stmt.moduleSpecifier.text, loc: locOf(stmt) });
-      } else if (mode === "lib") {
+      } else if (mode !== "auto") {
         // CJS packages spell their dep edges as top-level requires; the
         // import-statement scan alone would miss every one of them.
         for (const req of requiresOf(stmt)) edges.push({ spec: req.spec, loc: locOf(req.node) });
       }
     }
-    for (const { spec, loc } of edges) {
+    // A program's literal `import("pkg")` (a decoder loaded on first use) is an edge too, judged by the same bar: left
+    // out, its package served only from the island, which a program with no JavaScript engine does not have.
+    if (mode !== "lib") walkPreorder(sf, (n) => {
+      if (isCallExpression(n) && n.expression.kind === SyntaxKind.ImportKeyword) {
+        const arg = n.arguments[0];
+        if (arg !== undefined && isStringLiteralLike(arg)) edges.push({ spec: arg.text, loc: locOf(n) });
+      }
+      return undefined;
+    });
+    for (const { spec: written, loc } of edges) {
+      // A path into an installed package (`../node_modules/pkg/worker.js`, a package's worker module) names that package
+      // where no engine can serve it.
+      const spec = isRelativeSpecifier(written) && mode === "auto" && nativePageWithoutEngine() ? packageOfPath(resolveRelativeModule(sf.fileName, written) ?? "") ?? written : written;
       if (isRelativeSpecifier(spec) || spec.startsWith("node:") || spec.startsWith("#")) continue;
+      // A host module (compile option hostModules: `electron` on the Electron lanes) is served by the host, so its
+      // installed package is never compiled, whatever it ships.
+      if (isHostModule(spec)) continue;
       // Bare builtin names ("fs", "path") are the builtin machinery's
       // business (and the SC4005 async_free gate's, in library mode) —
       // never npm candidates. Auto keeps its original path (the
       // @types/node answer skips them below), byte-for-byte.
-      if (mode === "lib" && canonicalBuiltinModule(spec) !== null) continue;
+      if (mode !== "auto" && canonicalBuiltinModule(spec) !== null) continue;
       // Explicit attempts name the runtime package. Types-first resolution
       // may instead identify its @types twin, which has no runtime to admit.
       if (judged?.has(packageNameOfSpecifier(spec))) continue;
       const npm = resolveNpmImport(sf.fileName, spec);
       if (npm !== null && isNodeTypesPath(npm.typesFile)) continue;
       if (npm === null) {
-        if (mode !== "lib") continue;
+        if (mode === "auto") continue;
         const js = resolveBareModule(sf.fileName, spec, "js-only");
         if (js === null || judged!.has(js.packageName)) continue;
         judged!.add(js.packageName);
@@ -151,10 +200,17 @@ function detectAutoPackages(
       typesFile,
       jsEntry !== null && isJsSourceFileName(jsEntry.typesFile) ? jsEntry.typesFile : null,
     );
-    if (reason === null) chosen.push(pkg);
-    else statuses.push({ package: pkg, status: "fallback", detail: mode === "lib" ? reason : `auto: ${reason}` });
+    if (reason === null) {
+      chosen.push(pkg);
+      noteNpmStaticOrigin(pkg, fromFile);
+    } else statuses.push({ package: pkg, status: "fallback", detail: mode === "lib" ? reason : `auto: ${reason}` });
   }
   return chosen;
+}
+
+/** The installed package a file belongs to, by its path. */
+function packageOfPath(path: string): string | null {
+  return /.*[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(path)?.[1]!.replace("\\", "/") ?? null;
 }
 
 /** The opted-in packages a consumer-anchored tsc message NAMES: module
@@ -229,6 +285,7 @@ function loadFrontend(
   // separate compiles in a long-lived process.  A cache miss must observe
   // package.json edits before it can publish a new early-library entry.
   clearResolveCaches();
+  clearNpmStaticOrigins();
   const statuses: NpmStaticStatus[] = [];
   const npmSites = new Map<string, SrcLoc>();
   // Explicit library attempts bypass only the auto-selection heuristics.
@@ -325,7 +382,23 @@ function loadFrontend(
       preflight = checkPreflight(load);
     }
   }
+  // A native page program links no engine to serve a package it does not compile (nativePageWithoutEngine), so auto
+  // closes over the opted-in packages' own imports the same way: each package they import is judged by the same bar,
+  // and an eligible one joins. Elsewhere such a package is served from the engine.
+  if (npmStatic === "auto" && nativePageWithoutEngine() && requested.length > 0) {
+    const judgedDeps = new Set<string>([...requested, ...statuses.map((st) => st.package)]);
+    for (;;) {
+      const grown = detectAutoPackages(load, statuses, "deps", judgedDeps, npmSites);
+      if (grown.length === 0) break;
+      requested = [...requested, ...grown];
+      load.dispose();
+      load = loadProgram(entryPath, { npmStatic: requested, externalTypes });
+      preflight = checkPreflight(load);
+    }
+  }
   const effective = new Set(requested);
+  // Packages dropped for errors in the program's files, not in their own.
+  const droppedForProgram = new Set<string>();
   while (effective.size > 0) {
     const reasons = new Map<string, string>(npmStaticOffenders());
     for (const d of preflight) {
@@ -341,6 +414,7 @@ function loadFrontend(
         }
       }
       for (const [pkg, count] of named) {
+        droppedForProgram.add(pkg);
         reasons.set(
           pkg,
           `its inferred export surface breaks ${count} import site${count === 1 ? "" : "s"} in program files${npmStatic === "lib" ? "" : " — the package serves from the island instead"} (bundler-emitted surfaces type only as far as inference reaches)`,
@@ -377,6 +451,7 @@ function loadFrontend(
     firstTypeError = preflight.find((d) => d.code === "SC0001");
     const dropWithNote = (p: string): void => {
       effective.delete(p);
+      droppedForProgram.add(p);
       statuses.push({
         package: p,
         status: "fallback",
@@ -408,9 +483,20 @@ function loadFrontend(
       preflight = checkPreflight(load);
     }
   }
+  // With native any, the errors that survive with the packages compiled in are the program's own (checkPreflight), and
+  // without the packages it has some too: the build fails either way. Report those, not the ones an untyped or uncompiled
+  // package adds.
+  if (nativeAnyEnabled() && Array.isArray(npmStatic) && droppedForProgram.size > 0 && preflight.some((d) => d.code === "SC0001")) {
+    for (const p of droppedForProgram) effective.add(p);
+    statuses.splice(0, statuses.length, ...statuses.filter((st) => !droppedForProgram.has(st.package)));
+    load.dispose();
+    load = loadProgram(entryPath, { npmStatic: [...effective], externalTypes });
+    preflight = checkPreflight(load);
+  }
   for (const p of requested) {
     if (effective.has(p)) statuses.push({ package: p, status: "static" });
   }
+  setNpmStaticFallbacks(statuses);
   // An explicit opt-in that ends up serving from the page changes the
   // build's whole character (no static calls, no embedded package): say so
   // instead of leaving it to the coverage report.

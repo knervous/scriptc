@@ -115,6 +115,32 @@ This fork's changes are marked `[fork]`; each is meant to go upstream:
   an animated icon), and a blurred element's children damaged only their own boxes.
 - blitz-dom scrolling.rs `write_scroll_offset`: a scrolled element repaints (paint damage) and re-resolves hover.
 - blitz-dom document.rs `set_native_surfaces`: a canvas becoming or ceasing to be an embedder's surface repaints.
+- blitz-dom resolved_style.rs: without the writing-mode feature, `writing-mode` (a property Stylo then does not parse)
+  resolves to `horizontal-tb`, how every box is laid out, rather than an empty string.
+- blitz-dom layout/mod.rs `clip_control_overflow`: a text input's and a textarea's scrollable overflow is its padding
+  box. The leaf's overflow was its measure (the available space, or 300px, whatever the control's own width), which a
+  control with an explicit width reported as `scrollWidth` and as overflow into its ancestors; a browser reports none.
+- blitz-dom document.rs `has_css_animations`: whether Stylo's animation set has a CSS animation or transition (not
+  canceled) on an element or its subtree: an embedder's `Element.getAnimations` read side.
+- blitz-paint render.rs and lib.rs `paint_element`: one element's subtree painted alone at the target's origin
+  (HTML-in-Canvas's element image for `drawElementImageToTexture`).
+- blitz-paint render.rs and lib.rs `paint_element_at`: `paint_element` at a position in a shared scene, clipped to its
+  own box there, so several element images render as one scene (an atlas) and none paints into another's slot.
+- blitz-dom node.rs `drawable_changes` and `mark_damaged`, document.rs `take_drawable_changes`: a drawable canvas notes
+  which of its children each damage is under, for an embedder's `paint` event and its changedElements (HTML-in-Canvas).
+  On a `content="drawable"` canvas without `layoutsubtree` it notes the nearest element with a `drawable` attribute
+  above the damage instead, when there is one (node.rs `is_content_drawable_canvas`, `has_drawable_attr`).
+- blitz-paint render.rs and lib.rs `set_canvas_image`, blitz-dom document.rs `repaint_node`: a `<canvas>` an embedder draws
+  with its own GPU texture (an image registered with the embedder's Vello renderer). blitz-paint fills the canvas's
+  content box with that image in the canvas's own place in paint order, so its opacity, clip, transform and what paints
+  before and after it apply as to any replaced content. The embedder repaints the canvas when the texture's content
+  changes.
+- blitz-dom node.rs `is_drawable_canvas`, `hit_subtree`, document.rs `is_drawable_canvas`, `hit_subtree`, layout/mod.rs
+  `layout_drawable_canvas`, mutator.rs, blitz-paint render.rs: HTML-in-Canvas's drawable canvas (a `<canvas>` with
+  `layoutsubtree` or `content="drawable"`). It keeps its replaced size and lays its children out inside it by its
+  `display`; it is the containing block of its absolute and fixed descendants and a stacking context; blitz-paint paints
+  none of its descendants; the document's hit test stops at it, and an embedder tests a child's subtree at a point the
+  page's geometry maps there. A change of either attribute redoes its layout and paint.
 - blitz-paint render.rs: an element is culled by its boxes grown by its ink (shadows, outline, filter spread), and a
   filtered element's descendants by a clip grown by its filter's spread, so a region repaint beside them still draws
   what reaches into it.
@@ -129,3 +155,118 @@ This fork's changes are marked `[fork]`; each is meant to go upstream:
   1px border at a fractional scale came out 1 on one side and 0 on the other), with a none or hidden side zero: its
   computed width stays `medium` (3px; only the resolved value is zeroed), which inset every border-less box's padding
   box by 3px (overflow clips cut a line's first letter, 11-23 to 11-24).
+- blitz-dom: a style set through the style object marks its `style` attribute stale (`style_text_stale`); `sync_style_text`
+  writes it before the attribute, the markup or a clone is read. Stylo's block was the only place that had it.
+- blitz-dom caret.rs `text_client_rects`: a text range's rectangle on each line it crosses (Range.getClientRects).
+- blitz-dom node/serialize.rs: HTML end tags and void elements (an empty div was `<div />`), and comments.
+- blitz-dom document.rs `deep_clone_node`: a template's copy gets contents of its own; both held the same id.
+- blitz-dom measure.rs `measure_text`: text sized by a CSS `font` value, with no element (a canvas's measureText).
+- blitz-dom stylo_to_parley.rs `font_variations`: the `opsz` axis follows the font size (font-optical-sizing: auto), as
+  browsers set it. macOS's system font stayed at its 28 px cut, so 12 px text came out narrower than in a browser.
+- blitz-dom assets/default.css: `::placeholder` has Chrome's grey.
+- blitz-dom layout/inline.rs: a box fitted to a definite width counts its floats (upstream: none, so a positioned box of
+  floats was as wide as its widest one).
+- blitz-dom layout/mod.rs: a `textarea` without `cols` is 20 columns wide (upstream: 300 px), and one whose width is in
+  percent does not hold its container open.
+- blitz-dom layout/mod.rs: a flex row fitted to a definite width (absolute, floated, inline-block or inside one) shrinks
+  to its narrowest content. Taffy gives it its widest.
+- blitz-paint render.rs, render/border.rs: an outline paints after the element's content (upstream: before its
+  background), inside its opacity group, and follows `outline-offset` (upstream ignores it).
+- blitz-paint render.rs `paint_scene`: the root background fills the union of its rect and the painted area itself.
+  - A region's paint (`paint_scene_region`) is as large as the region and offset to it. A root shorter or narrower than the region (html and body of no height, every element positioned) left part of the region unpainted: transparent over the window's clear colour.
+  - A full paint's area is the viewport, which the rect already covered, so it is unchanged.
+- Compositor layers: elements an embedder draws from textures of its own and composites over the document with the
+  element's transform and opacity, so a change of those alone repaints nothing (scriptc-host-core
+  `compositor_layers.rs`).
+  - blitz-dom layout/paint_damage.rs `set_compositor_layers`, `take_layer_damage` (`LayerDamage`),
+    `compositor_layer_candidates`, `composite_animated_elements`, `pending_paint_damage`, `damage_region`: the damage
+    pass measures a layer's elements (those whose containing-block chain reaches its root) in the root's border-box
+    space and damages the layer, not the document; a root restyled in transform or opacity alone
+    (`composite_only_change`) damages neither. Each element's record carries the layer it was measured in, so an element
+    moving between the window and a layer damages both.
+    The candidate walk goes through `display: contents` (no box of its own, its children have theirs) and stops at
+    `display: none`. `glyph_run_ink`: a glyph run's outline bounds, for the probe's overlap check.
+  - blitz-dom layout/damage.rs `CONTENT_DAMAGE`, node.rs `insert_damage`, `note_own` with the damage: damage that is not
+    a restyle's (a mutation, text, a caret, an embedder's repaint) is told apart, so a root restyled in transform the
+    frame its text changed still repaints its texture.
+  - blitz-paint render.rs and lib.rs `set_layer_paint` (`LayerPaint`), `paint_layer`: a document paint leaves out the
+    layers an embedder composites, or marks where each would paint (a sentinel image fill carrying its parent transform,
+    for the embedder's check that compositing it changes no pixel); a layer's own paint draws its root under the
+    layer's transform at opacity 1.
+- blitz-dom node.rs `is_stacking_context_root`: `will-change` naming transform, opacity, or a property that creates a
+  stacking context on any box makes one, as browsers do (CSS Will Change 1 §2). Was: none, so a z-indexed child of a
+  `will-change: transform` element was lifted past it into an ancestor's context, painted and hit-tested over later
+  siblings (the fixture `will-change-stacking`). The element is not made a containing block for absolute and fixed
+  descendants, which the specification also asks of `will-change: transform`.
+- blitz-dom layout/paint_damage.rs (compositor layers): a layer's elements are those whose paint-parent chain reaches its
+  root: the stacking context a z-indexed box is lifted to (`hoisted_boxes`), else the containing block. Each is measured
+  from there as blitz-paint paints it (the context's scroll and the box's offset from it). Was: the containing-block
+  chain alone, which put a z-indexed box lifted to the root, but placed from a box outside it, in the document
+  (the validator's guard layers-positioned-descendants).
+- blitz-paint render.rs `render_element` (`subtree_ink`): an opacity group (an opacity under 1, no filter, no blend, no
+  backdrop filter) holds the element's whole rendering, its outer box shadow and outline included, clipped to the
+  subtree's extent (the border box and the scrollable overflow, grown by the largest ink in the subtree), as browsers
+  paint it. Was: the shadow and the outline drawn before the group at full strength, and the group clipped to the border
+  box, cutting off overflowing children (the pins opacity-box-shadow and opacity-overflow). A filtered or blended
+  element keeps its effect layer as before.
+- blitz-dom layout/paint_damage.rs `painted_box`, the damage pass: an element's rect takes in its inline content's line
+  boxes where they reach past its box (unless it clips its overflow), grown by half the font size for overhanging
+  glyphs, and anonymous boxes (`::before`, `::after`, wrappers) are measured on their own. Was: element border boxes
+  alone, so text past its block left its old image when it shrank, a pseudo-element moved with its element kept its old
+  image, and a compositor layer's texture left both out (the pins damage-inline-overflow and damage-pseudo-moved, the
+  guards layers-inline-overflow and layers-pseudo-overflow). blitz-paint's opacity group takes the element's own
+  `painted_box` into its extent.
+- blitz-dom node.rs `is_root_element`, `hit_inner`, layout/paint_tree.rs `hoisted_child_position`: the root
+  element's fixed-position boxes, which stand against the viewport, are told by `is_root_element` (the document node's
+  element child). Was: a box with no containing block of its own, which the root element never is (its layout parent
+  is the document node), so a z-indexed fixed box was placed as though it scrolled with the page, painted and hit there
+  (the pin fixed-scrolled), and the hit test never took the window's scroll off a fixed box. The host's hit test now
+  gives Blitz page coordinates (scriptc-host-core dom.rs; the pin hit-scrolled-viewport), which made the second show.
+- blitz-dom node.rs `hit_inner`: the point is taken into the box's border-box space (its transform undone) before its
+  scroll is added for its content, and the box's own bounds are tested there. Was: the scroll added first and the
+  bounds tested in the scrolled space from 0, so a point above or left of a scrolled box, over content scrolled out
+  past its top, counted as inside it, and its overflow clip let that content take the hit (the pin hit-scroll-clip).
+- blitz-dom node.rs `hit_inner`, `inside_rounded_corners`: a box's rounded corners bound its hits, for the box and
+  for the content it clips (radii that overlap scaled down together, as CSS has it). Was: its rectangle, so a point in
+  a rounded overflow clip's cut-away corner found the clipped child (the pin hit-rounded-clip).
+- blitz-dom layout/paint_damage.rs `screen_affine`: a fixed box of the root element is measured against the
+  viewport, the window's scroll taken back off, as blitz-paint draws it. Was: measured as though it scrolled, so once
+  the window scrolled a moved fixed box left its old image and missed its new place (the pin damage-fixed-scrolled).
+- blitz-dom stylo.rs `resolve_stylist`, document.rs `suspended_animations`: the CSS animations and transitions of
+  an element inside a `display: none` element end (CSS Animations 1: `display: none` ends those of the element and its
+  descendants) and start afresh when it shows again (restyled, the pass given the rule-change flag that Stylo's
+  `needs_animations_update` reads). Was: they ran on, ticked and restyled every frame for boxes nobody sees (the pin
+  animation-display-none-descendant). An element's own `display: none` is Stylo's (servo/animation.rs).
+- blitz-dom layout/paint_tree.rs `attach_hoisted_past_parent`, `hoisted_child_position`, node.rs `paints_lifted`,
+  `clips_overflow`, `hit_inner`, blitz-paint render.rs `render_element`: an absolute or fixed box whose nearest
+  stacking-context ancestor lies between it and its containing block paints in that context (CSS 2.1 Appendix E),
+  placed from its containing block all the same. An opacity group fades such descendants wherever they are placed,
+  its extent taking them in; the boxes between are not culled by their own extent, nor refused by the hit test at a
+  point outside them. Not when the context or a box between clips its overflow (the box would be clipped there, which
+  it is not): it stays with its containing block as before. Was: painted from its containing block, outside the
+  group, unfaded (the pin opacity-positioned-descendants). A fixed box inside a z-indexed positioned element, which
+  took that element's z-index in its containing block's list, now stacks inside the element's context by its own. A
+  lifted box in an inline root is hit from the root's border box, as it is painted (was: from its content box).
+- blitz-dom layout/paint_damage.rs, the damage pass: inline content damaged by its own change (a span, its text, an
+  inline-block, up through inline-level boxes) damages the inline root that lays it out, whose rect holds its line
+  boxes' ink. Was: only the span's own rect, which is empty (an inline span has no layout box), so a span's text change
+  was not repainted, nor text after it that moved inside the root's unchanged box (the pin damage-span-text).
+- blitz-dom layout/paint_damage.rs `text_ink`, `painted_box`, node/text.rs `TextLayout::ink`, layout/inline.rs: an
+  inline root's rect takes in its glyphs' own ink, measured once per layout: each glyph's outline bounds from the font
+  (skrifa, at the run's size and variation; a synthetic italic's slant and bold added, and a pixel), each run's em box
+  (its inline background), and, around decorated runs and a span's text shadow, as far as those reach. Was: the line
+  boxes grown by half the root's own font size on every side, which cut the overhang of a larger font inside it in a
+  compositor layer's texture and left stale pixels in place (the guard layers-glyph-overhang), and damaged half an em
+  around every text change (twice the area of a small cell; promoted boxes of large text fell back for overlap).
+- blitz-dom node.rs `set_stacking_custom_properties`, `is_stacking_context_root`: custom properties an embedder names
+  make an element that sets one itself (not inheriting it unchanged, and not `none`) a stacking context, as
+  `will-change` does. The host names its `--layer-effect`, an effect it draws on the element's compositor layer,
+  which must be a stacking context. Was: none, so an effect needed `isolation: isolate` to be drawn at all.
+- blitz-paint lib.rs and render.rs `paint_layer_at`: `paint_layer` into a slot of a shared scene, the root placed by
+  the caller's transform and what it paints clipped to the slot, so an embedder paints several layers' textures as one
+  scene (an atlas) and copies each out.
+- blitz-dom document.rs `DrawableHit`, `set_drawable_hit`, `through_drawables` (and the `DrawableHit` re-export in
+  lib.rs): an embedder's hit through a drawable canvas, which `set_hover_to` (and so `refresh_hover`) takes a hit on a
+  drawable canvas on through. `:hover` then lands where the page drew an element by its geometry, as the embedder's
+  clicks and `elementFromPoint` do. Was: hover stopped at the canvas, so a drawable element's `:hover` never applied
+  (the generic-host pin `drawable-hover-nested`). Without a hook set, nothing changes.

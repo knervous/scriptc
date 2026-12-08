@@ -3,6 +3,7 @@
 import { emitIntIntrinsic } from "./intrinsics.js";
 import { emitSimdCall } from "./simd.js";
 import { emitMath3dCall } from "./math3d.js";
+import { emitWeakIdsCall } from "./weak-ids.js";
 import { arrayClassDescriptor } from "./classes.js";
 import { InternalCompilerError } from "../../errors.js";
 import { newValueMayThrow } from "../../ir/analysis.js";
@@ -68,6 +69,7 @@ import { emitStackRecordKeyGet, scalarRecordKeyGet } from "./expr-records.js";
 import { emitCallArrayRead } from "./local-array-reads.js";
 import { emitScalarOptional, isScalarOptionalSource } from "./local-union-storage.js";
 import { emitStackMapRead } from "./map-read-lifetimes.js";
+import { emitDynElement } from "./dyn-numbers.js";
 import {
   borrowableInputs,
   emitBorrowedInput,
@@ -79,6 +81,7 @@ import { emitRetainedBytesPin, emitSharedBytesCall } from "./native-spans.js";
 import { capsuleCallSite, emitCapsuleCall, emitJsIcCall, jsIcSiteOf } from "./js-ic.js";
 import { emitClassMembership, emitDowncastGuard } from "./narrow-guards.js";
 import { registerContentReplay } from "./emit-journal.js";
+import { classCapsuleBoxer } from "./class-capsules.js";
 
 export function emitCallExpr(
   host: LlvmEmitterContext,
@@ -116,12 +119,18 @@ export function emitCallExpr(
       // The SIMD library (simd.ts): vector instructions; its bodies are never compiled.
       const simd = emitSimdCall(host, e);
       if (simd) return simd;
-      const product = emitMath3dCall(host, e, () => host.emitExpr(e));
+      const weak = emitWeakIdsCall(host, e);
+      if (weak) return weak;
+      const product = emitMath3dCall(host, e);
       if (product) return product;
       // The int intrinsic library (intrinsics.ts): LLVM integer intrinsics instead of the module's bodies.
       if (!awaitEntry && !resultSlot && !stackResult) {
         const lowered = emitIntIntrinsic(host, e);
         if (lowered) return lowered;
+      }
+      if (!plainCall && !awaitEntry && !resultSlot && !stackResult) {
+        const element = emitDynElement(host, e);
+        if (element) return element;
       }
       const callee = host.fnByName.get(e.callee);
       if (!callee) throw new InternalCompilerError(`llvm emitter bug: unknown callee ${e.callee}`);
@@ -307,10 +316,15 @@ export function emitCallExpr(
       const target = `@${borrowed ? mangleBorrowedFunction(e.callee) : host.callTarget(e.callee)}${abi ? INT32_ABI_SUFFIX : ""}${dispatch}`;
       // A call of an unwinding-ABI callee is an invoke (emitDirectCall):
       // its landing pad unwinds, so no pending check follows it.
+      // `return f(x)`: both paths after the call release the same values and return, and an emitted function that threw
+      // answers null, so the caller's test serves (LlvmEmitter.returnedCall). `notail`: endless recursion still has to
+      // run out of stack. The generated helpers of untyped members never call themselves without program code between.
+      const returned = host.returnedCall === e && !host.unwindAbi.has(e.callee) && !(borrowed && host.borrowedReturns.has(e.callee));
+      const tail = host.currentFunctionName.startsWith("%dyn.class.") ? "" : "notail ";
       if (e.type.kind === "void") {
-        const invoked = host.emitDirectCall(`call void ${target}(${argList})`, e.callee);
+        const invoked = host.emitDirectCall(`${returned ? tail : ""}call void ${target}(${argList})`, e.callee);
         releaseEnv();
-        if (!invoked && host.mayThrow.has(e.callee)) host.emitPendingCheck();
+        if (!invoked && !returned && host.mayThrow.has(e.callee)) host.emitPendingCheck();
         if (borrowed) host.releaseTemps(host.frames.pop()!);
         return { name: "", type: e.type };
       }
@@ -333,7 +347,7 @@ export function emitCallExpr(
         return out;
       }
       const invoked = host.emitDirectCall(
-        `${t} = call ${host.llType(e.type)} ${target}(${argList})`,
+        `${t} = ${returned ? tail : ""}call ${host.llType(e.type)} ${target}(${argList})`,
         e.callee,
       );
       releaseEnv();
@@ -345,8 +359,13 @@ export function emitCallExpr(
         if (!invoked && host.mayThrow.has(e.callee)) host.emitPendingCheck();
         out = host.own({ name: host.retainFrame(t, e.type), type: e.type });
       } else {
-        out = host.own({ name: t, type: e.type });
-        if (!invoked && host.mayThrow.has(e.callee)) host.emitPendingCheck(out);
+        // A function that threw answered null: its result has nothing to release on that path.
+        out = { name: t, type: e.type };
+        if (!invoked && !returned && host.mayThrow.has(e.callee)) {
+          if (callee.async || callee.generator !== undefined) host.own(out);
+          host.emitPendingCheck(out);
+          if (!callee.async && callee.generator === undefined) host.own(out);
+        } else host.own(out);
       }
       if (borrowed) {
         host.toFrame(out);
@@ -1925,10 +1944,11 @@ export function typedRefRecipe(host: LlvmEmitterContext, t: IrType): string {
   const key = typeKey(t);
   let recipe = host.typedRefRecipes.get(key);
   if (recipe !== undefined) return recipe;
+  const boxer = classCapsuleBoxer(host, t);
   const adapter = host.liveDynRefAdapter(t);
   const rc = vAdapters(host.shapeHost, t);
   const ctor = typedRefConstructor(host.shapeHost, t);
-  const kind = ctor.endsWith("_traced") ? 2 : ctor.endsWith("_observed") ? 1 : 0;
+  const kind = boxer !== null ? 3 : ctor.endsWith("_traced") ? 2 : ctor.endsWith("_observed") ? 1 : 0;
   // The box binds the same live view eager boxing attaches, so `in`,
   // for-in and Object.keys see the class members.
   const view = liveRefView(adapter);
@@ -1936,7 +1956,7 @@ export function typedRefRecipe(host: LlvmEmitterContext, t: IrType): string {
   host.typedRefRecipes.set(key, recipe);
   host.journal?.allocated(recipe, "typedRefRecipe", [t]);
   host.resolveThunkDefs.push(
-    `${recipe} = internal constant { ptr, ptr, ptr, ${host.sizeType}, ptr, ptr, i32, i32, ptr } { ptr ${rc.retain}, ptr ${rc.release}, ptr ${host.cstr(key)}, ${host.sizeType} ${Buffer.byteLength(key, "utf8")}, ptr @${adapter.snapshot}, ptr ${adapter.commit}, i32 ${kind}, i32 ${view?.code ?? 0}, ptr ${view?.ops ?? "null"} }`,
+    `${recipe} = internal constant { ptr, ptr, ptr, ${host.sizeType}, ptr, ptr, i32, i32, ptr } { ptr ${rc.retain}, ptr ${rc.release}, ptr ${host.cstr(key)}, ${host.sizeType} ${Buffer.byteLength(key, "utf8")}, ptr @${adapter.snapshot}, ptr ${adapter.commit}, i32 ${kind}, i32 ${boxer !== null ? 0 : view?.code ?? 0}, ptr ${boxer ?? view?.ops ?? "null"} }`,
   );
   host.journal?.built();
   return recipe;

@@ -53,6 +53,8 @@ export class NarrowingStability {
   private readonly identifierWrites = new Map<ts.SourceFile, Map<string, ts.Identifier[]>>();
   private readonly widened = new Map<ts.Node, ts.Type | null>();
   private readonly plainContainers = new Map<ts.Node, boolean>();
+  /** By call: the argument its type predicate is about, -1 for `this is T`. */
+  private readonly claims = new Map<ts.Node, number | null>();
 
   constructor(private readonly lowerer: Lowerer) {}
 
@@ -89,6 +91,7 @@ export class NarrowingStability {
     // Explicit assertions (`x!`, `x as T`) are the program's own claim and
     // keep their established stance; only flow narrowing is in question.
     if (this.files === null) return false;
+    if (this.claimed(node)) return true;
     if (ts.isPropertyAccessExpression(node)) {
       const declared = this.declaredPropertyType(node);
       if (declared === null) return false;
@@ -102,6 +105,58 @@ export class NarrowingStability {
       return !this.trusted(node);
     }
     return false;
+  }
+
+  /** The program's own type predicate or assertion function (`x is T`,
+   * `asserts x is T`) is called on this reference: its narrowing is a claim
+   * of the program's, not a test the compiler made, so the read checks it. */
+  claimed(node: ts.Node): boolean {
+    if (this.files === null) return false;
+    const chain = referenceChain(node as ts.Expression);
+    if (chain === null || (chain.links.length === 0 && !ts.isIdentifier(chain.root))) return false;
+    const last = chain.links[chain.links.length - 1];
+    const refKey = last ? `.${last.name}` : (chain.root as ts.Identifier).text;
+    // A constant binding keeps its narrowing inside nested functions.
+    for (let at = node; !ts.isSourceFile(at); ) {
+      at = flowBoundary(at);
+      const facts = this.functionFacts(at);
+      let claimed = facts.claimed.get(chain.key);
+      if (claimed === undefined) {
+        claimed = (facts.refs.get(refKey) ?? []).some(
+          (ref) => referenceKey(ref) === chain.key && this.predicateSubject(ref),
+        );
+        facts.claimed.set(chain.key, claimed);
+      }
+      if (claimed) return true;
+    }
+    return false;
+  }
+
+  /** `ref` is what a call's written type predicate is about. */
+  private predicateSubject(ref: ts.Expression): boolean {
+    let child: ts.Node = ref;
+    let parent: ts.Node = ref.parent!;
+    while (skipOuter(parent as ts.Expression) !== parent) [child, parent] = [parent, parent.parent!];
+    const receiver = ts.isPropertyAccessExpression(parent) && parent.expression === child;
+    const call = receiver ? parent.parent : parent;
+    if (!ts.isCallExpression(call) || (receiver && call.expression !== parent)) return false;
+    const index = receiver ? -1 : call.arguments.findIndex((argument) => argument === child);
+    if (!receiver && index < 0) return false;
+    let claim = this.claims.get(call);
+    if (claim === undefined) {
+      const signature = this.lowerer.checker.getResolvedSignature(call);
+      const declaration = signature ? this.lowerer.checker.signatureDeclaration(signature) : undefined;
+      const type = declaration && !this.lowerer.isStdlibFile(declaration.getSourceFile()) ? declaration.type : undefined;
+      claim = null;
+      if (type && ts.isTypePredicateNode(type)) {
+        const { parameterName } = type;
+        claim = ts.isIdentifier(parameterName)
+          ? declaration!.parameters!.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === parameterName.text)
+          : -1;
+      }
+      this.claims.set(call, claim);
+    }
+    return claim === index;
   }
 
   private bindingOf(node: ts.Identifier): ts.Symbol | null {
@@ -537,7 +592,7 @@ export class NarrowingStability {
     let facts = this.facts.get(boundary);
     if (facts) return facts;
     const program = this.program();
-    const found: FunctionFacts = { effects: [], writes: [], loops: [], refs: new Map() };
+    const found: FunctionFacts = { effects: [], writes: [], loops: [], refs: new Map(), claimed: new Map() };
     facts = found;
     this.facts.set(boundary, found);
     const addRef = (key: string, node: ts.Expression): void => {
@@ -792,6 +847,8 @@ interface FunctionFacts {
   loops: ts.Node[];
   /** References by final name (`.name` for members), in source order. */
   refs: Map<string, ts.Expression[]>;
+  /** By reference: whether a type predicate is called on it here. */
+  claimed: Map<string, boolean>;
 }
 
 interface ReferenceChain {

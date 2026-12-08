@@ -91,6 +91,8 @@ ScrStr *scr_process_platform(void); /* +1 interned ("darwin", "linux", ...) */
 /* Whether OpenSSL, as Node 24 links it, names a digest `name` (its names,
  * aliases and object identifiers, case-insensitively). */
 bool scr_digest_known(const char *name, size_t len);
+/* Throws process.cwd()'s error for an errno; does nothing while another throw is pending. */
+void scr_cwd_throw(int e);
 ScrStr *scr_process_cwd(void);      /* +1 fresh (getcwd) */
 
 /* Adds (or removes) a 'resize' listener on the process output stream of
@@ -208,6 +210,9 @@ bool scr_process_kill_dyn(const ScrDyn *pid, const ScrDyn *signal);
 /* fflush stdout, then _Exit((int)code): no atexit handlers run — the RC
  * audit is deliberately skipped (exiting mid-program leaves live values). */
 void scr_process_exit(double code);
+/* A counted build (profile/functions.ts): `counts` is one program's counters, `table` the JSON naming them. When the
+ * process ends they are written to <SCRIPTC_PROFILE_OUT>/<pid>.counts, if that is set. Called before main. */
+void scr_count_functions(const char *table, const uint64_t *counts, int32_t count);
 /* process.abort(): flush the program's output, then terminate by SIGABRT.
  * Node's stack-trace dump is not reproduced (it names Node's addresses). */
 void scr_process_abort(void);

@@ -38,6 +38,26 @@ export interface WasmGcHostOptions {
   importModule?: (key: string) => Promise<unknown>;
   /** Browser target: import.meta.env (Vite's build-time env, supplied at load). */
   env?: Record<string, unknown>;
+  /** Globals the module reads that its realm keeps out of the global object, by name: a loader's own scope (a CommonJS
+   * module's `require`, `__dirname`, `__filename`; Electron's sandboxed preload gets `process` and `require` as
+   * arguments of its wrapper). The module's reads of these names answer from here, and `typeof` sees them. */
+  globals?: Record<string, unknown>;
+  /** How compiled arrays and records reach a host function as arguments. "live" (the default): as their facades, one
+   * Proxy per value, so the callee reads and writes the compiled value itself. "copy": as plain arrays and objects of
+   * their present elements and fields, recursively (and a page object or array holding one is copied around it), for a
+   * realm whose native bindings take plain values: Electron's (gin) and Node's C++ conversions test IsArray, which a
+   * Proxy fails (`utilityProcess.fork(path, [])` throws "Invalid value for args"), read options through conversions that
+   * do not see a Proxy's fields (a BrowserWindow's webPreferences: the page then runs no script), and refuse to clone one
+   * (`parentPort.postMessage` throws "An object could not be cloned"). The callee gets a snapshot: its writes do not
+   * reach the compiled value. Functions, class instances and other host values pass as they are; a value stored on a
+   * page object (`o.k = v`) stays its live facade. */
+  values?: "live" | "copy";
+  /** import.meta.url (default: the page's location, else empty). A loader outside a page (Electron's main process,
+   * Node) passes the module's own file URL, so `new URL("./x", import.meta.url)` finds files beside it. */
+  url?: string;
+  /** import.meta.filename and import.meta.dirname, which a page has not: a Node loader passes its module's own. */
+  filename?: string;
+  dirname?: string;
   /** instantiateWasmGc and a module built threads=shared (docs/capabilities.md §4.4). auto (the default) and shared
    * run it on a shared memory (`memory`, else one the host makes), refusing where this engine or page cannot share
    * memory; off refuses it. shared refuses a module built without threads. A module built without threads loads as
@@ -179,6 +199,10 @@ export interface WasmGcHostState {
   stopTimers?: () => void;
   /** Wasm exports the JS bridge calls back into (closure invokers, jsSettle). */
   exports?: Record<string, unknown>;
+  /** values "copy": the arguments from index `from` on as plain data (WasmGcHostOptions.values). */
+  plainArgs?: (args: unknown[], from: number) => unknown[];
+  /** values "copy": a value a compiled function returns to JavaScript, as plain data. */
+  plainValue?: (v: unknown) => unknown;
 }
 
 export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHostState = {}): Record<string, unknown> {
@@ -357,6 +381,29 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   host["bytes.track"] = (owner: object, base: number) => { registry.register(owner, base, owner); return null; };
   // A retained FFI span: the callee keeps the pointer, so the storage is never freed.
   host["bytes.pin"] = (owner: object) => { registry.unregister(owner); };
+  // The weak library's tables (weak-ids.ts): compiled objects by number. The registry's callback only queues the number
+  // of a collected one; compiled code takes it with weak.dead.
+  interface WeakEntry { table: WeakTable; id: number; ref: { deref(): object | undefined } }
+  interface WeakTable { live: Map<number, WeakEntry>; gone: number[] }
+  const weakTables: WeakTable[] = [];
+  const weakGlobals = globalThis as unknown as { WeakRef: new (target: object) => WeakEntry["ref"]; FinalizationRegistry: new (cb: (entry: WeakEntry) => void) => { register(target: object, held: WeakEntry): void } };
+  let weakRegistry: { register(target: object, held: WeakEntry): void } | undefined;
+  host["weak.open"] = () => weakTables.push({ live: new Map(), gone: [] }) - 1;
+  host["weak.hold"] = (table: number, id: number, target: object) => {
+    const t = weakTables[table]!, entry: WeakEntry = { table: t, id, ref: new weakGlobals.WeakRef(target) };
+    t.live.set(id, entry);
+    // An entry that another one replaced is not reported.
+    weakRegistry ??= new weakGlobals.FinalizationRegistry(dead => {
+      if (dead.table.live.get(dead.id) !== dead) return;
+      dead.table.live.delete(dead.id);
+      dead.table.gone.push(dead.id);
+    });
+    weakRegistry.register(target, entry);
+  };
+  host["weak.has"] = (table: number, id: number) => (weakTables[table]!.live.get(id)?.ref.deref() === undefined ? 0 : 1);
+  host["weak.find"] = (table: number, id: number) => weakTables[table]!.live.get(id)!.ref.deref()!;
+  host["weak.dead"] = (table: number) => weakTables[table]!.gone.pop() ?? NaN;
+  host["weak.size"] = (table: number) => weakTables[table]!.live.size;
   const kinds = [Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array];
   // Engine views over the module memory. A resizable buffer keeps views
   // valid across memory.grow; each compiled array maps to one view (identity)
@@ -485,14 +532,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     new Ctor(at.buffer, at.start, len).set(v);
   };
   // text.utf8(base, n, ignoreBOM): a whole buffer's UTF-8 as one string (TextDecoder, non-fatal: WHATWG replacement),
-  // instead of the module's decoder building it a code point at a time. A shared memory's view is copied first
-  // (TextDecoder refuses shared buffers). The native host has no such import: its builds keep the module's decoder.
+  // instead of the module's decoder building it a code point at a time. A shared or resizable memory's view is
+  // copied first (a browser's TextDecoder refuses both). The native host has no such import: its builds keep the module's decoder.
   const utf8Decoders: { decode(v: Uint8Array): string }[] = [];
   host["text.utf8"] = (base: number, n: number, ignoreBOM: number) => {
     const at = span(base, n);
     const view = new Uint8Array(at.buffer, at.start, n);
     const decoder = utf8Decoders[ignoreBOM ? 1 : 0] ??= new TextDecoder("utf-8", { ignoreBOM: !!ignoreBOM });
-    return decoder.decode(isShared(at.buffer) ? view.slice() : view);
+    return decoder.decode(isShared(at.buffer) || (at.buffer as ArrayBuffer & { resizable?: boolean }).resizable === true ? view.slice() : view);
   };
   host["bytes.copyIn"] = (v: ArrayBufferView, base: number, shift: number) => {
     // A multiply, not `<<`: a byte length past 2 GiB must not wrap negative either.
@@ -584,7 +631,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       let f = typedFns.get(closure);
       if (!f) {
         const run = state.exports![invoker] as (c: unknown, ...a: unknown[]) => unknown;
-        f = (...args: unknown[]) => reflectApply(run, undefined, joined([closure], args));
+        f = (...args: unknown[]) => { const r = reflectApply(run, undefined, joined([closure], args)); return state.plainValue ? state.plainValue(r) : r; };
         typedFns.set(closure, f);
         typedFnClosures.set(f, closure);
       }
@@ -723,6 +770,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const syncSealed = (t: object, ref: object) => {
       // (dynFacadeOwnKeys answers the keys as the page sees them; the exports take them in key form.)
       for (const k of each(x.dynFacadeOwnKeys(ref) as string[])) { const s = keyForm(k), a = x.dynFacadeAttrs(ref, s) as number; if (a >= 0) Reflect.defineProperty(t, k, descOf(ref, s, a)); }
+      // Symbol keys too (a module namespace has Symbol.toStringTag).
+      for (const s of each((x.dynFacadeOwnSymbols?.(ref) ?? []) as string[])) { const a = x.dynFacadeAttrs(ref, s) as number; if (a >= 0) Reflect.defineProperty(t, K(s), descOf(ref, s, a)); }
       // A non-extensible target's prototype can no longer change, and getPrototypeOf must answer exactly it: give it the compiled object's own.
       Reflect.setPrototypeOf(t, x.dynFacadeProto(ref) as object | null);
       Reflect.preventExtensions(t);
@@ -1350,15 +1399,17 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // A compiled function's call from the page. A pre-classified invoker
   // (`@d`) takes this and the first four arguments in toDyn's encoding.
   const dynInvoker = (closure: object, invoker: string): ((t: unknown, a: unknown[]) => unknown) => {
+    // values "copy": what the function returns to JavaScript is plain data too (state.plainValue).
+    const out = (r: unknown): unknown => (state.plainValue ? state.plainValue(r) : r);
     if (!invoker.endsWith("@d")) {
       const run = state.exports![invoker] as (c: unknown, t: unknown, a: unknown[]) => unknown;
-      return (t, a) => run(closure, t, a);
+      return (t, a) => out(run(closure, t, a));
     }
     const run = state.exports![invoker] as (c: unknown, t: unknown, n: number, a0: unknown, a1: unknown, a2: unknown, a3: unknown, a: unknown[]) => unknown;
     return (t, a) => {
       const n = a.length;
       // A construction (CONSTRUCT as this) passes the count as -1 - n, no receiver.
-      return run(closure, t === CONSTRUCT ? null : toDyn(t), t === CONSTRUCT ? -1 - n : n, n > 0 ? toDyn(a[0]) : null, n > 1 ? toDyn(a[1]) : null, n > 2 ? toDyn(a[2]) : null, n > 3 ? toDyn(a[3]) : null, a);
+      return out(run(closure, t === CONSTRUCT ? null : toDyn(t), t === CONSTRUCT ? -1 - n : n, n > 0 ? toDyn(a[0]) : null, n > 1 ? toDyn(a[1]) : null, n > 2 ? toDyn(a[2]) : null, n > 3 ? toDyn(a[3]) : null, a));
     };
   };
   Object.assign(host, {
@@ -1745,6 +1796,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // `new Error()` until assigned, and `name` is enumerable only when the program assigned it.
     "js.errorShape": (struct: object, e: any, nameOwn: number, nameEnumerable: number, messageOwn: number) => {
       const name = e.name;
+      // One the program defined as not configurable stays as it is.
+      if (Object.getOwnPropertyDescriptor(e, "name")?.configurable === false) return;
       if (nameOwn) Object.defineProperty(e, "name", { value: name, writable: true, configurable: true, enumerable: nameEnumerable !== 0 });
       else if (Object.prototype.hasOwnProperty.call(e, "name")) { delete e.name; if (e.name !== name) Object.defineProperty(e, "name", { value: name, writable: true, configurable: true, enumerable: false }); }
       if (!messageOwn && Object.prototype.hasOwnProperty.call(e, "message")) { const msg = e.message; delete e.message; if (e.message !== msg) Object.defineProperty(e, "message", { value: msg, writable: true, configurable: true, enumerable: false }); }
@@ -1757,6 +1810,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.errorSetProp": (struct: object, e: any, key: string, value: unknown) => { Object.defineProperty(e, key, { value, writable: true, enumerable: false, configurable: true }); },
     "js.errorOwnHas": (struct: object, k: string) => { const e = errorObjects.get(struct); return e !== undefined && Object.prototype.hasOwnProperty.call(e, k) ? 1 : 0; },
     "js.errorOwnGet": (struct: object, k: string) => (errorObjects.get(struct) as any)?.[k],
+    // `error[k] = v` (name, message, stack) and Object.defineProperty(error, k, d) on a compiled error's page form.
+    "js.errorAssign": (e: any, k: string, v: string) => { e[k] = v; },
+    "js.errorDefine": (e: any, k: string, d: PropertyDescriptor) => { Object.defineProperty(e, k, d); return Object.prototype.propertyIsEnumerable.call(e, k) ? 1 : 0; },
     "js.traceError": (msg: string) => { console.error(`[wasmgc trace] ${msg}\n${new Error().stack}`); },
     "js.symFor": (s: string) => Symbol.for(s), "js.symWellKnown": (n: string) => (Symbol as any)[n],
     "js.push": (a: any[], v: any) => { a[a.length] = v; }, "js.pushHole": (a: any[]) => { a.length += 1; }, "js.pushAll": (a: any[], v: any) => { const items = spreadArguments([], v, "v"); for (let i = 0; i < items.length; i++) a[a.length] = items[i]; },
@@ -2058,7 +2114,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // import.meta for compiled modules: env (Vite's build-time values), the
   // page's URL, and no HMR.
   const page = (globalThis as { location?: { href: string } }).location?.href ?? "";
-  (globalThis as Record<string, unknown>)["__wasmgcImportMeta"] = { env: opts.env ?? {}, url: page, hot: undefined };
+  (globalThis as Record<string, unknown>)["__wasmgcImportMeta"] = { env: opts.env ?? {}, url: opts.url ?? page, hot: undefined, filename: opts.filename, dirname: opts.dirname };
   // import(key) of a module outside the program: a lazy loader when the page gives one (module evaluation at
   // import() time, as JS), else a provided namespace, else a rejected promise (a failed import, catchable as in JS).
   host["island.importDyn"] = (key: string, target: unknown) => {
@@ -2137,6 +2193,65 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         return Reflect.apply(f, this, arguments as unknown as ArrayLike<unknown>);
       };
     }
+  }
+  // values "copy" (WasmGcHostOptions.values): the arguments of every call into the host as plain data. A compiled
+  // record or array (its facade) becomes a plain object or array of its present fields; a page object or array is copied
+  // only around a compiled value it holds, so page identity is kept wherever no compiled value is in it.
+  if (opts.values === "copy") {
+    const plainOf = (v: unknown, seen: Map<object, unknown>): unknown => {
+      if (v === null || typeof v !== "object") return v;
+      const known = seen.get(v);
+      if (known !== undefined) return known;
+      const isArr = Array.isArray(v);
+      if (!isArr) { const p = Object.getPrototypeOf(v); if (p !== Object.prototype && p !== null) return v; }
+      const src = v as Record<string | number, unknown>;
+      if (!isFacade(v)) {
+        seen.set(v, v);
+        const keys = isArr ? null : Object.keys(v);
+        const n = isArr ? (v as unknown[]).length : keys!.length;
+        let out: Record<string | number, unknown> | null = null;
+        for (let i = 0; i < n; i++) {
+          const k = isArr ? i : keys![i]!, x = src[k], y = plainOf(x, seen);
+          if (y !== x && out === null) {
+            out = isArr ? (v as unknown[]).slice(0, i) as unknown as Record<number, unknown> : {};
+            if (!isArr) for (let j = 0; j < i; j++) out[keys![j]!] = src[keys![j]!];
+          }
+          if (out !== null) out[k] = y;
+        }
+        if (out === null) return v;
+        seen.set(v, out);
+        return out;
+      }
+      const out: Record<string | number, unknown> = isArr ? [] as unknown as Record<number, unknown> : {};
+      seen.set(v, out);
+      if (isArr) {
+        const n = (v as unknown[]).length;
+        for (let i = 0; i < n; i++) if (i in (v as object)) out[i] = plainOf(src[i], seen);
+        (out as unknown as unknown[]).length = n;
+      } else for (const k of Object.keys(v)) out[k] = plainOf(src[k], seen);
+      return out;
+    };
+    const plainArgs = (args: unknown[], from: number): unknown[] => {
+      let out: unknown[] | null = null;
+      const seen = new Map<object, unknown>();
+      for (let i = from; i < args.length; i++) {
+        const x = args[i], y = plainOf(x, seen);
+        if (y !== x) (out ??= args.slice())[i] = y;
+      }
+      return out ?? args;
+    };
+    state.plainArgs = plainArgs;
+    // A value a compiled function returns to JavaScript (a promise: its result), as plain data.
+    state.plainValue = (v: unknown): unknown => (v instanceof Promise ? v.then((x) => plainOf(x, new Map())) : plainOf(v, new Map()));
+    const wrap = (name: string, plain: (a: unknown[]) => unknown[]): void => {
+      const f = host[name] as ((...a: unknown[]) => unknown) | undefined;
+      if (typeof f === "function") host[name] = function (this: unknown, ...a: unknown[]) { return reflectApply(f, this, plain(a)); };
+    };
+    const inList = (a: unknown[], i: number): unknown[] => { const list = a[i]; if (!Array.isArray(list)) return a; const p = plainArgs(list, 0); return p === list ? a : joined(a.slice(0, i), [p], a.slice(i + 1)); };
+    wrap("js.apply", (a) => inList(a, 2));
+    wrap("js.callSpread", (a) => plainArgs(inList(a, 1), 2));
+    wrap("js.callMethodSpread", (a) => plainArgs(inList(a, 2), 3));
+    for (const n of [1, 2, 3]) wrap(`js.sinkMethod.${n}`, (a) => plainArgs(a, 2));
   }
   // SCRIPTC_WASMGC_NATIVE_SIM_TRACE=1 (tests only, with NATIVE_SIM): name every import handed a compiled (opaque) value.
   if (NATIVE_SIM && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NATIVE_SIM_TRACE"] === "1") {
@@ -3080,14 +3195,21 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     if (!host || !states.has(mod === "host" ? "" : mod.replace(/:host$/, "")) || host[name]) continue;
     const arityOp = (op: string) => {
       const match = /^js\.(callMethod|callFn|callFnThis|construct|objLit|arrLit|dcall)\.(\d+)$/.exec(op);
-      return match ? FIXED_ARITY_OPS[match[1]!]?.[Number(match[2])] ?? ARITY_OPS[match[1]!] : undefined;
+      const f = match ? FIXED_ARITY_OPS[match[1]!]?.[Number(match[2])] ?? ARITY_OPS[match[1]!] : undefined;
+      // values "copy": a call's arguments (after its callee, receiver and key) as plain data.
+      const plain = states.get(mod === "host" ? "" : mod.replace(/:host$/, ""))?.plainArgs;
+      const from = match ? ({ callMethod: 2, callFn: 1, callFnThis: 2, construct: 1, dcall: 2 } as Record<string, number>)[match[1]!] : undefined;
+      if (f === undefined || plain === undefined || from === undefined) return f;
+      return function (this: unknown, ...a: unknown[]) { return reflectApply(f as (...x: unknown[]) => unknown, this, plain(a, from)); };
     };
     // `<name>@d<arity>`: <name> with its result pre-classified (js.toDyn).
     // `js.global.<name>`: a typed read of one page global (host-ABI §7).
+    const supplied = namespaces[mod === "host" ? "" : mod.replace(/:host$/, "")]?.globals;
     const pageGlobalRead = (op: string): (() => unknown) | undefined => {
       const global = /^js\.global\.(.+)$/.exec(op);
       if (!global) return undefined;
       const key = global[1]!;
+      if (supplied !== undefined && Object.prototype.hasOwnProperty.call(supplied, key)) { const v = supplied[key]; return () => v; }
       // NATIVE_SIM: the native host has no page ECMAScript builtins to read (host-ABI §7 answers null); compiled code must not ask.
       if (NATIVE_SIM && NATIVE_ABSENT_GLOBALS.has(key)) return () => undefined;
       return key === "console" ? () => consoleView((globalThis as Record<string, unknown>)[key]) : () => (globalThis as Record<string, unknown>)[key];
@@ -3102,6 +3224,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     const typeofGlobal = /^js\.typeofGlobal\.(.+)$/.exec(name);
     if (typeofGlobal) {
       const key = typeofGlobal[1]!, of = host["js.typeofGlobalValue"] as (v: unknown) => string;
+      if (supplied !== undefined && Object.prototype.hasOwnProperty.call(supplied, key)) { const v = supplied[key]; host[name] = () => of(v); continue; }
       host[name] = () => of((globalThis as Record<string, unknown>)[key]);
       continue;
     }

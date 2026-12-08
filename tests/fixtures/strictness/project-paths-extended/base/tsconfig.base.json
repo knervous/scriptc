@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    // Relative to this file, not to the config that extends it.
+    "paths": {
+      "@lib/*": ["./lib/*"]
+    }
+    /* A block comment after a paths key that holds a slash and a star. */
+  }
+}

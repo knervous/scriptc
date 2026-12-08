@@ -125,6 +125,18 @@ pub fn parse_float(text: &str) -> f64 {
     s[..i].parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// crypto.subtle.digest's hash of `data`; None for a name it does not have.
+pub fn digest(algorithm: &str, data: &[u8]) -> Option<Vec<u8>> {
+    use sha2::Digest;
+    Some(match algorithm.to_ascii_uppercase().as_str() {
+        "SHA-1" => sha1::Sha1::digest(data).to_vec(),
+        "SHA-256" => sha2::Sha256::digest(data).to_vec(),
+        "SHA-384" => sha2::Sha384::digest(data).to_vec(),
+        "SHA-512" => sha2::Sha512::digest(data).to_vec(),
+        _ => return None,
+    })
+}
+
 /// RFC 9562 version 4 (random) UUID, as crypto.randomUUID() formats it.
 pub fn random_uuid() -> Result<String, String> {
     let mut b = [0u8; 16];

@@ -1180,6 +1180,14 @@ declare module "node:fs" {
   }
   export function statSync(path: string): Stats;
   export function lstatSync(path: string): Stats;
+  /* throwIfNoEntry: false answers undefined for a missing entry (other
+   * failures still throw); true is the plain snapshot. */
+  export function statSync(path: string, options: { bigint?: false; throwIfNoEntry: false }): Stats | undefined;
+  export function statSync(path: string, options: { bigint?: false; throwIfNoEntry?: true }): Stats;
+  export function statSync(path: string, options: { bigint?: false; throwIfNoEntry?: boolean }): Stats | undefined;
+  export function lstatSync(path: string, options: { bigint?: false; throwIfNoEntry: false }): Stats | undefined;
+  export function lstatSync(path: string, options: { bigint?: false; throwIfNoEntry?: true }): Stats;
+  export function lstatSync(path: string, options: { bigint?: false; throwIfNoEntry?: boolean }): Stats | undefined;
   /* The fd pair behind spawn's fd-stdio form: openSync(path, flags) →
    * the raw fd. Numeric flags use an inline OR of the O_* constants. */
   export function openSync(path: string, flags: string): number;
@@ -1360,7 +1368,10 @@ declare module "fs/promises" {
     options?: { mode?: number; encoding?: "utf8" | "utf-8"; flag?: string; [option: string]: unknown },
   ): Promise<void>;
   export function writeFile(path: string, data: string, encoding: "utf8" | "utf-8"): Promise<void>;
+  export function writeFile(path: string, data: Uint8Array): Promise<void>;
   export function mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<void>;
+  export function access(path: string, mode?: number): Promise<void>;
+  export function mkdtemp(prefix: string): Promise<string>;
   export function readdir(path: string): Promise<string[]>;
   export function readdir(
     path: string,
@@ -1372,6 +1383,7 @@ declare module "fs/promises" {
     },
   ): Promise<import("node:fs").Dirent[]>;
   export function rm(path: string): Promise<void>;
+  export function rm(path: string, options: { recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number }): Promise<void>;
   export function stat(path: string): Promise<import("node:fs").Stats>;
   export function statfs(path: string | Uint8Array | URL, options?: import("node:fs").StatFsOptions & { bigint?: false }): Promise<import("node:fs").StatsFs>;
   export function statfs(path: string | Uint8Array | URL, options: import("node:fs").StatFsOptions & { bigint: true }): Promise<import("node:fs").BigIntStatsFs>;

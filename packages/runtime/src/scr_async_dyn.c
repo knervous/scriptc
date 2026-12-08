@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Checked-dynamic ASYNC surfaces (gated — native-toolchain.ts links this TU only when
  * the IR carries the crossing libCalls or dyn dispatch: the scr_dc.c
  * size-class precedent). Everything here rides scr_async.c's public
@@ -18,6 +19,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* scr_dyn_set_then_reader's registration, one per thread (NULL: thenables are not adopted). */
+static SCR_TL ScrDyn *scr_dyn_then_reader;
+extern void (*scr_promise_adopt_hook)(ScrPromise *, ScrDyn *);
 
 #ifdef _WIN32
 #include <process.h>
@@ -1365,7 +1370,7 @@ static bool scr_rejection_custom_to_string(const ScrDyn *value) {
     scr_str_release(key);
     return found;
   }
-  for (const ScrDyn *p = value; p; p = p->prototype)
+  for (const ScrDyn *p = value; p; p = scr_dyn_own_prototype(p))
     if (p->kind == SCR_DYN_OBJ && scr_dyn_obj_get(p, "toString", 8)) return true;
   return false;
 }
@@ -1944,6 +1949,11 @@ static const ScrPromiseReaction scr_dyn_adopt_job = { scr_dyn_adopt_subscribe, s
  * turn after the promise settles, so two turns after a settled one. */
 void scr_promise_resolve_dyn(ScrPromise *destination, ScrDyn *value) {
   if (value->kind != SCR_DYN_PROMISE) {
+    if (scr_dyn_then_reader) {
+      scr_dyn_promise_resolve_with(destination, value);
+      scr_dyn_release(value);
+      return;
+    }
 #ifdef SCR_NODE_ISLANDS
     /* An island object may be a thenable (scr_dyn_thenable_function): the
      * resolution adopts it, as it adopts a promise. */
@@ -2091,10 +2101,20 @@ void scr_resolve_adopt(ScrClosure *resolve, ScrPromise *source) {
 /* `await v` where v is a CHECKED-DYNAMIC value: a dyn promise adopts
  * (the boxed promise awaits — rejections re-throw); every other kind is
  * JS's await-of-a-non-thenable — one microtask hop, the value itself
- * (+1). Thenable ADOPTION (a plain object carrying a then method) is not
- * modeled — SEMANTICS.md. */
+ * (+1). Thenable ADOPTION (a plain object carrying a then method) needs a
+ * registered `then` reader (scr_dyn_set_then_reader) — SEMANTICS.md. */
 ScrDyn *scr_await_dyn_value(ScrDyn *v) {
   if (v->kind == SCR_DYN_PROMISE) return scr_await_dyn(v->v.promise);
+  if (scr_dyn_then_reader) {
+    ScrDyn *operand = scr_dyn_await_operand(v);
+    ScrDyn *out = NULL;
+    if (operand->kind == SCR_DYN_PROMISE) {
+      out = scr_await_dyn(operand->v.promise);
+      scr_dyn_release(operand);
+      return out;
+    }
+    scr_dyn_release(operand);
+  }
   scr_await_hop();
   return scr_dyn_retain(v);
 }
@@ -3255,6 +3275,7 @@ static void scr_dyn_thenable_schedule(ScrPromise *target, const ScrDyn *thenable
  * instances read through `reader`, the compiled property dispatch (no
  * reader: their own fields only). */
 ScrDyn *scr_dyn_thenable_function(const ScrDyn *value, const ScrDyn *reader) {
+  if (!reader || reader->kind != SCR_DYN_FUNC) reader = scr_dyn_then_reader;
 #ifdef SCR_NODE_ISLANDS
   /* An island object or function: V8 reads its `then`, and a callable one
    * makes it a thenable like any other. The thenable job calls it in Node
@@ -3426,6 +3447,33 @@ void scr_dyn_promise_resolve_with(ScrPromise *target, ScrDyn *value) {
   scr_dyn_resolve_value(target, value, NULL);
 }
 
+/* A native page program with untyped values registers how compiled code
+ * reads a value's `then` (class methods included), and from then on every
+ * resolution and await adopts thenables as JavaScript does. */
+void scr_dyn_set_then_reader(ScrDyn *reader) {
+  ScrDyn *old = scr_dyn_then_reader;
+  scr_dyn_then_reader = scr_dyn_retain(reader);
+  scr_dyn_release(old);
+  scr_promise_adopt_hook = scr_dyn_promise_resolve_with;
+}
+
+/* What `await v` waits on (+1): a promise adopting the thenable `v`, or `v`. */
+ScrDyn *scr_dyn_await_operand(ScrDyn *v) {
+  if (v->kind != SCR_DYN_PROMISE && scr_dyn_then_reader) {
+    ScrDyn *then = scr_dyn_thenable_function(v, NULL);
+    if (then || scr_exc_pending()) {
+      ScrPromise *adopting = scr_promise_new();
+      if (then) scr_dyn_thenable_schedule(adopting, v, then, NULL);
+      else scr_promise_reject_pending(adopting);
+      ScrDyn *out = scr_dyn_new_promise(adopting);
+      scr_promise_release(adopting);
+      scr_dyn_release(then);
+      return out;
+    }
+  }
+  return scr_dyn_retain(v);
+}
+
 static void scr_dyn_settled_store(ScrArr *a, double i, ScrPromise *src) {
   ScrDyn *record = scr_dyn_new_obj();
   bool fulfilled = !scr_promise_is_rejected(src);
@@ -3497,6 +3545,61 @@ ScrPromise *scr_dyn_promise_all_settled(const ScrDyn *entries, const ScrDyn *rea
 
 ScrPromise *scr_dyn_promise_any(const ScrDyn *entries, const ScrDyn *reader) {
   return scr_dyn_promise_combine(entries, reader, SCR_COMBINE_ANY);
+}
+
+/* A promise and the untyped functions that settle it once. */
+static ScrPromise *scr_dyn_promise_settlers(ScrDyn **resolve, ScrDyn **reject) {
+  ScrPromise *out = scr_promise_new();
+  ScrDynThenState *state = malloc(sizeof *state);
+  if (!state) scr_ad_oom();
+  *state = (ScrDynThenState){ .rc = 1, .promise = scr_promise_retain(out) };
+  ScrBox *box = scr_box_new_obj(scr_dyn_then_state_retain_v, scr_dyn_then_state_release_v, NULL);
+  scr_box_set_ref(box, state); /* the creation reference moves in */
+  *resolve = scr_dyn_then_function(box, scr_dyn_then_resolve_call);
+  *reject = scr_dyn_then_function(box, scr_dyn_then_reject_call);
+  scr_box_release(box);
+  return out;
+}
+
+/* Promise.race over checked-dynamic entries: the first to settle settles
+ * the result, through one resolve and reject pair. */
+ScrPromise *scr_dyn_promise_race(const ScrDyn *entries, const ScrDyn *reader) {
+  ScrDyn *resolve, *reject;
+  ScrPromise *out = scr_dyn_promise_settlers(&resolve, &reject);
+  for (size_t i = 0; i < entries->v.arr.len; i++) {
+    ScrPromise *source = scr_dyn_promise_entry(NULL, entries->v.arr.items[i], reader);
+    scr_dyn_release(scr_dyn_promise_then(source, resolve, reject, NULL));
+    scr_promise_release(source);
+  }
+  scr_dyn_release(resolve);
+  scr_dyn_release(reject);
+  return out;
+}
+
+/* new Promise(executor): the executor runs now with the resolve and reject
+ * functions, and what it throws rejects the promise. NULL with a TypeError
+ * pending when it is not a function. */
+ScrPromise *scr_dyn_promise_construct(ScrDyn *executor) {
+  if (!scr_dyn_is_callable(executor)) {
+    static const char message[] = "Promise resolver is not a function";
+    scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
+    return NULL;
+  }
+  ScrDyn *args[2];
+  ScrPromise *out = scr_dyn_promise_settlers(&args[0], &args[1]);
+  ScrDyn *result = scr_dyn_call(executor, args, 2, "executor");
+  if (!result && scr_exc_pending()) {
+    ScrDynThenState *state = scr_box_get_ref(args[1]->v.fn.clo->caps[0]);
+    if (!state->called) {
+      state->called = true;
+      scr_promise_reject_pending(out);
+    } else scr_caught_release(scr_exc_take());
+    scr_dyn_then_state_release_v(state);
+  }
+  scr_dyn_release(result);
+  scr_dyn_release(args[0]);
+  scr_dyn_release(args[1]);
+  return out;
 }
 
 /* The checked native WebCrypto digest entry keeps promise and ArrayBuffer results native. */

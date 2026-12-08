@@ -79,8 +79,30 @@ use thread_local::ThreadLocal;
 #[derive(Clone, Debug, PartialEq)]
 pub struct UserAgentStylesheet(DocumentStyleSheet);
 
+/// [fork] Stylo's optional features. A function of its own, since the default stylesheet is parsed (once) while a
+/// document's config is made, before the document: parsed without them, it lost its `appearance: auto`s.
+fn turn_on_style_features() {
+    style_config::set_pref!("layout.grid.enabled", true);
+    style_config::set_pref!("layout.flexbox.balance", true);
+    style_config::set_pref!("layout.unimplemented", true);
+    style_config::set_pref!("layout.columns.enabled", true);
+    style_config::set_pref!("layout.css.basic-shape-shape.enabled", true);
+    style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
+    style_config::set_pref!("layout.css.progress-function.enabled", true);
+    // [fork] `:has()` (servo Stylo parses it only with this pref; without it every rule using it is
+    // dropped). Its invalidation on DOM changes is mutator.rs `invalidate_relative_selector_anchors`.
+    if std::env::var_os("BLITZ_NO_HAS").is_none() {
+        style_config::set_pref!("layout.css.has-selector.enabled", true);
+    }
+    style_config::set_pref!("layout.variable_fonts.enabled", true);
+    #[cfg(feature = "writing-mode")]
+    style_config::set_pref!("layout.writing-mode.enabled", true);
+    style_config::set_pref!("layout.threads", -1);
+}
+
 impl UserAgentStylesheet {
     pub fn parse(css: &str) -> Self {
+        turn_on_style_features();
         let lock = SharedRwLock::read_only();
         let data = Stylesheet::from_str(
             css,
@@ -225,6 +247,10 @@ pub enum DocumentEvent {
     },
 }
 
+/// [fork] An embedder's hit through a drawable canvas: (document, canvas, x, y in its border box) to the element drawn
+/// there and the point in its border box (`BaseDocument::set_drawable_hit`).
+pub type DrawableHit = fn(&BaseDocument, NodeId, f32, f32) -> Option<(NodeId, f32, f32)>;
+
 pub struct BaseDocument {
     /// ID of the document
     id: usize,
@@ -324,6 +350,9 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
+    /// [fork] Elements whose CSS animations were canceled because an ancestor had `display: none`: restyled with their
+    /// animations started afresh once none has (stylo.rs `resolve_stylist`).
+    pub(crate) suspended_animations: Vec<NodeId>,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
     /// [fork] Paint damage tracking (layout/paint_damage.rs).
     pub(crate) paint_damage: crate::layout::paint_damage::PaintDamageState,
@@ -341,6 +370,8 @@ pub struct BaseDocument {
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
     pub(crate) stylesheet_generation: u64,
+    /// [fork] The elements given a shadow root (shadow.rs).
+    pub(crate) shadow_hosts: Vec<NodeId>,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
     /// Nodes that contain sub documents
@@ -401,6 +432,10 @@ pub struct BaseDocument {
     pub(crate) dirty_svgs: std::collections::HashSet<NodeId>,
     /// [fork] The editing caret an embedder placed (caret.rs), drawn by blitz-paint.
     pub(crate) editing_caret: Option<crate::caret::EditingCaret>,
+    /// [fork] An embedder's hit through a drawable canvas (`set_drawable_hit`): given the canvas and the point in its
+    /// border box (CSS px), the element the page drew there and the point in that element's border box. `:hover`
+    /// follows it, as the embedder's clicks do.
+    pub(crate) drawable_hit: Option<DrawableHit>,
     /// [fork] The caret's blink is in its off phase (caret.rs `set_caret_blink_off`): neither the editing caret
     /// nor a focused text input's caret is drawn.
     pub(crate) caret_blink_off: bool,
@@ -448,22 +483,7 @@ impl BaseDocument {
         let font_ctx = Arc::new(Mutex::new(font_ctx));
 
         // Make sure we turn on stylo features *before* creating the Stylist
-        style_config::set_pref!("layout.grid.enabled", true);
-        style_config::set_pref!("layout.flexbox.balance", true);
-        style_config::set_pref!("layout.unimplemented", true);
-        style_config::set_pref!("layout.columns.enabled", true);
-        style_config::set_pref!("layout.css.basic-shape-shape.enabled", true);
-        style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
-        style_config::set_pref!("layout.css.progress-function.enabled", true);
-        // [fork] `:has()` (servo Stylo parses it only with this pref; without it every rule using it is
-        // dropped). Its invalidation on DOM changes is mutator.rs `invalidate_relative_selector_anchors`.
-        if std::env::var_os("BLITZ_NO_HAS").is_none() {
-            style_config::set_pref!("layout.css.has-selector.enabled", true);
-        }
-        style_config::set_pref!("layout.variable_fonts.enabled", true);
-        #[cfg(feature = "writing-mode")]
-        style_config::set_pref!("layout.writing-mode.enabled", true);
-        style_config::set_pref!("layout.threads", -1);
+        turn_on_style_features();
 
         let viewport = config.viewport.unwrap_or_default();
         let media_type = config.media_type.unwrap_or_else(MediaType::screen);
@@ -516,6 +536,7 @@ impl BaseDocument {
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
+            shadow_hosts: Vec::new(),
             font_ctx,
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
@@ -529,6 +550,7 @@ impl BaseDocument {
             active_node_id: None,
             mousedown_node_id: None,
             has_active_animations: false,
+            suspended_animations: Vec::new(),
             subdoc_is_animating: false,
             has_canvas: false,
             paint_damage: Default::default(),
@@ -563,6 +585,7 @@ impl BaseDocument {
             native_surfaces: Default::default(),
             dirty_svgs: Default::default(),
             editing_caret: None,
+            drawable_hit: None,
             caret_blink_off: false,
             resolved_generation: None,
             animation_clock: f64::NEG_INFINITY,
@@ -669,6 +692,11 @@ impl BaseDocument {
     pub fn get_focussed_node_id(&self) -> Option<NodeId> {
         self.focus_node_id
             .or(self.try_root_element().map(|el| el.id))
+    }
+
+    /// The node that has the focus, without the fallback to the root element.
+    pub fn focus_owner(&self) -> Option<NodeId> {
+        self.focus_node_id
     }
 
     pub fn mutate<'doc>(&'doc mut self) -> DocumentMutator<'doc> {
@@ -802,7 +830,11 @@ impl BaseDocument {
     /// containing blocks', each about its box), as `getBoundingClientRect` reports it and as painting and
     /// hit-testing place the box: a `left: 50%; transform: translateX(-50%)` panel is where it is drawn.
     pub fn transformed_client_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
-        let rect = self.get_client_bounding_rect(node_id)?;
+        Some(self.with_transforms(node_id, self.get_client_bounding_rect(node_id)?))
+    }
+
+    /// [fork] `rect`, a box of `node_id`'s as laid out, where every transform on the way puts it.
+    pub fn with_transforms(&self, node_id: NodeId, rect: BoundingRect) -> BoundingRect {
         let scale = self.viewport.scale_f64();
         let mut r = kurbo::Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
         let mut at = Some(node_id);
@@ -819,7 +851,20 @@ impl BaseDocument {
             }
             at = node.containing_block();
         }
-        Some(BoundingRect { x: r.x0, y: r.y0, width: r.width(), height: r.height() })
+        BoundingRect { x: r.x0, y: r.y0, width: r.width(), height: r.height() }
+    }
+
+    /// [fork] Writes the `style` attribute's text of `node_id` and everything under it, where CSSOM changed the style
+    /// block since (before the markup is read or copied).
+    pub fn sync_style_text(&mut self, node_id: NodeId) {
+        let mut stack = vec![node_id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.nodes.get_mut(id) else { continue };
+            stack.extend(node.children.iter().copied());
+            if let Some(element) = node.element_data_mut() {
+                element.sync_style_text(&self.guard);
+            }
+        }
     }
 
     /// [fork] Re-parses the inline `<svg>` roots whose subtree changed (`dirty_svgs`) from their current markup.
@@ -1083,6 +1128,10 @@ impl BaseDocument {
             for &child in &node.children {
                 self.drop_node_ignoring_parent_with(child, on_drop);
             }
+            // [fork] With a shadow root go its host's light children.
+            if let Some(data) = node.shadow_root_data() {
+                self.drop_node_ignoring_parent_with(data.light, on_drop);
+            }
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
@@ -1148,6 +1197,37 @@ impl BaseDocument {
         true
     }
 
+    /// [fork] Whether Stylo holds a CSS animation or transition that is not canceled on `node_id` (its pseudo-elements
+    /// included) or, with `subtree`, on any of its descendants: the read side of Web Animations' `getAnimations`, which
+    /// an embedder answers with an empty list only when this is false.
+    pub fn has_css_animations(&self, node_id: NodeId, subtree: bool) -> bool {
+        let sets = self.animations.sets.read();
+        sets.iter().any(|(key, set)| {
+            if !(set.has_active_animation() || set.has_active_transition()) {
+                return false;
+            }
+            let mut at = Some(NodeId::from_u64(key.node.0 as u64));
+            while let Some(id) = at {
+                if id == node_id {
+                    return true;
+                }
+                if !subtree {
+                    return false;
+                }
+                at = self.nodes.get(id).and_then(|n| n.parent);
+            }
+            false
+        })
+    }
+
+    /// [fork] Repaints `id` at the next paint though nothing of its style or layout changed: an embedder's content in
+    /// it changed (a canvas's image, blitz-paint `set_canvas_image`).
+    pub fn repaint_node(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.insert_damage(style::selector_parser::RestyleDamage::REPAINT);
+        }
+    }
+
     /// Whether the document has been mutated
     pub fn has_changes(&self) -> bool {
         self.changed_nodes.is_empty()
@@ -1175,7 +1255,14 @@ impl BaseDocument {
             _ => {}
         }
 
-        let children = node.children.clone();
+        // [fork] A shadow host's copy has its light children and no shadow root.
+        let children: ThinVec<NodeId> = node.dom_child_ids().iter().copied().collect();
+        // A template's copy has contents of its own.
+        if let NodeData::Element(elem) = &mut data
+            && let Some(contents) = elem.template_contents
+        {
+            elem.template_contents = Some(self.deep_clone_node(contents));
+        }
 
         // Create new node
         let new_node_id = self.create_node(data);
@@ -1271,7 +1358,8 @@ impl BaseDocument {
 
     pub fn process_style_element(&mut self, target_id: NodeId) {
         let css = self.nodes[target_id].text_content();
-        let css = html_escape::decode_html_entities(&css);
+        let css = html_escape::decode_html_entities(&css).into_owned();
+        let css = self.style_element_css(target_id, css);
         let sheet = self.make_stylesheet(&css, Origin::Author);
         self.add_stylesheet_for_node(sheet, target_id);
     }
@@ -1333,16 +1421,20 @@ impl BaseDocument {
 
     pub fn upsert_stylesheet_for_node(&mut self, node_id: NodeId) {
         let raw_styles = self.nodes[node_id].text_content();
+        let raw_styles = self.style_element_css(node_id, raw_styles);
         let sheet = self.make_stylesheet(raw_styles, Origin::Author);
         self.add_stylesheet_for_node(sheet, node_id);
     }
 
     pub fn add_stylesheet_for_node(&mut self, stylesheet: DocumentStyleSheet, node_id: NodeId) {
-        let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
+        // [fork] A sheet inside a shadow root is the root's (shadow.rs), not the document's.
+        let shadow_root = self.shadow_root_of(node_id);
         self.stylesheet_generation += 1;
-
-        if let Some(old) = old {
-            self.stylist.remove_stylesheet(old, &self.guard.read())
+        if shadow_root.is_none() {
+            let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
+            if let Some(old) = old {
+                self.stylist.remove_stylesheet(old, &self.guard.read())
+            }
         }
 
         // Fetch @font-face fonts
@@ -1360,6 +1452,9 @@ impl BaseDocument {
         // Store data on element
         let element = &mut self.nodes[node_id].element_data_mut().unwrap();
         element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
+        if let Some(root) = shadow_root {
+            return self.add_shadow_stylesheet(root, stylesheet, node_id);
+        }
 
         // TODO: Nodes could potentially get reused so ordering by node_id might be wrong.
         let insertion_point = self
@@ -1444,6 +1539,7 @@ impl BaseDocument {
                 drop(guard);
                 self.stylist
                     .force_stylesheet_origins_dirty(style::stylesheets::OriginSet::all());
+                self.shadow_styles_changed();
             }
             Resource::Image(_kind, width, height, image_data) => {
                 // Create the ImageData and cache it
@@ -1541,7 +1637,7 @@ impl BaseDocument {
             while let Some(id) = at {
                 let Some(node) = self.nodes.get(id) else { break };
                 if node.is_element() {
-                    self.paint_damage.note_own(id);
+                    self.paint_damage.note_own(id, crate::layout::damage::CONTENT_DAMAGE);
                     break;
                 }
                 at = node.parent;
@@ -1875,10 +1971,12 @@ impl BaseDocument {
         while let Some(n) = at {
             let Some(node) = self.nodes.get(n) else { break };
             let parent = node.parent;
+            // A shadow host matches `:focus` too while its tree holds the focus.
+            let states = if n != id && node.own_shadow_root().is_some() { ElementState::FOCUS_WITHIN | ElementState::FOCUS } else { ElementState::FOCUS_WITHIN };
             if node.is_element() {
-                self.snapshot_node_and(n, ElementState::FOCUS_WITHIN, |node| {
+                self.snapshot_node_and(n, states, |node| {
                     if let Some(data) = node.element_data_mut() {
-                        data.element_state.set(ElementState::FOCUS_WITHIN, on);
+                        data.element_state.set(states, on);
                     }
                     node.mark_ancestors_dirty();
                 });
@@ -2038,6 +2136,24 @@ impl BaseDocument {
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
     /// thumb under the point (shares the traversal, so it costs nothing
     /// extra).
+    /// [fork] The hit test of `node_id`'s subtree at (x, y) in its own border box ([`Node::hit_subtree`]): a
+    /// drawable canvas's embedder tests a child the page drew there. Layout should be resolved first.
+    pub fn hit_subtree(&self, node_id: NodeId, x: f32, y: f32) -> Option<HitResult> {
+        self.get_node(node_id)?.hit_subtree(x, y, self.viewport().scale_f64())
+    }
+
+    /// [fork] What was damaged under a drawable canvas since the last take (`Node::drawable_changes`: drawable
+    /// elements, or the canvas's children that hold a change outside any), emptied: the embedder's `paint` event and
+    /// its changedElements. Empty for any other node.
+    pub fn take_drawable_changes(&self, node_id: NodeId) -> Vec<NodeId> {
+        self.get_node(node_id).map(|n| std::mem::take(&mut *n.drawable_changes.borrow_mut())).unwrap_or_default()
+    }
+
+    /// [fork] Whether `node_id` is a drawable canvas ([`Node::is_drawable_canvas`]).
+    pub fn is_drawable_canvas(&self, node_id: NodeId) -> bool {
+        self.get_node(node_id).is_some_and(|node| node.is_drawable_canvas())
+    }
+
     pub(crate) fn hit_with_scrollbar(
         &self,
         x: f32,
@@ -2058,6 +2174,25 @@ impl BaseDocument {
         (hit, scrollbar)
     }
 
+    /// [fork] Sets the embedder's hit through a drawable canvas (`drawable_hit`), for `:hover`.
+    pub fn set_drawable_hit(&mut self, hit: Option<DrawableHit>) {
+        self.drawable_hit = hit;
+    }
+
+    /// [fork] A hit on a drawable canvas taken on through the embedder's `drawable_hit` (and through a drawable canvas
+    /// inside what it finds), so `:hover` lands where the page drew an element; any other hit as it is.
+    fn through_drawables(&self, hit: Option<HitResult>) -> Option<HitResult> {
+        let (Some(mut h), Some(through)) = (hit, self.drawable_hit) else { return hit };
+        for _ in 0..16 {
+            if !self.is_drawable_canvas(h.node_id) {
+                break;
+            }
+            let Some((node_id, x, y)) = through(self, h.node_id, h.x, h.y) else { break };
+            h = HitResult { node_id, is_text: false, x, y };
+        }
+        Some(h)
+    }
+
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
         // Record the pointer position in client (unscrolled) coordinates so
         // that `refresh_hover` can re-resolve hover state after layout or
@@ -2068,6 +2203,7 @@ impl BaseDocument {
         });
 
         let (hit, hovered_scrollbar) = self.hit_with_scrollbar(x, y);
+        let hit = self.through_drawables(hit); // [fork]
         // A faded-out thumb is not interactive: pointer moves never fade
         // overlay scrollbars back in (only scrolling shows them).
         let hovered_scrollbar =
@@ -2373,6 +2509,7 @@ impl BaseDocument {
             };
             self.stylist.set_device(device, &guards)
         };
+        self.shadow_styles_changed();
 
         // Only fully invalidate element styles when the media query results of
         // some origin actually changed. `force_stylesheet_origins_dirty` fully

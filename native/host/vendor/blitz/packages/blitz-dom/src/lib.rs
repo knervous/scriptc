@@ -58,9 +58,14 @@ mod resolve;
 mod resolved_style;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
+pub mod color_input;
+pub mod range;
+pub mod select;
 mod selection;
+pub mod shadow;
 // [fork] An editing host's caret (contenteditable).
 mod caret;
+mod measure;
 pub use caret::{CaretMove, EditingCaret, InlineTextPiece, TextInputPointer, byte_to_utf16, utf16_to_byte};
 /// Implementations that interact with servo's style engine
 mod stylo;
@@ -87,7 +92,7 @@ pub mod util;
 mod accessibility;
 
 pub use crate::layout::paint_tree::{HoistedPaintChild, StackingContext, hoisted_child_position};
-pub use crate::layout::paint_damage::{PaintDamage, filter_reach, ink_outset}; // [fork]
+pub use crate::layout::paint_damage::{LayerDamage, PaintDamage, filter_reach, glyph_run_ink, ink_outset, painted_box}; // [fork]
 pub use crate::layout::replaced::IntrinsicSizes;
 pub use crate::layout::text_transform::{full_size_kana, full_width};
 #[cfg(feature = "custom-widget")]
@@ -100,12 +105,14 @@ pub use config::{DocumentConfig, StyleThreading};
 pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
 };
+pub use document::DrawableHit; // [fork]
 pub use markup5ever::{
     LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,
     namespace_prefix, namespace_url, ns,
 };
 pub use mutator::DocumentMutator;
 pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
+pub use node::set_stacking_custom_properties; // [fork]
 pub use node::{MASK_CHAR, masked}; // [fork] password masking
 pub use parley::FontContext;
 pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};

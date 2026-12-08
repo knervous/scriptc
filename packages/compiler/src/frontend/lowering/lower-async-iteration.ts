@@ -7,7 +7,7 @@
 import * as ts from "../ts7/adapter.js";
 import { InternalCompilerError } from "../../errors.js";
 import type { Lowerer } from "./lowerer.js";
-import { BOOL, DYN, type IrExpr, type IrStmt, type IrType, VOID } from "../../ir/ir.js";
+import { BOOL, DYN, STRING, type IrExpr, type IrStmt, type IrType, VOID } from "../../ir/ir.js";
 import { locOf } from "../program.js";
 import { dynUndefinedExpr } from "./lowerer.js";
 import { extractIteratorValue } from "./lower-generators.js";
@@ -15,7 +15,7 @@ import { streamSidesOf } from "./lower-stream.js";
 import { staticReadableStreamElementType } from "./lower-island.js";
 import { genResultRecord } from "../type-mapper.js";
 import { sideEffectFreeOptionValue } from "./surfaces.js";
-import { browserTarget } from "../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeAnyEnabled } from "../browser-target.js";
 
 interface NodeReadablePlan {
   source: ts.Expression;
@@ -776,12 +776,94 @@ function lowerClassAsyncIterator(
   }
 }
 
+/** `for await` over an untyped value (native any on the LLVM lane): the async iteration protocol run on checked-dynamic
+ * values. A value without Symbol.asyncIterator iterates its sync iterator and awaits each value. */
+function lowerUntyped(lowerer: Lowerer, stmt: ts.ForOfStatement, labels: string[] | undefined): IrStmt {
+  const binding = checkForAwaitBinding(lowerer, stmt);
+  const loc = locOf(stmt);
+  const symbol = (name: string): IrExpr => lowerer.coerceToExpected({ kind: "libCall", fn: "sym.wellKnown", args: [{ kind: "strLit", value: name, type: STRING, loc }], type: { kind: "symbol" }, loc }, DYN);
+  const get = (value: IrExpr, key: string | IrExpr): IrExpr => ({ kind: "dynKeyGet", value, key: typeof key === "string" ? { kind: "strLit", value: key, type: STRING, loc } : key, type: DYN, loc });
+  const call = (callee: IrExpr, receiver: IrExpr, calleeName: string): IrExpr => ({ kind: "dynCall", callee, receiver, calleeName, args: [], type: DYN, loc });
+  const awaited = (value: IrExpr): IrExpr => ({ kind: "libCall", fn: "async.awaitDyn", args: [value], type: DYN, loc });
+  const test = (value: IrExpr, what: "truthy" | "nullish"): IrExpr => what === "truthy" ? { kind: "dynTest", test: "truthy", value, type: BOOL, loc }
+    : { kind: "logical", op: "||", left: { kind: "dynTest", test: "undefined", value, type: BOOL, loc }, right: { kind: "dynTest", test: "null", value, type: BOOL, loc }, type: BOOL, loc };
+  const flag = (localId: string, value: boolean): IrStmt => ({ kind: "assign", localId, value: { kind: "boolLit", value, type: BOOL, loc }, loc });
+  lowerer.scopes.push(new Map());
+  try {
+    const local = (name: string, type: IrType, mutable = false) => {
+      const made = lowerer.declareHiddenLocal(name, type);
+      made.mutable = mutable;
+      return { id: made.id, ref: (): IrExpr => ({ kind: "varRef", localId: made.id, type, loc }) };
+    };
+    const source = local("%faSource", DYN), method = local("%faMethod", DYN, true), sync = local("%faSync", BOOL);
+    const iterator = local("%faIterator", DYN), next = local("%faNextFn", DYN), active = local("%faActive", BOOL, true);
+    const result = local("%faResult", DYN), close = local("%faClose", DYN);
+    const declared = lowerer.mapTypeOf(lowerer.typeOf(binding.declaration.name)) ?? DYN;
+    const valueType = declared.kind === "undefinedT" || declared.kind === "nullT" || declared.kind === "void" ? DYN : declared;
+    const value = lowerer.declareLocal(binding.declaration.name, binding.declaration.name.text, valueType, binding.mutable);
+    const init = lowerer.lowerExprExpecting(stmt.expression, DYN);
+    const body = lowerer.inCtl("loop", () => lowerer.lowerScopedBlock(stmt.statement));
+    const loop: IrStmt = {
+      kind: "while",
+      cond: { kind: "boolLit", value: true, type: BOOL, loc },
+      body: [
+        flag(active.id, false),
+        { kind: "varDecl", localId: result.id, init: { kind: "libCall", fn: "dyn.iteratorResult", args: [awaited(call(next.ref(), iterator.ref(), "iterator.next"))], type: DYN, loc }, loc },
+        { kind: "if", cond: test(get(result.ref(), "done"), "truthy"), then: [{ kind: "break", loc }], else_: null, loc },
+        {
+          kind: "varDecl",
+          localId: value.id,
+          init: lowerer.coerceInto(binding.declaration, { kind: "ternary", cond: sync.ref(), then: awaited(get(result.ref(), "value")), else_: get(result.ref(), "value"), type: DYN, loc }, valueType),
+          loc,
+        },
+        flag(active.id, true),
+        ...body,
+      ],
+      ...(labels ? { labels } : {}),
+      loc,
+    };
+    return {
+      kind: "block",
+      body: [
+        { kind: "varDecl", localId: source.id, init: lowerer.coerceToExpected(init, DYN), loc },
+        { kind: "varDecl", localId: method.id, init: get(source.ref(), symbol("asyncIterator")), loc },
+        { kind: "varDecl", localId: sync.id, init: test(method.ref(), "nullish"), loc },
+        { kind: "if", cond: sync.ref(), then: [{ kind: "assign", localId: method.id, value: get(source.ref(), symbol("iterator")), loc }], else_: null, loc },
+        { kind: "varDecl", localId: iterator.id, init: { kind: "libCall", fn: "dyn.iteratorResult", args: [call(method.ref(), source.ref(), `${stmt.expression.getText()}[Symbol.asyncIterator]`)], type: DYN, loc }, loc },
+        { kind: "varDecl", localId: next.id, init: get(iterator.ref(), "next"), loc },
+        { kind: "varDecl", localId: active.id, init: { kind: "boolLit", value: false, type: BOOL, loc }, loc },
+        {
+          kind: "tryCatch",
+          tryBody: [loop],
+          catchBody: null,
+          catchLocalId: null,
+          finallyBody: [{
+            kind: "if",
+            cond: active.ref(),
+            then: [
+              { kind: "varDecl", localId: close.id, init: get(iterator.ref(), "return"), loc },
+              { kind: "if", cond: test(close.ref(), "nullish"), then: [], else_: [{ kind: "exprStmt", expr: awaited(call(close.ref(), iterator.ref(), "iterator.return")), loc }], loc },
+            ],
+            else_: null,
+            loc,
+          }],
+          loc,
+        },
+      ],
+      loc,
+    };
+  } finally {
+    lowerer.scopes.pop();
+  }
+}
+
 /** Claims the built-in static async-iterator families. Typed async
  * generators and process.stdin retain their specialized drivers; this is
  * the common stream protocol path. */
 export function lowerForAwaitBuiltin(
   lowerer: Lowerer,
   stmt: ts.ForOfStatement,
+  labels?: string[],
 ): IrStmt | null {
   const node = nodeReadablePlan(lowerer, stmt.expression);
   if (node) return lowerNodeReadable(lowerer, stmt, node);
@@ -789,5 +871,6 @@ export function lowerForAwaitBuiltin(
   if (web) return lowerWebReadable(lowerer, stmt, web);
   const classIterator = classAsyncIteratorPlan(lowerer, stmt.expression);
   if (classIterator) return lowerClassAsyncIterator(lowerer, stmt, classIterator);
+  if (llvmLaneTarget() && nativeAnyEnabled()) return lowerUntyped(lowerer, stmt, labels);
   return null;
 }

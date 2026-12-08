@@ -67,6 +67,17 @@ test("node-types: filesystem timestamps accept Date, Buffer, URL, and FileHandle
   expect(comparableStderr(native.stderr)).toBe(node.stderr);
 });
 
+test("node-types: fs.promises.rm options, statSync throwIfNoEntry, optional Stats calls and server.address() under @types/node", async () => {
+  const outDir = outDirFor("fs-options-net-address");
+  const entry = join(nodeTypesDir, "fs-options-net-address.ts");
+  const result = await compile(entry, { outPath: exe(join(outDir, "fs-options-net-address")), outDir, sanitize });
+  expect(result.ok, !result.ok ? JSON.stringify(result.diagnostics, null, 2) : "").toBe(true);
+  if (!result.ok) return;
+  const [native, node] = await Promise.all([execFileAsync(result.binaryPath), execFileAsync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", entry])]);
+  expect(native.stdout).toBe(node.stdout);
+  expect(comparableStderr(native.stderr)).toBe(node.stderr);
+});
+
 test("node-types: ESM metadata supports computed and destructured reads under @types/node", async () => {
   const outDir = outDirFor("esm-metadata");
   const entry = join(nodeTypesDir, "esm-metadata.mts");
@@ -142,6 +153,19 @@ test("project paths: TS 7 checking and native module lowering share the configur
   if (!result.ok) return;
   const { stdout } = await execFileAsync(result.binaryPath);
   expect(stdout).toBe("paths agree 42\n");
+});
+
+test("project paths: an inherited paths map stays relative to the config it is written in", async () => {
+  const outDir = outDirFor("project-paths-extended");
+  const result = await compile(join(fixture("project-paths-extended"), "app/main.ts"), {
+    outPath: exe(join(outDir, "main")),
+    outDir,
+    sanitize,
+  });
+  expect(result.ok, !result.ok ? JSON.stringify(result.diagnostics, null, 2) : "").toBe(true);
+  if (!result.ok) return;
+  const { stdout } = await execFileAsync(result.binaryPath);
+  expect(stdout).toBe("inherited paths 7\n");
 });
 
 test("node-types: the supported process surface lowers statically under @types/node", async () => {

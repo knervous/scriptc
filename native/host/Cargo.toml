@@ -4,9 +4,11 @@
 # - scriptc-host-core: the host itself (one crate for now; its services are modules behind features).
 # - scriptc-host: the facade an embedder depends on: the `Layer` trait, `export_host!`, and the `default-entry`
 #   feature (the host with no layer, the default link).
+# - scriptc-wasm: the WebAssembly engine (wasmtime) the `wasm` feature links, and its build-time precompiler
+#   (scriptc-wasm-aot).
 [workspace]
 resolver = "2"
-members = ["crates/scriptc-host-core", "crates/scriptc-host", "crates/blitz-ui", "crates/matoya-sys", "crates/audio-engine", "crates/audio-decode", "crates/gpu-stream-format", "crates/gpu-stream-wgpu"]
+members = ["crates/scriptc-host-core", "crates/scriptc-host", "crates/blitz-ui", "crates/matoya-sys", "crates/audio-engine", "crates/audio-decode", "crates/gpu-stream-format", "crates/gpu-stream-wgpu", "crates/electron-host", "crates/wasm"]
 # What a bare `cargo build` / `cargo test` here builds: the host. The other crates build as its dependencies, per
 # target (matoya-sys only for Android: libmatoya has no build for the other targets yet).
 default-members = ["crates/scriptc-host-core", "crates/scriptc-host"]
@@ -22,6 +24,76 @@ debug = 1
 
 [profile.release.package."*"]
 debug = "line-tables-only"
+
+# The host of a shipped app (build-electron-host.mjs --small): smaller, and a slow build, so daily builds use `release`.
+# Panics unwind as they do there. The crates a frame runs (style, layout, text, painting, the GPU's commands) keep level 3:
+# with everything at "z", style and layout take about three times as long and painting twice as long. The profile's own
+# level stays 3 too, since it decides how far the optimizer inlines when it sees the whole host (lto).
+[profile.small]
+inherits = "release"
+debug = false
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+
+[profile.small.package]
+"*" = { opt-level = "z", debug = false }
+# style and layout
+stylo = { opt-level = 3 }
+stylo_dom = { opt-level = 3 }
+stylo_traits = { opt-level = 3 }
+stylo_taffy = { opt-level = 3 }
+selectors = { opt-level = 3 }
+servo_arc = { opt-level = 3 }
+app_units = { opt-level = 3 }
+euclid = { opt-level = 3 }
+smallvec = { opt-level = 3 }
+string_cache = { opt-level = 3 }
+phf_shared = { opt-level = 3 }
+atomic_refcell = { opt-level = 3 }
+thin-vec = { opt-level = 3 }
+blitz-dom = { opt-level = 3 }
+slotmap = { opt-level = 3 }
+taffy = { opt-level = 3 }
+# text
+parley = { opt-level = 3 }
+parley_engine = { opt-level = 3 }
+harfrust = { opt-level = 3 }
+skrifa = { opt-level = 3 }
+read-fonts = { opt-level = 3 }
+font-types = { opt-level = 3 }
+fontique = { opt-level = 3 }
+icu_segmenter = { opt-level = 3 }
+# painting
+blitz-paint = { opt-level = 3 }
+peniko = { opt-level = 3 }
+kurbo = { opt-level = 3 }
+color = { opt-level = 3 }
+glifo = { opt-level = 3 }
+anyrender = { opt-level = 3 }
+anyrender_vello = { opt-level = 3 }
+vello = { opt-level = 3 }
+vello_encoding = { opt-level = 3 }
+vello_common = { opt-level = 3 }
+vello_cpu = { opt-level = 3 }
+fearless_simd = { opt-level = 3 }
+bytemuck = { opt-level = 3 }
+guillotiere = { opt-level = 3 }
+# the GPU's commands and the thread pool
+wgpu = { opt-level = 3 }
+wgpu-core = { opt-level = 3 }
+wgpu-hal = { opt-level = 3 }
+slab = { opt-level = 3 }
+arrayvec = { opt-level = 3 }
+rayon-core = { opt-level = 3 }
+crossbeam-deque = { opt-level = 3 }
+# pictures
+zune-jpeg = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
 
 # Every dependency is named in the crates' own manifests (cargo resolves `workspace = true` against the root of the
 # build that uses them, so an embedder's build could not inherit from here). The paths outside this workspace are

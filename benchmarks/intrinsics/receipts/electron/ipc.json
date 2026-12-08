@@ -1,0 +1,173 @@
+{
+  "machine": {
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "cpu": "Apple M2 Pro",
+    "node": "v26.7.0",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "v8": "15.2.124.28-electron.0",
+    "electronNode": "24.21.0",
+    "date": "2026-12-06T07:10:56.228Z",
+    "runs": 3,
+    "hidden": true
+  },
+  "series": [
+    {
+      "name": "main ↔ worker_thread: postMessage, copy",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.06262499999138527
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.11941600000136532
+        },
+        {
+          "size": 1048576,
+          "medianMs": 0.6208750000223517
+        },
+        {
+          "size": 16777216,
+          "medianMs": 9.368415999982972
+        }
+      ]
+    },
+    {
+      "name": "main ↔ worker_thread: postMessage, transfer both ways",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.048374999983934686
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.046457999997073784
+        },
+        {
+          "size": 1048576,
+          "medianMs": 0.04158299998380244
+        },
+        {
+          "size": 16777216,
+          "medianMs": 0.04991699999663979
+        }
+      ]
+    },
+    {
+      "name": "main ↔ utility: parentPort, copy",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.046457999997073784
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.12820800000918098
+        },
+        {
+          "size": 1048576,
+          "medianMs": 1.0968340000254102
+        },
+        {
+          "size": 16777216,
+          "medianMs": 20.348375000001397
+        }
+      ]
+    },
+    {
+      "name": "renderer ↔ main: ipcRenderer.invoke via contextBridge (copy)",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.07499998807907104
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.20999997854232788
+        },
+        {
+          "size": 1048576,
+          "medianMs": 1.25
+        },
+        {
+          "size": 16777216,
+          "medianMs": 19.6599999666214
+        }
+      ]
+    },
+    {
+      "name": "renderer ↔ utility: MessagePort (MessageChannelMain), copy",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.04000002145767212
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.11500000953674316
+        },
+        {
+          "size": 1048576,
+          "medianMs": 1.0550000071525574
+        },
+        {
+          "size": 16777216,
+          "medianMs": 18.209999978542328
+        }
+      ]
+    },
+    {
+      "name": "renderer ↔ module Worker: postMessage, copy",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.019999980926513672
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.04500001668930054
+        },
+        {
+          "size": 1048576,
+          "medianMs": 0.47999995946884155
+        },
+        {
+          "size": 16777216,
+          "medianMs": 7.1450000405311584
+        }
+      ]
+    },
+    {
+      "name": "renderer ↔ module Worker: postMessage, transfer both ways",
+      "rows": [
+        {
+          "size": 64,
+          "medianMs": 0.014999985694885254
+        },
+        {
+          "size": 65536,
+          "medianMs": 0.014999985694885254
+        },
+        {
+          "size": 1048576,
+          "medianMs": 0.014999985694885254
+        },
+        {
+          "size": 16777216,
+          "medianMs": 0.01500004529953003
+        }
+      ]
+    },
+    {
+      "name": "renderer ↔ module Worker: SharedArrayBuffer flag (Atomics.waitAsync / Atomics.wait), any size",
+      "rows": [
+        {
+          "size": 0,
+          "medianMs": 0.009999990463256836
+        }
+      ]
+    }
+  ]
+}

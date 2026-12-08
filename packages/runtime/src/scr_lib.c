@@ -2146,6 +2146,20 @@ static const char *scr_errno_text(int e);
 static ScrError *scr_fs_error_details(int e, const char *name, const char *message, size_t length,
                                       const char *op, const ScrStr *path, const ScrStr *dest);
 
+/* Node's failure of process.cwd(), which path.resolve and path.relative
+ * ask too: a working directory that was removed. */
+void scr_cwd_throw(int e) {
+  if (scr_exc_pending()) return; /* path.relative resolves twice */
+  char namebuf[16];
+  const char *name = scr_errno_name(e, namebuf, sizeof namebuf);
+  char msg[256];
+  int len = snprintf(msg, sizeof msg, "%s: process.cwd failed with error %s%s, uv_cwd", name, scr_errno_text(e),
+                     e == ENOENT ? ", the current working directory was likely removed without changing the working "
+                                   "directory" : "");
+  ScrError *error = scr_fs_error_details(e, name, msg, (size_t)len, "uv_cwd", NULL, NULL);
+  scr_throw_obj(error, &scr_error_retain_v, &scr_error_release_v, scr_error_trace_arg());
+}
+
 /* Node's errnoException(err, "kill"): message "kill <code>", with own
  * errno (the negative uv code), code and syscall properties. */
 static bool scr_kill_send(int pid, int sig) {
@@ -2343,18 +2357,22 @@ bool scr_process_kill_dyn(const ScrDyn *pid, const ScrDyn *signal) {
 ScrStr *scr_process_cwd(void) {
 #ifdef _WIN32
   DWORD size = GetCurrentDirectoryW(0, NULL);
-  if (!size) scr_trap("scriptc: process.cwd() failed\n");
+  if (!size) {
+    scr_cwd_throw(ENOENT);
+    return NULL;
+  }
   WCHAR *wide = malloc((size_t)size * sizeof *wide);
   if (!wide) scr_trap("scriptc: out of memory\n");
   DWORD length = GetCurrentDirectoryW(size, wide);
   ScrStr *result = length > 0 && length < size ? scr_fs_win_utf8(wide, length) : NULL;
   free(wide);
-  if (!result) scr_trap("scriptc: process.cwd() failed\n");
+  if (!result) scr_cwd_throw(ENOENT);
   return result;
 #else
   char buf[4096];
   if (!getcwd(buf, sizeof buf)) {
-    scr_trap("scriptc: process.cwd() failed\n");
+    scr_cwd_throw(errno);
+    return NULL;
   }
   return scr_str_new(buf, strlen(buf));
 #endif
@@ -3392,6 +3410,42 @@ void scr_process_exit_dyn(const ScrDyn *code) {
   bool clear;
   if (!scr_process_exit_code_dyn_of(code, &converted, &clear)) return;
   scr_process_exit_finish(converted);
+}
+
+static struct { const char *table; const uint64_t *counts; int32_t count; } scr_counted[64];
+static int scr_counted_len;
+
+static void scr_counted_write(void) {
+  const char *dir = getenv("SCRIPTC_PROFILE_OUT");
+  char path[4096];
+#ifdef _WIN32
+  int pid = (int)GetCurrentProcessId();
+#else
+  int pid = (int)getpid();
+#endif
+  if (dir == NULL || snprintf(path, sizeof path, "%s/%d.counts", dir, pid) >= (int)sizeof path) return;
+  FILE *out = fopen(path, "wb");
+  if (out == NULL) return;
+  for (int i = 0; i < scr_counted_len; i++) {
+    fprintf(out, "%s\n", scr_counted[i].table);
+    for (int32_t k = 0; k < scr_counted[i].count; k++)
+      fprintf(out, k == 0 ? "%llu" : " %llu", (unsigned long long)scr_counted[i].counts[k]);
+    fputc('\n', out);
+  }
+  fclose(out);
+}
+
+void scr_count_functions(const char *table, const uint64_t *counts, int32_t count) {
+  if (scr_counted_len == (int)(sizeof scr_counted / sizeof *scr_counted)) return;
+#ifdef SCR_LIB
+  /* A library links no atexit: its counts are written at each reset of the library. */
+  if (scr_counted_len == 0) (void)scr_atexit(scr_counted_write);
+#else
+  if (scr_counted_len == 0) atexit(scr_counted_write);
+#endif
+  scr_counted[scr_counted_len].table = table;
+  scr_counted[scr_counted_len].counts = counts;
+  scr_counted[scr_counted_len++].count = count;
 }
 
 /* ── the process introspection statics ────────────────────────────────

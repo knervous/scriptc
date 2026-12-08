@@ -31,6 +31,7 @@ use crate::{
     traversal::{iter_children, iter_children_and_pseudos},
 };
 
+use super::inline::{INLINE_SPACER_END, INLINE_SPACER_START, inline_spacer_width};
 use super::{
     damage::ALL_DAMAGE,
     list::{BULLET_FONT_FAMILY, collect_list_item_children},
@@ -472,6 +473,14 @@ fn collect_layout_children_with_wrap(
                 }
                 return;
             }
+        }
+
+        // [fork] A drop-down select is a leaf: its line is laid out with its box (select.rs).
+        if doc.is_drop_down(container_node_id) {
+            doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+                doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+            });
+            return;
         }
 
         #[cfg(feature = "svg")]
@@ -1280,6 +1289,22 @@ pub(crate) fn build_inline_layout_into(
                                 });
 
                             builder.push_style_span(style);
+                            // [fork] Its margin, border and padding in the line (inline.rs `INLINE_SPACER_START`).
+                            let spacer = |builder: &mut TreeBuilder<TextBrush>, start: bool| {
+                                if inline_spacer_width(node, start, 100.0) != 0.0 {
+                                    let side = if start { INLINE_SPACER_START } else { INLINE_SPACER_END };
+                                    builder.push_inline_box(InlineBox {
+                                        id: node_id.as_u64() | side,
+                                        kind: InlineBoxKind::InFlow,
+                                        index: 0,
+                                        width: 0.0,
+                                        height: 0.0,
+                                        baseline: None,
+                                        vertical_align: Default::default(),
+                                    });
+                                }
+                            };
+                            spacer(builder, true);
 
                             if let Some(before_id) = node.before() {
                                 build_inline_layout_recursive(
@@ -1310,6 +1335,7 @@ pub(crate) fn build_inline_layout_into(
                                 );
                             }
 
+                            spacer(builder, false);
                             builder.pop_style_span();
                         }
                     }

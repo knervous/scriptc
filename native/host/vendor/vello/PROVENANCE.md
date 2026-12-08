@@ -23,6 +23,15 @@ Every GPU stage dispatch timed by timestamp queries (the device needs TIMESTAMP_
 and every two seconds each stage's GPU ms per paint printed (a paint counted by its fine dispatch), e.g. on the
 Pixel 8 on a heavy scene (2026-11-09): `11.17 ms GPU per paint: fine_area 9.54, coarse 0.47, backdrop_dyn 0.32, ...`.
 
+## `gpu_time`: each recording's GPU time for a host (src/wgpu_engine.rs, src/lib.rs)
+
+`vello::gpu_time::install(sink, tag)` turns the `VELLO_TIMING` timer on for every renderer made after it (on a
+device with TIMESTAMP_QUERY) without printing anything, and hands each recording's GPU time (the sum of its compute
+passes' spans) to `sink` with a label and a tag: the label the recording thread set with `gpu_time::label` (a guard;
+`"vello"` when none was set), and the tag `tag()` answered when it was recorded. The host's
+`SCRIPTC_HOST_FRAME_CPU` uses it to credit the document's paint and element images to the display refresh they were
+submitted in. Results are read back without waiting, at the renderer's next recording.
+
 ## Transient images dropped, not destroyed (src/wgpu_engine.rs, `destroy_images`)
 
 A recording's transient images (the gradient ramps, the image atlas) are dropped at its end instead of

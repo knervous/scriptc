@@ -1,5 +1,8 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's module-level output: module parts, helper definitions, library declarations and FFI callback definitions. */
+import { shareAlikeFunctions } from "./alike-functions.js";
+import { coldHelpers, compileForSize } from "./cold-functions.js";
+import { numberedClassOfKey, numberedKeyConstant, renderClassCapsules } from "./class-capsules.js";
 import { deflateRawSync } from "node:zlib";
 import { LlvmUnsupportedError } from "./unsupported.js";
 import { moduleEmbedsBuiltin, moduleEmbedsCompressedNpm, moduleFetchesNatively, NPM_COMPRESS_MIN } from "../../ir/runtime-features.js";
@@ -15,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JS_GROUP_WORDS } from "./js-groups.js";
 import { JS_IC_WORDS } from "./js-ic.js";
+import { addressThreadCaches, THREAD_CACHES, threadCachesInit } from "./thread-caches.js";
 import {
   mangleAsyncSpawn,
   mangleClassObj,
@@ -303,14 +307,17 @@ function readRange(dir: string, range: number): { result: ChunkResult; texts: st
  * the build's `--target-cpu` level, `sanitize_address` in sanitized builds,
  * and `uwtable` on native targets, so every function has an unwind table
  * entry, including those LLVM infers `nounwind` (profilers and debuggers
- * unwind through them). A group needs one attribute: without any, #0 holds a
- * string attribute that LLVM ignores. Builds with CPU copies add the x86-64-v3
+ * unwind through them). macOS's compact unwind table describes a function
+ * with a frame pointer and no epilogue rules (a synchronous table) in a few
+ * bytes; any other needs a DWARF entry of about 75 (compactUnwind). A group
+ * needs one attribute: without any, #0 holds a string attribute that LLVM
+ * ignores. Builds with CPU copies add the x86-64-v3
  * copies' #3 and #4, and for an x86-64-v3 target the baseline copies' #5 and
  * #6 (cpu-dispatch.ts). */
 function functionAttributes(emitter: LlEmitter, hasNoInlineRecordClone: boolean): string[] {
   const cpu = targetCpuAttribute(emitter.targetCpu);
   const asan = emitter.sanitizeAttributes ? " sanitize_address" : "";
-  const common = `${asan}${emitter.wasi ? "" : " uwtable"}`;
+  const common = `${asan}${emitter.wasi ? "" : emitter.compactUnwind ? ` uwtable(sync) "frame-pointer"="non-leaf"` : " uwtable"}`;
   const base = `${common}${cpu}` || ` "scriptc-function"`;
   return [
     `attributes #0 = {${base} }`,
@@ -552,6 +559,16 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     }
   }
   emitter.selectStacklessAsync(fnDefs);
+  // The untyped code's class helpers: an inline cache's address in the thread's block is then one of a form's arguments.
+  const generated = emitter.mod.functions.map((fn) => /^%(?:dyn\.class|prototype|static)\./.test(fn.name));
+  if (emitter.threadCaches) fnDefs.forEach((def, i) => { if (generated[i]) fnDefs[i] = addressThreadCaches([def])[0]!; });
+  emitter.resolveThunkDefs.push(...shareAlikeFunctions(fnDefs, (i) => generated[i]!));
+  const cold = emitter.targetOptions.coldFunctions;
+  if (cold !== undefined) {
+    const used = new Set<string>();
+    emitter.mod.functions.forEach((fn, i) => { if (cold.has(fn.name)) fnDefs[i] = compileForSize(fnDefs[i]!, used); });
+    emitter.resolveThunkDefs.push(...coldHelpers(used, FN_ATTRS));
+  }
   const errorViews: string[] = [];
   for (const property of ["name", "message"]) {
     if (emitter.mod.functions.some((fn) => fn.name === `%error.${property}.read`)) {
@@ -876,8 +893,12 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   // frees its heap when its script ends (scr_exit_frees: workers, and
   // builds that check for leaks); the main thread of other builds leaves
   // it to the operating system.
+  // A large program's exits share one function: each would release every
+  // global and every function's properties again (65 MB of a code editor's LLVM text).
+  const sharedReleases = globalReleaseLines("x");
+  const releasesShared = sharedReleases.length > 100;
   const exitReleaseLines = (prefix: string): string[] => {
-    const releases = globalReleaseLines(prefix);
+    const releases = releasesShared ? [`  call void @sc_exit_release()`] : globalReleaseLines(prefix);
     if (releases.length === 0) return releases;
     emitter.declare(`declare zeroext i1 @scr_exit_frees()`);
     return [
@@ -1054,6 +1075,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
       emitter.declare(`declare ptr @scr_library_cstr_out(ptr)`);
     }
   }
+  emitter.dyn.finishPageWrites();
   // Helpers assemble BEFORE the declaration table flushes (they add
   // write/abort declarations).
   const helpers = [
@@ -1274,6 +1296,11 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     emitter.declare(`declare ptr @scr_str_concat(ptr, ptr)`);
     emitter.declare(`declare ptr @scr_str_new(ptr, ${emitter.sizeType})`);
   }
+  const threadCaches = emitter.threadCaches && emitter.jsIcSiteCount + emitter.dynReadIcSites > 0;
+  if (threadCaches) {
+    emitter.declare(`declare void @scr_thread_caches(ptr, i64, i64)`);
+    emitter.declare(`declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)`);
+  }
   for (const d of emitter.decls) out.push(d);
   out.push(``);
   const flushedDecls = new Set(emitter.decls);
@@ -1283,11 +1310,12 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
         ? "thread_local "
         : "";
     out.push(...threadSlotsBlockDefinitions(emitter.threadSlotsBlocks, tl !== ""));
-    for (let site = 0; site < emitter.dynReadIcSites; site++)
+    if (threadCaches) out.push(`${THREAD_CACHES} = internal thread_local global ptr null`);
+    for (let site = 0; site < emitter.dynReadIcSites && !emitter.threadCaches; site++)
       out.push(
         `@sc_dyn_read_ic_${site} = internal ${tl}global { ptr, ${emitter.sizeType}, ${emitter.sizeType}, ptr } zeroinitializer`,
       );
-    for (let site = 0; site < emitter.jsIcSiteCount; site++)
+    for (let site = 0; site < emitter.jsIcSiteCount && !emitter.threadCaches; site++)
       out.push(`@sc_js_ic_${site} = internal ${tl}global [${JS_IC_WORDS} x i64] zeroinitializer`);
     for (let group = 0; group < emitter.jsGroupCount; group++)
       out.push(
@@ -1464,7 +1492,9 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   const islandEntryPath = usesIsland ? emitter.cstr(emitter.mod.sourceFile) : null;
   for (const [text, c] of emitter.cstrs) {
     // NUL-terminated byte-array constants for scr_jb_puts and indentation.
-    out.push(`@${c.sym} = internal constant [${c.len + 1} x i8] c"${llStrBytes(text)}"`);
+    const numbered = numberedClassOfKey(emitter, text);
+    out.push(numbered ? numberedKeyConstant(c.sym, numbered, c.len, llStrBytes(text))
+      : `@${c.sym} = internal constant [${c.len + 1} x i8] c"${llStrBytes(text)}"`);
   }
   if (emitter.cstrs.size > 0) out.push(``);
   if (usesIsland) {
@@ -1565,6 +1595,8 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     );
   }
   if (globals.length > 0) out.push(``);
+  // Every boxing function has been asked for by now.
+  emitter.resolveThunkDefs.push(...renderClassCapsules(emitter));
   const startupSymbols = writeDefinitions(
     out,
     emitter.targetOptions.functionLayout,
@@ -1708,6 +1740,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     ...(lanePlansEnabled(emitter) ? [LANE_INIT_CALL] : []),
     ...(emitter.mod.workers ? [`  call void @scr_runtime_workers_v8()`] : []),
     ...(pieceWorkers ? [`  call void @scr_worker_piece_enter(ptr @${pieceWorkerEntry})`] : []),
+    ...(threadCaches ? [threadCachesInit(emitter.jsIcSiteCount, emitter.dynReadIcSites)] : []),
     `  call void @scr_init()`,
     ...(emitter.abortFrames ? [ABORT_FRAMES_INSTALL] : []),
     // Compressed fields hold addresses in the program-lifetime region, which
@@ -1896,6 +1929,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     `}`,
     ``,
   ]) out.push(line);
+  if (releasesShared) out.push(`define internal void @sc_exit_release() noinline ${FN_ATTRS} {`, `entry:`, ...sharedReleases, `  ret void`, `}`, ``);
   for (const line of emitter.nativeExportDefs()) out.push(line);
   // Inline RC helpers are emitted here rather than with the other helpers;
   // the start-up section claims them with the rest of the text appended after
@@ -1946,6 +1980,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
       `}`,
     );
   }
+  const constructors: string[] = [];
   if (emitter.workerPieces.length > 0) {
     // Page-style worker pieces linked beside this program (index.ts buildWorkerPieces): a constructor registers each
     // with the host before main (scr_host_register_worker: its name, its entry, the runtime's thread exit), so
@@ -1962,12 +1997,29 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     emitter.workerPieces.forEach((piece, i) => {
       out.push(`  call void @scr_host_register_worker(ptr @sc_worker_piece_name_${i}, ptr @${piece.entry}, ptr @scr_thread_leave)`);
     });
+    out.push(`  ret void`, `}`);
+    constructors.push("sc_register_worker_pieces");
+  }
+  if (emitter.targetOptions.untypedProgram === true) {
+    out.push(`declare void @scr_host_untyped_program()`);
+    constructors.push("scr_host_untyped_program");
+  }
+  const counted = emitter.targetOptions.countedFunctions;
+  if (counted !== undefined) {
+    // A counted build: the runtime writes the counters when the process ends (scr_lib.c scr_count_functions).
+    const n = Math.max(1, counted.functions.length), table = Buffer.from(JSON.stringify(counted) + "\0", "utf8");
     out.push(
+      `declare void @scr_count_functions(ptr, ptr, i32)`,
+      `@sc_prof_counts = internal global [${n} x i64] zeroinitializer, align 8`,
+      `@sc_prof_table = internal unnamed_addr constant [${table.length} x i8] c"${[...table].map((b) => (b < 32 || b > 126 || b === 34 || b === 92 ? `\\${b.toString(16).padStart(2, "0")}` : String.fromCharCode(b))).join("")}"`,
+      `define internal void @sc_register_counts() ${FN_ATTRS} {`,
+      `  call void @scr_count_functions(ptr @sc_prof_table, ptr @sc_prof_counts, i32 ${counted.functions.length})`,
       `  ret void`,
       `}`,
-      `@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @sc_register_worker_pieces, ptr null }]`,
     );
+    constructors.push("sc_register_counts");
   }
+  if (constructors.length > 0) out.push(`@llvm.global_ctors = appending global [${constructors.length} x { i32, ptr, ptr }] [${constructors.map((f) => `{ i32, ptr, ptr } { i32 65535, ptr @${f}, ptr null }`).join(", ")}]`);
   for (const line of emitter.fieldAliasMetadata()) out.push(line);
   for (const line of loopUnrollMetadata(out)) out.push(line);
   if (emitter.debug !== null) out.push(emitter.debug.render());
@@ -3447,8 +3499,9 @@ export function emitFfiCallbackDefs(emitter: LlEmitter): { globals: string[]; de
 }
 
 export function emitParts(emitter: LlEmitter): string[] {
+  const released = limitInlineReleases(emitter.emitModuleParts(), emitter.shapeHost.rcMode);
   const parts = [
-    ...limitInlineReleases(emitter.emitModuleParts(), emitter.shapeHost.rcMode),
+    ...(emitter.threadCaches ? addressThreadCaches(released) : released),
     ...emitter.disposeObserverGates(),
   ];
   if (!emitter.executableTls) return parts;

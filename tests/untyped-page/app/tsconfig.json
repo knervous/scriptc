@@ -1,0 +1,1 @@
+{ "compilerOptions": { "strict": true, "allowJs": true, "target": "ES2024", "module": "nodenext", "moduleResolution": "nodenext", "lib": ["ES2024", "DOM", "DOM.Iterable", "ESNext"], "useDefineForClassFields": false, "types": ["node"], "skipLibCheck": true, "noEmit": true }, "include": ["src/main", "src/renderer"] }

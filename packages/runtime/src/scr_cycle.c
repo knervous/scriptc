@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Reference-cycle collector: generational Bacon–Rajan trial deletion (see
  * "Concurrent Cycle Collection in Reference Counted Systems", the
  * synchronous algorithm) over cycle-headered objects only — the object
@@ -157,7 +158,7 @@
  */
 #include "scr_runtime.h"
 
-#ifndef SCR_WORKERS /* worker executables keep it in scr_thread_hot */
+#if !defined(SCR_WORKERS) && !defined(SCR_THREAD_SLOT) /* those keep it in scr_thread_hot */
 SCR_TL void (*scr_weak_dispose_hook)(void *) = NULL;
 #endif
 
@@ -296,7 +297,12 @@ static _Thread_local ScrCycThread scr_cyc_thread = {.gen_limit = SCR_CYC_OLD};
 #define scr_cyc_sites (scr_cyc_thread.sites)
 #define scr_cyc_body_walked (scr_cyc_thread.body_walked)
 #endif
-#ifndef SCR_WORKERS
+#ifdef SCR_THREAD_SLOT
+#define scr_destroy_depth (scr_thread_state()->destroy_depth)
+#define scr_destroy_pending (*(ScrDestroyEntry **)&scr_thread_state()->destroy_pending)
+#define scr_destroy_count (scr_thread_state()->destroy_count)
+#define scr_destroy_capacity (scr_thread_state()->destroy_capacity)
+#elif !defined(SCR_WORKERS)
 static SCR_TL unsigned scr_destroy_depth;
 static SCR_TL ScrDestroyEntry *scr_destroy_pending;
 static SCR_TL size_t scr_destroy_count, scr_destroy_capacity;
@@ -362,7 +368,7 @@ void *scr_rc_destroy_seg(void *obj, void *(*destroy_seg)(void *, void *),
 /* Live cycle-headered objects and the running count of OLD objects freed.
  * The inline allocation/free paths (scr_runtime.h, llvm/alloc.ts) maintain
  * both counters so full passes can measure old-generation reclamation. */
-#ifndef SCR_WORKERS /* worker executables keep them in scr_thread_hot */
+#if !defined(SCR_WORKERS) && !defined(SCR_THREAD_SLOT) /* those keep them in scr_thread_hot */
 SCR_TL size_t scr_cyc_live = 0;
 SCR_TL size_t scr_cyc_old_freed = 0;
 #endif

@@ -14,6 +14,10 @@ impl BaseDocument {
     /// Find the node with the specified id attribute (if one exists).
     /// If multiple nodes have the same id, the first in tree order is returned.
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
+        // [fork] Not what is in a shadow tree, and a host's light children too (shadow.rs).
+        if self.nodes.has_shadow_roots() {
+            return self.element_by_id_in_tree(self.root_node_id, id);
+        }
         match self.nodes_to_id.get(id)?.as_slice() {
             [] => None,
             [node_id] => Some(*node_id),
@@ -102,6 +106,9 @@ impl BaseDocument {
         scope: NodeId,
         selector_list: &SelectorList<SelectorImpl>,
     ) -> Option<NodeId> {
+        if self.nodes.has_shadow_roots() {
+            return self.select_in_tree(scope, selector_list, true).first().copied();
+        }
         let root_node = &self.nodes[scope];
         let mut result = None;
         query_selector::<&Node, QueryFirst>(
@@ -163,6 +170,9 @@ impl BaseDocument {
         scope: NodeId,
         selector_list: &SelectorList<SelectorImpl>,
     ) -> SmallVec<[NodeId; 32]> {
+        if self.nodes.has_shadow_roots() {
+            return self.select_in_tree(scope, selector_list, false);
+        }
         let root_node = &self.nodes[scope];
         let mut results = SmallVec::new();
         query_selector::<&Node, QueryAll>(

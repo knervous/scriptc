@@ -1,0 +1,7 @@
+hit 60,30 DIV#fill
+hit 60,100 DIV#shock
+hit 180,100 DIV#rune
+hit 300,100 DIV#relief
+hit 60,210 DIV#steel
+hit 180,210 DIV#ember
+hit 20,280 HTML

@@ -1,5 +1,3 @@
-// @known-defect(engine): the engine lane has no class value type (classval)
-// @known-defect-expect: compile: does not support type classval
 // A constructor's returned object replaces the constructed instance when it
 // is an object; primitive, bare and `this` returns answer the instance.
 class Registry {

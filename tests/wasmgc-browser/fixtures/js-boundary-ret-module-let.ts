@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): a function returning a module-level let checks its result against the let's inferred number type and throws a TypeError for a value an untyped write stored there; JavaScript returns it.
-// @known-defect-expect: stdout: threw TypeError
 // A function returning a module-level let that started as a number returns any value an untyped write stored there.
 import { get, put, shown } from "./js-boundary-ret-module-let-helper.js";
 

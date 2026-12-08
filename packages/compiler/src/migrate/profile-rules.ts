@@ -13,8 +13,8 @@ import { SyntaxKind } from "../frontend/ts7/enums.js";
 import type { MigrationEdit } from "./rules.js";
 
 /** A decided param site (profile/project-gen.ts DecidedSite): the function's span, the parameter's index and name, and
- * the kind it always saw. */
-export interface ObservedParam { file: string; start: number; end: number; index?: number; param?: string; kind: string; type?: string }
+ * the kind it always saw. `declaredIn`: the declaration file beside the JavaScript that gives the type instead. */
+export interface ObservedParam { file: string; start: number; end: number; index?: number; param?: string; kind: string; type?: string; declaredIn?: string }
 
 interface AnyNode { readonly kind: number; readonly pos: number; readonly end: number; getStart(): number; getText(): string; readonly parent: AnyNode | undefined; readonly [field: string]: any }
 
@@ -23,15 +23,19 @@ const FUNCTION_KINDS = new Set<number>([SyntaxKind.FunctionDeclaration, SyntaxKi
 const lineOf = (text: string, at: number): number => text.slice(0, at).split("\n").length;
 const kindOf = (file: string): "ts" | "tsx" | "js" | "jsx" => (/\.tsx$/.test(file) ? "tsx" : /\.jsx$/.test(file) ? "jsx" : /\.(ts|mts|cts)$/.test(file) ? "ts" : "js");
 
-/** The edits for `sites` (paths relative to `root`). A generated bundle (esbuild's module comments) gets none: its
- * types belong in the sources it is built from. */
-export function profileParamEdits(root: string, sites: readonly ObservedParam[], readText: (file: string) => string = (f) => readFileSync(f, "utf8")): MigrationEdit[] {
-  const byFile = new Map<string, ObservedParam[]>();
+/** The edits for `sites` (paths relative to `root`). `published`: the sites are a package's parameters, typed by what it
+ * publishes (published-rules.ts), in its installed files; those edits go to an overlay, never into the package. Or they are
+ * a local module's, typed by the declaration file beside it. A generated bundle (esbuild's module comments) gets none:
+ * its types belong in the sources it is built from. */
+export function profileParamEdits(root: string, sites: readonly ObservedParam[], readText: (file: string) => string = (f) => readFileSync(f, "utf8"), published = false): MigrationEdit[] {
+  const rule = published ? "param-type-published" : "param-type-from-run";
+  const byFile = new Map<string, ObservedParam[]>(), declaredIn = new Map<string, string>();
   for (const s of sites) {
     if (s.kind !== "param" || s.index === undefined || !s.param || !s.type || !TYPE_OF[s.type]) continue;
     const file = resolve(root, s.file);
-    if (/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(file)) continue;
+    if ((!published && /[\\/]node_modules[\\/]/.test(file)) || /\.d\.[cm]?ts$/.test(file)) continue;
     const l = byFile.get(file) ?? []; l.push(s); byFile.set(file, l);
+    if (s.declaredIn) declaredIn.set(file, s.declaredIn);
   }
   const edits: MigrationEdit[] = [];
   for (const [file, list] of byFile) {
@@ -53,14 +57,16 @@ export function profileParamEdits(root: string, sites: readonly ObservedParam[],
       if (!fn || !p || p.type || p.dotDotDotToken || p.name?.kind !== SyntaxKind.Identifier || p.name.getText() !== s.param) continue;
       const l = byFn.get(fn) ?? []; l.push({ p, type: TYPE_OF[s.type!]! }); byFn.set(fn, l);
     }
+    const declared = declaredIn.get(file), source = declared ? `from ${declared}` : published ? "from the package's published types" : "from the run";
+    const grounds = declared ? `${declared} says so` : published ? "its published types say so" : "the run saw nothing else";
     for (const [fn, ps] of byFn) {
       const name = fn.name?.getText?.() ?? "(anonymous)";
-      const assumption = `every call of '${name}' passes ${ps.map(({ p, type }) => `a ${type} to '${p.name.getText()}'`).join(" and ")} (the run saw nothing else)`;
+      const assumption = `every call of '${name}' passes ${ps.map(({ p, type }) => `a ${type} to '${p.name.getText()}'`).join(" and ")} (${grounds})`;
       if (ts) {
         for (const { p, type } of ps) {
           const at = p.questionToken ? p.questionToken.end : p.name.end;
-          edits.push({ rule: "param-type-from-run", level: "assume", file, start: at, end: at, text: `: ${type}`, line: lineOf(text, at),
-            summary: `'${p.name.getText()}' in '${name}' is typed ${type}, from the run`, assumption });
+          edits.push({ rule, level: "assume", file, start: at, end: at, text: `: ${type}`, line: lineOf(text, at),
+            summary: `'${p.name.getText()}' in '${name}' is typed ${type}, ${source}`, assumption });
         }
         continue;
       }
@@ -69,11 +75,23 @@ export function profileParamEdits(root: string, sites: readonly ObservedParam[],
       if (fn.kind !== SyntaxKind.FunctionDeclaration && fn.kind !== SyntaxKind.MethodDeclaration) continue;
       const at = fn.getStart();
       const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-      if (/\*\/\s*$/.test(text.slice(Math.max(0, lineStart - 400), lineStart).trimEnd() + "\n")) continue;
+      const before = text.slice(0, at).trimEnd();
+      if (before.endsWith("*/")) {
+        // One that has a comment keeps it: each type goes at its parameter, unless the comment types the function itself
+        // or that parameter.
+        const doc = before.slice(before.lastIndexOf("/*"));
+        if (/@(?:type|overload|template|callback|typedef)\b/.test(doc)) continue;
+        for (const { p, type } of ps) {
+          const start = p.name.getStart(), param = p.name.getText();
+          if (new RegExp(`@param\\s*\\{[^\\n]*\\}\\s*\\[?${param.replace(/\$/g, "\\$")}(?![\\w$])`).test(doc) || text.slice(0, start).trimEnd().endsWith("*/")) continue;
+          edits.push({ rule, level: "assume", file, start, end: start, text: `/** @type {${type}} */ `, line: lineOf(text, start), summary: `'${param}' ${type} in '${name}', ${source} (JSDoc)`, assumption });
+        }
+        continue;
+      }
       const indent = /^[ \t]*/.exec(text.slice(lineStart, at))![0];
       const doc = ps.length === 1 ? `/** @param {${ps[0]!.type}} ${ps[0]!.p.name.getText()} */` : `/**\n${ps.map(({ p, type }) => `${indent} * @param {${type}} ${p.name.getText()}`).join("\n")}\n${indent} */`;
-      edits.push({ rule: "param-type-from-run", level: "assume", file, start: at, end: at, text: `${doc}\n${indent}`, line: lineOf(text, at),
-        summary: `${ps.map(({ p, type }) => `'${p.name.getText()}' ${type}`).join(", ")} in '${name}', from the run (JSDoc)`, assumption });
+      edits.push({ rule, level: "assume", file, start: at, end: at, text: `${doc}\n${indent}`, line: lineOf(text, at),
+        summary: `${ps.map(({ p, type }) => `'${p.name.getText()}' ${type}`).join(", ")} in '${name}', ${source} (JSDoc)`, assumption });
     }
   }
   return edits;

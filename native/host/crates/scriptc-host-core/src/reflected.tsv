@@ -1,0 +1,164 @@
+aLink	alink	text	""	body
+abbr	abbr	text	""	td th
+accept	accept	text	""	input
+acceptCharset	accept-charset	text	""	form
+accessKey	accesskey	text	""	*
+action	action	page url	""	form
+align	align	text	""	caption col colgroup div embed h1 h2 h3 h4 h5 h6 hr iframe img input legend object p table tbody td tfoot th thead tr
+allow	allow	text	""	iframe
+allowFullscreen	allowfullscreen	flag	false	iframe
+alt	alt	text	""	area img input
+archive	archive	text	""	object
+as	as	choice	""	link
+autocapitalize	autocapitalize	choice	""	*
+autocomplete	autocomplete	choice	""	input select textarea
+autocomplete	autocomplete	choice	"on"	form
+autoplay	autoplay	flag	false	audio video
+axis	axis	text	""	td th
+background	background	text	""	body
+bgColor	bgcolor	text	""	body table td th tr
+border	border	text	""	img object table
+cellPadding	cellpadding	text	""	table
+cellSpacing	cellspacing	text	""	table
+ch	char	text	""	col colgroup tbody td tfoot th thead tr
+chOff	charoff	text	""	col colgroup tbody td tfoot th thead tr
+charset	charset	text	""	a link script
+cite	cite	url	""	blockquote del ins q
+clear	clear	text	""	br
+code	code	text	""	object
+codeBase	codebase	url	""	object
+codeType	codetype	text	""	object
+colSpan	colspan	number	1	td th
+color	color	text	""	hr
+cols	cols	number	20	textarea
+compact	compact	flag	false	dl menu ol ul
+content	content	text	""	meta
+controls	controls	flag	false	audio video
+coords	coords	text	""	a area
+crossOrigin	crossorigin	choice	null	audio img link script video
+data	data	url	""	object
+dateTime	datetime	text	""	del ins time
+declare	declare	flag	false	object
+decoding	decoding	choice	"auto"	img
+default	default	flag	false	track
+defaultChecked	checked	flag	false	input
+defaultMuted	muted	flag	false	audio video
+defaultSelected	selected	flag	false	option
+defaultValue	value	text	""	input
+defer	defer	flag	false	script
+dir	dir	choice	""	*
+dirName	dirname	text	""	input textarea
+disabled	disabled	flag	false	button fieldset input link optgroup option select textarea
+download	download	text	""	a area
+draggable	draggable	word false	true	img
+draggable	draggable	word true	false	*
+encoding	enctype	choice	"application/x-www-form-urlencoded"	form
+enctype	enctype	choice	"application/x-www-form-urlencoded"	form
+enterKeyHint	enterkeyhint	choice	""	*
+event	event	text	""	script
+formAction	formaction	page url	""	button input
+formEnctype	formenctype	choice	""	button input
+formMethod	formmethod	choice	""	button input
+formNoValidate	formnovalidate	flag	false	button input
+formTarget	formtarget	text	""	button input
+frame	frame	text	""	table
+frameBorder	frameborder	text	""	iframe
+headers	headers	text	""	td th
+height	height	number	0	img input source video
+height	height	number	150	canvas
+height	height	text	""	embed iframe object td th
+hidden	hidden	flag	false	*
+high	high	number	1	meter
+href	href	page url	""	base
+href	href	url	""	a area link
+hreflang	hreflang	text	""	a link
+hspace	hspace	number	0	img object
+htmlFor	for	text	""	label script template
+httpEquiv	http-equiv	text	""	meta
+imageSizes	imagesizes	text	""	link
+imageSrcset	imagesrcset	text	""	link
+inputMode	inputmode	choice	""	*
+integrity	integrity	text	""	link script
+isMap	ismap	flag	false	img
+kind	kind	choice	"subtitles"	track
+label	label	text	""	optgroup option track
+lang	lang	text	""	*
+link	link	text	""	body
+loading	loading	choice	"auto"	iframe img
+loading	loading	choice	"eager"	audio video
+longDesc	longdesc	url	""	iframe img
+loop	loop	flag	false	audio video
+low	low	number	0	meter
+lowsrc	lowsrc	url	""	img
+marginHeight	marginheight	text	""	iframe
+marginWidth	marginwidth	text	""	iframe
+max	max	number	1	meter progress
+max	max	text	""	input
+maxLength	maxlength	number	-1	input textarea
+media	media	text	""	link meta source style
+method	method	choice	"get"	form
+min	min	number	0	meter
+min	min	text	""	input
+minLength	minlength	number	-1	input textarea
+multiple	multiple	flag	false	input select
+name	name	text	""	a button details embed fieldset form iframe img input map meta object output select slot textarea
+noHref	nohref	flag	false	area
+noModule	nomodule	flag	false	script
+noShade	noshade	flag	false	hr
+noValidate	novalidate	flag	false	form
+noWrap	nowrap	flag	false	td th
+open	open	flag	false	details dialog
+optimum	optimum	number	0.5	meter
+pattern	pattern	text	""	input
+ping	ping	text	""	a area
+placeholder	placeholder	text	""	input textarea
+playsInline	playsinline	flag	false	video
+poster	poster	url	""	video
+preload	preload	choice	"metadata"	audio video
+readOnly	readonly	flag	false	input textarea
+referrerPolicy	referrerpolicy	choice	""	a area iframe img link script
+rel	rel	text	""	a area form link
+required	required	flag	false	input select textarea
+rev	rev	text	""	a link
+reversed	reversed	flag	false	ol
+rowSpan	rowspan	number	1	td th
+rows	rows	number	2	textarea
+rules	rules	text	""	table
+scheme	scheme	text	""	meta
+scope	scope	choice	""	td th
+scrolling	scrolling	text	""	iframe
+shape	shape	text	""	a area
+size	size	number	0	select
+size	size	number	20	input
+size	size	text	""	hr
+sizes	sizes	text	""	img source
+span	span	number	1	col colgroup
+spellcheck	spellcheck	word false	true	*
+src	src	url	""	audio embed iframe img input script source track video
+srcdoc	srcdoc	text	""	iframe
+srclang	srclang	text	""	track
+srcset	srcset	text	""	img source
+standby	standby	text	""	object
+start	start	number	1	ol
+step	step	text	""	input
+summary	summary	text	""	table
+tabIndex	tabindex	number	-1	*
+tabIndex	tabindex	number	0	a area audio button iframe input object select textarea video
+target	target	text	""	a area base form link
+text	text	text	""	body
+title	title	text	""	*
+translate	translate	word no	true	*
+type	type	choice	"submit"	button
+type	type	choice	"text"	input
+type	type	text	""	a embed li link object ol script source style ul
+useMap	usemap	text	""	img input object
+vAlign	valign	text	""	col colgroup tbody td tfoot th thead tr
+vLink	vlink	text	""	body
+value	value	number	0	li meter progress
+value	value	text	""	button data option
+version	version	text	""	html
+vspace	vspace	number	0	img object
+width	width	number	0	img input pre source video
+width	width	number	300	canvas
+width	width	text	""	col colgroup embed hr iframe object table td th
+wrap	wrap	text	""	textarea

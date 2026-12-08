@@ -290,6 +290,32 @@ impl BaseDocument {
         }
     }
 
+    /// The boxes of the UTF-16 units `start..end` of a text node, in viewport CSS px with every transform applied, one
+    /// per line (a collapsed range: the caret's box, no wider than 0). None when its text is not mapped (see the
+    /// module's note) or not laid out.
+    pub fn text_client_rects(&self, node: NodeId, start: usize, end: usize) -> Option<Vec<crate::BoundingRect>> {
+        let (root, a) = self.caret_inline_position(EditingCaret { node, offset: start })?;
+        let (_, b) = self.caret_inline_position(EditingCaret { node, offset: end })?;
+        let inline = self.get_node(root)?.element_data()?.inline_layout_data.as_ref()?;
+        let layout = &inline.layout;
+        let (pos, boxed) = self.physical_unrounded_geometry(root);
+        let inset = boxed.padding + boxed.border;
+        let scale = f64::from(layout.scale());
+        let x = f64::from(pos.x + inset.left) - self.viewport_scroll().x;
+        let y = f64::from(pos.y + inset.top + inline.block_offset) - self.viewport_scroll().y;
+        let place = |r: parley::BoundingBox, width: f64| {
+            self.with_transforms(root, crate::BoundingRect { x: x + r.x0 / scale, y: y + r.y0 / scale, width: width / scale, height: (r.y1 - r.y0) / scale })
+        };
+        let from = parley::Cursor::from_byte_index(layout, a, parley::Affinity::Downstream);
+        if a >= b {
+            return Some(vec![place(from.geometry(layout, 1.0), 0.0)]);
+        }
+        let to = parley::Cursor::from_byte_index(layout, b, parley::Affinity::Upstream);
+        let mut rects = Vec::new();
+        parley::Selection::new(from, to).geometry_with(layout, |r, _| rects.push(place(r, r.x1 - r.x0)));
+        Some(rects)
+    }
+
     /// Whether `node` is generated content of `root` (inside its ::before or ::after, which are not its children).
     fn is_generated(&self, node: NodeId, root: NodeId) -> bool {
         let Some(r) = self.get_node(root) else { return false };

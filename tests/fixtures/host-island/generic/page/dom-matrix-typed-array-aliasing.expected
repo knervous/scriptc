@@ -1,0 +1,10 @@
+callee write 5
+caller write 7
+rest parameter write 12
+closure write 11
+identity true true false
+returned 13 true
+map key hit true 1
+weakmap key 1 true
+fill then iterate 48
+instanceof then write 42 42

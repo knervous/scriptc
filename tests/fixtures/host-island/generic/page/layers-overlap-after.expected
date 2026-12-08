@@ -1,0 +1,6 @@
+hit 120,80 DIV#mover
+hit 180,130 DIV#cover
+hit 130,145 DIV#glass
+hit 240,170 DIV#cover
+hit 50,50 HTML
+clicks #mover #cover #glass

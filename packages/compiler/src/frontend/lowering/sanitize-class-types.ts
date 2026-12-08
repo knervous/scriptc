@@ -7,12 +7,18 @@ import { everyStmtList } from "../../ir/traverse.js";
  * storage types must agree across declarations, signatures and expressions.
  * Keep class values and node-level class names for the validator to check.
  * Traverse typed IR directly: boxing a whole module into unknown recursively
- * copies its records and makes this pass costly in the native compiler. */
-export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name: string) => boolean): void {
+ * copies its records and makes this pass costly in the native compiler.
+ * `stubs` (partial TypeScript builds, where a refused class is often one arm of a union beside others) declares each
+ * such class without members instead, so every arm keeps its own type. */
+export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name: string) => boolean, stubs = false): void {
+  const missing = new Set<string>();
   const rewrite = (type: IrType): IrType => {
     switch (type.kind) {
       case "object":
-        return hasClass(type.className) ? type : F64;
+        if (hasClass(type.className)) return type;
+        if (!stubs) return F64;
+        missing.add(type.className);
+        return type;
       case "array":
       case "set":
         type.elem = rewrite(type.elem);
@@ -66,4 +72,5 @@ export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name
       stmt: () => true,
     });
   }
+  for (const name of missing) (module.classes ??= []).push({ name, fields: [], loc: { file: module.sourceFile, start: 0, end: 0 } });
 }

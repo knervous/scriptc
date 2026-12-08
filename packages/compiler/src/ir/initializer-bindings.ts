@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import type { IrExpr, IrFunction, IrGlobal, IrModule, IrStmt } from "./ir.js";
 import { everyExprChild, everyStmtChild } from "./traverse.js";
 import { eachNodeOfKinds, type IrNodeIndex, type IrNodeKind } from "./node-index.js";
@@ -13,6 +14,13 @@ const USE_KINDS: readonly IrNodeKind[] = [
   "forOf",
   "tryCatch",
 ];
+
+/** Whether a try statement is a module's body behind its recorded evaluation error (lower-modules.ts
+ * rememberEvaluationError): its statements are the module's own top level. */
+export function recordsEvaluationError(s: Extract<IrStmt, { kind: "tryCatch" }>): boolean {
+  const keep = s.catchBody?.length === 3 ? s.catchBody[0]! : null;
+  return keep?.kind === "assign" && keep.localId.endsWith("%loaded%error");
+}
 
 /** Globals private to a guarded, synchronous initializer have local numeric
  * dataflow: no other function can replace their slots, and reentrant module

@@ -22,6 +22,7 @@ import { isNpmStaticPackage, npmStaticPackageOfPath, npmStaticTransformPkgJson }
 import { provenanceEntryFor } from "./provenance-registry.js";
 import { trackedAccessibleEntries, trackedDirectoryExists, trackedExists, trackedExistsOnce, trackedFileExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
 import { isRelativeSpecifier, packageNameOfSpecifier, registerConditionSourcePackage } from "./workspace-registry.js";
+import { browserTarget, llvmLaneTarget } from "./browser-target.js";
 
 function isFile(path: string): boolean {
   return trackedFileExists(path);
@@ -289,10 +290,40 @@ export function setProjectRealm(entryPath: string): void {
   projectRealmPkgJson = nearestPkgJsonPath(entryPath);
 }
 
+/** Whether a package.json publishes a typed surface: `types`, `typings`, or an `exports` map. */
+function namesItsTypes(pkgJsonPath: string | null): boolean {
+  const pkg = pkgJsonPath === null ? null : pkgJsonOf(dirname(pkgJsonPath));
+  return pkg !== null && (pkg.types !== undefined || pkg.typings !== undefined || pkg.exports !== undefined);
+}
+
+/** The .mjs or .cjs beside a per-format declaration twin outside node_modules, or null. */
+export function formatTwinSibling(path: string): string | null {
+  const format = isNodeModulesPath(path) ? null : /\.d\.([mc])ts$/.exec(path);
+  if (format === null) return null;
+  const sibling = path.slice(0, -format[0].length) + (format[1] === "m" ? ".mjs" : ".cjs");
+  return isFile(sibling) ? sibling : null;
+}
+
+/** The per-format twins that give way to their JavaScript in the WasmGC program being loaded: those it imports values from
+ * with a static import (program.ts finds them). A module reached only by `import()` is the page's to provide. */
+const importedTwins = new Set<string>();
+export const setImportedTwins = (paths: Iterable<string>): void => { importedTwins.clear(); for (const p of paths) importedTwins.add(normalizeResolvedPath(p)); };
+export const isImportedTwin = (path: string): boolean => importedTwins.size > 0 && importedTwins.has(normalizeResolvedPath(path));
+
 export function projectDtsRuntimeSibling(path: string): string | null {
   if (path.includes("/node_modules/") || path.includes("\\node_modules\\")) return null;
+  // A native page program (the browser target on the LLVM lane) has no JavaScript engine for the island idiom above to
+  // bind its JS in: there a per-format twin outside node_modules (.d.mts beside .mjs, .d.cts beside .cjs), in any
+  // package realm, gives way to its JS, and the JS compiles. So does a .d.ts twin in another realm that is no package
+  // of its own to import (an app's sibling folder, reached by path): a package that names its types keeps the rule
+  // below. The JS carries the hidden declarations' types (program.ts, withTwinTypes).
+  const nativePage = browserTarget() && llvmLaneTarget();
+  // A WasmGC program has no engine either, and gives way for the twins it imports statically.
+  if (/\.d\.[mc]ts$/.test(path)) return nativePage || isImportedTwin(path) ? formatTwinSibling(path) : null;
   if (!path.endsWith(".d.ts")) return null;
-  if (projectRealmPkgJson === null || nearestPkgJsonPath(path) !== projectRealmPkgJson) return null;
+  if (projectRealmPkgJson === null && !nativePage) return null;
+  const realm = nearestPkgJsonPath(path);
+  if (realm !== projectRealmPkgJson && !(nativePage && !namesItsTypes(realm))) return null;
   const sibling = path.slice(0, -".d.ts".length) + ".js";
   return isFile(sibling) ? sibling : null;
 }
@@ -452,39 +483,49 @@ export function resolveExports(
   subpath: string,
   conditions: ReadonlySet<string>,
 ): string | null {
-  const resolveTarget = (target: unknown, wildcard: string | null): string | null => {
+  return resolveExportsCandidates(exports, subpath, conditions)[0] ?? null;
+}
+
+/** Every target resolveExports could answer, in its order: the first is resolveExports' answer, and the rest are the
+ * later matching conditions and array entries. TypeScript's declaration lookup moves on to the next one when a target
+ * has no declaration file (`{ "import": "./index.mjs", "types": "./index.d.ts" }` types from index.d.ts); Node's
+ * runtime lookup does not. */
+export function resolveExportsCandidates(
+  exports: unknown,
+  subpath: string,
+  conditions: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  const resolveTarget = (target: unknown, wildcard: string | null): void => {
     if (typeof target === "string") {
-      return wildcard === null ? target : target.split("*").join(wildcard);
+      if (target !== "") out.push(wildcard === null ? target : target.split("*").join(wildcard));
+      return;
     }
     if (Array.isArray(target)) {
-      for (const t of target) {
-        const r = resolveTarget(t, wildcard);
-        if (r) return r;
-      }
-      return null;
+      for (const t of target) resolveTarget(t, wildcard);
+      return;
     }
     if (target && typeof target === "object") {
       for (const [key, value] of Object.entries(target)) {
         if (key.startsWith(".")) continue;
-        if (conditions.has(key)) {
-          const r = resolveTarget(value, wildcard);
-          if (r) return r;
-        }
+        if (conditions.has(key)) resolveTarget(value, wildcard);
       }
     }
-    return null;
   };
   if (typeof exports === "string" || Array.isArray(exports)) {
-    return subpath === "." ? resolveTarget(exports, null) : null;
+    if (subpath === ".") resolveTarget(exports, null);
+    return out;
   }
   if (exports && typeof exports === "object") {
     const map = exports as Record<string, unknown>;
     const keys = Object.keys(map);
     if (!keys.every((k) => k.startsWith("."))) {
-      return subpath === "." ? resolveTarget(exports, null) : null;
+      if (subpath === ".") resolveTarget(exports, null);
+      return out;
     }
     if (Object.prototype.hasOwnProperty.call(map, subpath)) {
-      return resolveTarget(map[subpath], null);
+      resolveTarget(map[subpath], null);
+      return out;
     }
     let best: { key: string; prefix: string; suffix: string } | null = null;
     for (const key of keys) {
@@ -501,11 +542,12 @@ export function resolveExports(
         best = { key, prefix, suffix };
       }
     }
-    if (!best) return null;
+    if (!best) return out;
     const wildcard = subpath.slice(best.prefix.length, subpath.length - best.suffix.length);
-    return resolveTarget(map[best.key], wildcard);
+    resolveTarget(map[best.key], wildcard);
+    return out;
   }
-  return null;
+  return out;
 }
 
 /* ── project imports (package.json "imports" / self-name "exports") ─────
@@ -910,8 +952,10 @@ export function resolveBareModule(
           })()
         : rawPkg;
     if (pkg?.exports !== undefined) {
-      const target = resolveExports(pkg.exports, subpath, conditions);
-      if (target !== null) {
+      // The declaration pass moves on from a target with no declaration file, as TypeScript does; a runtime pass takes
+      // the first target only, as Node does.
+      const candidates = resolveExportsCandidates(pkg.exports, subpath, conditions);
+      for (const target of pass === "types" && !runtimeOnly ? candidates : candidates.slice(0, 1)) {
         const file = loadTargetInPass(nmPkgDir, target, pass, runtimeOnly);
         if (file) return withWorkspace(packageAnswer(nmPkgDir, name, file));
       }
@@ -1065,6 +1109,7 @@ export function clearResolveCaches(): void {
   workspaceMembersCache.clear();
   projectRealmPkgJson = null;
   projectPathMappings = null;
+  importedTwins.clear();
 }
 
 /** True when `path` is under a node_modules directory (the

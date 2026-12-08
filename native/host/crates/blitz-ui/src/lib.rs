@@ -7,9 +7,18 @@
 //! `UiDocument` owns one document for headless rendering (`blitz_render`).
 
 #[cfg(feature = "gpu-vello")]
+pub mod canvas_layer;
+#[cfg(feature = "gpu-vello")]
 pub mod gpu_filter;
 #[cfg(feature = "gpu-vello")]
 pub mod gpu_paint;
+#[cfg(feature = "gpu-vello")]
+pub mod layer_effects;
+/// Compositor layers: elements a host draws from textures of their own over the document.
+pub mod layers;
+/// Vello's per-recording GPU time (the vendored Vello's `gpu_time`): a host labels its renders and takes the times.
+#[cfg(feature = "gpu-vello")]
+pub use vello::gpu_time;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -187,6 +196,11 @@ impl UiDocument {
     /// The document, to read (node ids for a workload to mutate).
     pub fn document(&self) -> &blitz_dom::BaseDocument {
         &self.doc
+    }
+
+    /// The document, for a probe that paints it (`layers::probe_layers`).
+    pub fn document_mut(&mut self) -> &mut blitz_dom::BaseDocument {
+        &mut self.doc
     }
 
     /// The pointer moved to CSS-pixel (x, y) (blitz-dom `set_hover_to`): `:hover` follows it.

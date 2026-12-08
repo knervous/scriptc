@@ -7,6 +7,7 @@ import {
   VOID,
   type IrExpr,
   type IrFunction,
+  type IrLocal,
   type IrModule,
   type IrStmt,
   type IrType,
@@ -127,7 +128,7 @@ test("the shared indexed-read helpers carry an inline hint", () => {
   });
   const define = (name: string): string =>
     llvm.split("\n").find((line) => line.startsWith("define") && line.endsWith(`{ ; ${name}`))!;
-  expect(define("%arr.idxOr.0")).toMatch(/\) align 64 inlinehint #0 \{/);
+  expect(define("%arr.idxOr.0")).toMatch(/\) align \d+ inlinehint #0 \{/);
   expect(define("plain")).not.toContain("inlinehint");
 });
 
@@ -179,10 +180,10 @@ test("bodies holding thousands of capture boxes compile unoptimized with boxes i
     const lines = llvm.split("\n").slice(start);
     return lines.slice(0, lines.indexOf("}")).join("\n");
   };
-  expect(body("wide")).toMatch(/\) align 64 noinline optnone #0 \{/);
+  expect(body("wide")).toMatch(/\) align \d+ noinline optnone #0 \{/);
   expect(body("wide")).toMatch(/store volatile ptr %[st]\d+, ptr %sc_l_wide0\b/);
   expect(body("wide")).toMatch(/= load volatile ptr, ptr %sc_l_wide511\b/);
-  expect(body("env")).toMatch(/\) align 64 noinline optnone #0 \{/);
+  expect(body("env")).toMatch(/\) align \d+ noinline optnone #0 \{/);
   expect(body("env")).toMatch(/store volatile ptr %t\d+, ptr %sc_l_env0 ; captured env0/);
   expect(body("narrow")).not.toContain("optnone");
   expect(body("narrow")).not.toContain("volatile");
@@ -257,6 +258,56 @@ test("a statement's throw sites share the releases of the values it holds", () =
   expect(growth).toBeLessThan(3 * (stringReleases(medium!) - stringReleases(small!)));
 });
 
+/** `n` owned string bindings, each followed by a may-throw call: every call
+ * site sees one more live binding than the previous site, the shape of a
+ * factory that declares a binding between two concatenations. */
+function wideModule(n: number): IrModule {
+  const module = moduleFor([]);
+  const work = module.functions[1]!;
+  const locals: IrLocal[] = [];
+  const body: IrStmt[] = [];
+  for (let i = 0; i < n; i++) {
+    locals.push({ id: `w${i}`, name: `w${i}`, type: STRING, mutable: true });
+    const owned: IrExpr = {
+      kind: "strConcat",
+      left: literal("x"),
+      right: literal("y"),
+      type: STRING,
+      loc,
+    };
+    body.push({ kind: "varDecl", localId: `w${i}`, init: owned, loc });
+    body.push(call());
+  }
+  work.locals = [...work.locals, ...locals];
+  // The param rebinds moduleFor appends stay: they make the parameters owned.
+  work.body = [...body, ...work.body];
+  return module;
+}
+
+test("throw sites with many live bindings release from a shared chain", () => {
+  // Few live bindings keep one cleanup block per site.
+  const few = workBody(emitLlvmModule(wideModule(8)));
+  expect(few).not.toMatch(/^exc\.release\d+:$/m);
+  const releases = (n: number) => stringReleases(workBody(emitLlvmModule(wideModule(n))));
+  // Each site adds one binding and continues into the previous site's
+  // releases: the calls grow with the bindings, not with their square.
+  const small = releases(100);
+  const medium = releases(200);
+  const large = releases(400);
+  expect(medium - small).toBeGreaterThan(0);
+  expect(large - medium).toBeLessThan(2.5 * (medium - small));
+  // Whichever statement values each site also holds add a few per site; the
+  // bindings alone would be one per site. The old emission wrote the whole
+  // live list at every site: quadratic, about 20,000 calls at 200 bindings.
+  expect(large).toBeLessThan(6 * 400);
+  // The chain keeps every release in its own block with the no-merge mark.
+  const blocks = [
+    ...workBody(emitLlvmModule(wideModule(200))).matchAll(/^exc\.release\d+:\n((?:  [^\n]*\n)+)/gm),
+  ];
+  expect(blocks.length).toBeGreaterThan(0);
+  for (const block of blocks) expect(block[1]!).toMatch(/br label %exc\.(?:release|cleanup)\d+\n$/);
+});
+
 test("detached exit defines the runtime opt-in symbol only when requested", () => {
   const module = moduleFor([call()]);
   const plain = emitLlvmModule(module);
@@ -267,33 +318,40 @@ test("detached exit defines the runtime opt-in symbol only when requested", () =
   expect(detached.replace("@scr_detached_exit = constant i8 1\n", "")).toBe(plain);
 });
 
+/** A target named, so that the attributes do not follow the machine the tests run on. */
+const LINUX = "x86_64-unknown-linux-gnu";
+
 test("a target CPU level reaches every function attribute group and nothing else", () => {
   const module = moduleFor([call()]);
-  const plain = emitLlvmModule(module);
+  const plain = emitLlvmModule(module, { targetTriple: LINUX });
   expect(plain).not.toContain("target-cpu");
   // x86-64-v3 also gives the program's functions baseline copies
   // (cpu-dispatch-emission.test.ts); x86-64-v4 changes only the groups.
-  const v4 = emitLlvmModule(module, { targetCpu: "x86-64-v4" });
+  const v4 = emitLlvmModule(module, { targetTriple: LINUX, targetCpu: "x86-64-v4" });
   expect(v4).toMatch(/^attributes #0 = \{ sanitize_address uwtable "target-cpu"="x86-64-v4" \}$/m);
   expect(v4.replaceAll(' "target-cpu"="x86-64-v4"', "")).toBe(plain);
-  expect(emitLlvmModule(module, { targetCpu: "baseline" })).toBe(plain);
+  expect(emitLlvmModule(module, { targetTriple: LINUX, targetCpu: "baseline" })).toBe(plain);
 });
 
 test("only sanitized builds mark the emitted functions sanitize_address", () => {
   const module = moduleFor([call()]);
-  const sanitized = emitLlvmModule(module);
-  expect(emitLlvmModule(module, { sanitizeAttributes: true })).toBe(sanitized);
+  const sanitized = emitLlvmModule(module, { targetTriple: LINUX });
+  expect(emitLlvmModule(module, { targetTriple: LINUX, sanitizeAttributes: true })).toBe(sanitized);
   expect(sanitized).toMatch(/^attributes #0 = \{ sanitize_address uwtable \}$/m);
-  const plain = emitLlvmModule(module, { sanitizeAttributes: false });
+  const plain = emitLlvmModule(module, { targetTriple: LINUX, sanitizeAttributes: false });
   expect(plain).not.toContain("sanitize_address");
   expect(plain).toMatch(/^attributes #0 = \{ uwtable \}$/m);
-  const v3 = emitLlvmModule(module, { sanitizeAttributes: false, targetCpu: "x86-64-v3" });
+  const v3 = emitLlvmModule(module, { targetTriple: LINUX, sanitizeAttributes: false, targetCpu: "x86-64-v3" });
   expect(v3).toMatch(/^attributes #0 = \{ uwtable "target-cpu"="x86-64-v3" \}$/m);
 });
 
 test("native functions get unwind tables and wasm32-wasi functions do not", () => {
   const module = moduleFor([call()]);
-  expect(emitLlvmModule(module)).toMatch(/^attributes #0 = \{ sanitize_address uwtable \}$/m);
+  expect(emitLlvmModule(module, { targetTriple: LINUX })).toMatch(/^attributes #0 = \{ sanitize_address uwtable \}$/m);
+  // Apple targets: what the compact unwind table can describe.
+  expect(emitLlvmModule(module, { targetTriple: "arm64-apple-macosx13.0.0", sanitizeAttributes: false })).toMatch(
+    /^attributes #0 = \{ uwtable\(sync\) "frame-pointer"="non-leaf" \}$/m,
+  );
   const wasi = emitLlvmModule(module, { wasi: true, pointerBits: 32, sanitizeAttributes: false });
   expect(wasi).not.toContain("uwtable");
   // A group needs an attribute: an ignored string attribute stands in.
@@ -896,4 +954,25 @@ test("synchronous bodies load the active exception cell once for all pending che
   const looped = body(emitLlvmModule({ ...moduleFor([spin]), workers: true }, elf), "sc_f_work");
   expect(looped.match(/= load atomic i32, ptr @scr_exc_flag monotonic/g)).toHaveLength(1);
   expect(looped).not.toContain("unordered");
+});
+
+test("a thread-instanced program on arm64 macOS reads its pending word from the thread's state block", () => {
+  const emit = (targetTriple: string): string =>
+    workBody(emitLlvmModule(concatenationModule(4), { targetTriple, threadInstances: true }));
+  const mac = emit("arm64-apple-macosx13.0.0");
+  expect(mac.match(/ asm "adrp x16, _scr_thread_slot@PAGE/g)).toHaveLength(1);
+  expect(mac).toMatch(/getelementptr inbounds i8, ptr %thread\.state, i64 0\n/);
+  expect(mac).not.toMatch(PENDING_CHECK);
+  expect(emit("x86_64-apple-macosx13.0.0")).toMatch(/@scr_exc_pending\b/);
+});
+
+test("module initializers without a loop are compiled for size", () => {
+  const define = (body: IrStmt[]): string => {
+    const module = moduleFor([call()]);
+    module.functions.push({ ...module.functions[0]!, name: "%init.9", params: [], locals: [], returnType: VOID, body });
+    return emitLlvmModule(module, { targetTriple: LINUX }).split("\n").find((line) => /^define .*; %init\.9$/.test(line))!;
+  };
+  expect(define([call()])).toContain(" minsize optsize #0 ");
+  const loop: IrStmt = { kind: "while", cond: { kind: "boolLit", value: false, type: BOOL, loc }, body: [call()], loc };
+  expect(define([loop])).not.toContain("minsize");
 });

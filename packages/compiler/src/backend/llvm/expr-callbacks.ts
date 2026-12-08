@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Focused LLVM expression emission extracted from emitter.ts. */
 import { InternalCompilerError } from "../../errors.js";
 import {
@@ -214,7 +215,9 @@ export function genResultThunkFor(
   genT: IrType & { kind: "generator" },
   recT: IrType & { kind: "record" },
 ): string {
-  const key = `gr:${typeKey(genT)}`;
+  // By the result record too: one generator type answers `{ value: dyn }` to an untyped loop and its typed record to a
+  // typed one, and the second to ask must not get the first one's layout.
+  const key = `gr:${typeKey(genT)}:${recT.shapeId}`;
   let sym = host.resolveThunks.get(key);
   if (sym) return sym;
   sym = host.contentSymbol("sc_gres_", key);

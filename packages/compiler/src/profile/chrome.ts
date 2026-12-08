@@ -85,9 +85,12 @@ export class ChromePage {
     await loaded;
   }
 
-  /** The value of `expression` (a promise is awaited), by value. */
-  async evaluate<T = unknown>(expression: string): Promise<T> {
-    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  /** The value of `expression` (a promise is awaited), by value. With `limitMs`, what still runs then is terminated and
+   * this throws. */
+  async evaluate<T = unknown>(expression: string, limitMs?: number): Promise<T> {
+    const timer = limitMs === undefined ? undefined : setTimeout(() => { this.send("Runtime.terminateExecution").catch(() => {}); }, limitMs);
+    let r: any;
+    try { r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); } finally { clearTimeout(timer); }
     if (r.exceptionDetails) throw new Error(`${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`.split("\n")[0]);
     return r.result.value as T;
   }

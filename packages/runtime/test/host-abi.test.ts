@@ -46,8 +46,12 @@ describe("host island ABI history", () => {
       if (i === 0) return;
       const prev = history.versions[i - 1]!;
       expect(v.ops.slice(0, prev.ops.length)).toEqual(prev.ops);
-      expect(v.ops.length).toBeGreaterThan(prev.ops.length);
       for (const fn of prev.runtime) expect(v.runtime).toContain(fn);
+      // A version appends operations, or value kinds (ABI 4's SCR_HV_BIGINT) and keeps every earlier constant.
+      const prevConstants = prev.layout?.constants ?? {};
+      const constants = v.layout?.constants ?? {};
+      for (const [name, value] of Object.entries(prevConstants)) expect(constants[name]).toBe(value);
+      expect(v.ops.length > prev.ops.length || Object.keys(constants).length > Object.keys(prevConstants).length).toBe(true);
     });
   });
 

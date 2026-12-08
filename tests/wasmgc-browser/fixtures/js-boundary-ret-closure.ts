@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): a closure or method returning a captured let checks its result against the let's inferred number type and throws a TypeError for a value an untyped write stored there; JavaScript returns it.
-// @known-defect-expect: stdout: threw TypeError
 // A closure returning a captured let that started as a number returns whatever an untyped write stored there.
 import { holder } from "./js-boundary-ret-closure-helper.js";
 

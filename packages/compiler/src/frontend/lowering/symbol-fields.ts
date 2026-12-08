@@ -58,6 +58,11 @@ export function classSymbolKeyOf(lowerer: Lowerer, key: ts.Expression): ClassSym
   const id = ts.isPropertyAccessExpression(key) ? key.name : key;
   if (!ts.isIdentifier(id)) return null;
   const sym = lowerer.resolveValueSymbol(id);
+  // Symbol.toStringTag is one symbol everywhere, so a field it keys (`this[Symbol.toStringTag] = "Box"`) has a fixed slot.
+  // (Object.prototype.toString and inspection do not read that slot.) The other well-known symbols key methods.
+  if (sym && ts.isPropertyAccessExpression(key) && id.text === "toStringTag" && ts.isIdentifier(key.expression) && lowerer.isStdlibGlobal(key.expression, "Symbol")) {
+    return { sym, identity: sym, fieldName: `${FIELD_PREFIX}Symbol.toStringTag` };
+  }
   return sym ? classSymbolKeyOfSymbol(lowerer, sym) : null;
 }
 

@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use crate::objects::{self, Value};
 
@@ -120,10 +120,12 @@ pub fn trace_global(name: &str) {
 pub struct Canvas {
     handed: Option<String>,
     own: Cell<(u32, u32)>,
+    /// Its bitmap's number, once it has a 2D context (dom/canvas2d.rs).
+    pub id: Cell<u64>,
 }
 
 impl Canvas {
-    fn size(&self) -> (u32, u32) {
+    pub fn size(&self) -> (u32, u32) {
         self.handed.as_deref().and_then(crate::relay::buffer).unwrap_or(self.own.get())
     }
 
@@ -145,7 +147,7 @@ thread_local! {
 pub fn handed_canvas(id: &str) -> Value {
     let r = HANDED.with(|h| {
         *h.borrow_mut().entry(id.to_string()).or_insert_with(|| {
-            let Value::Object(r) = objects::new_canvas(Canvas { handed: Some(id.to_string()), own: Cell::new((0, 0)) }) else { unreachable!() };
+            let Value::Object(r) = objects::new_canvas(Canvas { handed: Some(id.to_string()), own: Cell::new((0, 0)), id: Cell::new(0) }) else { unreachable!() };
             objects::retain(r);
             r
         })
@@ -196,13 +198,13 @@ pub fn poll_canvases() {
     }
 }
 
-/// `new OffscreenCanvas(width, height)`: the program's own (no context natively: getContext answers null).
+/// `new OffscreenCanvas(width, height)`: the program's own, with a 2D context (natively no other: getContext answers null).
 pub fn construct_canvas(args: &[Value]) -> Value {
     let dim = |i: usize| match args.get(i) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u32,
         _ => 0,
     };
-    objects::new_canvas(Canvas { handed: None, own: Cell::new((dim(0), dim(1))) })
+    objects::new_canvas(Canvas { handed: None, own: Cell::new((dim(0), dim(1))), id: Cell::new(0) })
 }
 
 pub fn canvas_get(c: &Canvas, name: &str) -> Option<Value> {
@@ -230,6 +232,7 @@ pub fn canvas_set(c: &Canvas, name: &str, value: &Value) -> Result<(), String> {
         None => {
             let (w, h) = c.own.get();
             c.own.set((width.unwrap_or(w), height.unwrap_or(h)));
+            crate::dom::canvas2d::restart(blitz_dom::NodeId::from_u64(c.id.get()), Some(c.own.get()));
         }
     }
     Ok(())

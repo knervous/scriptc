@@ -1,0 +1,11 @@
+const id = (x) => x; const arr = [1]; const obj = { a: 1 }; const fn = () => 1;
+const m = new Map([["k", arr], ["o", obj]]); arr.push(2); obj.a = 2; console.log(m.get("k") === arr, m.get("k").length, m.get("o") === obj, m.get("o").a);
+const byArr = new Map([[arr, "x"]]); console.log(byArr.has(arr), byArr.get(arr), byArr.has([1, 2]));
+const s = new Set([arr]); console.log(s.has(arr), s.has([1, 2]), [...s][0] === arr); const s2 = new Set([obj, obj]); console.log(s2.size, s2.has(obj));
+const w = new WeakMap([[arr, 1], [obj, 2]]); console.log(w.get(arr), w.get(obj), w.has([1, 2])); const ws = new WeakSet([arr]); console.log(ws.has(arr));
+const nested = new Map([["a", new Set([arr])], ["b", new Set()]]); console.log(nested.get("a").has(arr), nested.get("b").size);
+const pairs = [["k", arr]]; const m2 = new Map(pairs); console.log(m2.get("k") === arr, m2.get("k") === pairs[0][1]);
+const fnm = new Map([["f", fn], ["g", () => 2]]); console.log(fnm.get("f") === fn, fnm.get("g")());
+const un = new Map(id([["k", arr]])); console.log(un.get("k") === arr); const rows = [{ n: 1 }, { n: 2 }]; const bySet = new Set(rows); rows[0].n = 9; console.log(bySet.has(rows[0]), [...bySet][0].n, [...bySet][0] === rows[0]);
+const [first, ...others] = [arr, obj]; console.log(first === arr, others[0] === obj); const spread = [...[arr]]; console.log(spread[0] === arr);
+const byMap = new Map(rows.map((r) => [r.n, r])); console.log(byMap.get(9) === rows[0]); const copy = new Map(byMap); console.log(copy.get(2) === rows[1]);

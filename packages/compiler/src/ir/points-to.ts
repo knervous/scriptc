@@ -639,7 +639,7 @@ function analyzePass(mod: IrModule, opts: PointsToOptions): PointsTo {
       case "num.toStringRadix": case "str.encodeUriComponent": case "string.fromCharCode": case "error.toString": case "dyn.toString": return prim(out, "str");
       case "date.now": case "perf.now": return prim(out, "num");
       case "dyn.arrLen": return prim(out, "int");
-      case "dyn.hasKey": case "dyn.hasKeyComputed": case "dyn.isArrayIndex": case "dyn.isTypedArrayIndex": case "dyn.isStringIndex": case "dyn.isArrayStoreIndex": case "bytes.instanceOf": case "dyn.abstractEq": return prim(out, "bool");
+      case "dyn.hasKey": case "dyn.hasKeyComputed": case "dyn.isArrayIndex": case "dyn.isArrayReadIndex": case "dyn.isTypedArrayIndex": case "dyn.isStringIndex": case "dyn.isArrayStoreIndex": case "bytes.instanceOf": case "dyn.abstractEq": return prim(out, "bool");
       default:
         if (x.fn.startsWith("math.")) {
           const f = x.fn.slice(5).toLowerCase();

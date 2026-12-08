@@ -1,0 +1,30 @@
+identity matrix(1, 0, 0, 1, 0, 0) 2d true identity true
+string matrix(2, 0, 0, 2, 10, 20)
+none matrix(1, 0, 0, 1, 0, 0) empty matrix(1, 0, 0, 1, 0, 0)
+six matrix(1, 2, 3, 4, 5, 6)
+sixteen matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 0, 1) 2d false identity false e 7 f 8
+rotate 0,1,-1,0 2d true
+rotate method 0.866025,0.5,-0.5,0.866025
+skewX 1
+inch 96 3d false
+numbers matrix(0.1, 0, 0, 1e-7, 1e+21, 0)
+multiply matrix(2, 0, 0, 3, 10, 20) reversed matrix(2, 0, 0, 3, 20, 60)
+scale origin matrix(2, 0, 0, 2, -10, -10)
+inverse matrix(0.5, 0, 0, 0.25, -5, -5)
+singular 2d false m11 NaN m44 NaN
+3d ops translate false scale true rotateX false
+point 12,28,0,1 12,28,0,1 is DOMPoint true
+float64 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+self same true matrix(1, 0, 0, 1, 5, 6)
+preMultiplySelf matrix(2, 0, 0, 2, 20, 0)
+setMatrixValue matrix(3, 0, 0, 3, 0, 0)
+setters true false false
+letters matrix(3, 0, 0, 1, 0, 7) m11 3 m42 7
+readonly matrix(1, 0, 0, 1, 3, 4) is DOMMatrix false is readonly true matrix is readonly true
+readonly translate is DOMMatrix true translateSelf undefined
+fromMatrix matrix(2, 0, 0, 2, 0, 0) 3d false
+json keys a,b,c,d,e,f,m11,m12,m13,m14,m21,m22,m23,m24,m31,m32,m33,m34,m41,m42,m43,m44,is2D,isIdentity
+errors relative SyntaxError unknown SyntaxError three TypeError conflict TypeError
+DOMPoint 0,0,0,1
+matrixTransform 9,8,0,1 readonly true false
+point json {"x":1,"y":2,"z":3,"w":4}

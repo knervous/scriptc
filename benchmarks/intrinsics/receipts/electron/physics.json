@@ -1,0 +1,523 @@
+{
+  "app": "physics",
+  "timeKey": "time",
+  "machine": {
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "cpu": "Apple M2 Pro",
+    "node": "v26.7.0",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "v8": "15.2.124.28-electron.0",
+    "electronNode": "24.21.0",
+    "date": "2026-12-06T07:19:27.245Z",
+    "runs": 5,
+    "hidden": true
+  },
+  "results": [
+    "state hashes 726ad76c 8abcbef8 31ac0a8a de0e2cd3",
+    "body 0 25.646762624708497 4.742620337933583 -0.5632975382999404"
+  ],
+  "engineResults": {
+    "node v26.7.0 js": [
+      "state hashes 726ad76c 8abcbef8 31ac0a8a de0e2cd3",
+      "body 0 25.646762624708497 4.742620337933583 -0.5632975382999404"
+    ],
+    "electron 44.4.3 js": [
+      "state hashes 8e163c81 fd3edfec 228d2889 4ae69f89",
+      "body 0 25.64676262471058 4.742620337933257 -0.563297538300004"
+    ],
+    "intrinsic library (node js+fallback)": [
+      "state hashes b92cc968 c3416bc8 e97dc6b5 51db6ee6",
+      "body 0 25.646762624708504 4.742620337933584 -0.5632975382999408"
+    ]
+  },
+  "moduleResults": {
+    "wasmgc-base": [
+      "state hashes 5b8621f6 870acbf1 5ff785ab 908ea190",
+      "body 0 25.646762624711126 4.742620337932863 -0.5632975382999598"
+    ]
+  },
+  "lanes": {
+    "js": {
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 62.5,
+          "runs": [
+            62.8,
+            61.6,
+            62.5,
+            62.1,
+            63.5
+          ],
+          "times": {
+            "time": 62.5
+          },
+          "match": true,
+          "wallMs": 135.53116699999987
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 61.1,
+          "runs": [
+            59.4,
+            60.1,
+            61.9,
+            61.4,
+            61.1
+          ],
+          "times": {
+            "time": 61.1
+          },
+          "match": "engine",
+          "wallMs": 159.32604100000026
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 61.1,
+          "runs": [
+            61.1,
+            60.7,
+            62.3,
+            62.5,
+            60.5
+          ],
+          "times": {
+            "time": 61.1
+          },
+          "match": "engine",
+          "wallMs": 63.51941699999952
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 63.8,
+          "runs": [
+            61,
+            60.8,
+            64.7,
+            63.8,
+            66.4
+          ],
+          "times": {
+            "time": 63.8
+          },
+          "match": "engine",
+          "wallMs": 162.20666600000004
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 63.2,
+          "runs": [
+            59.4,
+            59.4,
+            64.8,
+            66.6,
+            63.2
+          ],
+          "times": {
+            "time": 63.2
+          },
+          "match": "engine",
+          "wallMs": 95.36791699999958
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 54.1,
+          "runs": [
+            53.3,
+            54,
+            55.9,
+            54.1,
+            57.1
+          ],
+          "times": {
+            "time": 54.1
+          },
+          "match": "engine",
+          "wallMs": 169.02070900000035
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 54.4,
+          "runs": [
+            53,
+            53.8,
+            56.6,
+            54.4,
+            56.1
+          ],
+          "times": {
+            "time": 54.4
+          },
+          "match": "engine",
+          "wallMs": 217.14175000000068
+        }
+      }
+    },
+    "js+fallback": {
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 116.3,
+          "runs": [
+            114.5,
+            118.2,
+            116.3,
+            116.1,
+            117.7
+          ],
+          "times": {
+            "time": 116.3
+          },
+          "match": "library",
+          "wallMs": 194.69795799999974
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 119.6,
+          "runs": [
+            120.2,
+            118.6,
+            120.9,
+            119.4,
+            119.6
+          ],
+          "times": {
+            "time": 119.6
+          },
+          "match": "library",
+          "wallMs": 225.42133300000023
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 116,
+          "runs": [
+            117.3,
+            112.9,
+            116.9,
+            116,
+            114.1
+          ],
+          "times": {
+            "time": 116
+          },
+          "match": "library",
+          "wallMs": 117.09262499999932
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 120.5,
+          "runs": [
+            118,
+            115.6,
+            122.9,
+            126,
+            120.5
+          ],
+          "times": {
+            "time": 120.5
+          },
+          "match": "library",
+          "wallMs": 226.79712499999914
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 125,
+          "runs": [
+            115.2,
+            113.7,
+            125,
+            125.2,
+            164.6
+          ],
+          "times": {
+            "time": 125
+          },
+          "match": "library",
+          "wallMs": 161.34595900000022
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 103.2,
+          "runs": [
+            99.8,
+            99.5,
+            106.8,
+            106.7,
+            103.2
+          ],
+          "times": {
+            "time": 103.2
+          },
+          "match": "library",
+          "wallMs": 221.10099999999966
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 103.9,
+          "runs": [
+            100,
+            99,
+            105.5,
+            103.9,
+            104.6
+          ],
+          "times": {
+            "time": 103.9
+          },
+          "match": "library",
+          "wallMs": 266.0029169999998
+        }
+      }
+    },
+    "wasmgc-base": {
+      "bytes": 23828,
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 80.6,
+          "runs": [
+            93,
+            79.6,
+            80.6,
+            80.6,
+            81
+          ],
+          "times": {
+            "time": 80.6
+          },
+          "match": "module",
+          "instantiateMs": 4.019625000000001,
+          "wallMs": 131.44466699999975
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 80,
+          "runs": [
+            79.4,
+            79.8,
+            80,
+            86.7,
+            80.1
+          ],
+          "times": {
+            "time": 80
+          },
+          "match": "module",
+          "instantiateMs": 3.5578749999999957,
+          "wallMs": 163.85258299999987
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 79.9,
+          "runs": [
+            79.9,
+            77.4,
+            79.3,
+            83.7,
+            82.3
+          ],
+          "times": {
+            "time": 79.9
+          },
+          "match": "module",
+          "instantiateMs": 5.1457919999993464,
+          "wallMs": 88.97237499999937
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 81.4,
+          "runs": [
+            81.2,
+            79.7,
+            82.8,
+            81.4,
+            85.4
+          ],
+          "times": {
+            "time": 81.4
+          },
+          "match": "module",
+          "instantiateMs": 3.520582999999995,
+          "wallMs": 165.97533300000032
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 80.8,
+          "runs": [
+            77.7,
+            77.8,
+            80.8,
+            81.2,
+            82.8
+          ],
+          "times": {
+            "time": 80.8
+          },
+          "match": "module",
+          "instantiateMs": 3.3609579999993002,
+          "wallMs": 107.94387500000084
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 81,
+          "runs": [
+            80.2,
+            80.5,
+            81,
+            82.6,
+            82.9
+          ],
+          "times": {
+            "time": 81
+          },
+          "match": "module",
+          "instantiateMs": 3.9649999737739563,
+          "wallMs": 241.1892910000006
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 81.7,
+          "runs": [
+            79.9,
+            80.9,
+            82.9,
+            81.7,
+            82.7
+          ],
+          "times": {
+            "time": 81.7
+          },
+          "match": "module",
+          "instantiateMs": 3.899999976158142,
+          "wallMs": 269.04912500000137
+        }
+      }
+    },
+    "wasmgc": {
+      "bytes": 26101,
+      "layers": {
+        "node": {
+          "key": "time",
+          "medianMs": 82.1,
+          "runs": [
+            80.9,
+            82.3,
+            81.7,
+            86.3,
+            82.1
+          ],
+          "times": {
+            "time": 82.1
+          },
+          "match": "library",
+          "instantiateMs": 3.8689999999999998,
+          "wallMs": 132.80650000000014
+        },
+        "electron-node": {
+          "key": "time",
+          "medianMs": 81.6,
+          "runs": [
+            81.1,
+            81.6,
+            82.4,
+            85.4,
+            81.4
+          ],
+          "times": {
+            "time": 81.6
+          },
+          "match": "library",
+          "instantiateMs": 3.731375,
+          "wallMs": 165.33549999999923
+        },
+        "main": {
+          "key": "time",
+          "medianMs": 83.1,
+          "runs": [
+            83.1,
+            79.4,
+            82.3,
+            84,
+            83.9
+          ],
+          "times": {
+            "time": 83.1
+          },
+          "match": "library",
+          "instantiateMs": 5.1915829999998095,
+          "wallMs": 89.83504200000061
+        },
+        "utility": {
+          "key": "time",
+          "medianMs": 84.1,
+          "runs": [
+            82.2,
+            80.6,
+            84.1,
+            84.7,
+            84.3
+          ],
+          "times": {
+            "time": 84.1
+          },
+          "match": "library",
+          "instantiateMs": 3.6737079999999978,
+          "wallMs": 170.0584170000002
+        },
+        "worker_thread": {
+          "key": "time",
+          "medianMs": 82.3,
+          "runs": [
+            80.4,
+            82.3,
+            83.5,
+            80.6,
+            86.3
+          ],
+          "times": {
+            "time": 82.3
+          },
+          "match": "library",
+          "instantiateMs": 3.3255410000001575,
+          "wallMs": 107.7831669999996
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 84.5,
+          "runs": [
+            82.5,
+            83.8,
+            84.5,
+            87.1,
+            84.8
+          ],
+          "times": {
+            "time": 84.5
+          },
+          "match": "library",
+          "instantiateMs": 3.8050000071525574,
+          "wallMs": 247.43579200000022
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 83.9,
+          "runs": [
+            82.8,
+            84.3,
+            83.9,
+            82.7,
+            84.9
+          ],
+          "times": {
+            "time": 83.9
+          },
+          "match": "library",
+          "instantiateMs": 3.9300000071525574,
+          "wallMs": 268.2274579999994
+        }
+      }
+    }
+  }
+}

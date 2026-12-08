@@ -1,5 +1,8 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget, checkedJsdocEnabled, isBundlerSpecifier, isHostModule } from "../browser-target.js";
+import { collectProgramGlobals } from "./program-globals.js";
+import { importCallSpecifier, importsBuiltinsNatively } from "./import-call.js";
+import { browserTarget, checkedJsdocEnabled, isBundlerSpecifier, isHostModule, llvmLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, nodeFetchModules, processModules, sourceSitePath } from "../browser-target.js";
+import { recordProgramAsset } from "../program-assets.js";
 import { jsSpeculativeBindingIsDyn, surelyKindsFor } from "./js-speculative-types.js";
 import { boundaryDecidedGlobals } from "./checked-jsdoc.js";
 import { everyStmtList, everyTypeChild } from "../../ir/traverse.js";
@@ -12,16 +15,17 @@ import * as ts from "../ts7/adapter.js";
 import { bindingSource } from "../binding-source.js";
 import type { Lowerer } from "./lowerer.js";
 import { keyedHelperName } from "./stable-names.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { dirname as dirnamePath, isAbsolute, resolve as resolvePath } from "node:path";
 import { NpmGraphBuilder, packageNameOfPath, probeNodeImportRefusal, probeNodeRequireRefusal } from "../npm.js";
-import { isNpmStaticPackage } from "../npm-static.js";
+import { isNpmStaticPackage, npmStaticFallbackReason } from "../npm-static.js";
 import { isJsSourceFileName } from "../tsc-codes.js";
-import { isRelativeSpecifier } from "../workspace-registry.js";
-import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, entryPackageFilePredicate, isCjsJsFile, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, orderedImportsOf, resolveImport, resolveNpmImport } from "../program.js";
+import { isRelativeSpecifier, packageNameOfSpecifier } from "../workspace-registry.js";
+import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, entryPackageFilePredicate, isCjsJsFile, defersRefusals, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, orderedImportsOf, resolveImport, resolveNpmImport } from "../program.js";
 import type { CycleEdge } from "../program.js";
-import { invalidJsonModuleDiag, npmEmbedFailedDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
-import { BOOL, DYN, F64, type IrClassDef, type IrExpr, type IrFunction, type IrGlobal, type IrRecordShape, type IrStmt, type IrType, type IrUnionDef, JSVAL, RUNTIME_ERROR_CLASSES, STRING, type SrcLoc, VOID, arrayOf, canBoxFuncIntoDyn, canConvertToDyn, isUnitType } from "../../ir/ir.js";
+import { invalidJsonModuleDiag, nativePageNeedsEngineDiag, npmEmbedFailedDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
+import { BOOL, CAUGHT, DYN, F64, type IrClassDef, type IrExpr, type IrFunction, type IrGlobal, type IrRecordShape, type IrStmt, type IrType, type IrUnionDef, JSVAL, RUNTIME_ERROR_CLASSES, STRING, type SrcLoc, VOID, arrayOf, canBoxFuncIntoDyn, canConvertToDyn, isUnitType } from "../../ir/ir.js";
 import { ENTRY_NAME, PoisonError, boundIdentifiersOf, dynFallbackType, dynUndefinedExpr, importCallHandleType, newFnCtx, staticImportNamespaceType, uncheckedOverloadHandleCall } from "./lowerer.js";
 import { isNativeFfiRequire, builtinMemberRequireDecl, builtinNamespaceDestructureModuleOf, createRequireBindingDecl, createRequireNamespaceDecl, createRequireProgramModuleDecl, createRequireSpecOf, isPromisifyCall, registerBuiltinCallableAlias, stripTypeCasts } from "./lower-builtins.js";
 import { bindingContextualGenericFnNodeOf, bindingGenericFnAliasInfoOf, bindingGenericFnInfoOf, bindingGenericFnNodeOf, bindingNeverReassigned, deadUnmappableBinding, funcTypeFromParamShapes, implicitLocalFnInfoOf, implicitLocalFnNodeOf, nullishGenericBindingUnitOf, registerOverloadedCallableAlias } from "./lower-calls.js";
@@ -211,6 +215,64 @@ function appendEntryModules(
     return out;
   }
 
+const processSees = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/** The program's modules the files reach, themselves included. */
+function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet<ts.SourceFile> {
+  const seen = new Set<ts.SourceFile>();
+  const queue = files.map((file) => program.getSourceFile(file)).filter((file) => file !== undefined);
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    if (seen.has(file) || file.isDeclarationFile) continue;
+    seen.add(file);
+    for (const { dep } of orderedImportsOf(program, file)) if (dep !== null) queue.push(dep);
+    queue.push(...dynamicProgramImportsOf(program, file), ...requiredModulesOf(program, file));
+  }
+  return seen;
+}
+
+/** A module where `process` is a page's, so not there (CompileBaseOptions.processModules): none of the option's files
+   * reaches it. */
+  export function pageWithoutProcess(lowerer: Lowerer, sf: ts.SourceFile): boolean {
+    const roots = processModules();
+    if (roots === null) return false;
+    let sees = processSees.get(lowerer.program);
+    if (sees === undefined) processSees.set(lowerer.program, sees = reachedFrom(lowerer.program, roots));
+    return !sees.has(sf);
+  }
+
+/** Names Node's fetch where CompileBaseOptions.nodeFetchModules puts it: every read of the global `fetch` in those
+   * modules' code becomes the host's `scriptcNodeFetch`. */
+  export function nameNodeFetch(lowerer: Lowerer, functions: readonly IrFunction[]): void {
+    const option = nodeFetchModules();
+    if (option === null) return;
+    const page = reachedFrom(lowerer.program, option.except);
+    const files = new Set([...reachedFrom(lowerer.program, option.from)].filter((sf) => !page.has(sf)).map((sf) => sf.fileName));
+    for (const fn of functions) {
+      everyStmtList(fn.body, {
+        expr: (node) => {
+          if (!files.has(node.loc.file)) return true;
+          if (node.kind === "jsOp" && node.op === "globalGet" && node.name === "fetch") (node as { name: string }).name = "scriptcNodeFetch";
+          const name = node.kind === "libCall" && node.fn.startsWith("global.binding") ? node.args[0] : undefined;
+          if (name?.kind === "strLit" && name.value === "fetch") (name as { value: string }).value = "scriptcNodeFetch";
+          return true;
+        },
+        stmt: () => true,
+      });
+    }
+  }
+
+/** The program modules a file's `require("literal")` calls name. */
+  function requiredModulesOf(program: ts.Program, sf: ts.SourceFile): ts.SourceFile[] {
+    const out: ts.SourceFile[] = [];
+    ts.walkPreorder(sf, (node) => {
+      const spec = ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" ? node.arguments[0] : undefined;
+      if (spec === undefined || !ts.isStringLiteralLike(spec)) return;
+      const dep = resolveImport(program, sf, spec.text);
+      if (dep) out.push(dep);
+    });
+    return out;
+  }
+
 /** --dynamic builds: program modules reachable ONLY through dynamic
    * `import()` join the compiled module graph — appended to `order` (before
    * the entry, which stays last) in depth-first postorder over their own
@@ -241,7 +303,8 @@ function appendEntryModules(
    * graph exactly like dynamic-only modules, so nothing calls their %init:
    * a type-only import never evaluates its module, and no value of the
    * class can exist without a value import somewhere (which makes the
-   * module an ordinary static one). */
+   * module an ordinary static one). Object units only: a whole program
+   * collects the class without its module (lowerToIr). */
   function typeOnlyClassImportsOf(program: ts.Program, sf: ts.SourceFile): ts.SourceFile[] {
     const checker = program.getTypeChecker();
     const out: ts.SourceFile[] = [];
@@ -383,6 +446,7 @@ function appendEntryModules(
     if (lowerer.remainder) {
       lowerer.diagSink = [];
       try {
+        collectProgramGlobals(lowerer, parts);
         for (const fp of parts) lowerer.collectGlobals(fp.sf, fp.topStmts);
         lowerer.collectNpmImports(parts);
         lowerer.collectJsonImports(parts);
@@ -390,6 +454,7 @@ function appendEntryModules(
         lowerer.diagSink = null;
       }
     } else {
+      collectProgramGlobals(lowerer, parts);
       for (const fp of parts) lowerer.collectGlobals(fp.sf, fp.topStmts);
       lowerer.collectNpmImports(parts);
       lowerer.collectJsonImports(parts);
@@ -520,25 +585,34 @@ function appendEntryModules(
         // `import text from "./x.wgsl?raw"` (the bundler's raw-text import): the file's text, inlined at compile time
         // as a string constant. As a host-provided module it depended on the host answering with the file, and a host
         // that could not (the native one) left raw-imported shader sources without their text.
-        if (browserTarget() && reexport === null && isRelativeSpecifier(spec) && spec.endsWith("?raw") &&
+        // `import url from "./x.wasm?url"` (the bundler's asset-URL import) on a native page program: the asset's URL,
+        // as `new URL("./x.wasm", import.meta.url).href` gives it there (the file's URL through the source path map), a
+        // string constant. The native host has no bundler to answer the import, so it was undefined.
+        const query = spec.endsWith("?raw") ? "raw" : spec.endsWith("?url") && llvmLaneTarget() ? "url" : null;
+        if (browserTarget() && query !== null && reexport === null && isRelativeSpecifier(spec) &&
             clause !== undefined && clause.name !== undefined && clause.namedBindings === undefined) {
           const loc = locOf(stmt);
+          const file = resolvePath(dirnamePath(fp.sf.fileName), spec.slice(0, -"?raw".length));
           let text: string | null;
           try {
-            text = readFileSync(resolvePath(dirnamePath(fp.sf.fileName), spec.slice(0, -"?raw".length)), "utf8");
+            text = query === "raw"
+              ? readFileSync(file, "utf8")
+              : statSync(file).isFile() ? pathToFileURL(sourceSitePath(file), { windows: lowerer.targetPlatform === "win32" }).href : null;
           } catch {
             text = null;
           }
           if (text === null) {
-            lowerer.pushDiag(npmEmbedFailedDiag(`the raw-text import '${spec}' names no readable file`, loc));
+            lowerer.pushDiag(npmEmbedFailedDiag(`the ${query === "raw" ? "raw-text" : "asset-URL"} import '${spec}' names no readable file`, loc));
             continue;
           }
+          // The asset ships beside the executable, where the host finds its URL (program-assets.ts).
+          if (query === "url") recordProgramAsset(file);
           let symbol = lowerer.checker.getSymbolAtLocation(clause.name);
-          if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = lowerer.checker.getAliasedSymbol(symbol);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias && !isWildcardModuleImport(lowerer.checker, symbol)) symbol = lowerer.checker.getAliasedSymbol(symbol);
           if (!symbol) continue;
           let g = lowerer.globalsBySymbol.get(symbol);
           if (!g) {
-            g = { id: importBindingGlobalId(lowerer, "raw", symbol), name: clause.name.text, type: STRING, mutable: false };
+            g = { id: importBindingGlobalId(lowerer, query, symbol), name: clause.name.text, type: STRING, mutable: false };
             lowerer.globalsBySymbol.set(symbol, g);
             lowerer.globalsList.push(g);
           }
@@ -611,6 +685,14 @@ function appendEntryModules(
         let entryKey: string | null = spec;
         if (!bundler) {
           if (npm !== null && probeNodeImportRefusal(fp.sf.fileName, spec) !== null) continue;
+          // A native page program links no engine to embed the package's code in (a link failure on the island's
+          // symbols before): refused here, by name and with the reason it did not compile into the program.
+          if (nativePageWithoutEngine()) {
+            const pkg = npm?.packageName ?? relPkg!;
+            lowerer.engineRefusedPackages.add(pkg);
+            lowerer.pushDiag(nativePageNeedsEngineDiag(`'${pkg}'`, npmStaticFallbackReason(pkg), locOf(stmt)));
+            continue;
+          }
           if (!builder) {
             lowerer.pushDiag(requiresDynamicImportDiag(npm?.packageName ?? relPkg!, locOf(stmt)));
             continue;
@@ -726,11 +808,11 @@ function appendEntryModules(
       if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments.length >= 1 &&
-        node.arguments[0] !== undefined &&
-        ts.isStringLiteralLike(node.arguments[0])
+        node.arguments.length >= 1
       ) {
-        const spec = node.arguments[0].text;
+        const literal = importCallSpecifier(lowerer, node);
+        if (literal === null) return undefined;
+        const spec = literal.text;
         if (lowerer.externalTypes.has(spec)) {
           return undefined;
         }
@@ -741,14 +823,25 @@ function appendEntryModules(
           // module has no runtime namespace object — the per-site fence
           // says so. Only non-declaration source files count; a sibling
           // .d.mts typing shipped JS is the EMBED case, not this one.
-          const modSym = lowerer.checker.getSymbolAtLocation(node.arguments[0]);
+          const modSym = lowerer.checker.getSymbolAtLocation(literal);
           const ownModule = modSym !== undefined && lowerer.checker.declarationsOf(modSym).some(
             (d) => ts.isSourceFile(d) && !d.isDeclarationFile,
           );
           const builtin = canonicalBuiltinModule(spec);
+          const native = builtin !== null && importsBuiltinsNatively(lowerer.dynamic);
+          if (!ownModule && !native && nativePageWithoutEngine()) {
+            // No engine to load the module into (see collectNpmImports): the site poisons, refused here once.
+            const pkg = builtin !== null ? null
+              : isRelativeSpecifier(spec) ? packageNameOfPath(resolvePath(dirnamePath(sf.fileName), spec))
+              : resolveNpmImport(sf.fileName, spec)?.packageName ?? packageNameOfSpecifier(spec);
+            const what = `'${pkg ?? spec}'`;
+            lowerer.dynImports.set(mapKey, { kind: "unresolved", message: `no engine for '${spec}'` });
+            lowerer.pushDiag(nativePageNeedsEngineDiag(what, pkg === null ? undefined : npmStaticFallbackReason(pkg), locOf(node)));
+            return undefined;
+          }
           const res = ownModule
             ? ({ kind: "program-module" } as const)
-            : !lowerer.dynamic && builtin !== null
+            : native
               ? ({ kind: "static-builtin", module: builtin } as const)
               : builder?.addDynamicImport(sf.fileName, spec);
           if (res === undefined) {
@@ -798,7 +891,11 @@ function appendEntryModules(
             ? spec.split("/").slice(0, 2).join("/")
             : spec.split("/")[0]!;
           const mapKey = `${cr.baseFile.fileName}\u0000${spec}`;
-          if (!lowerer.createRequireImports.has(mapKey) && !isNpmStaticPackage(pkgName)) {
+          if (!lowerer.createRequireImports.has(mapKey) && !isNpmStaticPackage(pkgName) && nativePageWithoutEngine()) {
+            // No engine to load the package into (see collectNpmImports): the call poisons, refused here once.
+            lowerer.createRequireImports.set(mapKey, "");
+            lowerer.pushDiag(nativePageNeedsEngineDiag(`'${pkgName}'`, npmStaticFallbackReason(pkgName), locOf(node)));
+          } else if (!lowerer.createRequireImports.has(mapKey) && !isNpmStaticPackage(pkgName)) {
             const before = builder.errors.length;
             const entryKey = builder.addRequire(cr.baseFile.fileName, spec);
             for (const err of builder.errors.slice(before)) {
@@ -1062,6 +1159,7 @@ function appendEntryModules(
         }
         for (const field of info.def.fields) visitType(field.type);
         if (info.base) visitClass(info.base.def.name);
+        if (info.def.genericOf) visitClass(info.def.genericOf);
         if (lowerer.inHierarchy(info)) {
           let root = info;
           while (root.base) root = root.base;
@@ -1116,7 +1214,7 @@ function appendEntryModules(
  * runtimeFence trap there, and every use site cascades to its own trap.
  * TypeScript files keep eager collection reports. */
 function deferJsCollectionDiags(lowerer: Lowerer, sf: ts.SourceFile, diagsBefore: number): void {
-  if (!isJsSourceFile(sf)) return;
+  if (!defersRefusals(sf)) return;
   const captured = lowerer.diags.splice(diagsBefore);
   const ice = captured.filter((d) => d.code === "SC9001");
   if (ice.length > 0) lowerer.diags.push(...ice);
@@ -2012,7 +2110,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
             const handleT =
               ts.isIdentifier(decl.name) && nameNode === decl.name
                 ? (isNativeProxyInitializer(lowerer, decl.initializer) ? DYN : null) ??
-                  (lowerer.dynamic ? importCallHandleType(decl.initializer) : staticImportNamespaceType(lowerer, decl.initializer)) ??
+                  (lowerer.dynamic ? importCallHandleType(lowerer, decl.initializer) : staticImportNamespaceType(lowerer, decl.initializer)) ??
                   (lowerer.dynamic ?
                   // An unchecked-overload call result stores the handle,
                   // exactly the local rule (uncheckedOverloadHandleCall).
@@ -2703,6 +2801,8 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
           loc: loc0,
         });
       }
+      if (moduleRef === null && guardId !== undefined && !isAsync && llvmLaneTarget() && importRetryModules(lowerer).has(sf))
+        rememberEvaluationError(lowerer, guardId, body, loc0);
       const loc: SrcLoc = { file: sf.fileName, start: 0, end: 0 };
       return {
         name,
@@ -2722,6 +2822,57 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
     }
   }
 
+/** Program modules whose evaluation can be asked for again after it threw: the targets of literal import() sites and their
+ * static ES module dependencies. JavaScript keeps the error on the module, and every later import of it (or of a module that
+ * depends on it) throws that same error. LLVM lane: without this, a later import went on with a module whose bindings never
+ * got their values, and the first read of one ended the process. */
+export function importRetryModules(lowerer: Lowerer): ReadonlySet<ts.SourceFile> {
+  if (lowerer.importRetryModules !== null) return lowerer.importRetryModules;
+  const out = new Set<ts.SourceFile>(), queue: ts.SourceFile[] = [];
+  for (const sf of lowerer.initNameOf.keys()) queue.push(...dynamicProgramImportsOf(lowerer.program, sf));
+  for (let sf = queue.pop(); sf !== undefined; sf = queue.pop()) {
+    if (out.has(sf) || sf.fileName.endsWith(".cts") || isCjsJsFile(sf, lowerer.program)) continue;
+    out.add(sf);
+    for (const { dep } of orderedImportsOf(lowerer.program, sf)) if (dep !== null) queue.push(dep);
+  }
+  lowerer.importRetryModules = out;
+  return out;
+}
+
+/** Wraps a guarded module body so the error it throws is kept, and thrown again by every later call of the initializer. The
+ * first two statements are the run-once guard and its store (the shape backend/lazy-initializers.ts reads).
+ * Lowerer.prepareModuleInits declares the two globals. */
+function rememberEvaluationError(lowerer: Lowerer, guardId: string, body: IrStmt[], loc: SrcLoc): void {
+  const errorId = `${guardId}%error`, failedId = `${guardId}%failed`;
+  const again: IrStmt = { kind: "if", cond: { kind: "varRef", localId: failedId, type: BOOL, loc }, then: [{ kind: "rethrow", localId: errorId, loc }], else_: null, loc };
+  const inner = body.splice(2);
+  body[0] = { kind: "if", cond: { kind: "varRef", localId: guardId, type: BOOL, loc }, then: [again, { kind: "return", value: null, loc }], else_: null, loc };
+  const caught = lowerer.declareHiddenLocal("%moduleError", CAUGHT);
+  body.push({ kind: "tryCatch", tryBody: inner, catchLocalId: caught.id, finallyBody: null, loc, catchBody: [
+    { kind: "assign", localId: errorId, value: { kind: "varRef", localId: caught.id, type: CAUGHT, loc }, loc },
+    { kind: "assign", localId: failedId, value: { kind: "boolLit", value: true, type: BOOL, loc }, loc },
+    { kind: "rethrow", localId: caught.id, loc },
+  ] });
+}
+
+const THEN_READER = "%dyn.thenOf", TEXT_READER = "%dyn.toStringOf", VALUE_READER = "%dyn.valueOfOf", PRIMITIVE_READER = "%dyn.toPrimitiveOf";
+const untypedThenables = (): boolean => browserTarget() && llvmLaneTarget() && nativeAnyEnabled();
+
+/** How the runtime reads an untyped value's `then`, `toString`, `valueOf` and, where a class has one, `[Symbol.toPrimitive]` (dyn.setThenReader and dyn.setConversionReaders,
+ * at the start of %main). Made before the class dispatch runs, so the reads answer a class's methods too. */
+export function ensureMemberReaders(lowerer: Lowerer): void {
+  if (!untypedThenables() || lowerer.liftedFns.some((fn) => fn.name === THEN_READER)) return;
+  const loc: SrcLoc = { file: lowerer.entry.fileName, start: 0, end: 0 };
+  const str = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
+  const readers: [string, IrExpr][] = [[THEN_READER, str("then")], [TEXT_READER, str("toString")], [VALUE_READER, str("valueOf")]];
+  if ([...lowerer.classes.values()].some((info) => info.methods.has("sym:toPrimitive")))
+    readers.push([PRIMITIVE_READER, lowerer.coerceToExpected({ kind: "libCall", fn: "sym.wellKnown", args: [str("toPrimitive")], type: { kind: "symbol" }, loc }, DYN)]);
+  for (const [name, key] of readers)
+    lowerer.liftedFns.push({ name, params: [{ localId: "value", name: "value", type: DYN }], returnType: DYN,
+      locals: [{ id: "value", name: "value", type: DYN, mutable: false }],
+      body: [{ kind: "return", value: { kind: "dynKeyGet", value: { kind: "varRef", localId: "value", type: DYN, loc }, key, type: DYN, loc }, loc }], loc });
+}
+
 /** %main is just the entry's %init call: Node's whole module evaluation
    * order lives in the init functions themselves — each file's hoisted
    * import header runs its dependencies first (depth-first postorder by
@@ -2731,6 +2882,16 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
   export function buildMain(lowerer: Lowerer): IrFunction {
     const loc: SrcLoc = { file: lowerer.entry.fileName, start: 0, end: 0 };
     const body: IrStmt[] = [...cjsModuleRegistryPrelude(lowerer, loc)];
+    if (untypedThenables()) {
+      ensureMemberReaders(lowerer);
+      const reader = (fnName: string): IrExpr => {
+        lowerer.noteEdge(fnName);
+        return { kind: "dynFrom", value: { kind: "closure", fnName, captures: [], type: { kind: "func", params: [DYN], ret: DYN }, loc }, type: DYN, loc };
+      };
+      body.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.setThenReader", args: [reader(THEN_READER)], type: VOID, loc }, loc });
+      body.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.setConversionReaders", args: [reader(TEXT_READER), reader(VALUE_READER),
+        lowerer.liftedFns.some((fn) => fn.name === PRIMITIVE_READER) ? reader(PRIMITIVE_READER) : dynUndefinedExpr(loc)], type: VOID, loc }, loc });
+    }
     const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets];
     const isAsync = roots.some((root) => lowerer.asyncInitFiles.has(root));
     const callRoot = (root: ts.SourceFile): IrStmt[] => {
@@ -2869,7 +3030,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
 /** The global holding an imported binding with no module of its own (`%g.raw`, `%g.npm`, `%g.json`). A whole-program
  * build numbers it by creation order; an object names it by the binding's declaration, the same id in every lowering of
  * the program, so the linker can keep one copy (link/object.ts isComdatGlobal). */
-function importBindingGlobalId(lowerer: Lowerer, family: "raw" | "npm" | "json", symbol: ts.Symbol, fallback?: string): string {
+function importBindingGlobalId(lowerer: Lowerer, family: "raw" | "url" | "npm" | "json", symbol: ts.Symbol, fallback?: string): string {
   if (!lowerer.objectUnit) return `%g.${family}.${lowerer.globalsList.length}`;
   const decl = symbol.declarations?.[0];
   return keyedHelperName(lowerer, `%g.${family}`, decl ? `${decl.path}:${decl.index}:${decl.kind}:${symbol.name}` : fallback ?? symbol.name);

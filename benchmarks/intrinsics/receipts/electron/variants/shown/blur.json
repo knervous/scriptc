@@ -1,0 +1,214 @@
+{
+  "app": "blur",
+  "timeKey": "time",
+  "machine": {
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "cpu": "Apple M2 Pro",
+    "node": "v26.7.0",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "v8": "15.2.124.28-electron.0",
+    "electronNode": "24.21.0",
+    "date": "2026-12-06T07:11:24.987Z",
+    "runs": 3,
+    "hidden": false
+  },
+  "results": [
+    "bands 24 jobs 192 blurred 3658215008"
+  ],
+  "lanes": {
+    "js": {
+      "layers": {
+        "main": {
+          "key": "time",
+          "medianMs": 109.4,
+          "runs": [
+            113.7,
+            108.4,
+            109.4
+          ],
+          "times": {
+            "time": 109.4
+          },
+          "match": true,
+          "wallMs": 115.81566699999894
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 111.6,
+          "runs": [
+            111.7,
+            106.9,
+            111.6
+          ],
+          "times": {
+            "time": 111.6
+          },
+          "match": true,
+          "wallMs": 229.895916999998
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 107.1,
+          "runs": [
+            107.9,
+            107,
+            107.1
+          ],
+          "times": {
+            "time": 107.1
+          },
+          "match": true,
+          "wallMs": 265.7159580000007
+        }
+      }
+    },
+    "js+fallback": {
+      "layers": {
+        "main": {
+          "key": "time",
+          "medianMs": 109.4,
+          "runs": [
+            109.4,
+            109.8,
+            108.5
+          ],
+          "times": {
+            "time": 109.4
+          },
+          "match": true,
+          "wallMs": 112.51075000000003
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 107.2,
+          "runs": [
+            107.8,
+            107.2,
+            106.4
+          ],
+          "times": {
+            "time": 107.2
+          },
+          "match": true,
+          "wallMs": 234.116041
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 109.1,
+          "runs": [
+            107.7,
+            109.1,
+            110.5
+          ],
+          "times": {
+            "time": 109.1
+          },
+          "match": true,
+          "wallMs": 273.2280409999985
+        }
+      }
+    },
+    "wasmgc-base": {
+      "bytes": 4294,
+      "layers": {
+        "main": {
+          "key": "time",
+          "medianMs": 149,
+          "runs": [
+            148.8,
+            149,
+            149.6
+          ],
+          "times": {
+            "time": 149
+          },
+          "match": true,
+          "instantiateMs": 4.9065410000002885,
+          "wallMs": 159.96087500000067
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 148.4,
+          "runs": [
+            149.3,
+            148,
+            148.4
+          ],
+          "times": {
+            "time": 148.4
+          },
+          "match": true,
+          "instantiateMs": 3.5449999570846558,
+          "wallMs": 313.35458300000005
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 148.7,
+          "runs": [
+            146.9,
+            148.9,
+            148.7
+          ],
+          "times": {
+            "time": 148.7
+          },
+          "match": true,
+          "instantiateMs": 3.564999997615814,
+          "wallMs": 315.82929199999853
+        }
+      }
+    },
+    "wasmgc": {
+      "bytes": 5221,
+      "layers": {
+        "main": {
+          "key": "time",
+          "medianMs": 65,
+          "runs": [
+            65,
+            65.6,
+            64.2
+          ],
+          "times": {
+            "time": 65
+          },
+          "match": true,
+          "instantiateMs": 4.899083000000246,
+          "wallMs": 75.39341700000023
+        },
+        "renderer": {
+          "key": "time",
+          "medianMs": 64.4,
+          "runs": [
+            64.4,
+            65,
+            64.4
+          ],
+          "times": {
+            "time": 64.4
+          },
+          "match": true,
+          "instantiateMs": 3.5550000071525574,
+          "wallMs": 232.45650000000023
+        },
+        "renderer-worker": {
+          "key": "time",
+          "medianMs": 64.4,
+          "runs": [
+            64.4,
+            64.9,
+            64.2
+          ],
+          "times": {
+            "time": 64.4
+          },
+          "match": true,
+          "instantiateMs": 3.524999976158142,
+          "wallMs": 219.98995899999863
+        }
+      }
+    }
+  }
+}

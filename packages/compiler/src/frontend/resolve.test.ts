@@ -154,3 +154,28 @@ test("a project package-imports target with a declaration twin answers the runti
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a package's declarations resolve past an earlier export condition that has none, as TypeScript resolves them", async () => {
+  const { resolveBareModule } = await import("./resolve.js");
+  const dir = await mkdtemp(join(tmpdir(), "scriptc-resolve-types-fallback-"));
+  try {
+    const pkg = join(dir, "node_modules", "variants");
+    await mkdir(join(pkg, "dist"), { recursive: true });
+    await Promise.all([
+      writeFile(join(dir, "main.ts"), 'import { variant } from "variants";\n'),
+      writeFile(join(pkg, "package.json"), JSON.stringify({ name: "variants", version: "1.0.0", exports: { ".": { import: "./dist/index.mjs", require: "./dist/index.js", types: "./dist/index.d.ts" } } })),
+      writeFile(join(pkg, "dist", "index.mjs"), "export function variant(name) {\n  return name\n}\n"),
+      writeFile(join(pkg, "dist", "index.js"), "exports.variant = function (name) {\n  return name\n}\n"),
+      writeFile(join(pkg, "dist", "index.d.ts"), "export declare function variant(name: string): string;\n"),
+    ]);
+    clearResolveCaches();
+    const real = realpathSync(pkg);
+    expect(resolveBareModule(join(dir, "main.ts"), "variants", "types-only")?.typesFile).toBe(join(real, "dist", "index.d.ts"));
+    expect(resolveBareModule(join(dir, "main.ts"), "variants")?.typesFile).toBe(join(real, "dist", "index.d.ts"));
+    // The runtime entry is still the first matching condition's.
+    expect(resolveBareModule(join(dir, "main.ts"), "variants", "js-only")?.typesFile).toBe(join(real, "dist", "index.mjs"));
+  } finally {
+    clearResolveCaches();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

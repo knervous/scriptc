@@ -1,0 +1,6 @@
+scrollTop 150
+hit 100,185 DIV#item
+hit 100,120 DIV#content
+hit 100,210 HTML
+hit 190,60 DIV#item2
+hit 160,60 DIV#content

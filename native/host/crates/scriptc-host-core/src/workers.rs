@@ -20,7 +20,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::channels::{Cloned, Receiver, clone_in, clone_out};
+use crate::channels::{Cloned, Receiver, posted, set_data};
 use crate::objects::{self, Value};
 use crate::values;
 
@@ -135,7 +135,14 @@ pub fn construct(name: Option<&str>, args: &[Value]) -> Result<Value, String> {
     let name = match name {
         Some(n) => n.to_string(),
         None => {
-            let url = args.first().map(objects::to_display).unwrap_or_default();
+            // A `URL` the program made for itself arrives as an object of its parts: its `href` is the address.
+            let url = args.first().map(|a| match a {
+                Value::Object(r) => match objects::get(*r, "href") {
+                    Ok(Value::Str(href)) => href,
+                    _ => objects::to_display(a),
+                },
+                _ => objects::to_display(a),
+            }).unwrap_or_default();
             let n = piece_name(&url);
             if piece(&n).is_none() {
                 return Err(crate::abi::throw(values::new_error("NotSupportedError", &format!("Failed to construct 'Worker': no compiled worker for '{url}' in this executable"))));
@@ -163,6 +170,9 @@ pub fn construct(name: Option<&str>, args: &[Value]) -> Result<Value, String> {
         owner_released: AtomicBool::new(false),
     });
     let theirs = shared.clone();
+    if crate::relay::trace() {
+        eprintln!("worker: {name} constructed on {:?}", std::thread::current().id());
+    }
     std::thread::Builder::new()
         .name(format!("scriptc-host-{name}"))
         .stack_size(8 << 20)
@@ -182,7 +192,7 @@ fn run(shared: Arc<Shared>, entry: Entry, leave: Leave) {
     let inbox = unsafe { scr_instance_remote() };
     *shared.worker_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(inbox as usize);
     if crate::relay::trace() {
-        eprintln!("worker: {} started on its own thread", shared.name);
+        eprintln!("worker: {} started on its own thread, {:?}", shared.name, std::thread::current().id());
     }
     // SAFETY: the piece's entry, compiled to return after its top-level code.
     let code = unsafe { entry(0, std::ptr::null_mut()) };
@@ -301,7 +311,8 @@ unsafe extern "C" fn deliver_to_worker(arg: *mut c_void) {
         if handlers.is_empty() {
             continue;
         }
-        let e = event("message", vec![("data", clone_in(&data))]);
+        let e = event("message", Vec::new());
+        set_data(&e, &data);
         dispatch(handlers, &e);
         drop(_op);
         values::run_jobs();
@@ -319,7 +330,11 @@ unsafe extern "C" fn deliver_to_owner(arg: *mut c_void) {
         let _op = objects::Op::enter();
         let id = shared.owner_id;
         let (handlers, e) = match &what {
-            ToOwner::Message(data) => (OWNERS.with(|o| o.borrow().get(&id).map(|w| w.message.handlers())), event("message", vec![("data", clone_in(data))])),
+            ToOwner::Message(data) => {
+                let e = event("message", Vec::new());
+                set_data(&e, data);
+                (OWNERS.with(|o| o.borrow().get(&id).map(|w| w.message.handlers())), e)
+            }
             ToOwner::Error(message) => (
                 OWNERS.with(|o| o.borrow().get(&id).map(|w| w.error.handlers())),
                 event("error", vec![("message", Value::Str(message.clone())), ("filename", Value::Str(shared.name.clone()))]),
@@ -383,7 +398,7 @@ pub fn worker_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String>
     let Some(shared) = shared else { return Ok(Value::Undefined) };
     match name {
         "postMessage" => {
-            let data = clone_out(args.first().unwrap_or(&Value::Undefined))?;
+            let data = posted(args.first().unwrap_or(&Value::Undefined))?;
             if shared.terminated.load(Ordering::Acquire) {
                 return Ok(Value::Undefined);
             }
@@ -437,12 +452,13 @@ pub fn worker_freed(id: u32) {
 
 // ── the worker's global scope (on its own thread) ─────────────────────
 
-pub const SCOPE_METHODS: &[&str] = &["postMessage", "close", "addEventListener", "removeEventListener"];
+pub const SCOPE_METHODS: &[&str] = &["postMessage", "close", "addEventListener", "removeEventListener", "importScripts"];
 
 pub fn scope_get(name: &str) -> Option<Value> {
     match name {
         "onmessage" => Some(SCOPE.with(|s| s.borrow().as_ref().and_then(|s| s.message.onmessage)).map_or(Value::Null, Value::Closure)),
         "onmessageerror" | "onerror" => Some(Value::Null),
+        "constructor" => Some(Value::Object(objects::builtin("DedicatedWorkerGlobalScope"))),
         "name" => Some(Value::Str(SCOPE.with(|s| s.borrow().as_ref().map(|s| s.shared.name.clone())).unwrap_or_default())),
         _ => None,
     }
@@ -469,13 +485,13 @@ pub fn scope_call(name: &str, args: &[Value]) -> Result<Value, String> {
     let shared = SCOPE.with(|s| s.borrow().as_ref().map(|s| s.shared.clone())).ok_or("not a worker")?;
     match name {
         "postMessage" => {
-            let data = clone_out(args.first().unwrap_or(&Value::Undefined))?;
+            let data = posted(args.first().unwrap_or(&Value::Undefined))?;
             if crate::relay::trace() {
                 let size = match &data {
                     Cloned::Bytes(_, b) => format!("{} bytes", b.len()),
                     _ => "a value".into(),
                 };
-                eprintln!("worker: {} posts {size} to its owner", shared.name);
+                eprintln!("worker: {} posts {size} to its owner from {:?}", shared.name, std::thread::current().id());
             }
             post_to_owner(&shared, ToOwner::Message(data));
         }
@@ -499,6 +515,8 @@ pub fn scope_call(name: &str, args: &[Value]) -> Result<Value, String> {
                 });
             }
         }
+        // There for code that asks whether it is in a worker; a module worker's throws in browsers too.
+        "importScripts" => return Err("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().".into()),
         _ => return Err(format!("{name} is not a function")),
     }
     Ok(Value::Undefined)

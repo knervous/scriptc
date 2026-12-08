@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): an inferred number return of a JavaScript function checks its result, so a value an untyped argument stored in the returned let throws a TypeError; JavaScript returns it.
-// @known-defect-expect: stdout: threw TypeError
 // An inferred number return of a JavaScript function returns whatever an untyped write stored in the returned let.
 import { arrow, passOn, viaCall } from "./js-boundary-ret-let-helper.js";
 

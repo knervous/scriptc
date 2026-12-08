@@ -4,10 +4,8 @@ name: Capabilities
 # with the repository's Node, then checks them on one engine: a module whose recorded requirements the engine meets
 # prints exactly its golden output (tests/capabilities/expected.json) under every strings mode, and one it does not
 # meet is refused, naming what is missing. The same goldens hold on every lane.
+# Runs only when started by hand (Actions tab, or `gh workflow run`): pushes and pull requests start none.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -104,3 +102,94 @@ jobs:
         run: >-
           node tests/capabilities/chromium.mjs --browser=${{ matrix.browser }}
           ${{ steps.cft.outputs.executable && format('--executable={0}', steps.cft.outputs.executable) || '' }}
+
+  electron:
+    # Every place an Electron app runs code (docs/capabilities.md §2.1): the main process, a utility process, a
+    # worker_thread, ELECTRON_RUN_AS_NODE, and renderers sandboxed and with nodeIntegration, with and without
+    # cross-origin isolation, over http and over a privileged custom scheme, their module Workers included.
+    name: electron ${{ matrix.electron }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        electron: ["44"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Build the probe modules
+        run: node tests/capabilities/build.mjs
+      - name: Install Electron
+        # A test tool, not a dependency: installed beside the run, like Playwright.
+        run: |
+          mkdir -p "$RUNNER_TEMP/electron"
+          npm install --prefix "$RUNNER_TEMP/electron" --no-audit --no-fund electron@${{ matrix.electron }}
+          sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Every layer of an Electron app
+        env:
+          NODE_PATH: ${{ runner.temp }}/electron/node_modules
+        run: xvfb-run --auto-servernum node tests/capabilities/electron.mjs
+      - name: An Electron app compiled by project-gen --electron
+        env:
+          NODE_PATH: ${{ runner.temp }}/electron/node_modules
+        run: xvfb-run --auto-servernum node tests/electron-gen/run.mjs
+
+  electron_native:
+    # project-gen --electron --native (docs/electron-native.md): the test app compiled whole to one executable on the
+    # native Electron host (native/host/crates/electron-host) and run with --smoke, and WebAssembly through the host's
+    # wasm service against Node (tests/native-wasm). macOS only: the generator's default link arguments are macOS's.
+    name: electron native (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/native-packages
+        with:
+          target: darwin-arm64
+      - run: pnpm build
+      - name: LLVM tools for the host pack (llvm-nm, llvm-strip)
+        run: |
+          brew install llvm
+          echo "LLVM_NM=$(brew --prefix llvm)/bin/llvm-nm" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          # The registry and the build tree: a change to the host's crates rebuilds them alone.
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/host/target
+          key: cargo-electron-native-${{ runner.os }}-${{ hashFiles('native/host/Cargo.lock') }}-${{ hashFiles('native/host/crates/**', 'native/host/Cargo.toml') }}
+          restore-keys: |
+            cargo-electron-native-${{ runner.os }}-${{ hashFiles('native/host/Cargo.lock') }}-
+      - name: Host archives (the Electron host, with and without wasm, and the precompiler)
+        run: node native/host/scripts/build-electron-host.mjs
+      - name: Install Electron
+        # The app's types and version: the native lane runs no Electron, so its binary is not fetched.
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/electron"
+          npm install --prefix "$RUNNER_TEMP/electron" --no-audit --no-fund electron@44
+      - name: An Electron app compiled to one native executable
+        run: node tests/electron-gen/run-native.mjs --electron="$RUNNER_TEMP/electron/node_modules/electron"
+      - name: Host pack (full, offline and wasm sets)
+        run: node native/host/scripts/build-host-pack.mjs --out "$RUNNER_TEMP/host-pack" --sets full,offline,wasm
+      - name: WebAssembly through the host's wasm service, against Node
+        run: node tests/native-wasm/run.mjs --pack="$RUNNER_TEMP/host-pack"

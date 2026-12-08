@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget, nativeDyn, runtimeModuleId } from "../frontend/browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, runtimeModuleId } from "../frontend/browser-target.js";
 import { InternalCompilerError } from "../errors.js";
 import type { IrLibFn } from "./builtin-signatures.js";
 export type { IrLibFn } from "./builtin-signatures.js";
@@ -779,9 +779,6 @@ export function isSupportedArrayElem(t: IrType): boolean {
     case "classval":
     case "moduleNs":
       return true;
-    // Browser target: a Date is an externref page value, stored like a jsval.
-    case "date":
-      return browserTarget();
     default:
       return false;
   }
@@ -1329,6 +1326,9 @@ export interface IrModule {
    * closures boxed for package code return records and arrays as live
    * capsules, so a value that comes back keeps its identity. */
   declBoundary?: true;
+  /** Every check from untyped to typed shares its source where it can (shared-checks.ts), the arguments and results of
+   * calls between the two included, which have no conversion node. */
+  sharedChecks?: true;
   /** Package files compiled from shape inference's typed overlay
    * (frontend/shape-inference/overlay.ts), each with its package name: a
    * checked conversion in them checks an analysis-proven fact, so its
@@ -4114,7 +4114,9 @@ export type IrExpr =
    * not surface as `type`, and the emitted helper skips the string-switch.
    * `missNaN` (with an f64 `type`): a missing key produces NaN instead of
    * trapping, for reads whose every consumer treats undefined like NaN
-   * (nan-coded-reads.ts). */
+   * (nan-coded-reads.ts).
+   * `miss` (of this node's type) is evaluated when the key is missing and is
+   * then the answer (backend/llvm/missing-keys.ts). */
   | {
       kind: "recordKeyGet";
       obj: IrExpr;
@@ -4122,6 +4124,7 @@ export type IrExpr =
       key: IrExpr;
       overflowOnly?: true;
       missNaN?: true;
+      miss?: IrExpr;
       type: IrType;
       loc: SrcLoc;
     }
@@ -4873,7 +4876,9 @@ export type IrExpr =
    * aliasing divergence is documented in SEMANTICS.md). Result is an
    * owned (+1) jsval; the operand is borrowed. Never throws. */
   /** `opaque` (browser target only): a compiled reference crossing as an opaque
-   * JS object -- identity preserved, no copy; its jsExit twin tests the type. */
+   * JS object -- identity preserved, no copy; its jsExit twin tests the type.
+   * Of a dyn value (native page lane): a posted message, which the host reads
+   * itself (scr_jsval_from_posted). */
   | { kind: "jsMarshal"; value: IrExpr; type: IrType; opaque?: true; /** A dyn value stored into a page-typed `any` slot (plain native lane): a compiled ArrayBuffer there is a loud TypeError, not a byte view. */ bufferStore?: true; /** A compiled typed array at a page position whose declared type admits only ArrayBuffer-backed views (WebIDL BufferSource without [AllowShared]): the page receives a copy when the module memory is shared. */ unshared?: true; loc: SrcLoc }
   /** An operation on island values (--dynamic builds only), executed by
    * the embedded engine with JS-exact semantics (coercions come from
@@ -5346,6 +5351,9 @@ export function canCrossIslandBoundary(
 ): boolean {
   // Browser target: a Date is the page's own Date (an opaque page value), so it crosses by reference.
   if (t.kind === "date" && browserTarget()) return true;
+  // The native page's host island carries BigInts both ways (SCR_HV_BIGINT: a WebAssembly i64, a BigInt a page API
+  // takes or gives).
+  if (t.kind === "bigint" && browserTarget() && llvmLaneTarget()) return true;
   return isJsonSafeType(t, getRecord, getUnion);
 }
 
@@ -5652,6 +5660,8 @@ export function classDynViewSupported(
   return fields.every(
     (field) =>
       !isClassOwnEnumerableFieldName(field.name) ||
+      // A page value (an element the instance keeps) is held by reference in the view.
+      (field.type.kind === "jsval" && nativePageWithoutEngine()) ||
       (canConvertToDyn(field.type, getRecord, getUnion) && checkable(field.type)),
   );
 }
@@ -5782,9 +5792,10 @@ function canBoxDynComposite(
 ): boolean {
   const key = `boxed:${typeKey(t)}`;
   if (visiting.has(key)) return true;
+  if (visiting.has(`failed:${key}`)) return false;
   const result = canBoxDynCompositeAt(t, getRecord, getUnion, visiting);
   if (result) visiting.add(key);
-  else clearDynConversionResults(visiting);
+  else dynConversionFailed(key, visiting);
   return result;
 }
 
@@ -5906,9 +5917,10 @@ export function canDynCheckTo(
 ): boolean {
   const key = `checked:${typeKey(t)}`;
   if (visiting.has(key)) return true;
+  if (visiting.has(`failed:${key}`)) return false;
   const result = canDynCheckToAt(t, getRecord, getUnion, visiting);
   if (result) visiting.add(key);
-  else clearDynConversionResults(visiting);
+  else dynConversionFailed(key, visiting);
   return result;
 }
 
@@ -5935,6 +5947,15 @@ function clearDynConversionResults(visiting: Set<string>): void {
   for (const key of visiting) {
     if (key.startsWith("boxed:") || key.startsWith("checked:")) visiting.delete(key);
   }
+}
+
+/** A failed branch: drops the successes that may lean on it. A native page program also remembers the failure for the rest of
+ * the query. There, interfaces over page objects and classes alike make one large graph of methods that answer each other's
+ * types, and walking each failing part again at every mention takes exponential time. (A part that failed only because the
+ * type being asked about was still open stays failed, a refusal where a second walk might pass.) */
+function dynConversionFailed(key: string, visiting: Set<string>): void {
+  clearDynConversionResults(visiting);
+  if (nativePageWithoutEngine()) visiting.add(`failed:${key}`);
 }
 
 function canDynCheckToAt(

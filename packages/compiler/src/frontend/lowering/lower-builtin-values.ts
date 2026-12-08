@@ -2,6 +2,8 @@
 import * as ts from "../ts7/adapter.js";
 import { BOOL, DYN, F64, NULL_T, STRING, SYMBOL_T, UNDEFINED_T, arrayOf, type IrType, type IrExpr, type IrLibFn, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { strLit, varRef } from "../../ir/build.js";
+import { nativeAnyEnabled, nativePageWithoutEngine } from "../browser-target.js";
+import { isJsSourceFile } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
 import { lowerArrayFromValue } from "./lower-containers.js";
 import { primitiveCtorClosure } from "./lower-exprs.js";
@@ -20,10 +22,15 @@ const PROTOTYPE_METHODS: Record<string, readonly string[]> = {
   Object: ["hasOwnProperty", "propertyIsEnumerable", "toString", "valueOf"],
 };
 
+const PRIMITIVE_PROTOTYPES: ReadonlySet<string> = new Set(["String", "Number", "Boolean", "BigInt", "Symbol", "RegExp"]);
+
 export function builtinPrototypeMethod(lowerer: Lowerer, expr: ts.PropertyAccessExpression): string | null {
   const prototype = expr.expression;
   if (!ts.isPropertyAccessExpression(prototype) || prototype.name.text !== "prototype") return null;
   const owner = stdlibGlobalNameOf(lowerer, prototype.expression);
+  // A native page program without a JavaScript engine has no page prototypes: every method of these is the runtime's.
+  if (owner && PRIMITIVE_PROTOTYPES.has(owner) && nativePageWithoutEngine() && nativeAnyEnabled() && isJsSourceFile(expr.getSourceFile()) &&
+      lowerer.checker.getCallSignatures(lowerer.typeOf(expr)).length > 0) return owner;
   return owner && PROTOTYPE_METHODS[owner]?.includes(expr.name.text) ? owner : null;
 }
 
@@ -427,6 +434,41 @@ export function lowerObjectConstructorRead(lowerer: Lowerer, loc: SrcLoc): IrExp
  * (Function: a constructor that throws, no source text is compiled at run time), one per constructor so every reference is the same object. */
 export const PRIMITIVE_CTOR_NAMES = ["String", "Number", "Boolean", "Function"] as const;
 export const primitiveCtorValueFn = (name: string): string => `%builtin.${name}.ctorValue`;
+/** The constructors a native page program without a JavaScript engine reads as compiled values. */
+export const COMPILED_CTOR_VALUES: ReadonlySet<string> = new Set(["Array", "Object", "Symbol", ...PRIMITIVE_CTOR_NAMES]);
+export function lowerCompiledCtorValue(lowerer: Lowerer, name: string, loc: SrcLoc): IrExpr {
+  if (name === "Array") return lowerArrayConstructorRead(lowerer, loc);
+  if (name === "Object") return lowerObjectConstructorRead(lowerer, loc);
+  if (name === "Symbol") ensureSymbolCtorValue(lowerer, loc);
+  else ensurePrimitiveCtorValues(lowerer, loc);
+  return { kind: "call", callee: name === "Symbol" ? SYMBOL_CTOR_VALUE_FN : primitiveCtorValueFn(name), args: [], type: DYN, loc };
+}
+/** The native lane's `Promise` read as a value (a library that keeps the constructor: `this.promise = options.promise || Promise`, then
+ * `this.promise.resolve(x)`): the runtime's interned constructor carrying its statics, each the generic algorithm with this constructor.
+ * Built once by `%builtin.Promise.ctorValue`. */
+export const PROMISE_CTOR_VALUE_FN = "%builtin.Promise.ctorValue";
+const PROMISE_STATICS = ["all", "allSettled", "any", "race", "resolve", "reject"] as const;
+export function lowerPromiseConstructorRead(lowerer: Lowerer, loc: SrcLoc): IrExpr {
+  if (!lowerer.liftedFns.some((fn) => fn.name === PROMISE_CTOR_VALUE_FN)) {
+    const ctor: IrExpr = { kind: "libCall", fn: "dyn.globalConstructor", args: [strLit("Promise", loc)], type: DYN, loc };
+    const dyn = (e: IrExpr): IrExpr => lowerer.coerceToExpected(e, DYN);
+    const values = PROMISE_STATICS.map((member): IrExpr => {
+      const name = `%builtin.Promise.${member}`;
+      lowerer.liftedFns.push({
+        name, params: [{ localId: "v", name: "v", type: DYN }], returnType: DYN, locals: [{ id: "v", name: "v", type: DYN, mutable: false }],
+        body: [{ kind: "return", value: { kind: "libCall", fn: "promise.genericStatic", args: [strLit(member, loc), ctor, varRef("v", DYN, loc)], type: DYN, loc }, loc }],
+        loc, jsName: member, jsLength: 1,
+      });
+      return { kind: "dynFrom", value: { kind: "closure", fnName: name, captures: [], type: { kind: "func", params: [DYN], ret: DYN }, loc }, fnName: member, type: DYN, loc };
+    });
+    lowerer.liftedFns.push({
+      name: PROMISE_CTOR_VALUE_FN, params: [], returnType: DYN, locals: [], loc,
+      body: [{ kind: "return", value: { kind: "libCall", fn: "dyn.constructorStatics", args: [ctor,
+        { kind: "dynArrLit", elems: PROMISE_STATICS.map((n) => dyn(strLit(n, loc))), type: DYN, loc }, { kind: "dynArrLit", elems: values, type: DYN, loc }, strLit("Promise", loc)], type: DYN, loc }, loc }],
+    });
+  }
+  return { kind: "call", callee: PROMISE_CTOR_VALUE_FN, args: [], type: DYN, loc };
+}
 export function ensurePrimitiveCtorValues(lowerer: Lowerer, loc: SrcLoc): void {
   const dyn = (e: IrExpr): IrExpr => lowerer.coerceToExpected(e, DYN);
   /** A static function value: `(v: dyn) => body` interned under its own name. */

@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): a let a destructuring declaration defines keeps the element's number type and throws a TypeError on an untyped write of another value; JavaScript stores the value.
-// @known-defect-expect: stdout: threw TypeError
 // A JavaScript local that started as a number holds any value an untyped write gives it, and compound updates follow JavaScript.
 import { between, bump, hold, unpack } from "./js-boundary-local-let-helper.js";
 

@@ -94,6 +94,7 @@ import type { LlValue } from "./expr-context.js";
 import { everyExprChild, everyStmtChild, everyStmtList } from "../../ir/traverse.js";
 import { widenInteger } from "./integer-values.js";
 import { SCALAR_UNION_RESULT } from "./int32-abi.js";
+import { emitKeyChoice } from "./key-runs.js";
 import { emitLiteralSwitch } from "./switch-dispatch.js";
 import {
   SPECULATIVE_RANGE,
@@ -817,7 +818,9 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
       }
       const { ptr, type, inline } =
         s.kind === "fieldSet"
-          ? emitter.classFieldPtr(obj.name, s.className, s.field, "compressed")
+          ? emitter.keyRunAccess?.at === s
+            ? { ptr: emitter.keyRunAccess.emit(obj.name), type: s.value.type, inline: false }
+            : emitter.classFieldPtr(obj.name, s.className, s.field, "compressed")
           : emitter.recordFieldPtr(obj.name, s.shapeId, s.field);
       // A record the program may freeze: the write tests its frozen bit first (a sloppy-mode skip releases the
       // value it would have moved in).
@@ -829,7 +832,10 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
       // constructor's first store to its own field fills the slot `new` left.
       if (resultSlotStore(emitter.currentFunctionName, s) || emitter.freshFieldStores.has(s))
         emitter.initField(ptr, type, inline, v);
-      else emitter.replaceField(ptr, type, inline, v);
+      else {
+        emitter.replaceField(ptr, type, inline, v);
+        if (s.kind === "recordSet") emitter.pageRecordWritten(obj.name, s.shapeId, s.field);
+      }
       if (frozenDone) {
         B.br(frozenDone);
         B.startBlock(frozenDone);
@@ -1145,7 +1151,7 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
         emitConstantChoice(emitter, choice);
         break;
       }
-      const cond = emitter.emitCondition(s.cond);
+      const cond = emitKeyChoice(emitter, s.cond) ?? emitter.emitCondition(s.cond);
       const trueLabel = B.newLabel("if.t");
       const joinLabel = B.newLabel("if.j");
       const falseLabel = s.else_ ? B.newLabel("if.f") : joinLabel;
@@ -2071,7 +2077,13 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
           v = { name: t, type: s.value.type };
         } else v = emitter.emitReadReceiver(s.value);
       } else if (s.value !== null) {
+        if (
+          s.value.kind === "call" && emitter.tryStack.length === 0 && emitter.finallyStack.length === 0 && emitter.currentCoro === null && emitter.currentGenerator === null &&
+          !emitter.currentUnwindAbi && !emitter.currentInt32Result && !emitter.executableTls
+        )
+          emitter.returnedCall = s.value;
         v = emitter.emitExpr(s.value);
+        emitter.returnedCall = null;
         if (emitter.currentCoro !== null) emitter.toHeap(v);
         else emitter.toFrame(v);
       }

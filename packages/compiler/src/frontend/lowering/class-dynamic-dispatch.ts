@@ -14,7 +14,8 @@ import { accessorCall, classValueRef, findGenericMethodOn, findGenericStaticOn, 
 import { classPrototypeData, hasClassPrototypeData, reflectClassPrototype } from "./class-prototypes.js";
 import { errorPropertyRead, errorPropertyWrite, errorToStringCall, errorToStringMethod, refreshErrorPropertyDispatch, refreshErrorMethodDispatch } from "./error-methods.js";
 import { GeneratorDynamicDispatch } from "./generator-dynamic-dispatch.js";
-import { classMethodValue, erasableGenericMethod, reflectedClassStaticMethodValue, refreshClassMethodValueSelections } from "./class-method-values.js";
+import { BAG_LOCAL, keyArgument, methodAssignment, probeKeyTable, readKeyTable, storesRecordedByTable, writeKeyTable } from "./class-key-tables.js";
+import { boxedAsItsClass, classMethodValue, erasableGenericMethod, reflectedClassStaticMethodValue, refreshClassMethodValueSelections } from "./class-method-values.js";
 import { classStaticData } from "./class-static-data.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import * as ts from "../ts7/adapter.js";
@@ -23,7 +24,8 @@ import { isClassCallback } from "./class-callbacks.js";
 import { refreshDescriptorGuards } from "./class-descriptors.js";
 import { ClassConstructionDispatch } from "./class-construction.js";
 import { emitterRooted } from "./lower-event-emitter.js";
-import { browserTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
+import { ARRAY_PROTOTYPE_MEMBER_NAMES, INHERITED_MEMBER_NAMES, primitiveMethodRead } from "../../ir/runtime-features.js";
+import { browserTarget, exactClassCapsules, hostHandlesEnabled, llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { DEFINED_FIELD_PREFIX, definedFieldsOn, definitionNames } from "./class-defined-fields.js";
 
 const STREAM_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "read", "pause", "resume", "isPaused", "destroy"]);
@@ -53,6 +55,9 @@ function symbolMemberKey(lowerer: Lowerer, info: ClassInfo, name: string, loc: S
 }
 
 type Invoke = Extract<IrExpr, { kind: "dynInvoke" }>;
+/** Object.prototype's own-key questions, which every instance inherits: the probe that answers one, or null. */
+const inheritedOwnKeyProbe = (method: string): "dyn.hasOwnComputed" | "dyn.propertyIsEnumerableComputed" | null =>
+  method === "hasOwnProperty" ? "dyn.hasOwnComputed" : method === "propertyIsEnumerable" ? "dyn.propertyIsEnumerableComputed" : null;
 interface Dispatch {
   source: Invoke;
   fn: IrFunction;
@@ -115,14 +120,17 @@ export function classInstanceOf(lowerer: Lowerer, value: IrExpr, info: ClassInfo
       { kind: "varDecl", localId: "candidate", init: varRef("value", DYN, loc), loc },
       { kind: "while", cond: { kind: "ternary", cond: { kind: "dynTest", test: "nullish", value: candidate, type: BOOL, loc },
         then: { kind: "boolLit", value: false, type: BOOL, loc }, else_: { kind: "dynTest", test: "object", value: candidate, type: BOOL, loc }, type: BOOL, loc }, body: [
-        { kind: "assign", localId: "candidate", value: { kind: "libCall", fn: "dyn.getPrototype", args: [candidate], type: DYN, loc, prototypeIdentityOnly: true }, loc },
+        { kind: "assign", localId: "candidate", value: llvmLaneTarget()
+          ? { kind: "libCall", fn: "dyn.classTestPrototype", args: [candidate], type: DYN, loc }
+          : { kind: "libCall", fn: "dyn.getPrototype", args: [candidate], type: DYN, loc, prototypeIdentityOnly: true }, loc },
         { kind: "if", cond: { kind: "dynScalarEq", left: candidate, right: prototype, type: BOOL, loc }, then: [
           { kind: "return", value: { kind: "boolLit", value: true, type: BOOL, loc }, loc },
         ], else_: null, loc },
       ], loc },
     ] : [];
     body.push({ kind: "return", value: { kind: "boolLit", value: false, type: BOOL, loc }, loc });
-    lowerer.liftedFns.push({
+    // Lowering the prototype's values can itself test for this class and leave the helper made.
+    if (!lowerer.liftedFns.some((fn) => fn.name === name)) lowerer.liftedFns.push({
     name, params, returnType: BOOL,
     locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
       ...(prototype ? [{ id: "candidate", name: "candidate", type: DYN, mutable: true }] : [])], body, loc,
@@ -270,11 +278,13 @@ export function rootDefinedField(lowerer: Lowerer, className: string, field: str
           const e = st.expression;
           if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(e.left) &&
             e.left.expression.kind === ts.SyntaxKind.ThisKeyword && ts.isIdentifier(e.left.name) && !mentionsThis(e.right) &&
-            !findMethodOn(lowerer, info, `set:${e.left.name.text}`) && !findMethodOn(lowerer, info, `get:${e.left.name.text}`)) {
+            !findMethodOn(lowerer, info, `set:${e.left.name.text}`) && !findMethodOn(lowerer, info, `get:${e.left.name.text}`) &&
+            !(llvmLaneTarget() && accessorBelow(info, e.left.name.text))) {
             own.push(e.left.name.text);
             continue;
           }
-          if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && globalObject(e.expression.expression) &&
+          // (The LLVM lane's bags list the constructed fields when something first asks: constructedFieldOrder.)
+          if (!llvmLaneTarget() && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && globalObject(e.expression.expression) &&
             (e.expression.name.text === "defineProperty" || e.expression.name.text === "defineProperties") &&
             e.arguments.length >= 2 && e.arguments[0]!.kind === ts.SyntaxKind.ThisKeyword && plainDescriptors(e.arguments.slice(1))) {
             // A fixed data property defined here (class-defined-fields.ts) exists from construction on, unchanged.
@@ -296,6 +306,22 @@ export function rootDefinedField(lowerer: Lowerer, className: string, field: str
   };
   const info = lowerer.classes.get(className);
   return info ? compute(info)?.fields.get(field) ?? null : null;
+}
+
+/** Whether a subclass gives `name` an accessor, which an assignment in this class's constructor would run. */
+const accessorBelow = (info: ClassInfo, name: string): boolean =>
+  info.subclasses.some((sub) => sub.methods.has(`set:${name}`) || sub.methods.has(`get:${name}`) || accessorBelow(sub, name));
+
+/** The LLVM lane: the fields construction defines on an instance of `className` (rootDefinedField), in the order it creates them.
+ * No code of the program can ask about the instance before the last of them exists, so its constructors record none: its
+ * property bag starts with the whole list when something first needs the bag, and most instances never have one. */
+function constructedFieldOrder(lowerer: Lowerer, className: string): string[] {
+  for (let info = lowerer.classes.get(className) ?? null; info; info = info.base) {
+    rootDefinedField(lowerer, info.def.name, "");
+    const found = definedAtConstruction.get(lowerer)?.get(info.def.name);
+    if (found) return [...found.fields.keys()].filter((name) => isClassOwnEnumerableFieldName(name));
+  }
+  return [];
 }
 
 /** The construction that defines `name` on every instance of `className` as a fixed data property, in the run of
@@ -371,7 +397,10 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
   const name = "%dyn.class.fieldCreated";
   const value = varRef("value", DYN, loc), key = varRef("key", DYN, loc);
   const bag = varRef("bag", DYN, loc);
-  const created = (receiver: IrExpr, className: string, field: string, loc: SrcLoc): IrStmt => ({ kind: "exprStmt", expr: {
+  const native = nativeDyn() && llvmLaneTarget(), named = "%dyn.class.fieldNamed";
+  const created = (receiver: IrExpr, className: string, field: string, loc: SrcLoc): IrStmt => ({ kind: "exprStmt", expr: native && symbolMemberKey(lowerer, lowerer.classes.get(className)!, field, loc) === null ? {
+    kind: "call", callee: named, args: [lowerer.coerceToExpected(receiver, DYN), { kind: "strLit", value: field, type: STRING, loc }], type: VOID, loc,
+  } : {
     kind: "call", callee: name, args: [lowerer.coerceToExpected(receiver, DYN), symbolMemberKey(lowerer, lowerer.classes.get(className)!, field, loc) ??
       lowerer.coerceToExpected({ kind: "strLit", value: field, type: STRING, loc }, DYN)], type: VOID, loc,
   }, loc });
@@ -380,7 +409,7 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
       symbolMemberKey(lowerer, lowerer.classes.get(className)!, field, loc) !== null);
   const intact = (fnName: string, className: string, field: string): boolean => {
     const root = rootDefinedField(lowerer, className, field);
-    return root !== null && fnName !== `%${root}.constructor`;
+    return root !== null && (native || fnName !== `%${root}.constructor`);
   };
   for (const fn of functions) {
     const instrumented = new WeakSet<object>();
@@ -393,7 +422,19 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
     };
     fn.body = transformStmtList(fn.body, {
       stmt: (statement) => {
+        if (native && statement.kind === "fieldSet" && statement.field === PROPERTY_BAG && !instrumented.has(statement) && lowerer.classes.get(statement.className)?.def.tracksOwnFields) {
+          const opened = local(DYN, statement.loc);
+          const store: Extract<IrStmt, { kind: "fieldSet" }> = { ...statement, value: opened };
+          instrumented.add(store);
+          return { kind: "block", body: [
+            { kind: "varDecl", localId: opened.localId, init: { kind: "libCall", fn: "dyn.classBag", args: [statement.value], type: DYN, loc: statement.loc }, loc: statement.loc },
+            ...constructedFieldOrder(lowerer, statement.className).map((field): IrStmt => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.bagCreateField",
+              args: [opened, { kind: "strLit", value: field, type: STRING, loc: statement.loc }], type: BOOL, loc: statement.loc }, loc: statement.loc })),
+            store,
+          ], loc: statement.loc };
+        }
         if (statement.kind !== "fieldSet" || instrumented.has(statement) || !tracked(statement.className, statement.field)) return statement;
+        if (native && fn.name.startsWith("%dyn.class.keys") && storesRecordedByTable(statement) && boxedAsItsClass(lowerer.classes.get(statement.className)!)) return statement;
         const receiver = local(statement.obj.type, statement.loc);
         const store: Extract<IrStmt, { kind: "fieldSet" }> = { ...statement, obj: receiver };
         instrumented.add(store);
@@ -415,6 +456,12 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
       },
     });
   }
+  if (native) functions.push({ name: named, params: [{ localId: "value", name: "value", type: DYN }, { localId: "key", name: "key", type: STRING }], returnType: VOID,
+    locals: [{ id: "value", name: "value", type: DYN, mutable: false }, { id: "key", name: "key", type: STRING, mutable: false }],
+    body: [{ kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "libCall", fn: "dyn.bagCreateField", args: [
+      { kind: "call", callee: classPropertiesHelper(lowerer, loc).name, args: [value], type: DYN, loc }, varRef("key", STRING, loc)], type: BOOL, loc }, type: BOOL, loc }, then: [
+      { kind: "exprStmt", expr: { kind: "call", callee: name, args: [value, { kind: "dynFrom", value: varRef("key", STRING, loc), type: DYN, loc }], type: VOID, loc }, loc },
+    ], else_: null, loc }], loc });
   functions.push({ name, params: [{ localId: "value", name: "value", type: DYN }, { localId: "key", name: "key", type: DYN }], returnType: VOID,
     locals: [{ id: "value", name: "value", type: DYN, mutable: false }, { id: "key", name: "key", type: DYN, mutable: false }, { id: "bag", name: "bag", type: DYN, mutable: false }],
     body: [
@@ -467,7 +514,7 @@ interface DispatchSiteSummary {
 const DISPATCH_REWRITE_LIB_CALLS = new Set([
   "bytes.construct", "dyn.keySet", "dyn.keySetComputed", "dyn.iterator", "dyn.arrayFromIterator", "dyn.toString",
   "dyn.stringConstructor", "dyn.forInKeys", "dyn.hasKeyComputed", "dyn.hasOwnComputed", "dyn.propertyIsEnumerableComputed",
-  "dyn.defineProperty", "dyn.getPrototype", "dyn.reflectGet", "dyn.reflectSet",
+  "dyn.defineProperty", "dyn.getPrototype", "dyn.classTestPrototype", "dyn.reflectGet", "dyn.reflectSet",
 ]);
 
 function scanDispatchSites(body: IrStmt[]): DispatchSiteSummary {
@@ -508,7 +555,7 @@ function scanDispatchSites(body: IrStmt[]): DispatchSiteSummary {
           if (isDynTypedRefType(expr.type)) summary.rewrite = true;
           break;
         case "libCall":
-          if (expr.fn === "dyn.getPrototype") summary.readsPrototype = true;
+          if (expr.fn === "dyn.getPrototype" || expr.fn === "dyn.classTestPrototype") summary.readsPrototype = true;
           if (DISPATCH_REWRITE_LIB_CALLS.has(expr.fn)) summary.rewrite = true;
           break;
       }
@@ -537,6 +584,10 @@ export function dispatchStateNames(state: ClassDynamicDispatch): Record<string, 
   return out;
 }
 
+/** Whether `body` names the local `id`. */
+const readsLocal = (body: readonly IrStmt[], id: string): boolean =>
+  JSON.stringify(body, (k, v) => k === "loc" || k === "type" ? undefined : typeof v === "bigint" ? `${v}n` : v).includes(`"localId":${JSON.stringify(id)}`);
+
 export class ClassDynamicDispatch {
   constructor(private readonly asyncFree = false) {}
 
@@ -549,7 +600,10 @@ export class ClassDynamicDispatch {
   private readonly boxed = new Set<string>();
   private readonly boxedConstructors = new Set<string>();
   private readonly dispatches = new Map<string, Dispatch>();
-  private readonly prototypeCalls = new Map<string, IrFunction>();
+  private readonly memberReads = new Map<string, string>();
+  /** `%dyn.class.protoCall` helpers by method name and arity: the call site's invoke, and the class dispatcher the helper
+   * takes once a boxed class declares the name (prototypeMethodCall, upgradePrototypeCalls). */
+  private readonly prototypeCalls = new Map<string, { fn: IrFunction; source: Invoke; dispatch?: Dispatch }>();
   private readonly properties = new Map<string, PropertyDispatch>();
   private readonly computed = new Map<string, ComputedDispatch>();
   private readonly indexed = new Map<string, IrFunction>();
@@ -562,6 +616,8 @@ export class ClassDynamicDispatch {
   private normalizationKey = "";
   private staticPropertyBag: IrFunction | null = null;
   private readonly staticBagClasses = new Set<string>();
+  private staticsByKey: IrFunction | null = null;
+  private readonly staticsByKeyClasses = new Set<string>();
   private propertyBag: IrFunction | null = null;
   private readonly errorStrings = new Map<string, IrFunction>();
   private readonly bagClasses = new Set<string>();
@@ -577,8 +633,9 @@ export class ClassDynamicDispatch {
   private descriptorHelper: IrFunction | null = null;
   private prototypeHelper: IrFunction | null = null;
   private readonly prototypeClasses = new Set<string>();
-  private prototypeIdentityHelper: IrFunction | null = null;
-  private readonly prototypeIdentityClasses = new Set<string>();
+  /** The prototype reads that only compare: `Object.getPrototypeOf(x) === y` and a class test's walk, each with the
+   * classes it already answers for. */
+  private readonly prototypeIdentityHelpers = new Map<string, { fn: IrFunction; classes: Set<string> }>();
   private readonly instancePrototypes = new Map<string, { fn: IrFunction; classes: Set<string> }>();
   private readonly checkedCasts = new Map<string, { fn: IrFunction; classes: Set<string> }>();
   private enumeration: IrFunction | null = null;
@@ -589,7 +646,8 @@ export class ClassDynamicDispatch {
   process(lowerer: Lowerer, functions: readonly IrFunction[]): boolean {
     const changed = this.processWave(lowerer, functions);
     this.settleBagReads();
-    if (nativeDyn()) this.placeRecordGuards();
+    // The LLVM lane copies a record into a plain object where it becomes untyped: the test would always fail.
+    if (nativeDyn() && !llvmLaneTarget()) this.placeRecordGuards();
     return changed;
   }
 
@@ -699,6 +757,7 @@ export class ClassDynamicDispatch {
    * their initialization block, so they are scanned on every wave (upstream's rule). SCRIPTC_CHECK_DISPATCH_SCANS=1
    * checks every reused summary against a fresh walk. */
   private readonly sites = new Map<IrFunction, DispatchSiteSummary>();
+  private readonly namedAccesses = new Map<string, IrFunction>();
   private sitesOf(fn: IrFunction): DispatchSiteSummary {
     const cached = this.sites.get(fn);
     const body = fn.body;
@@ -768,6 +827,17 @@ export class ClassDynamicDispatch {
       for (const className of this.pageEscaped) { const info = lowerer.classes.get(className); if (info && isDynTypedRefType({ kind: "object", className })) this.boxed.add(className); }
     // A boxed instance reaches the page too (its dyn value crosses as the facade).
     // The classes this pass found join the tables by name, not in the order the scan met them.
+    // A value boxed at a class's static type is boxed under its own class, which may be any subclass the program constructs.
+    if (exactClassCapsules()) {
+      const add = (info: ClassInfo): void => info.subclasses.forEach((sub) => {
+        if (lowerer.classCanBeConstructed(sub)) this.boxed.add(sub.def.name);
+        add(sub);
+      });
+      for (const name of [...this.boxed]) {
+        const info = lowerer.classes.get(name);
+        if (info && boxedAsItsClass(info)) add(info);
+      }
+    }
     sortAdded(this.boxed, boxedBefore);
     sortAdded(this.boxedConstructors, boxedConstructorsBefore);
     for (const className of this.boxed) this.notePageEscape(lowerer, className);
@@ -795,7 +865,7 @@ export class ClassDynamicDispatch {
         if (checked.has(className)) continue;
         checked.add(className);
         const subtype = className === target || lowerer.isSubclassOf(className, target);
-        if (!subtype && !lowerer.isSubclassOf(target, className)) continue;
+        if (!subtype && (!lowerer.isSubclassOf(target, className) || boxedAsItsClass(lowerer.classes.get(className)!))) continue;
         const loc = fn.loc;
         const value = varRef("value", DYN, loc);
         const type: IrType = { kind: "object", className };
@@ -840,9 +910,10 @@ export class ClassDynamicDispatch {
           then: [{ kind: "return", value: prototype, loc }], else_: null, loc });
         changed = true;
       }
-      if (this.prototypeIdentityHelper && !this.prototypeIdentityClasses.has(className)) {
-        this.prototypeIdentityClasses.add(className);
-        const loc = this.prototypeIdentityHelper.loc;
+      for (const { fn: helper, classes } of this.prototypeIdentityHelpers.values()) {
+        if (classes.has(className)) continue;
+        classes.add(className);
+        const loc = helper.loc;
         const type: IrType = { kind: "object", className };
         const value = varRef("value", DYN, loc);
         // An unsupported member records its diagnostic and poisons: the
@@ -853,12 +924,14 @@ export class ClassDynamicDispatch {
         } catch (error) {
           if (!(error instanceof PoisonError)) throw error;
         }
-        if (prototype) this.prototypeIdentityHelper.body.unshift({ kind: "if", cond: { kind: "libCall", fn: "dyn.typedRefIs", args: [value,
+        if (prototype) helper.body.unshift({ kind: "if", cond: { kind: "libCall", fn: "dyn.typedRefIs", args: [value,
           { kind: "strLit", value: typeKey(type), type: STRING, loc }], type: BOOL, loc },
           then: [{ kind: "return", value: prototype, loc }], else_: null, loc });
         changed = true;
       }
-      if (this.serializesClasses && !this.jsonPrototypes.has(className) && info.decl && findMethodOn(lowerer, info, "toJSON")) {
+      // An abstract toJSON has no value, and no instance of its own class: the subclasses bring theirs.
+      const toJson = this.serializesClasses && !this.jsonPrototypes.has(className) && info.decl ? findMethodOn(lowerer, info, "toJSON") : null;
+      if (toJson && !toJson.sig.abstract && info.decl) {
         this.jsonPrototypes.add(className);
         const loc = this.propertyBag.loc;
         const method = classMethodValue(lowerer, info.decl, info, "toJSON", loc);
@@ -1011,6 +1084,17 @@ export class ClassDynamicDispatch {
       byField.set(method, matching);
       return matching;
     };
+    // Classes whose getter answers the function (`get event() { return this._event ??= ...; }`, called `emitter.event(listener)`):
+    // the member is read as any other read of it, then called with the instance as `this`.
+    const byGetter = new Map<string, PropertyReceiver[]>();
+    const getterCandidates = (method: string): PropertyReceiver[] => {
+      const found = byGetter.get(method);
+      if (found) return found;
+      const matching = this.propertyReceivers(lowerer, true).filter(({ info }) => !!info && !info.builtinError && !info.builtinStream &&
+        !info.fields.has(method) && !findMethodOn(lowerer, info, method) && !findGenericMethodOn(lowerer, info, method) && !!findMethodOn(lowerer, info, `get:${method}`));
+      byGetter.set(method, matching);
+      return matching;
+    };
     for (const fn of functions) {
       // Discovery already visits every expression. Preserve bodies without
       // dispatch sites instead of rebuilding their entire typed IR tree on
@@ -1062,18 +1146,20 @@ export class ClassDynamicDispatch {
             }
             return { kind: "call", callee: cast.fn.name, args: [expr.value], type, loc: expr.loc };
           }
-          if (expr.kind === "libCall" && expr.fn === "dyn.getPrototype" && expr.args[0]?.kind !== "dynObjLit") {
-            if (expr.prototypeIdentityOnly) {
-              if (!this.prototypeIdentityHelper) {
+          if (expr.kind === "libCall" && (expr.fn === "dyn.getPrototype" || expr.fn === "dyn.classTestPrototype") && expr.args[0]?.kind !== "dynObjLit") {
+            if (expr.prototypeIdentityOnly || expr.fn === "dyn.classTestPrototype") {
+              const name = expr.fn === "dyn.getPrototype" ? "%dyn.class.prototypeIdentity" : "%dyn.class.testPrototype";
+              if (!this.prototypeIdentityHelpers.has(name)) {
                 const loc = expr.loc;
-                this.prototypeIdentityHelper = { name: "%dyn.class.prototypeIdentity", params: [{ localId: "value", name: "value", type: DYN }],
+                const fn: IrFunction = { name, params: [{ localId: "value", name: "value", type: DYN }],
                   locals: [{ id: "value", name: "value", type: DYN, mutable: false }], returnType: DYN, loc,
                   body: [{ kind: "return", value: { ...expr, args: [varRef("value", DYN, loc)] }, loc }] };
-                lowerer.liftedFns.push(this.prototypeIdentityHelper);
-                this.generated.add(this.prototypeIdentityHelper);
+                this.prototypeIdentityHelpers.set(name, { fn, classes: new Set() });
+                lowerer.liftedFns.push(fn);
+                this.generated.add(fn);
                 changed = true;
               }
-              return { kind: "call", callee: this.prototypeIdentityHelper.name, args: expr.args, type: DYN, loc: expr.loc };
+              return { kind: "call", callee: name, args: expr.args, type: DYN, loc: expr.loc };
             }
             if (!this.prototypeHelper) {
               const loc = expr.loc;
@@ -1235,7 +1321,13 @@ export class ClassDynamicDispatch {
               const isClass = (fn: "dyn.isClassInstance" | "dyn.isClassValue"): IrExpr => ({ kind: "libCall", fn, args: [varRef("p.0", DYN, loc)], type: BOOL, loc });
               const plainReceiver: IrExpr = { kind: "unary", op: "!", type: BOOL, loc, operand: bag === instanceBag ? isClass("dyn.isClassInstance")
                 : { kind: "logical", op: "||", left: isClass("dyn.isClassInstance"), right: isClass("dyn.isClassValue"), type: BOOL, loc } };
-              const fallback: IrExpr = read
+              // The shared function takes the name as a value, so it can't answer the members only a constant key reads: a
+              // prototype's methods on an object, an array, or (primitiveMethodRead) a string or number.
+              const shared = nativeDyn() && llvmLaneTarget() && !INHERITED_MEMBER_NAMES.has(name) && !ARRAY_PROTOTYPE_MEMBER_NAMES.has(name) && !primitiveMethodRead(name)
+                ? this.namedAccess(lowerer, bag, read ? { ...read, value: varRef("p.0", DYN, loc) } : write!, read ? plainReceiver : null, loc) : null;
+              const fallback: IrExpr = shared
+                ? read ? { kind: "ternary", cond: { kind: "dynTest", test: "plainObject", value: varRef("p.0", DYN, loc), type: BOOL, loc }, then: { ...read, value: varRef("p.0", DYN, loc) }, else_: shared, type: DYN, loc } : shared
+                : read
                 ? { kind: "ternary", cond: plainReceiver, then: { ...read, value: varRef("p.0", DYN, loc) }, else_: normalized!, type: DYN, loc }
                 : { ...write!, args: [bag, write!.args[1]!, varRef("p.1", DYN, loc)] };
               const helper: IrFunction = {
@@ -1270,7 +1362,7 @@ export class ClassDynamicDispatch {
             const info = lowerer.classes.get(name);
             return info && findStaticOn(lowerer, info, invoke.method)?.method;
           });
-          if (!invoke || candidates(invoke.method).length === 0 && fieldCandidates(invoke.method).length === 0 && !staticCandidates &&
+          if (!invoke || candidates(invoke.method).length === 0 && fieldCandidates(invoke.method).length === 0 && getterCandidates(invoke.method).length === 0 && !staticCandidates &&
               !(invoke.method === "toString" && lowerer.classes.has("%Error"))) {
             // A method no class declares can still be a function assigned to a class prototype (`C.prototype.m = function`):
             // on a class instance, read it as a property (its bag inherits the prototype data) and call it with the instance.
@@ -1280,43 +1372,8 @@ export class ClassDynamicDispatch {
             return { kind: "call", callee: proto.fn.name, args: [invoke!.recv, ...invoke!.args,
               invoke!.calleeNameValue ?? { kind: "strLit", value: invoke!.calleeName, type: STRING, loc: expr.loc }], type: DYN, loc: expr.loc };
           }
-          const key = JSON.stringify([invoke.method, invoke.args.length, iterator?.fn, iterator?.args[1]]);
-          let dispatch = this.dispatches.get(key);
-          if (!dispatch) {
-            const params = [invoke.recv, ...invoke.args].map((_, i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN }));
-            params.splice(1, 0, { localId: "p.callback", name: "callback", type: DYN });
-            iterator?.args.slice(1).forEach((argument, i) => params.push({ localId: `p.iterator.${i}`, name: `iterator${i}`, type: argument.type }));
-            params.push({ localId: "p.calleeName", name: "calleeName", type: STRING });
-            const callback: IrFunction = {
-              name: keyedHelperName(lowerer, "%dyn.class.callback", key), params: [params[0]!], returnType: DYN,
-              locals: [{ id: "p.0", name: "receiver", type: DYN, mutable: false }],
-              body: [{ kind: "return", value: dynUndefinedExpr(expr.loc), loc: expr.loc }], loc: expr.loc,
-            };
-            const helper: IrFunction = {
-              name: keyedHelperName(lowerer, "%dyn.class.call", key), params, returnType: DYN,
-              locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
-              body: [{ kind: "return", value: iterator
-                ? { ...iterator, args: [varRef("p.0", DYN, expr.loc), ...iterator.args.slice(1).map((argument, i) => varRef(`p.iterator.${i}`, argument.type, expr.loc))] }
-                : { ...invoke, calleeNameValue: varRef("p.calleeName", STRING, expr.loc), recv: varRef("p.0", DYN, expr.loc), args: invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, expr.loc)) }, loc: expr.loc }],
-              loc: expr.loc,
-            };
-            if (invoke.method === "toString" && lowerer.classes.has("%Error")) {
-              const loc = expr.loc;
-              const value = varRef("p.0", DYN, loc);
-              helper.body.splice(helper.body.length - 1, 0, { kind: "if", cond: { kind: "dynTest", test: "error", value, type: BOOL, loc }, then: [
-                { kind: "return", value: {
-                  kind: "dynCall", callee: errorToStringMethod(lowerer, { kind: "dynCheck", value, type: { kind: "object", className: "%Error" }, loc }),
-                  receiver: value, calleeName: invoke.calleeName, calleeNameValue: varRef("p.calleeName", STRING, loc), args: invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), type: DYN, loc,
-                }, loc },
-              ], else_: null, loc });
-            }
-            dispatch = { source: invoke, fn: helper, callback, classes: new Set() };
-            this.dispatches.set(key, dispatch);
-            this.generated.add(helper);
-            this.generated.add(callback);
-            lowerer.liftedFns.push(helper, callback);
-            changed = true;
-          }
+          const { dispatch, created } = this.invokeDispatch(lowerer, invoke, iterator, expr.loc);
+          changed = created || changed;
           // Resolve an own callback before argument effects can replace it.
           const local = { id: `%dispatch.receiver.${fn.locals.length}`, name: "receiver", type: DYN, mutable: false };
           fn.locals.push(local);
@@ -1328,9 +1385,10 @@ export class ClassDynamicDispatch {
         },
       });
     }
+    changed = this.upgradePrototypeCalls(lowerer, (method) => candidates(method).length > 0 || fieldCandidates(method).length > 0 || getterCandidates(method).length > 0) || changed;
     for (const [target, cast] of this.checkedCasts) {
       for (const source of this.boxed) {
-        if (source === target || !lowerer.isSubclassOf(target, source) || cast.classes.has(source)) continue;
+        if (source === target || !lowerer.isSubclassOf(target, source) || cast.classes.has(source) || boxedAsItsClass(lowerer.classes.get(source)!)) continue;
         cast.classes.add(source);
         const loc = cast.fn.loc;
         const value = varRef("value", DYN, loc);
@@ -1378,6 +1436,19 @@ export class ClassDynamicDispatch {
         const callee = lowerer.coerceToExpected({ kind: "fieldGet", obj: receiver, className: plan.info.def.name, field: dispatch.source.method, type: fieldType, loc }, DYN);
         dispatch.fn.body.unshift({ kind: "if", cond: condition, then: [{ kind: "return", value: {
           kind: "dynCall", callee, receiver: varRef("p.0", DYN, loc), calleeName: dispatch.source.calleeName, calleeNameValue: varRef("p.calleeName", STRING, loc),
+          args: dispatch.source.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), type: DYN, loc,
+        }, loc }], else_: null, loc });
+        changed = true;
+      }
+      for (const plan of getterCandidates(dispatch.source.method)) {
+        const key = `getter:${plan.key}`;
+        if (dispatch.classes.has(key)) continue;
+        dispatch.classes.add(key);
+        const { method, loc } = dispatch.source;
+        const { condition } = this.propertyReceiver(plan, loc);
+        dispatch.fn.body.unshift({ kind: "if", cond: condition, then: [{ kind: "return", value: {
+          kind: "dynCall", callee: { kind: "call", callee: this.memberRead(lowerer, method, loc), args: [varRef("p.0", DYN, loc)], type: DYN, loc },
+          receiver: varRef("p.0", DYN, loc), calleeName: dispatch.source.calleeName, calleeNameValue: varRef("p.calleeName", STRING, loc),
           args: dispatch.source.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), type: DYN, loc,
         }, loc }], else_: null, loc });
         changed = true;
@@ -1469,7 +1540,7 @@ export class ClassDynamicDispatch {
         const before = lowerer.diags.length;
         let branch: IrStmt[];
         try {
-          branch = this.propertyBody(lowerer, dispatch, info, receiver);
+          branch = this.propertyBody(lowerer, dispatch, info, receiver, nativeDyn() && llvmLaneTarget());
         } catch (error) {
           if (!(error instanceof PoisonError) || !info.decl) throw error;
           const fence = lowerer.deferToRuntimeFence(before, info.decl, { kind: "statement" });
@@ -1668,26 +1739,50 @@ export class ClassDynamicDispatch {
             : { kind: "return", value: call, loc };
         };
         // The receiver as this class, from the dispatcher's value (the arm runs only for an instance of it).
-        let body: IrStmt[] = [{ kind: "varDecl", localId: "p.receiver", init: selected.receiver, loc }, ...branch, ...(baseHelper && [...names].some(inherited) ? [delegate(baseHelper)] : transformStmtList(dispatch.fn.body.slice(dispatch.write ? -2 : -1), { stmt: (statement) => statement,
+        const inheritsFields = !!baseHelper && [...names].some(inherited);
+        // A class boxed under its own class shares its members' guards (class-key-tables.ts).
+        const shared = boxedAsItsClass(info) && info.def.tracksOwnFields && (!dispatch.write || dispatch.probe !== undefined);
+        const answerFn = dispatch.probe === "in" ? "dyn.hasKey" : dispatch.probe === "own" ? "dyn.hasOwn" : dispatch.probe ? "dyn.propertyIsEnumerable"
+          : dispatch.reflect ? "dyn.reflectGet" : "dyn.bagGet";
+        const keyTable = (): IrStmt[] => (dispatch.probe ? probeKeyTable : readKeyTable)({
+          arms: branch, key: varRef(dispatch.keyLocal, STRING, loc), loc, base: inheritsFields ? delegate(baseHelper!) : null,
+          bag: { kind: "call", callee: this.propertyBag!.name, args: [varRef("p.0", DYN, loc)], type: DYN, loc },
+          answer: (bag, key) => ({ kind: "libCall", fn: answerFn, args: [bag, keyArgument(answerFn, key, loc),
+            ...(dispatch.probe ? [] : [varRef(dispatch.reflect ? "p.reflectReceiver" : "p.0", DYN, loc)])], type: dispatch.probe ? BOOL : DYN, loc }),
+        });
+        // The LLVM lane's write tables share theirs too, the record of a created field among them.
+        const writes = nativeDyn() && llvmLaneTarget() && boxedAsItsClass(info) && !!info.def.tracksOwnFields && dispatch.write && dispatch.probe === undefined;
+        const writeTable = (): IrStmt[] => {
+          const self = varRef("p.0", DYN, loc), key = varRef(dispatch.keyLocal, STRING, loc);
+          const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [self], type: DYN, loc };
+          return writeKeyTable({ arms: branch, key, className: info.def.jsName ?? info.def.name, constructed: (field) => rootDefinedField(lowerer, info.def.name, field) !== null,
+            reflect: !!dispatch.reflect, base: inheritsFields ? delegate(baseHelper!) : null, loc,
+            fallback: dispatch.reflect ? [{ kind: "return", value: { kind: "libCall", fn: "dyn.reflectSet", args: [bag, { kind: "dynFrom", value: key, type: DYN, loc }, varRef("p.1", DYN, loc), varRef("p.reflectReceiver", DYN, loc)], type: BOOL, loc }, loc }]
+              : [{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.bagSet", args: [bag, key, varRef("p.1", DYN, loc), self], type: VOID, loc }, loc }, { kind: "return", value: null, loc }] });
+        };
+        let body: IrStmt[] = [{ kind: "varDecl", localId: "p.receiver", init: selected.receiver, loc }, ...(writes ? writeTable() : shared ? keyTable() : [...branch, ...(inheritsFields ? [delegate(baseHelper!)] : transformStmtList(dispatch.fn.body.slice(dispatch.write ? -2 : -1), { stmt: (statement) => statement,
           expr: (expression) => expression.kind === "dynKeyGet" && expression.key.type.kind === "string"
             ? { kind: "libCall", fn: "dyn.bagGet", args: [expression.value, expression.key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }
             : expression.kind === "libCall" && expression.fn === "dyn.keySet"
             ? { ...expression, fn: "dyn.bagSet", args: [...expression.args, lowerer.coerceToExpected(receiver, DYN)] }
             : expression,
-        }))];
+        }))])];
         // A dynamic key's table that reads only the key's string (no symbol member compares the key itself) takes the string
         // alone, as `p.key`: it is then the same helper as the string-keyed dispatcher's table for this class.
         let keyParams = params;
-        if (dispatch.keyLocal !== "p.key" && !JSON.stringify(body, (k, v) => k === "loc" || k === "type" ? undefined : typeof v === "bigint" ? `${v}n` : v).includes('"localId":"p.key"')) {
+        if (dispatch.keyLocal !== "p.key" && !readsLocal(body, "p.key")) {
           const keyLocal = dispatch.keyLocal;
           keyParams = params.filter((p) => p.localId !== keyLocal).map((p) => p.localId === "p.key" ? { localId: "p.key", name: "key", type: STRING } : p);
           body = transformStmtList(body, { stmt: (statement) => statement,
             expr: (expression) => expression.kind === "varRef" && expression.localId === keyLocal ? { ...expression, localId: "p.key" } : expression });
         }
+        // A table that never reads the instance itself (its answers are all the bag's) is one helper for every such class.
+        const usesReceiver = !llvmLaneTarget() || readsLocal(body.slice(1), "p.receiver");
+        if (!usesReceiver) body = body.slice(1);
         const helper = this.sharedClassHelper(lowerer, "%dyn.class.keys", `${dispatch.fn.name}|${info.def.name}`, {
           params: keyParams, returnType: dispatch.fn.returnType,
           locals: [...keyParams.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
-            { id: "p.receiver", name: "receiver", type: receiverType, mutable: false }],
+            ...(usesReceiver ? [{ id: "p.receiver", name: "receiver", type: receiverType, mutable: false }] : []), ...(shared && !dispatch.probe ? [BAG_LOCAL] : [])],
           body, loc,
         });
         this.computedClassHelpers.set(helperKey, helper);
@@ -1745,6 +1840,30 @@ export class ClassDynamicDispatch {
         right: lowerer.coerceToExpected(cls, DYN), type: BOOL, loc}, then: [
           { kind: "return", value: lowerer.coerceToExpected(result, DYN), loc },
         ], else_: null, loc });
+      changed = true;
+    }
+    if (this.staticsByKey) for (const name of this.boxedConstructors) {
+      if (this.staticsByKeyClasses.has(name)) continue;
+      this.staticsByKeyClasses.add(name);
+      const loc = this.staticsByKey.loc;
+      const names = new Set<string>();
+      for (let info = lowerer.classes.get(name) ?? null; info; info = info.base) {
+        for (const field of info.staticFields) names.add(field.name);
+        for (const method of info.staticMethods?.keys() ?? []) names.add(method);
+      }
+      const arms: IrStmt[] = [];
+      for (const member of names) {
+        if (member.startsWith("#") || member.includes(":")) continue;
+        const found = findStaticOn(lowerer, lowerer.classes.get(name)!, member);
+        const value = found?.field ? varRef(found.field.globalId, found.field.type, loc)
+          : found?.method ? reflectedClassStaticMethodValue(lowerer, found.declarer, member) : null;
+        if (!value || !lowerer.dynConvertible(value.type)) continue;
+        arms.push({ kind: "if", cond: { kind: "strEq", left: varRef("key", STRING, loc), right: { kind: "strLit", value: member, type: STRING, loc }, negated: false, type: BOOL, loc },
+          then: [{ kind: "return", value: lowerer.coerceToExpected(value, DYN), loc }], else_: null, loc });
+      }
+      if (arms.length === 0) continue;
+      this.staticsByKey.body.unshift({ kind: "if", cond: { kind: "libCall", fn: "dyn.classIs", args: [varRef("value", DYN, loc),
+        { kind: "strLit", value: typeKey({ kind: "classval", className: name }), type: STRING, loc }], type: BOOL, loc }, then: arms, else_: null, loc });
       changed = true;
     }
     if (this.staticPropertyBag) for (const name of this.boxedConstructors) {
@@ -1823,7 +1942,10 @@ export class ClassDynamicDispatch {
       ...(reflect ? [{ localId: "p.reflectReceiver", name: "receiver", type: DYN }] : []),
     ];
     const keyLocal = dynamicKey ? "key.string" : "p.key";
-    const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [varRef("p.0", DYN, loc)], type: DYN, loc };
+    const instanceBag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [varRef("p.0", DYN, loc)], type: DYN, loc };
+    // The LLVM lane: a class value's own storage (class-static-data.ts), as a constant key's access reaches it.
+    const classKeys = nativeDyn() && llvmLaneTarget();
+    const bag: IrExpr = classKeys ? { kind: "call", callee: this.constructorPropertyBag(lowerer, loc).name, args: [instanceBag], type: DYN, loc } : instanceBag;
     const reflectionFallback = (target: IrExpr, property: IrExpr): IrExpr => ({ kind: "libCall", fn: computedWrite ? "dyn.reflectSet" : "dyn.reflectGet",
       args: [target, lowerer.coerceToExpected(property, DYN), ...(computedWrite ? [varRef("p.1", DYN, loc)] : []), varRef("p.reflectReceiver", DYN, loc)], type: computedWrite ? BOOL : DYN, loc });
     const fallbackOn = (target: IrExpr): IrExpr => reflect ? reflectionFallback(target, varRef(keyLocal, STRING, loc)) : computedProbe
@@ -1863,9 +1985,22 @@ export class ClassDynamicDispatch {
     let branchIndex = dynamicKey ? 3 : 0;
     // Native dyn: a plain dynamic object (the common receiver of a computed key: a props bag, a map-like record) matches no
     // class branch and is its own property bag, so it takes the generic access before the class chain, not after it.
-    if (nativeDyn()) {
+    // WasmGC only (its dyn object struct is the test): a native page program on the LLVM lane takes the chain, as the
+    // LLVM lane's other targets do.
+    if (nativeDyn() && !llvmLaneTarget()) {
       helper.body.splice(branchIndex, 0, { kind: "if", cond: { kind: "dynTest", test: "plainObject", value: varRef("p.0", DYN, loc), type: BOOL, loc },
         then: finish(fallbackOn(varRef("p.0", DYN, loc))), else_: null, loc });
+      branchIndex++;
+    }
+    // A static the class declares (`ctor[key]` with `static ID`): its storage is the compiled one.
+    if (classKeys && computedRead && !reflect) {
+      const found = { id: "static.value", name: "found", type: DYN, mutable: false };
+      helper.locals.push(found);
+      helper.body.splice(branchIndex, 0, { kind: "if", cond: { kind: "libCall", fn: "dyn.isClassValue", args: [varRef("p.0", DYN, loc)], type: BOOL, loc }, then: [
+        { kind: "varDecl", localId: found.id, init: { kind: "call", callee: this.declaredStaticsByKey(lowerer, loc).name, args: [varRef("p.0", DYN, loc), varRef(keyLocal, STRING, loc)], type: DYN, loc }, loc },
+        { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "dynTest", test: "undefined", value: varRef(found.id, DYN, loc), type: BOOL, loc }, type: BOOL, loc },
+          then: [{ kind: "return", value: varRef(found.id, DYN, loc), loc }], else_: null, loc },
+      ], else_: null, loc });
       branchIndex++;
     }
     // A compiled array is never a class instance, so the number arm precedes
@@ -1904,7 +2039,9 @@ export class ClassDynamicDispatch {
       : { read: { kind: "dynKeyGet", value, key: name, ...(optional ? { optional: true as const } : {}), type: DYN, loc }, write: null, probe: null, reflect: false, numericKey: true, loc });
     // Browser target: a page value (a page typed array, any page object) has the page read or write `value[index]` itself,
     // with the number as its key (ToPropertyKey of a number is its ToString), instead of the string-keyed dispatcher.
-    const pageArm = (then: IrStmt[]): IrStmt[] => browserTarget()
+    // That is the WasmGC host's numeric-key import: under host handles WasmGC answers the arm's test false, and the
+    // LLVM lane's host island has no such import, so neither gets the arm; their page values take the dispatcher.
+    const pageArm = (then: IrStmt[]): IrStmt[] => browserTarget() && !hostHandlesEnabled() && !llvmLaneTarget()
       ? [{ kind: "if", cond: { kind: "libCall", fn: "dyn.isPageIndexTarget", args: [value], type: BOOL, loc }, then, else_: null, loc }] : [];
     const params = [
       { localId: "p.0", name: "value", type: DYN },
@@ -1927,7 +2064,8 @@ export class ClassDynamicDispatch {
         { kind: "exprStmt", expr: { kind: "call", callee: slow.dispatch.fn.name, args: [value, name, stored], type: VOID, loc }, loc },
         { kind: "return", value: null, loc },
       ] : [
-        { kind: "if", cond: { kind: "libCall", fn: "dyn.isArrayIndex", args: [value, index], type: BOOL, loc }, then: [
+        // The LLVM lane reads past a plain array's end here too (undefined), not through the string key.
+        { kind: "if", cond: { kind: "libCall", fn: llvmLaneTarget() ? "dyn.isArrayReadIndex" : "dyn.isArrayIndex", args: [value, index], type: BOOL, loc }, then: [
           { kind: "return", value: { kind: "libCall", fn: "dyn.arrayIndexGet", args: [value, index], type: DYN, loc }, loc },
         ], else_: null, loc },
         { kind: "if", cond: { kind: "libCall", fn: "dyn.isTypedArrayIndex", args: [value, index], type: BOOL, loc }, then: [
@@ -1953,41 +2091,198 @@ export class ClassDynamicDispatch {
       ...[...this.dispatches.values()].flatMap((dispatch) => [dispatch.fn, dispatch.callback])];
   }
 
-  /** `recv.m(...args)` where no class declares m, when some class has prototype data: a class instance reads m through its
-   * property bag (which inherits the prototype data) and calls it with itself as `this`; any other receiver takes the
-   * ordinary dynamic call. Null when no class has prototype data (the call stays as it was). */
-  private prototypeMethodCall(lowerer: Lowerer, invoke: Extract<IrExpr, { kind: "dynInvoke" }>): { fn: IrFunction; created: boolean } | null {
+  /** A function that reads `name` off an untyped value. The next pass over the functions gives its read the dispatch every
+   * untyped read of that name has. */
+  private memberRead(lowerer: Lowerer, name: string, loc: SrcLoc): string {
+    const known = this.memberReads.get(name);
+    if (known) return known;
+    const fn = keyedHelperName(lowerer, "%dyn.class.memberRead", name);
+    this.memberReads.set(name, fn);
+    lowerer.shareHelper(fn);
+    lowerer.liftedFns.push({ name: fn, params: [{ localId: "p.0", name: "value", type: DYN }], returnType: DYN,
+      locals: [{ id: "p.0", name: "value", type: DYN, mutable: false }],
+      body: [{ kind: "return", value: { kind: "dynKeyGet", value: varRef("p.0", DYN, loc), key: { kind: "strLit", value: name, type: STRING, loc }, type: DYN, loc }, loc }], loc });
+    return fn;
+  }
+
+  /** `recv.m(...args)` where no boxed class declares m, when some class has prototype data: a class instance reads m through
+   * its property bag (which inherits the prototype data) and calls it with itself as `this`; any other receiver takes the
+   * ordinary dynamic call. Null when no class has prototype data (the call stays as it was). A class that declares m and is
+   * boxed in a later pass reaches the call through upgradePrototypeCalls. */
+  private prototypeMethodCall(lowerer: Lowerer, invoke: Invoke): { fn: IrFunction; created: boolean } | null {
     if (!nativeDyn() || !this.propertyBag || invoke.method.startsWith("sym:")) return null;
-    if (![...this.boxed].some((name) => { const info = lowerer.classes.get(name); return !!info && hasClassPrototypeData(info); })) return null;
+    if (!inheritedOwnKeyProbe(invoke.method) && ![...this.boxed].some((name) => { const info = lowerer.classes.get(name); return !!info && hasClassPrototypeData(info); })) return null;
     // One helper per method name and arity; the call site's name (for error messages) is an argument.
     const key = JSON.stringify([invoke.method, invoke.args.length]);
     const known = this.prototypeCalls.get(key);
-    if (known) return { fn: known, created: false };
+    if (known) return { fn: known.fn, created: false };
+    const params = [...[invoke.recv, ...invoke.args].map((_, i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN })),
+      { localId: "p.calleeName", name: "calleeName", type: STRING }];
+    const fn: IrFunction = {
+      name: keyedHelperName(lowerer, "%dyn.class.protoCall", key), params, returnType: DYN, ...this.prototypeCallBody(lowerer, invoke, null), loc: invoke.loc,
+    };
+    this.prototypeCalls.set(key, { fn, source: invoke });
+    this.generated.add(fn);
+    lowerer.liftedFns.push(fn);
+    return { fn, created: true };
+  }
+
+  /** A `%dyn.class.protoCall` helper's locals and body, over its parameters (`p.0` the receiver, `p.1`… the arguments,
+   * `p.calleeName`). With `dispatch`, the class dispatcher for the name and arity: each ordinary call takes it instead
+   * (it answers the classes it has arms for and makes the same ordinary call for any other receiver), and so does a class
+   * instance whose property bag holds no such member. */
+  private prototypeCallBody(lowerer: Lowerer, invoke: Invoke, dispatch: Dispatch | null): Pick<IrFunction, "locals" | "body"> {
     const loc = invoke.loc;
     const params = [...[invoke.recv, ...invoke.args].map((_, i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN })),
       { localId: "p.calleeName", name: "calleeName", type: STRING }];
     const recv = varRef("p.0", DYN, loc), args = invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), bag = varRef("bag", DYN, loc);
     const calleeNameValue = varRef("p.calleeName", STRING, loc);
-    const ordinary = (): IrStmt => ({ kind: "return", value: { ...invoke, calleeNameValue, recv, args: [...args] }, loc });
-    const fn: IrFunction = {
-      name: keyedHelperName(lowerer, "%dyn.class.protoCall", key), params, returnType: DYN,
-      locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), { id: "bag", name: "bag", type: DYN, mutable: false }],
+    const ordinary = (): IrStmt => ({ kind: "return", value: dispatch
+      ? { kind: "call", callee: dispatch.fn.name, args: [recv, { kind: "call", callee: dispatch.callback.name, args: [recv], type: DYN, loc }, ...args, calleeNameValue], type: DYN, loc }
+      : { ...invoke, calleeNameValue, recv, args: [...args] }, loc });
+    const read: IrExpr = { kind: "libCall", fn: "dyn.bagGet", args: [bag, { kind: "strLit", value: invoke.method, type: STRING, loc }, recv], type: DYN, loc };
+    const callOf = (callee: IrExpr): IrStmt => ({ kind: "return", value: { kind: "dynCall", callee, receiver: recv, calleeName: invoke.calleeName, calleeNameValue, args, type: DYN, loc }, loc });
+    const member = varRef("member", DYN, loc);
+    const inherited = dispatch ? null : inheritedOwnKeyProbe(invoke.method);
+    const ownKey = (): IrStmt[] => {
+      if (!inherited) return [];
+      const probe: Extract<IrExpr, { kind: "libCall" }> = { kind: "libCall", fn: inherited, args: [recv, args[0] ?? dynUndefinedExpr(loc)], type: BOOL, loc };
+      const computed = this.computedDispatch(lowerer, { read: null, write: null, probe, reflect: false, numericKey: false, loc }).dispatch;
+      return [{ kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "libCall", fn: "dyn.hasKey", args: [bag, { kind: "strLit", value: invoke.method, type: STRING, loc }], type: BOOL, loc }, type: BOOL, loc },
+        then: [{ kind: "return", value: { kind: "dynFrom", value: { kind: "call", callee: computed.fn.name, args: probe.args, type: BOOL, loc }, type: DYN, loc }, loc }], else_: null, loc }];
+    };
+    return {
+      locals: [...params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), { id: "bag", name: "bag", type: DYN, mutable: false },
+        ...(dispatch ? [{ id: "member", name: "member", type: DYN, mutable: false }] : [])],
       body: [
         // Anything but a class instance is its own property bag (%dyn.class.properties answers it unchanged): the ordinary
         // call, without comparing the two (a page receiver's identity is the host's to decide).
         { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "libCall", fn: "dyn.isClassInstance", args: [recv], type: BOOL, loc }, type: BOOL, loc }, then: [ordinary()], else_: null, loc },
-        { kind: "varDecl", localId: "bag", init: { kind: "call", callee: this.propertyBag.name, args: [recv], type: DYN, loc }, loc },
-        { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "dynScalarEq", left: bag, right: recv, identity: true, type: BOOL, loc }, type: BOOL, loc }, then: [
-          { kind: "return", value: { kind: "dynCall", callee: { kind: "libCall", fn: "dyn.bagGet", args: [bag, { kind: "strLit", value: invoke.method, type: STRING, loc }, recv], type: DYN, loc },
-            receiver: recv, calleeName: invoke.calleeName, calleeNameValue, args, type: DYN, loc }, loc },
-        ], else_: null, loc },
+        { kind: "varDecl", localId: "bag", init: { kind: "call", callee: this.propertyBag!.name, args: [recv], type: DYN, loc }, loc },
+        { kind: "if", cond: { kind: "unary", op: "!", operand: { kind: "dynScalarEq", left: bag, right: recv, identity: true, type: BOOL, loc }, type: BOOL, loc }, then: dispatch
+          // The bag's member (its own, or the prototype data's) as before; without one, the class's declared member.
+          ? [{ kind: "varDecl", localId: "member", init: read, loc },
+            { kind: "if", cond: { kind: "dynTest", test: "undefined", negated: true, value: member, type: BOOL, loc }, then: [callOf(member)], else_: null, loc },
+            ordinary()]
+          : [...ownKey(), callOf(read)], else_: null, loc },
         ordinary(),
-      ], loc,
+      ],
     };
-    this.prototypeCalls.set(key, fn);
-    this.generated.add(fn);
-    lowerer.liftedFns.push(fn);
-    return { fn, created: true };
+  }
+
+  /** A call lowered while no boxed class declared its method became a prototype-data call (prototypeMethodCall), which no
+   * later pass lowers again. Once a boxed class declares the name (a method, a field, a getter, a static method), the helper takes
+   * the class dispatcher for the name and arity, whose arms this pass's tables and later ones add. Before, an instance of
+   * a class boxed after the call was lowered (an adapter reached through another class's promise) read only its property
+   * bag, which holds no declared method, and the call threw "<callee> is not a function". */
+  private upgradePrototypeCalls(lowerer: Lowerer, declared: (method: string) => boolean): boolean {
+    let changed = false;
+    for (const call of this.prototypeCalls.values()) {
+      if (call.dispatch) continue;
+      const method = call.source.method;
+      const statics = [...this.boxedConstructors].some((name) => {
+        const info = lowerer.classes.get(name);
+        return !!info && !!findStaticOn(lowerer, info, method)?.method;
+      });
+      if (!declared(method) && !statics) continue;
+      call.dispatch = this.invokeDispatch(lowerer, call.source, null, call.source.loc).dispatch;
+      Object.assign(call.fn, this.prototypeCallBody(lowerer, call.source, call.dispatch));
+      // The body changed below the statements a reused dispatch-site summary compares.
+      this.sites.delete(call.fn);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** The class dispatcher of an untyped call's method name and arity (and of an iterator's form), made on first use; each
+   * pass's tables add its class arms. */
+  private invokeDispatch(lowerer: Lowerer, invoke: Invoke, iterator: Extract<IrExpr, { kind: "libCall" }> | null, loc: SrcLoc): { dispatch: Dispatch; created: boolean } {
+    const key = JSON.stringify([invoke.method, invoke.args.length, iterator?.fn, iterator?.args[1]]);
+    const known = this.dispatches.get(key);
+    if (known) return { dispatch: known, created: false };
+    const params = [invoke.recv, ...invoke.args].map((_, i) => ({ localId: `p.${i}`, name: `p${i}`, type: DYN }));
+    params.splice(1, 0, { localId: "p.callback", name: "callback", type: DYN });
+    iterator?.args.slice(1).forEach((argument, i) => params.push({ localId: `p.iterator.${i}`, name: `iterator${i}`, type: argument.type }));
+    params.push({ localId: "p.calleeName", name: "calleeName", type: STRING });
+    const callback: IrFunction = {
+      name: keyedHelperName(lowerer, "%dyn.class.callback", key), params: [params[0]!], returnType: DYN,
+      locals: [{ id: "p.0", name: "receiver", type: DYN, mutable: false }],
+      body: [{ kind: "return", value: dynUndefinedExpr(loc), loc }], loc,
+    };
+    const helper: IrFunction = {
+      name: keyedHelperName(lowerer, "%dyn.class.call", key), params, returnType: DYN,
+      locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
+      body: [{ kind: "return", value: iterator
+        ? { ...iterator, args: [varRef("p.0", DYN, loc), ...iterator.args.slice(1).map((argument, i) => varRef(`p.iterator.${i}`, argument.type, loc))] }
+        : { ...invoke, calleeNameValue: varRef("p.calleeName", STRING, loc), recv: varRef("p.0", DYN, loc), args: invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)) }, loc }],
+      loc,
+    };
+    if (invoke.method === "toString" && lowerer.classes.has("%Error")) {
+      const value = varRef("p.0", DYN, loc);
+      helper.body.splice(helper.body.length - 1, 0, { kind: "if", cond: { kind: "dynTest", test: "error", value, type: BOOL, loc }, then: [
+        { kind: "return", value: {
+          kind: "dynCall", callee: errorToStringMethod(lowerer, { kind: "dynCheck", value, type: { kind: "object", className: "%Error" }, loc }),
+          receiver: value, calleeName: invoke.calleeName, calleeNameValue: varRef("p.calleeName", STRING, loc), args: invoke.args.map((_, i) => varRef(`p.${i + 1}`, DYN, loc)), type: DYN, loc,
+        }, loc },
+      ], else_: null, loc });
+    }
+    const dispatch: Dispatch = { source: invoke, fn: helper, callback, classes: new Set() };
+    this.dispatches.set(key, dispatch);
+    this.generated.add(helper);
+    this.generated.add(callback);
+    lowerer.liftedFns.push(helper, callback);
+    return { dispatch, created: true };
+  }
+
+  /** The value of the static `key` names on a boxed class, for a computed key: undefined when no class in its chain declares
+   * it. processWave adds an arm per boxed class. */
+  private declaredStaticsByKey(lowerer: Lowerer, loc: SrcLoc): IrFunction {
+    if (!this.staticsByKey) {
+      const params = [{ localId: "value", name: "value", type: DYN }, { localId: "key", name: "key", type: STRING }];
+      this.staticsByKey = { name: "%dyn.class.staticByKey", params, returnType: DYN,
+        locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })),
+        body: [{ kind: "return", value: dynUndefinedExpr(loc), loc }], loc };
+      lowerer.liftedFns.push(this.staticsByKey);
+      this.generated.add(this.staticsByKey);
+    }
+    return this.staticsByKey;
+  }
+
+  /** The LLVM lane: an instance's property by name out of its bag, in one function. */
+  private bagRead(lowerer: Lowerer, instance: IrExpr, key: IrExpr, loc: SrcLoc): IrExpr {
+    const name = "%dyn.class.bagRead";
+    if (!this.namedAccesses.has(name)) {
+      const value = varRef("p.0", DYN, loc), params = [{ localId: "p.0", name: "value", type: DYN }, { localId: "p.key", name: "key", type: STRING }];
+      const fn: IrFunction = { name, params, returnType: DYN, locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), loc,
+        body: [{ kind: "return", value: { kind: "libCall", fn: "dyn.bagGet", args: [{ kind: "call", callee: this.propertyBag!.name, args: [value], type: DYN, loc }, varRef("p.key", STRING, loc), value], type: DYN, loc }, loc }] };
+      this.namedAccesses.set(name, fn);
+      this.generated.add(fn);
+      lowerer.liftedFns.push(fn);
+    }
+    return { kind: "call", callee: name, args: [instance, key], type: DYN, loc };
+  }
+
+  /** The LLVM lane: what a constant-key helper does once no class answers (and the receiver is no plain object), in one function
+   * for every name, which takes the name. A large program has a helper per name it reads and one per name it writes, and most of
+   * them hold nothing else. */
+  private namedAccess(lowerer: Lowerer, bag: IrExpr, access: Extract<IrExpr, { kind: "dynKeyGet" | "libCall" }>, plain: IrExpr | null, loc: SrcLoc): IrExpr {
+    const read = access.kind === "dynKeyGet" ? access : null;
+    const name = read ? read.key : (access as Extract<IrExpr, { kind: "libCall" }>).args[1]!;
+    const id = JSON.stringify([!!read, read?.optional ?? false, bag.kind === "call" && bag.callee]);
+    let fn = this.namedAccesses.get(id);
+    if (!fn) {
+      const key = varRef("p.key", STRING, loc), stored = varRef("p.1", DYN, loc);
+      const params = [{ localId: "p.0", name: "value", type: DYN }, { localId: "p.key", name: "key", type: STRING }, ...(read ? [] : [{ localId: "p.1", name: "stored", type: DYN }])];
+      fn = { name: keyedHelperName(lowerer, "%dyn.class.named", id), params, returnType: read ? DYN : VOID,
+        locals: params.map((p) => ({ id: p.localId, name: p.name, type: p.type, mutable: false })), loc,
+        body: read
+          ? [{ kind: "return", value: { kind: "ternary", cond: plain!, then: { ...read, key }, else_: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, varRef("p.0", DYN, loc)], type: DYN, loc }, type: DYN, loc }, loc }]
+          : [{ kind: "exprStmt", expr: { ...(access as Extract<IrExpr, { kind: "libCall" }>), args: [bag, key, stored] }, loc }, { kind: "return", value: null, loc }] };
+      this.namedAccesses.set(id, fn);
+      this.generated.add(fn);
+      lowerer.liftedFns.push(fn);
+    }
+    return { kind: "call", callee: fn.name, args: [varRef("p.0", DYN, loc), name, ...(read ? [] : [varRef("p.1", DYN, loc)])], type: fn.returnType, loc };
   }
 
   private constructorPropertyBag(lowerer: Lowerer, loc: SrcLoc): IrFunction {
@@ -2107,7 +2402,7 @@ export class ClassDynamicDispatch {
     for (const name of this.boxed) {
       const capsule = lowerer.classes.get(name);
       if (!capsule || (capsule.builtinEmitter || capsule.builtinStream) && !streams || capsule.builtinError) continue;
-      const canonical = normalize && !capsule.builtinStream && !capsule.builtinEmitter;
+      const canonical = (normalize || boxedAsItsClass(capsule)) && !capsule.builtinStream && !capsule.builtinEmitter;
       const visit = (info: ClassInfo): void => {
         if ((!canonical || !seen.has(info.def.name)) && (info === capsule || lowerer.classCanBeConstructed(info))) {
           seen.add(info.def.name);
@@ -2122,6 +2417,7 @@ export class ClassDynamicDispatch {
     // the arms answer alike in any order.
     const planned = new Map(plans.filter((p) => p.info === p.capsule).map((p) => [p.info.def.name, p] as const));
     for (const plan of planned.values()) {
+      if (boxedAsItsClass(plan.info)) continue;
       for (let a = plan.info.base; a; a = a.base) if (this.boxed.has(a.def.name)) (plan.ancestors ??= []).push(a);
       let nearest: PropertyReceiver | undefined;
       for (let a = plan.info.base; a && !nearest; a = a.base) nearest = planned.get(a.def.name);
@@ -2181,7 +2477,8 @@ export class ClassDynamicDispatch {
   private propertyReceiver(plan: PropertyReceiver, loc: SrcLoc): { receiver: IrExpr; condition: IrExpr } {
     const value = varRef("p.0", DYN, loc);
     const type: IrType = { kind: "object", className: plan.capsule.def.name };
-    const checked: IrExpr = { kind: "dynCheck", value, type, loc };
+    // The arm's condition has settled the class of a value boxed under its own.
+    const checked: IrExpr = { kind: "dynCheck", value, type, loc, ...(boxedAsItsClass(plan.capsule) ? { exact: true as const } : {}) };
     const matches: IrExpr = { kind: "libCall", fn: "dyn.typedRefIs", args: [value,
       { kind: "strLit", value: typeKey(type), type: STRING, loc }], type: BOOL, loc };
     if (plan.info === plan.capsule) {
@@ -2262,9 +2559,12 @@ export class ClassDynamicDispatch {
     ];
   }
 
-  private propertyBody(lowerer: Lowerer, dispatch: PropertyDispatch, info: ClassInfo, receiver: IrExpr): IrStmt[] {
+  private propertyBody(lowerer: Lowerer, dispatch: PropertyDispatch, info: ClassInfo, receiver: IrExpr, named = false): IrStmt[] {
     const { name, write } = dispatch;
     const loc = dispatch.fn.loc;
+    // The instance as an untyped value: on the LLVM lane the helper's own argument, where the receiver is just that unboxed.
+    const self = (): IrExpr => llvmLaneTarget() && receiver.kind === "dynCheck" && receiver.exact && receiver.value.kind === "varRef" && receiver.value.localId === "p.0"
+      ? receiver.value : lowerer.coerceToExpected(receiver, DYN);
     if (info.builtinStream !== undefined && streamProperty(name)) {
       if (write) return [{ kind: "runtimeFence", code: "SC2020", message: `writing stream property '${name}' through an untyped value is not supported`, loc }];
       return [{ kind: "return", value: lowerer.coerceToExpected({ kind: "libCall", fn: "stream.prop", args: [receiver, { kind: "strLit", value: name, type: STRING, loc }], type: STREAM_BOOL_PROPERTIES.has(name) ? BOOL : F64, loc }, DYN), loc }];
@@ -2282,12 +2582,12 @@ export class ClassDynamicDispatch {
       if (name === "constructor" && !field && !accessor && info.decl && !info.generic && !info.localClass && !info.classDecorators) {
         this.constructors.set(info.def.name, info);
         const cls = lowerer.coerceToExpected(classValueRef(lowerer, info, info.decl), DYN);
-        const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc };
+        const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [self()], type: DYN, loc };
         const key: IrExpr = { kind: "strLit", value: name, type: STRING, loc };
         // The bag's OWN entry (an instance-assigned constructor): the bag is a
         // plain object, whose inherited Object.prototype.constructor is not the class's.
         return [{ kind: "return", value: { kind: "ternary", cond: { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc },
-          then: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }, else_: cls, type: DYN, loc }, loc }];
+          then: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, self()], type: DYN, loc }, else_: cls, type: DYN, loc }, loc }];
       }
       if (name === "toString" && findMethodOn(lowerer, info, name)?.declarer.builtinError) {
         return [{ kind: "return", value: errorToStringMethod(lowerer, receiver), loc }];
@@ -2334,20 +2634,22 @@ export class ClassDynamicDispatch {
           // A capsule may have the base ABI even when its native object is
           // a subclass (for example an inherited iterator returning this).
           // Select the method declaration at extraction, before detaching it.
-          const overrides = [...lowerer.classes.values()].filter((candidate) =>
+          // One boxed under its own class is not: this arm's instances are exactly the class's.
+          const overrides = boxedAsItsClass(info) ? [] : [...lowerer.classes.values()].filter((candidate) =>
             candidate !== info && lowerer.classCanBeConstructed(candidate) && lowerer.isSubclassOf(candidate.def.name, info.def.name) &&
             (candidate.methods.has(name) || candidate.genericMethods?.has(name)));
           overrides.sort((a, b) => lowerer.isSubclassOf(a.def.name, b.def.name) ? -1 : lowerer.isSubclassOf(b.def.name, a.def.name) ? 1 : 0);
           const body: IrStmt[] = [];
           const symbol = symbolMemberKey(lowerer, info, name, loc);
           if (symbol || isClassOwnEnumerableFieldName(name) && !name.startsWith("sym:")) {
-            const prototypeMethod = lowerer.prototypeMethodAccesses.has(name);
-            if (prototypeMethod) classPrototypeData(lowerer, info, loc, receiver);
+            // A class with no prototype data (a generic class's instance, or one that extends it) answers with the method
+            // itself: its bag never holds one.
+            const prototypeMethod = lowerer.prototypeMethodAccesses.has(name) && classPrototypeData(lowerer, info, loc, receiver) !== null;
             const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name,
-              args: [lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc };
+              args: [self()], type: DYN, loc };
             const key: IrExpr = symbol ?? { kind: "strLit", value: name, type: STRING, loc };
             body.push({ kind: "if", cond: { kind: "libCall", fn: symbol ? "dyn.hasOwnComputed" : "dyn.hasKey", args: [bag, key], type: BOOL, loc },
-              then: [{ kind: "return", value: { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }, loc }], else_: null, loc });
+              then: [{ kind: "return", value: { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, self()], type: DYN, loc }, loc }], else_: null, loc });
             if (prototypeMethod) {
               body.push({ kind: "return", value: dynUndefinedExpr(loc), loc });
               return body;
@@ -2365,7 +2667,7 @@ export class ClassDynamicDispatch {
         }
       }
       if (!field && !accessor) {
-        const instance = lowerer.coerceToExpected(receiver, DYN);
+        const instance = self();
         const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [instance], type: DYN, loc };
         return [{ kind: "return", value: { kind: "libCall", fn: "dyn.bagGet", args: [bag,
           { kind: "strLit", value: name, type: STRING, loc }, instance], type: DYN, loc }, loc }];
@@ -2384,14 +2686,14 @@ export class ClassDynamicDispatch {
       if (boxed.kind === "dynFrom" && mutable(boxed.value.type)) boxed.liveRef = true;
       if (accessor) {
         const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name,
-          args: [lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc };
+          args: [self()], type: DYN, loc };
         const key: IrExpr = { kind: "strLit", value: name, type: STRING, loc };
         return [{ kind: "if", cond: ownNonFieldProperty(lowerer, receiver, name, { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc }, loc),
-          then: [{ kind: "return", value: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc }, loc }], else_: null, loc },
+          then: [{ kind: "return", value: { kind: "libCall", fn: "dyn.bagGet", args: [bag, key, self()], type: DYN, loc }, loc }], else_: null, loc },
           { kind: "return", value: boxed, loc }];
       }
       if (field && info.def.tracksOwnFields) {
-        const instance = lowerer.coerceToExpected(receiver, DYN);
+        const instance = self();
         const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name, args: [instance], type: DYN, loc };
         const symbol = symbolMemberKey(lowerer, info, name, loc);
         const key: IrExpr = symbol ?? { kind: "strLit", value: name, type: STRING, loc };
@@ -2400,8 +2702,9 @@ export class ClassDynamicDispatch {
         const present: IrExpr = !symbol && rootDefinedField(lowerer, info.def.name, name) !== null
           ? { kind: "ternary", cond: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc }, then: probe, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc }
           : probe;
+        const absent: IrExpr = { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, instance], type: DYN, loc };
         return [{ kind: "return", value: { kind: "ternary", cond: present,
-          then: boxed, else_: { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, instance], type: DYN, loc }, type: DYN, loc }, loc }];
+          then: boxed, else_: !symbol && named ? this.bagRead(lowerer, instance, key, loc) : absent, type: DYN, loc }, loc }];
       }
       return [{ kind: "return", value: boxed, loc }];
     }
@@ -2410,15 +2713,15 @@ export class ClassDynamicDispatch {
     if (!field && !accessor && !name.startsWith("sym:") && !name.startsWith("%") && findMethodOn(lowerer, info, name) && !isClassCallback(lowerer, info, name)) {
       return [{ kind: "throw", value: {
         kind: "libCall", fn: "error.new", args: [{
-          kind: "strLit", value: `assigning '${name}', a method of a compiled ${info.def.jsName ?? info.def.name} instance, through an untyped reference is not supported yet (the instance's calls are dispatched statically)`, type: STRING, loc,
+          kind: "strLit", value: methodAssignment(name, info.def.jsName ?? info.def.name).join(""), type: STRING, loc,
         }], type: { kind: "object", className: "%TypeError" }, loc,
       }, loc }];
     }
     if (!field && !accessor && isClassOwnEnumerableFieldName(name) && !name.startsWith("sym:") && !findMethodOn(lowerer, info, `get:${name}`)) {
       const bag: IrExpr = { kind: "call", callee: this.propertyBag!.name,
-        args: [lowerer.coerceToExpected(receiver, DYN)], type: DYN, loc };
+        args: [self()], type: DYN, loc };
       return [{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.bagSet", args: [bag,
-        { kind: "strLit", value: name, type: STRING, loc }, varRef("p.1", DYN, loc), lowerer.coerceToExpected(receiver, DYN)], type: VOID, loc }, loc },
+        { kind: "strLit", value: name, type: STRING, loc }, varRef("p.1", DYN, loc), self()], type: VOID, loc }, loc },
       { kind: "return", value: null, loc }];
     }
     if (!field && !accessor) return [{ kind: "throw", value: {

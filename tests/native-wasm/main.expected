@@ -1,0 +1,62 @@
+validate empty true
+validate junk false
+junk module CompileError true true
+unprecompiled CompileError true true true
+fetched 608 true
+kinds true true true true true
+exports memory:memory counter:global pi:global tbl:table add:function sub:function callTable:function hello:function viaImport:function mul64:function bigPlusOne:function bump:function getBase:function sum:function grow:function size:function growThenLog:function trap:function div:function load:function echo:function fib:function deep:function
+imports env.base:global env.log:function env.twice:function env.big:function
+custom sections 0
+same exports true function 2
+add 5 -1 -2147483648 6
+viaImport 41
+import threw Error: negative -1 true
+hello hello from wasm
+fib 6765
+buffer 65536 true 1
+sum 256
+load -123456
+text hello from wasm
+grow 1 0 0 0 131072 false
+grow in wasm 2 0 262144 4
+grow during a call held view 0 | hello 327680
+grow past maximum -1
+memory.grow past maximum RangeError
+mul64 42n -3000000000n 0n 5001n
+i64 wraps -2n -1n 3n
+i64 from other values 42n 5n 32n bigint
+i64 typed 10n 18446744073709551615n true
+mul64 of a number TypeError: Cannot convert 6 to a BigInt
+mul64 of a fraction TypeError: Cannot convert 1.5 to a BigInt
+mul64 of undefined TypeError: Cannot convert undefined to a BigInt
+mul64 of a non-integer string SyntaxError: Cannot convert 1.5 to a BigInt
+i64 global 5n -7n 0n
+table 4 true 15 5 null
+callTable 13 5
+null entry RuntimeError: function signature mismatch true true
+table grow 4 6 null
+table get out of range RangeError
+table set non-wasm TypeError
+global 0 1 1 3.25 7
+global set 11 11
+immutable global TypeError
+externref true token null text 5
+unreachable RuntimeError: unreachable true true
+divide by zero RuntimeError: divide by zero true true
+overflow RuntimeError: divide result unrepresentable true true
+out of bounds RuntimeError: memory access out of bounds true true
+stack RangeError: Maximum call stack size exceeded
+after traps 2
+linked 1234 42 1 131072
+missing import LinkError true true
+shared without maximum TypeError: WebAssembly.Memory(): If shared is true, maximum property should be defined.
+shared 40 42 42 0 true
+shared grow 1 65536 16384 131072 2 196608
+unshared for shared LinkError
+from module true 8 false
+streamed true 55
+compileStreaming true
+streamed 404 TypeError
+new Table 2 null 3
+measured 1048576 true
+done

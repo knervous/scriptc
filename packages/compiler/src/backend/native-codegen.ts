@@ -135,6 +135,8 @@ export interface NativeCodegenOptions {
   partitions?: number;
   /** Profile-guided optimization: instrumentation or an indexed profile. */
   profile?: NativeProfileOptions;
+  /** The objects say which symbols' addresses the program may compare (the helper's --addrsig), for lld's --icf=safe. */
+  addressSignificance?: boolean;
   /** A piece of a multi-program executable: every symbol the module defines becomes internal except these (the
    * helper's --preserve-symbol), so pieces link side by side. Requires one output. */
   preserveSymbols?: readonly string[];
@@ -381,6 +383,7 @@ function cacheKey(
       .update(basename(options.sourcePath))
       .update((options.partitions ?? 1) > 1 ? `\0partitions:${options.partitions}` : "")
       .update(options.profile === undefined ? "" : `\0${nativeProfileKey(options.profile)}`)
+      .update(options.addressSignificance === true ? "\0addrsig" : "")
       .update(options.preserveSymbols === undefined ? "" : `\0preserve:${JSON.stringify(options.preserveSymbols)}`)
       .digest("hex")
   );
@@ -566,6 +569,8 @@ export async function emitNativeArtifact(
           ]),
       ...(partitionCache === null ? [] : ["--cache-dir", partitionCache]),
       ...nativeProfileHelperArgs(options.profile),
+      // Without the table (an older helper) lld folds none of the program's functions.
+      ...(options.addressSignificance === true && helper.identity.version.features?.includes("address-significance") === true ? ["--addrsig", "table"] : []),
       ...(options.preserveSymbols ?? []).flatMap((symbol) => ["--preserve-symbol", symbol]),
     ]);
     for (const stage of stages) {

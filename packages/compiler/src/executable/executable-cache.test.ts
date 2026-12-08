@@ -120,9 +120,21 @@ test("early executable cache restores the emitted TU, IR, and native feature gat
   const hit = await readEarlyExecutableCache(f.root, f.options);
   expect(hit?.native).toEqual(native);
   expect(hit?.executableRestored).toBe(false);
+  expect(hit?.assets).toEqual([]);
   expect(await readFile(f.llvmPath, "utf8")).toBe("; generated llvm\n");
   expect(await readFile(f.irPath, "utf8")).toContain("irVersion");
   expect(await readFile(alternateC, "utf8")).toBe("/* user-owned native source */\n");
+});
+
+test("early executable cache keeps the files the program reaches by URL", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  const assets = [join(f.options.outDir, "assets", "icon.png"), join(f.options.outDir, "lib", "mod.wasm")];
+  await publishEarlyExecutableCache(f.root, f.options, {
+    llvmPath: f.llvmPath, irPath: f.irPath, native, executableRestored: false, frontend: tracker.snapshot(), assets,
+  });
+  expect((await readEarlyExecutableCache(f.root, f.options))?.assets).toEqual(assets);
 });
 
 test("early dev cache restores the matching dSYM and rejects a missing payload", async () => {

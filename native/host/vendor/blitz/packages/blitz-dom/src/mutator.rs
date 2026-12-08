@@ -364,6 +364,7 @@ impl DocumentMutator<'_> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.invalidate_attribute_change(node_id, &name.local);
+            self.doc.host_context_changed(node_id);
         }
 
         if name.local == local_name!("id") && node_is_in_document {
@@ -395,6 +396,8 @@ impl DocumentMutator<'_> {
         }
 
         element.attrs.set(name.clone(), value);
+        crate::range::attribute_changed(element, &name.local);
+        crate::color_input::attribute_changed(element, &name.local);
 
         // Focusability is cached on the element and comes from these
         // attributes, so it has to follow a change to one of them: a widget
@@ -471,6 +474,11 @@ impl DocumentMutator<'_> {
             self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.load_custom_paint_src(node_id);
+        } else if *tag == local_name!("canvas") && matches!(attr.as_ref(), "layoutsubtree" | "content") {
+            // [fork] Whether the canvas is drawable (`Node::is_drawable_canvas`) decides its layout, containment,
+            // stacking and paint: all of it is redone.
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
         {
@@ -491,6 +499,7 @@ impl DocumentMutator<'_> {
         svg_subtree_changed(self.doc, node_id);
         if node_is_in_document {
             self.invalidate_attribute_change(node_id, &name.local);
+            self.doc.host_context_changed(node_id);
         }
 
         if name.local == local_name!("id") && node_is_in_document {
@@ -513,6 +522,8 @@ impl DocumentMutator<'_> {
         if !had_attr {
             return;
         }
+        crate::range::attribute_changed(element, &name.local);
+        crate::color_input::attribute_changed(element, &name.local);
         self.mutations_occurred |= node_is_in_document;
 
         // If element is a CustomWidget, then call attribute_changed on it
@@ -567,6 +578,10 @@ impl DocumentMutator<'_> {
             element.set_checkbox_input_checked(false);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
+        } else if *tag == local_name!("canvas") && matches!(attr.as_ref(), "layoutsubtree" | "content") {
+            // [fork] As in `set_attribute`: the canvas may no longer be drawable.
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
         } else if (tag, attr) == tag_and_attr!("link", "href") {
             self.unload_stylesheet(node_id);
         } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
@@ -704,6 +719,7 @@ impl DocumentMutator<'_> {
             self.process_removed_subtree(child_id);
             let _ = self.doc.drop_node_ignoring_parent(child_id);
         }
+        crate::select::option_changed(self.doc, node_id);
         self.maybe_record_node(node_id);
         if parent_is_in_doc {
             self.invalidate_relative_selector_anchors(node_id);
@@ -984,7 +1000,10 @@ impl<'doc> DocumentMutator<'doc> {
 
         // Add/Update inline stylesheets (<style> elements)
         for id in self.style_nodes.drain() {
-            self.doc.process_style_element(id);
+            // [fork] One that is filled before it is inserted has no sheet yet.
+            if self.doc.nodes[id].flags.is_in_document() {
+                self.doc.process_style_element(id);
+            }
         }
 
         for id in self.form_nodes.drain() {
@@ -1053,6 +1072,8 @@ impl<'doc> DocumentMutator<'doc> {
             let tag = element.name.local.as_ref();
             match tag {
                 "title" => self.title_node = Some(node_id),
+                // [fork]
+                "slot" => doc.note_slot(node_id),
                 "style" => {
                     self.style_nodes.insert(node_id);
                 }
@@ -1148,6 +1169,9 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::TableRoot(_) => {}
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput(_) => {}
+                SpecialElementData::Select(_) | SpecialElementData::Range(_) | SpecialElementData::Color(_) => {}
+                SpecialElementData::OptionSelected(_) => {}
+                SpecialElementData::ShadowRoot(_) | SpecialElementData::LightChildren(_) => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}
                 SpecialElementData::None => {}
@@ -1238,6 +1262,10 @@ impl<'doc> DocumentMutator<'doc> {
             unreachable!();
         };
 
+        self.doc.stylesheet_generation += 1;
+        if self.doc.remove_shadow_stylesheet(node_id) {
+            return;
+        }
         let guard = self.doc.guard.read();
         self.doc.stylist.remove_stylesheet(stylesheet, &guard);
         self.doc
@@ -1245,7 +1273,6 @@ impl<'doc> DocumentMutator<'doc> {
             .force_stylesheet_origins_dirty(OriginSet::all());
 
         self.doc.nodes_to_stylesheet.remove(&node_id);
-        self.doc.stylesheet_generation += 1;
     }
 
     fn load_image(&mut self, target_id: NodeId) {
@@ -1955,6 +1982,8 @@ fn forget_layout_child(doc: &mut crate::BaseDocument, parent_id: NodeId, child_i
 /// (`BaseDocument::reparse_dirty_svgs` runs at the next resolve, after the change is applied) and damaged for
 /// repaint.
 fn svg_subtree_changed(doc: &mut crate::BaseDocument, node_id: NodeId) {
+    // The other element that shows what is under it in a form of its own.
+    crate::select::option_changed(doc, node_id);
     let mut outermost = None;
     let mut at = Some(node_id);
     while let Some(id) = at {

@@ -59,27 +59,6 @@ input[type="hidden" i] {
     display: none !important;
 }
 
-/* [fork] As browsers' UA sheets: the native look is `appearance: auto`, so an author's `appearance: none`
-   turns it off (blitz-paint draw_input). */
-input[type="checkbox"],
-input[type="radio"] {
-    appearance: auto;
-}
-
-input[type="checkbox"] {
-    width: 14px;
-    height: 14px;
-    margin: 3px 3px 3px 4px;
-}
-
-input[type="radio"] {
-    width: 14px;
-    height: 14px;
-    border-radius: 14px;
-    border: none;
-    margin: 3px 3px 3px 4px;
-}
-
 input,
 textarea {
     border: 1px solid #999;
@@ -125,6 +104,51 @@ input[type="button"] {
     overflow: clip !important;
 }
 
+/* [fork] As browsers' UA sheets: the native look is `appearance: auto`, so an author's `appearance: none`
+   turns it off (blitz-paint form_controls.rs). Sizes and margins are Chromium's. */
+input[type="checkbox" i],
+input[type="radio" i],
+input[type="range" i] {
+    appearance: auto;
+    border: none;
+    padding: 0;
+    background-color: transparent;
+}
+
+input[type="checkbox" i],
+input[type="radio" i] {
+    box-sizing: border-box;
+    width: 13px;
+    height: 13px;
+    margin: 3px 3px 3px 4px;
+}
+
+input[type="radio" i] {
+    margin: 3px 3px 0 5px;
+}
+
+input[type="range" i] {
+    margin: 2px;
+    cursor: default;
+}
+
+input[type="color" i] {
+    appearance: auto;
+    box-sizing: border-box;
+    width: 50px;
+    height: 27px;
+    padding: 1px 2px;
+    border: 1px solid #767676;
+    border-radius: 2px;
+    background-color: #EFEFEF;
+    cursor: default;
+}
+
+input[type="color" i]:disabled {
+    border-color: rgba(118, 118, 118, 0.3);
+    background-color: rgba(239, 239, 239, 0.3);
+}
+
 input[type="file"] {
     border: none;
     padding: 0;
@@ -150,7 +174,60 @@ legend {
     padding-inline-end: 2px;
 }
 
+/* [fork] A drop-down select lays out no options (select.rs); a list box shows them. */
+select {
+    appearance: auto;
+    display: inline-block;
+    box-sizing: border-box;
+    border: 1px solid #767676;
+    background-color: white;
+    color: black;
+    cursor: default;
+    white-space: pre;
+}
+
+select:disabled {
+    opacity: 0.7;
+}
+
+select:is([multiple], [size]:not([size="0"], [size="1"])) {
+    /* As many rows as `size` says, else 4. */
+    height: calc(4 * (1.2em + 1px) + 2px);
+    overflow: auto;
+    border-radius: 2px;
+}
+
+select[size][size="2"] { height: calc(2 * (1.2em + 1px) + 2px); }
+select[size][size="3"] { height: calc(3 * (1.2em + 1px) + 2px); }
+select[size][size="5"] { height: calc(5 * (1.2em + 1px) + 2px); }
+select[size][size="6"] { height: calc(6 * (1.2em + 1px) + 2px); }
+select[size][size="7"] { height: calc(7 * (1.2em + 1px) + 2px); }
+select[size][size="8"] { height: calc(8 * (1.2em + 1px) + 2px); }
+select[size][size="10"] { height: calc(10 * (1.2em + 1px) + 2px); }
+
+optgroup,
 option {
+    display: block;
+}
+
+optgroup {
+    font-weight: bold;
+}
+
+optgroup > option {
+    font-weight: normal;
+}
+
+option {
+    min-height: 1.2em;
+    padding: 0 2px 1px;
+}
+
+option:checked {
+    background-color: #cecece;
+}
+
+datalist {
     display: none;
 }
 
@@ -1080,6 +1157,11 @@ slot {
     display: contents;
 }
 
+/* [fork] The element that stands for a ShadowRoot (src/shadow.rs). */
+scriptw-shadow-root {
+    display: contents;
+}
+
 /* Un-invert images and videos for users using inverted colors.
  * "User agents must add the following rule to their UA style sheet"
  * https://www.w3.org/TR/mediaqueries-5/#inverted
@@ -1146,4 +1228,9 @@ slot {
         pointer-events: none !important;
         background-color: transparent;
     }
+}
+
+/* [fork] Chrome's placeholder colour. */
+::placeholder {
+  color: #757575;
 }

@@ -1,7 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's function emission: function bodies, generator and async scaffolding, async awaits, WASI fulfillment and trampolines. */
 import { analyzeIntegerRanges } from "../../ir/integer-ranges.js";
-import { sourceSitePath, stripSourceSites } from "../../frontend/browser-target.js";
+import { sourceTextPath, stripSourceSites } from "../../frontend/browser-target.js";
 import {
   type LlArgPackAndTrampolinePrologue,
   type LlEmitter,
@@ -15,6 +15,7 @@ import { INT32_FALLBACK_SUFFIX } from "../../ir/parameter-versions.js";
 import { planJsGroups } from "../../ir/js-groups.js";
 import { jsImmediates } from "./jsword.js";
 import { BlockBuilder } from "./blocks.js";
+import { emitCoroFrameAlloc, emitCoroFrameFree } from "./alloc.js";
 import { findPrivateSplitLocals } from "./split-loops.js";
 import {
   conditionalLoopWrites,
@@ -82,6 +83,14 @@ import { isLazyGroupRun } from "../lazy-initializers.js";
  * same partition. */
 const FALLBACK_PLACEMENT_ATTR = '"scriptc-fallback"';
 
+/** Generated code that runs once, or a whole table of which one entry runs: module initializers, the records of a class's
+ * prototype and statics, and the tables untyped code reads a class instance through by a computed key. It is a large part
+ * of an untyped program and little of its time, unless an initializer has a loop: a script's work can be in one. */
+const FOR_SIZE = /^%(?:init\.|dyn\.class\.(?:keys\.|staticProperties$)|(?:prototype|static)\.data\.)/;
+function compiledForSize(name: string, hasLoop: boolean): boolean {
+  return !hasLoop && FOR_SIZE.test(name);
+}
+
 /** The functions whose body `versionLoopBoundParameters` split into a copy
  * and a fallback: each of them now holds the parameter test and two calls. */
 function versionedNames(mod: IrModule): Set<string> {
@@ -128,6 +137,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   emitter.frames = [];
   emitter.scopes = [];
   emitter.unwindCleanups.clear();
+  emitter.unwindChainBlocks.length = 0;
+  emitter.unwindScopeChains.clear();
+  emitter.unwindTerminators.clear();
   emitter.unwindReleases.length = 0;
   emitter.unwindReleaseLabels.clear();
   emitter.jumpTargets = [];
@@ -395,6 +407,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   emitter.currentAsyncGenerator = fn.async === true && fn.generator !== undefined;
   emitter.currentBorrowedReturn = emitter.borrowedReturns.has(fn.name);
   emitter.lastUseMoves.clear();
+  emitter.movedSlotBlock.clear();
   emitter.varRefCounts = null;
   emitter.currentFunctionBody = fn.body;
   emitter.inConstructor = emitter.constructorFunctions.has(fn.name);
@@ -419,12 +432,23 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     emitter.declare(`declare ptr @scr_fiber_self()`);
     const id = B.tmp();
     const size = B.tmp();
-    const mem = B.tmp();
     const handle = B.tmp();
     const self = B.tmp();
     B.line(`${id} = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)`);
     B.line(`${size} = call ${emitter.sizeType} @llvm.coro.size.${emitter.sizeType}()`);
-    B.line(`${mem} = call ptr @${frameAlloc}(${emitter.sizeType} ${size})`);
+    let mem: string;
+    if (emitter.shapeHost.inlineAlloc === true && emitter.shapeHost.threadLocalAlloc !== true) {
+      // The frame takes the allocator's inline small-block fast path here,
+      // in the prologue: the coroutine split makes the size constant, so
+      // the size class and the clear fold per coroutine instead of being
+      // recomputed by scr_rt_calloc on every call.
+      const plan = emitCoroFrameAlloc(emitter.shapeHost, size);
+      B.rendered(plan.lines);
+      mem = plan.frame;
+    } else {
+      mem = B.tmp();
+      B.line(`${mem} = call ptr @${frameAlloc}(${emitter.sizeType} ${size})`);
+    }
     B.line(`${handle} = call ptr @llvm.coro.begin(token ${id}, ptr ${mem})`);
     B.line(`call void @${started}(ptr ${handle})`);
     B.line(`${self} = call ptr @scr_fiber_self()`);
@@ -684,8 +708,8 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
         (stripSourceSites()
           ? `    at ${fn.sourceName ?? "<anonymous>"}`
           : fn.sourceName === undefined
-            ? `    at ${sourceSitePath(fn.loc.file)}`
-            : `    at ${fn.sourceName} (${sourceSitePath(fn.loc.file)})`),
+            ? `    at ${sourceTextPath(fn.loc.file)}`
+            : `    at ${fn.sourceName} (${sourceTextPath(fn.loc.file)})`),
     );
     if (
       B.excCellInvariant &&
@@ -780,7 +804,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     B.startBlock(coro.cleanupLabel);
     const frame = B.tmp();
     B.line(`${frame} = call ptr @llvm.coro.free(token ${coro.id}, ptr ${coro.handle})`);
-    B.line(`call void @${emitter.wasi ? "free" : "scr_rt_free"}(ptr ${frame})`);
+    if (emitter.shapeHost.inlineAlloc === true && emitter.shapeHost.threadLocalAlloc !== true)
+      B.rendered(emitCoroFrameFree(emitter.shapeHost, frame));
+    else B.line(`call void @${emitter.wasi ? "free" : "scr_rt_free"}(ptr ${frame})`);
     B.br(coro.suspendLabel);
     B.startBlock(coro.suspendLabel);
     B.line(`call void @llvm.coro.end(ptr ${coro.handle}, i1 false, token none)`);
@@ -812,6 +838,20 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     B.startBlock(cleanup.label);
     emitter.releaseScope(cleanup.entries);
     B.terminate(cleanup.terminator);
+  }
+  // The many-binding cleanup chain ends each block in the block it
+  // continues to; LLVM would otherwise sink the blocks' release calls into
+  // shared successors and choose each operand with a phi.
+  B.unmergedCalls = true;
+  for (const block of emitter.unwindChainBlocks) {
+    B.startBlock(block.label);
+    emitter.releaseScope(block.entries);
+    B.br(block.next);
+  }
+  B.unmergedCalls = false;
+  for (const [terminator, label] of emitter.unwindTerminators) {
+    B.startBlock(label);
+    B.terminate(terminator);
   }
 
   if (emitter.usesLandingPads && emitter.currentUnwindAbi)
@@ -873,6 +913,20 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   // the function had before the version existed.
   else if (versionedFunctions(emitter).has(fn.name)) attrs = `noinline ${attrs}`;
   if (fn.name.startsWith(RESULT_ENTRY_PREFIX)) attrs = `inlinehint ${attrs}`;
+  if (attrs === FN_ATTRS && !unoptimized && compiledForSize(fn.name, B.hasLoop)) attrs = `minsize optsize ${attrs}`;
+  // A small closure body is inlined at every direct sibling call: the
+  // address the factory stores keeps the partitioner from following it
+  // otherwise, and the call is the only dispatch a known callee pays.
+  if (
+    !unoptimized &&
+    emitter.debug === null &&
+    !attrs.includes("noinline") &&
+    fn.captures !== undefined &&
+    !fn.async &&
+    !fn.generator &&
+    (emitter.nodeIndex.nodeCount(fn) ?? Infinity) <= 120
+  )
+    attrs = `alwaysinline ${attrs}`;
   if (unoptimized && attrs === FN_ATTRS) attrs = `noinline optnone ${attrs}`;
   const debug = emitter.debugScope === null ? "" : ` !dbg ${emitter.debugScope}`;
   const symbol = borrowed ? mangleBorrowedFunction(fn.name) : mangleFunction(fn.name);
