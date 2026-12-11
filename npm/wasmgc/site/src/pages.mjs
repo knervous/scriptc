@@ -29,6 +29,7 @@ const PACKAGES = {
   "solid-js": { name: "Solid", home: "https://www.solidjs.com" },
   "@scriptw/lui": { name: "LUI", home: "https://www.npmjs.com/package/@scriptw/lui" },
   "@babylonjs/lite": { name: "Babylon Lite", home: "https://doc.babylonjs.com/lite/" },
+  three: { name: "three.js", home: "https://threejs.org" },
 };
 const npmPage = (pkg) => `https://www.npmjs.com/package/${pkg}`;
 /** Links to the packages `examples` run, each once in order of first use: the name to the project's site, the version
@@ -41,7 +42,7 @@ function packageLinks(examples, label) {
     `<span class="pkg"><a href="${PACKAGES[pkg].home}" target="_blank" rel="noopener">${esc(PACKAGES[pkg].name)}</a><a class="ver mono" href="${npmPage(pkg)}" target="_blank" rel="noopener" title="${esc(pkg)} on npm">${esc(version)}</a></span>`).join("")}</nav>`;
 }
 
-const head = (title, description) => `<!doctype html>
+export const head = (title, description, css = []) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -50,20 +51,21 @@ const head = (title, description) => `<!doctype html>
 <meta name="description" content="${esc(description)}">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
-</head>`;
+${css.map((href) => `<link rel="stylesheet" href="${href}">\n`).join("")}</head>`;
 
-const header = (site) => `<header class="top">
+export const header = (site) => `<header class="top">
   <a class="brand" href="/"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="26" height="26" rx="7"/><path d="M10 12.5 13.5 16 10 19.5M16 20h6"/></svg><span>scriptw</span></a>
   <span class="pill mono">v${esc(site.scriptwVersion)}</span>
   <nav>
     <a href="/#examples">Examples</a>
+    <a href="/project-gen/">Project-gen</a>
     <a href="${NPM_URL}" target="_blank" rel="noopener">npm ↗</a>
     <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub ↗</a>
     ${promoLink()}
   </nav>
 </header>`;
 
-const footer = () => `<footer class="foot">
+export const footer = () => `<footer class="foot">
   <p>scriptw is an independent fork of <a href="https://github.com/vercel-labs/scriptc" target="_blank" rel="noopener">scriptc</a> and is not affiliated with Vercel. Apache-2.0.</p>
   <p><a href="${NPM_URL}" target="_blank" rel="noopener">npm</a> · <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub</a></p>
 </footer>`;
@@ -74,7 +76,18 @@ function cardArt(example) {
   let seed = [...example.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
   const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   let shapes = "";
-  if (example.group === "3d") {
+  if (example.id === "three") {
+    // A disk seen from above its plane: dots on tilted rings around a bright core.
+    for (let ring = 0; ring < 12; ring++) {
+      const rx = 34 + ring * 11, ry = rx * 0.28, dots = 14 + ring * 4;
+      for (let k = 0; k < dots; k++) {
+        const a = (k + rand() * 0.6) / dots * Math.PI * 2, px = 170 + rx * Math.cos(a), py = 58 + ry * Math.sin(a) - rx * 0.06 * Math.cos(a);
+        if (px < -4 || px > 344) continue;
+        shapes += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(0.8 + rand() * 1.3).toFixed(2)}" opacity="${(0.85 - ring * 0.05).toFixed(2)}"/>`;
+      }
+    }
+    shapes += `<circle cx="170" cy="58" r="16" opacity="0.18"/><circle cx="170" cy="58" r="8" opacity="0.95"/>`;
+  } else if (example.group === "3d") {
     for (let z = 0; z < 9; z++) for (let x = 0; x < 22; x++) {
       const px = 40 + x * 14 + z * 6, py = 34 + z * 9 - 10 * Math.sin(x * 0.45 + z * 0.6);
       shapes += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(1.2 + z * 0.12).toFixed(2)}" opacity="${(0.35 + z * 0.07).toFixed(2)}"/>`;
@@ -154,6 +167,62 @@ ${footer()}
 `;
 }
 
+/** The README section on project-gen, the step every WebAssembly build on this site goes through, and the site's own
+ * step-by-step walkthrough of one run (its page). Each example page's block has the stable anchor #project-gen. */
+export const PROJECT_GEN_DOCS = `${NPM_URL}#toward-strict-typescript-project-gen`;
+export const PROJECT_GEN_WALKTHROUGH = "/project-gen/";
+const count = (n) => Number(n).toLocaleString("en-US");
+
+/** How the example's WebAssembly build was made: project-gen's steps as they are today, the two commands, and what this
+ * example's run did, measured: the edits applied and the program's own dynamic sites before and after (the compiler's
+ * count, without the code it generates for untyped reads), or that nothing changed here and why. */
+function projectGenBlock(example) {
+  const pg = example.projectGen;
+  if (!pg) return "";
+  const typedFrom = example.typed ? "the example and the packages compiled in with it" : "the bundle";
+  const sites = pg.dynamicSites;
+  const changed = pg.edits > 0 && sites && sites.after < sites.before;
+  // A change under 1% of the program's sites is told in words: two near-identical large numbers say less than that.
+  const slight = changed && sites.before - sites.after < sites.before / 100;
+  const edits = `${count(pg.edits)} typed edit${pg.edits === 1 ? "" : "s"}`, modules = `${count(pg.modules)} module${pg.modules === 1 ? "" : "s"}`;
+  const here = slight
+    ? `<div class="nochange"><b>Little change on this example.</b><span>${edits} in ${modules} lowered the program's dynamic sites by ${count(sites.before - sites.after)} of ${count(sites.before)}.${example.typed ? " The example's own code is TypeScript already; the edits are in the packages compiled in with it." : ""}</span></div>`
+    : changed
+    ? `<div><b>${count(pg.edits)}</b><span>typed edit${pg.edits === 1 ? "" : "s"} applied in ${count(pg.modules)} module${pg.modules === 1 ? "" : "s"}</span></div>
+      <div><b>${count(sites.before)}</b><span>dynamic sites in the program as written</span></div>
+      <div class="to" aria-hidden="true">→</div>
+      <div><b class="good">${count(sites.after)}</b><span>with the edits</span></div>`
+    : `<div class="nochange"><b>No change on this example.</b><span>${pg.withheld
+      ? `The ${count(pg.withheld.planned)} edit${pg.withheld.planned === 1 ? "" : "s"} it found type-check but did not lower the program's dynamic sites (${count(sites.before)} as written, ${count(pg.withheld.measured)} with them), so none was applied.`
+      : example.typed ? "Every site the run reached already has a type: the example's own code is TypeScript, and the run typed nothing in the packages." : "The run found no untyped site it could type."} The module is the one a plain release build makes.</span></div>`;
+  const numbers = [
+    here,
+    pg.functions ? `<div><b>${count(pg.functions.reached)}</b><span>of ${count(pg.functions.total)} functions reached while exploring</span></div>` : "",
+    changed && example.sizes.before ? `<div><b>${kb(example.sizes.before.wasmGz)}</b><span>gzipped without project-gen (<a href="?mode=before">run it</a>)</span></div>` : "",
+  ].filter(Boolean).join("\n      ");
+  return `<section class="pgen" id="project-gen" aria-labelledby="pgen-title">
+    <div class="pgen-head">
+      <p class="mono kicker">How the WASM build is made</p>
+      <h2 id="pgen-title">project-gen: types from running the program</h2>
+      <p>Untyped JavaScript compiles to dynamic code: values the module has to check or look up while it runs. Before the release build, scriptw runs ${typedFrom} and types what the run shows.</p>
+    </div>
+    <ol class="pgen-steps">
+      <li><span class="mono">01 · Run</span><b>In a real browser</b><p>A recording build runs in headless Chrome, which clicks, types and drags through the page until no new code is reached.</p></li>
+      <li><span class="mono">02 · Record</span><b>What each site sees</b><p>At untyped parameters, results, locals and fields it records the kinds of value that arrive: number, string, boolean, lists, the class that made an object, an object literal's shape.</p></li>
+      <li><span class="mono">03 · Migrate</span><b>Typed copies</b><p>Where a site always saw one kind, that type goes into a typed copy of its module, ES5 classes written as classes. Edits are kept only if the program still type-checks and its dynamic sites go down.</p></li>
+      <li><span class="mono">04 · Compile</span><b>From the copies</b><p>The release build reads the typed copies in place of the originals. Nothing else from the run reaches the build yet.</p></li>
+    </ol>
+    <div class="pgen-cmd">
+      <code class="mono"><span class="prompt">$</span> npx scriptw project-gen src/main.ts --migrate assume --apply overlay</code>
+      <code class="mono"><span class="prompt">$</span> npx scriptw build src/main.ts --browser --release --profile src/.scriptw/gen</code>
+    </div>
+    <div class="pgen-numbers">
+      ${numbers}
+    </div>
+    <p class="pgen-foot">Measured when this page was built: the compiler's own count, without the code it generates for untyped reads. <a href="${PROJECT_GEN_WALKTHROUGH}">One run, step by step →</a> · <a href="${PROJECT_GEN_DOCS}" target="_blank" rel="noopener">project-gen in the docs ↗</a></p>
+  </section>`;
+}
+
 export function renderExample(site, example, sources = []) {
   const all = site.examples;
   const index = all.indexOf(example);
@@ -162,6 +231,7 @@ export function renderExample(site, example, sources = []) {
   const versions = Object.entries(example.versions).map(([name, version]) => `${name} ${version}`);
   const config = {
     id: example.id, title: example.title, group: example.group, sizes: example.sizes, build: example.build, typed: example.typed, versions,
+    projectGen: !!example.projectGen,
     scriptwVersion: site.scriptwVersion,
   };
   return `${head(`${example.title} · scriptw examples`, example.blurb)}
@@ -191,6 +261,7 @@ ${header(site)}
     <aside class="stats" id="stats" aria-label="Rendering stats"></aside>
   </div>
   <p class="compiled" id="compiled"></p>
+  ${projectGenBlock(example)}
 ${sources.length ? `  <section class="source" aria-label="Source">
     <div class="source-bar">
       <span class="mono source-title">Source</span>

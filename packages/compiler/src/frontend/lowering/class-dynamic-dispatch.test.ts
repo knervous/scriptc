@@ -11,7 +11,7 @@ const statement = (expr: IrExpr): IrStmt => ({ kind: "exprStmt", expr, loc });
 const fn = (name: string, body: IrStmt[]): IrFunction => ({ name, params: [], returnType: VOID, locals: [], body, loc });
 function context() {
   const liftedFns: IrFunction[] = [];
-  const lowerer = { shapes: new Map(), unions: new Map(), classes: new Map(), liftedFns, diags: [], prototypeMethodAccesses: new Map(), classMethodValueSelections: new Map(),
+  const lowerer = { shapes: new Map(), unions: new Map(), classes: new Map(), liftedFns, diags: [], prototypeMethodAccesses: new Map(), prototypeMethodReadsOnly: new Set(), replaceableMethod: () => false, classMethodValueSelections: new Map(),
     shareHelper: () => {}, findMethodOn: () => undefined, keyedNameKeys: new Map(), dynConvertible: () => true } as unknown as Lowerer;
   const boxed = fn("box", [statement({ kind: "dynFrom", value: { kind: "varRef", localId: "instance", type: { kind: "object", className: "Widget" }, loc }, type: DYN, loc })]);
   return { lowerer, liftedFns, boxed };

@@ -1,5 +1,3 @@
-// @known-defect(engine): in the engine lane an inferred union of overlapping records loses the later record's own field (`{ c: 3 }` serializes as `{}`)
-// @known-defect-expect: stdout: "value":{}}]
 // Functions whose inferred return type is a union of overlapping records.
 // TypeScript's subtype reduction infers `{ status }` for a function that
 // returns `{ status }` in one branch and `{ status, value }` in another, so

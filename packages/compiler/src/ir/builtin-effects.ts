@@ -1292,6 +1292,7 @@ const MAY_THROW_LIB_FNS_PART_4: readonly IrLibFn[] = [
   "dyn.definePropertyShapes",
   "dyn.objCreateWithPropertiesShapes",
   "dyn.getOwnPropertyDescriptor",
+  "dyn.ownMember",
   "child.propsDefine",
   "child.propsDescriptor",
   "child.propsOnDyn",

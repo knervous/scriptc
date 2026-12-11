@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, STRING, SYMBOL_T, isUnitType, type IrExpr, type IrFunction, type IrStmt, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, DYN, STRING, SYMBOL_T, VOID, isUnitType, type IrExpr, type IrFunction, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import { classMemberNameOf, classValueRef, exactClassOfReceiver, storedClassValueType, findGenericMethodOn, findMethodOn, type ClassInfo } from "./lower-classes.js";
@@ -220,6 +220,12 @@ export function lowerClassPrototypeData(lowerer: Lowerer, expr: ts.PropertyAcces
   // that object is the whole view, so the bare prototype is it (esbuild's es2016 `__superGet(_this.prototype, this, "m")`
   // for a `super.m()` in a lowered async method).
   const wholeLocalPrototype = name === null && info.localClass && info.runtimePrototypeMembers !== undefined && isJsSourceFile(expr.getSourceFile());
+  // `Object.defineProperty(C.prototype, "size", { get() { ... } })` over a compiled member (an accessor, a method): the
+  // complete prototype view, where the definition replaces it and the member's calls ask for it (redefined-members.ts),
+  // as a definition by computed key does.
+  if (descriptorKey !== null && name === descriptorKey && !info.localClass && isCompiledPrototypeMember(lowerer, info, name) && name !== "constructor") {
+    return reflectClassPrototype(lowerer, info, locOf(expr), classValueRef(lowerer, info, expr));
+  }
   if (!wholeLocalPrototype && (name === null || isCompiledPrototypeMember(lowerer, info, name) && !method)) {
     lowerer.unsupported("SC1090", expr, "class prototype reflection and accessor replacement (named prototype data and methods compile)");
   }
@@ -306,6 +312,27 @@ export function lowerClassPrototypeComputedAssignment(lowerer: Lowerer, expr: ts
       { kind: "varDecl", localId: assigned.id, init: value, loc },
       { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.keySetComputed", args: [varRef(receiver.id, DYN, loc), varRef(key.id, DYN, loc),
         lowerer.coerceInto(expr.right, result, DYN)], type: { kind: "void" }, loc }, loc },
+    ], result, type: result.type, loc };
+  }
+  // A key that may name a compiled member (any computed key; a literal one that does): the write goes into the complete
+  // prototype view, where it replaces the member as in JavaScript, and the member's calls ask the view for it
+  // (redefined-members.ts: a write into a prototype view counts as a redefinition). `__proto__` stays refused at run time.
+  // Before, such a write was refused at run time whenever it named a member.
+  const replaces = !info.localClass && !info.generic && !info.genericInstance && !info.mixinInstance &&
+    (literalKey === null || isCompiledPrototypeMember(lowerer, info, literalKey) && literalKey !== "constructor" && literalKey !== "__proto__");
+  const view = replaces ? reflectClassPrototype(lowerer, info, loc, classValueRef(lowerer, info, prototypeNode)) : null;
+  if (view && view.kind === "call" && view.callee !== info.prototypeReflectionRefusal) {
+    const keyRef = varRef(key.id, DYN, loc);
+    const assign = (protectedKeys: IrExpr): IrStmt => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.assignPrototype", args: [varRef(receiver.id, DYN, loc),
+      { kind: "dynArrLit", elems: [{ kind: "dynObjLit", fields: [{ key: keyRef, value: lowerer.coerceInto(expr.right, result, DYN) }], type: DYN, loc }], type: DYN, loc },
+      protectedKeys], type: DYN, loc }, loc });
+    return { kind: "seqExpr", stmts: [
+      { kind: "varDecl", localId: receiver.id, init: view, loc },
+      { kind: "varDecl", localId: key.id, init: lowerer.lowerExprExpecting(target.argumentExpression, DYN), loc },
+      { kind: "varDecl", localId: assigned.id, init: value, loc },
+      { kind: "if", cond: { kind: "dynScalarEq", left: keyRef, right: { kind: "strLit", value: "__proto__", type: STRING, loc }, type: BOOL, loc },
+        then: [assign(prototypeProtectedKeys(lowerer, info, prototypeNode, loc))],
+        else_: [{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.keySetComputed", args: [view, keyRef, lowerer.coerceInto(expr.right, result, DYN)], type: VOID, loc }, loc }], loc },
     ], result, type: result.type, loc };
   }
   return { kind: "seqExpr", stmts: [

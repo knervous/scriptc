@@ -7,7 +7,7 @@ import { lowerWorkerMetadata } from "./builtins/workers.js";
 import { widensReducedRecords } from "./reduced-returns.js";
 import { keyedHelperName } from "./stable-names.js";
 import { lowerHostModuleValue } from "./lower-host-modules.js";
-import { browserTarget, undefinedSlots, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, pageOwnedAmong, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget, nativePageWithoutEngine, processModules, checkedJsdocEnabled, sourceTextPath, sourceSitePath, stripSourceSites, tsUntyped } from "../browser-target.js";
+import { browserTarget, undefinedSlots, jsTypedObjectsEnabled, defines, hostHandlesEnabled, isEsLibFile, pageOwnedAmong, nativeAnyEnabled, nativeDyn, strictFrontend, wasmGcLaneTarget, llvmLaneTarget, nativePageWithoutEngine, processModules, checkedJsdocEnabled, sourceTextPath, sourceTextRoot, sourceSitePath, pageSourcePath, stripSourceSites, tsUntyped } from "../browser-target.js";
 import { bundledAsCjs, moduleLacksProcess, nodeWorldAbsentGlobal, pageWithoutProcess } from "./lower-modules.js";
 import { InternalCompilerError } from "../../errors.js";
 import { SYMBOL_T } from "../../ir/ir.js";
@@ -1457,9 +1457,12 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
         // directory at `/tmp`. Bake the matching GUEST spelling so resource
         // lookups relative to these CommonJS globals stay inside the exposed
         // capability instead of naming an unreachable host-absolute path.
-        const fileName = site ? sourceSitePath(sf.fileName) : moduleFileName(lowerer, sf);
+        // A WasmGC page module with a text root (a release build, CompileBaseOptions.sourceTextRoot): the module's path
+        // from that root, as its other runtime text shows it; a page has no file system to find the absolute one in.
+        const shippedPage = browserTarget() && !llvmLaneTarget() && sourceTextRoot() !== null;
+        const fileName = site ? sourceSitePath(sf.fileName) : pageSourcePath(sf.fileName, () => moduleFileName(lowerer, sf));
         const value = expr.text === "__dirname"
-          ? (lowerer.targetPlatform === "wasi" || site ? posix.dirname(fileName) : dirname(fileName))
+          ? (lowerer.targetPlatform === "wasi" || site || shippedPage ? posix.dirname(fileName) : dirname(fileName))
           : fileName;
         return { kind: "strLit", value, type: STRING, loc };
       }
@@ -2221,7 +2224,7 @@ function lowerExprInner(lowerer: Lowerer, expr: ts.Expression): IrExpr {
       // checker types the chain `string | undefined`, but the value is a
       // compile-time string.
       if (isRequireMainFilename(lowerer, expr)) {
-        return { kind: "strLit", value: lowerer.entry.fileName, type: STRING, loc };
+        return { kind: "strLit", value: pageSourcePath(lowerer.entry.fileName), type: STRING, loc };
       }
       const requireMain = lowerRequireMainProperty(lowerer, expr);
       if (requireMain) return requireMain;
@@ -12742,6 +12745,10 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
         }
         return { kind: "seqExpr", stmts: [{ kind: "varDecl", localId: held.id, init: recv, loc }], result: test!, type: BOOL, loc };
       }
+      // A field untyped code may delete: the instance answers, as untyped code's `in` does.
+      if (deletableClassField(lowerer, className, key) && lowerer.dynConvertible(recv.type)) {
+        return { kind: "dynHasKey", key, value: lowerer.coerceToExpected(recv, DYN), type: BOOL, loc };
+      }
     }
     if (recv.type.kind === "dyn") {
       return { kind: "dynHasKey", key, value: recv, type: BOOL, loc };
@@ -12786,6 +12793,11 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
         // class with a dynamic property bag.
         if (arm.kind === "object" && tag >= 0) {
           const answer = classArmHasKey(lowerer, arm.className, key);
+          // A field untyped code may delete: the value answers (deletableClassField).
+          if (answer === null && deletableClassField(lowerer, arm.className, key) && lowerer.dynConvertible(arm)) {
+            bagTests.push({ tag, arm });
+            continue;
+          }
           if (answer === null) {
             const subclasses = classArmKeySubclasses(lowerer, arm.className, key);
             if (subclasses === null) {
@@ -12996,12 +13008,21 @@ const PAGE_BRAND_CONSTRUCTORS = ["BigInt64Array", "BigUint64Array", "Float16Arra
    * overflow map. Null when the pair is outside that shape (the caller keeps
    * its fence). */
   function lowerRuntimeKeyIn(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc): IrExpr | null {
-    if (lowerer.mapTypeOf(lowerer.typeOf(expr.left))?.kind !== "string") return null;
+    // A key TypeScript types as a string, a number, or either (`k: string | number`): its property key is its string
+    // form, as JavaScript's ToPropertyKey gives it (`2 in r` asks for "2"). A number key left the pair to the untyped
+    // path, or to a refusal where there is none.
+    const keyT = lowerer.mapTypeOf(lowerer.typeOf(expr.left));
+    const scalar = (t: IrType): boolean => t.kind === "string" || t.kind === "f64";
+    if (!keyT || !(scalar(keyT) || keyT.kind === "union" && (lowerer.unions.get(keyT.unionId)?.arms.every(scalar) ?? false))) return null;
     const recvT = lowerer.mapTypeOf(lowerer.typeOf(expr.right));
     if (recvT?.kind !== "record") return null;
     const shape = lowerer.shapes.get(recvT.shapeId);
     if (!shape?.indexValue || shape.tuple) return null;
-    const keyIr = lowerer.lowerExprExpecting(expr.left, STRING);
+    // (JavaScript evaluates the key, then the receiver, then converts the key; converting a number or a string has
+    // no effect to order.) A key the lowering widened past its TypeScript type (a parameter an unchecked argument made
+    // `string | undefined`) converts as JavaScript converts it too: undefined is "undefined".
+    const raw = lowerer.lowerExpr(expr.left);
+    const keyIr: IrExpr = raw.type.kind === "string" ? raw : { kind: "toString", operand: raw, type: STRING, loc };
     const recv = lowerer.lowerExprExpecting(expr.right, recvT);
     const hkey = `haskey:${recvT.shapeId}`;
     let helper = lowerer.widthHelpers.get(hkey);
@@ -15501,6 +15522,18 @@ function classPropertyBagState(lowerer: Lowerer, className: string, key: string)
   return bag ? (declared ? "declared" : "bag") : null;
 }
 
+/** A declared field of a program class that untyped code may delete (`delete o.n` on a value that can be the instance;
+ * Lowerer.mayBeDeletedProperty): under native dyn its class tracks its fields' presence (class-dynamic-dispatch.ts),
+ * so `key in instance` asks the instance. */
+function deletableClassField(lowerer: Lowerer, className: string, key: string): boolean {
+  if (!nativeDyn()) return false;
+  for (let info = lowerer.classes.get(className) ?? null; info; info = info.base ?? null) {
+    if (info.def.runtime || !info.decl) return false;
+    if (info.fields.has(key)) return lowerer.mayBeDeletedProperty(key);
+  }
+  return false;
+}
+
 function classArmHasKey(lowerer: Lowerer, className: string, key: string): boolean | null {
   for (let info = lowerer.classes.get(className) ?? null; info; info = info.base ?? null) {
     if (!info.decl || isJsSourceFile(info.decl.getSourceFile()) || info.builtinError || info.builtinEmitter || info.builtinStream !== undefined) return null;
@@ -15510,7 +15543,8 @@ function classArmHasKey(lowerer: Lowerer, className: string, key: string): boole
   }
   const info = lowerer.classes.get(className);
   if (!info) return null;
-  if (info.fields.has(key)) return freshDeclareField(lowerer, className, key) ? null : true;
+  // A field untyped code may delete (deletableClassField) is present per value, as a fresh `declare` field is.
+  if (info.fields.has(key)) return freshDeclareField(lowerer, className, key) || deletableClassField(lowerer, className, key) ? null : true;
   // The arm also stands for every subclass: a name one of them declares is
   // present on some values only.
   const declaredBelow = (at: typeof info): boolean => at.subclasses.some((sub) =>

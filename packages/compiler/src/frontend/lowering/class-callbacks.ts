@@ -13,8 +13,8 @@ import { tryLowerExpression } from "./expressions/try-lower-expression.js";
 /** Observed method slots can be replaced through instance properties or
  * their shared prototype chain; so can a JavaScript class's zero-argument
  * notifications, which untyped code assigns without a declaration to see.
- * A TypeScript class's method is observed only when the program replaces it
- * (collectVirtualJsMethods): every other call to it stays static. */
+ * A TypeScript class's method is observed only when the program may replace it
+ * (collectVirtualJsMethods; reading it through the prototype does not): every other call to it stays static. */
 export function isClassCallback(lowerer: Lowerer, info: ClassInfo, name: string): boolean {
   if (!isClassOwnEnumerableFieldName(name) || name.startsWith("get:") || name.startsWith("set:")) return false;
   if (info.def.runtime || info.builtinError || info.builtinEmitter || info.builtinStream || info.fields.has(name)) return false;
@@ -30,7 +30,8 @@ export function isClassCallback(lowerer: Lowerer, info: ClassInfo, name: string)
     if (c.generic || c.genericInstance || c.mixinInstance) return false;
   }
   if (found.sig.abstract) return false;
-  if (lowerer.prototypeMethodAccesses.has(name)) return true;
+  // A method something may replace or shadow (a read through its prototype replaces nothing: prototypeMethodReadsOnly).
+  if (lowerer.replaceableMethod(name)) return true;
   const declarer = found.declarer.decl;
   return found.sig.params.length === 0 && found.sig.ret.kind === "void" && declarer !== null && isJsSourceFile(declarer.getSourceFile());
 }

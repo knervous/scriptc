@@ -708,8 +708,19 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       for (const field of ["value", "writable", "get", "set", "enumerable", "configurable"] as const) if (field in d) (out as Record<string, unknown>)[field] = d[field];
       return out;
     };
+    // The class's prototype, as the compiled program reads it (`C.prototype`): the page function's own `prototype` becomes
+    // its page form, non-writable as a class's is, the first time page code asks for it, so a page reflection's descriptor
+    // (`Object.getOwnPropertyDescriptor(C, "prototype").value`) and a page read reach the prototype the program runs.
+    let prototypeAdopted = false;
+    const adoptPrototype = (t: Function): void => {
+      if (prototypeAdopted) return;
+      prototypeAdopted = true;
+      const d = compiled("prototype");
+      if (d && "value" in d) Reflect.defineProperty(t, "prototype", { value: d.value, writable: false });
+    };
     return new Proxy(f, {
       getOwnPropertyDescriptor: (t, k) => {
+        if (k === "prototype") adoptPrototype(t as Function);
         const own = Reflect.getOwnPropertyDescriptor(t, k);
         if (own) return own;
         const d = compiled(k);
@@ -723,6 +734,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       },
       has: (t, k) => Reflect.has(t, k) || compiled(k) !== undefined,
       get: (t, k, r) => {
+        if (k === "prototype") adoptPrototype(t as Function);
         if (Reflect.getOwnPropertyDescriptor(t, k)) return Reflect.get(t, k, r);
         const d = compiled(k);
         if (!d) return Reflect.get(t, k, r);
@@ -2603,14 +2615,21 @@ const writeBufferRange = (f: unknown, args: unknown[]): unknown[] | null => {
   staging.set(new Uint8Array(data!.buffer, data!.byteOffset + at * per, bytes));
   return [args[0], args[1], staging, 0, bytes];
 };
+/** Whether a view-reading call needs a copy of `v`: a module view over a resizable buffer (a growing memory's
+ * toResizableBuffer), which those calls refuse. A fixed memory's buffer (views=fixed) is an ordinary ArrayBuffer that
+ * never detaches, so its views go to the call as they are, with no copy: an upload reads the module's bytes in place. */
+const needsReadCopy = (v: unknown): boolean => rv(v) && ((v as ArrayBufferView).buffer as ArrayBuffer & { resizable?: boolean }).resizable === true;
 /** Runs `run` with fixed-length copies of the module-memory views among `args`, for a callee that only reads them. */
 const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown, f?: unknown): unknown => {
+  let copies = false;
+  for (let i = 0; i < args.length; i++) if (needsReadCopy(args[i])) { copies = true; break; }
+  if (!copies) return run(args);
   const range = f === undefined ? null : writeBufferRange(f, args);
   if (range) return run(range);
   const copied: unknown[] = [];
   for (let i = 0; i < args.length; i++) {
     const v = args[i];
-    if (!rv(v)) { copied[i] = v; continue; }
+    if (!needsReadCopy(v)) { copied[i] = v; continue; }
     const view = v as ArrayBufferView;
     if (view.byteLength > SCRATCH_MAX || view instanceof DataView) {
       const buffer = viewBytes(view).slice().buffer;
@@ -2630,7 +2649,7 @@ const withReadCopies = (args: unknown[], run: (args: unknown[]) => unknown, f?: 
  * (reused per position, element type and length), anything else is itself. */
 const lastScratch: (ArrayBufferView | undefined)[] = [];
 const readCopy = (v: unknown, i: number): unknown => {
-  if (!rv(v)) return v;
+  if (!needsReadCopy(v)) return v;
   const view = v as ArrayBufferView;
   if (view.byteLength > SCRATCH_MAX || view instanceof DataView) {
     const buffer = viewBytes(view).slice().buffer;
@@ -2650,6 +2669,9 @@ const readCopy = (v: unknown, i: number): unknown => {
 /** viewCall for a GPU_DIRECT upload: a method that only reads its views gets the in-place read copies (readCopy). */
 const readCall = (f: any, t: unknown, args: unknown[]): unknown => {
   if (!readsViews(f)) return viewCall(f, t, args);
+  let copies = false;
+  for (let i = 0; i < args.length; i++) if (needsReadCopy(args[i])) { copies = true; break; }
+  if (!copies) return reflectApply(f, t, args);
   const range = writeBufferRange(f, args);
   if (range) return reflectApply(f, t, range);
   for (let i = 0; i < args.length; i++) args[i] = readCopy(args[i], i);

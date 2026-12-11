@@ -82,6 +82,11 @@ export function buildArraySortFn(
   copyFirst: boolean,
   undefinedTag: number | null,
   loc: SrcLoc,
+  /** A plain bottom-up merge instead of the run scan and the trimmed, binary-placing merges (compactMerge): the same
+   * stable order, about a fifth of the code. Input already in order is left after one comparison per neighbouring
+   * pair, a descending one is reversed, and a pair of neighbouring runs already in order is copied. For the default string sort, which `Object.keys(map).sort()` and the like
+   * bring into a module. */
+  compact = false,
 ): IrFunction {
   const arrT = arrayOf(elem);
   const endsT = arrayOf(F64);
@@ -455,6 +460,76 @@ export function buildArraySortFn(
     loop(lt(one(), runCount), mergePass),
   ]);
 
+  // ---- compact: widths 1, 2, 4, ... over src[0, valueCount), each pair of neighbours merged in lockstep, or copied
+  // when ordered at the boundary.
+  const width = varRef("width.0", F64, loc);
+  const twice = (x: IrExpr): IrExpr => add(x, x);
+  const minOf = (x: IrExpr, y: IrExpr): IrExpr => ({ kind: "ternary", cond: lt(x, y), then: x, else_: y, type: F64, loc });
+  const mergeCompact: IrStmt[] = [
+    assign("dst.0", { kind: "arrIntrinsic", method: "slice", receiver: src, args: [], type: arrT, loc }),
+    decl("width.0", one()),
+    loop(lt(width, valueCount), [
+      decl("start.0", numLit(0, loc)),
+      loop(lt(start, valueCount), [
+        decl("mid.0", minOf(add(start, width), valueCount)),
+        decl("right.0", minOf(add(start, twice(width)), valueCount)),
+        decl("left.0", start),
+        decl("r.0", mid),
+        decl("k.0", start),
+        decl("mEnd.0", right),
+        iff(lt(mid, right), [
+          decl("bL.0", at(sub(mid, one()))),
+          decl("bR.0", at(mid)),
+          iff(shouldTakeRight(ev("bL.0"), ev("bR.0")), linearMerge, [copyRange]),
+        ], [copyRange]),
+        assign("start.0", right),
+      ]),
+      decl("tmp.0", src),
+      assign("src.0", dst),
+      assign("dst.0", varRef("tmp.0", arrT, loc)),
+      assign("width.0", twice(width)),
+    ]),
+  ];
+  // A descending input is reversed in place instead. Strictly descending (each value compares greater than the next):
+  // no two compare equal, so the order is the stable one. For strings in their default order, equal neighbours may
+  // stay in it: two strings that compare equal are the same value. The scan stops at the first pair in order, at
+  // once on most input.
+  const descending = (left: IrExpr, right: IrExpr): IrExpr => elem.kind === "string" ? not(shouldTakeRight(right, left)) : shouldTakeRight(left, right);
+  // First, an input already in order (no value compares greater than the next: `Object.keys` of a map built in
+  // order) is left as it is, after one comparison per neighbouring pair.
+  const compactMerge: IrStmt = iff(lt(one(), valueCount), [
+    decl("p.0", one()),
+    forever([
+      iff(not(lt(p, valueCount)), [brk]),
+      decl("vL.0", at(sub(p, one()))),
+      decl("vR.0", at(p)),
+      iff(shouldTakeRight(ev("vL.0"), ev("vR.0")), [brk]),
+      inc("p.0"),
+    ]),
+    iff(lt(p, valueCount), [
+    decl("q.0", one()),
+    forever([
+      iff(not(lt(q, valueCount)), [brk]),
+      decl("vL.0", at(sub(q, one()))),
+      decl("vR.0", at(q)),
+      iff(not(descending(ev("vL.0"), ev("vR.0"))), [brk]),
+      inc("q.0"),
+    ]),
+    iff(lt(q, valueCount), mergeCompact, [
+      decl("lo.0", numLit(0, loc)),
+      decl("hi.0", sub(valueCount, one())),
+      loop(lt(lo, hi), [
+        decl("v.0", at(lo)),
+        decl("pivot.0", at(hi)),
+        setSrc(lo, "pivot.0"),
+        setSrc(hi, "v.0"),
+        inc("lo.0"),
+        assign("hi.0", sub(hi, one())),
+      ]),
+    ]),
+    ]),
+  ]);
+
   // ---- write back into the receiver.
   const writeValues: IrStmt = {
     kind: "for",
@@ -494,8 +569,7 @@ export function buildArraySortFn(
     collect,
     // `dst` aliases `src` until a merge needs its own buffer.
     decl("dst.0", src),
-    ...runScan,
-    merge,
+    ...(compact ? [compactMerge] : [...runScan, merge]),
     writeValues,
     writeUndefined,
     ...(copyFirst ? [] : [deleteRemaining]),
@@ -522,6 +596,7 @@ export function buildArraySortFn(
       ...[
         "valueCount", "undefinedCount", "runCount", "minRun", "n0", "rbit", "lo", "hi", "runEnd",
         "p", "q", "bl", "bh", "bm", "mEnd", "la", "lb", "idx", "w", "start", "mid", "right", "left", "r", "k", "i", "j",
+        ...(compact ? ["width"] : []),
       ].map(f64Local),
       ...["v", "vL", "vR", "vM", "pivot", "bL", "bR"].map(elemLocal),
     ],

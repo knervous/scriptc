@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { instrument } from "./fnprobe.mjs";
@@ -20,6 +21,14 @@ import { judgeKnownDefect, parseKnownDefectExpect } from "./known-defect.mjs";
 import { wasmNodeArgs } from "./node-flags.mjs";
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
+/** The folders a release module must not name, byte for byte: the repository's (as given and as its real path) and the
+ * home folder (CompileBaseOptions.sourceTextRoot: a release build's runtime text is relative to the repository). */
+const machineFolders = [...new Set([path.resolve(here, "../.."), fs.realpathSync(path.resolve(here, "../..")), os.homedir()])].map((f) => Buffer.from(f));
+/** The first machine folder `wasm` names, or null. */
+export const namedMachineFolder = (wasm) => {
+  const bytes = fs.readFileSync(wasm);
+  return machineFolders.find((f) => bytes.includes(f))?.toString() ?? null;
+};
 export const prelude = path.join(here, "prelude.mjs"), runner = path.join(here, "run-wasm.mjs");
 // `--import` takes a module specifier: an absolute Windows path is not one (its drive letter reads as a URL scheme).
 export const preludeImport = pathToFileURL(prelude).href, fnprobeImport = pathToFileURL(path.join(here, "fnprobe.mjs")).href;
@@ -209,6 +218,11 @@ export function createChecker(L, { fixtureFile, out, only = [], batch, hooks = {
         Object.assign(build, hooks.wasm ? hooks.wasm({ name, wasm, env: runEnv, cwd: path.dirname(file), mode }, runThunk) : runThunk());
         // Same stdout, the same exact outcome, and (when both fail) the same error.
         build.ok = build.stdout === oracle.stdout && build.outcome === oracle.outcome && (oracle.outcome === "exit:0" || (nativeFence ? build.error.includes(nativeFence) : build.error === oracle.error));
+        // A strict release module names no folder of the machine that built it.
+        if (build.ok && strictRelease && mode === "release") {
+          const named = namedMachineFolder(wasm);
+          if (named !== null) { build.ok = false; build.why = `the release module names a folder of the machine that built it (${named})`; }
+        }
         if (build.ok && mode === "dev" && hitSpecs.length) {
           const hitsThunk = () => fastPathHits(wasm, hitSpecs, path.dirname(file), worldEnv);
           Object.assign(build, await (hooks.hits ? hooks.hits({ name, wasm, specs: hitSpecs, cwd: path.dirname(file), env: worldEnv }, hitsThunk) : hitsThunk()));

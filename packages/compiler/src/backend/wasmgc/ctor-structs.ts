@@ -104,6 +104,9 @@ export interface CtorStruct {
   puts: Map<IrExpr, CtorPut>;
   /** A literal layout's struct: the object literals that allocate it (no constructor function). */
   literal?: IrExpr[];
+  /** A struct only because a project-gen run saw objects of it (its constructor reads `this` through a local): its arms
+   * go only where the run saw its objects. */
+  aliased?: boolean;
   /** The body statements before this index are the puts; the struct is
    * complete (S_C^n) from there on, and the statements after it (a put
    * prefix's remainder, or a trailing bare return) run unchanged. */
@@ -121,6 +124,10 @@ export function keySetDispatcherKey(callee: IrFunction | undefined, readsThis: R
   const key = prev.expr.args[1];
   return key?.kind === "strLit" ? key.value : null;
 }
+
+/** SCRIPTC_WASMGC_CTOR_ALIASED=1 (experiment): every constructor that reads `this` through a local is a struct, in
+ * any build, as one whose body reads `this` directly is. */
+const ALIASED_ALWAYS = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_CTOR_ALIASED"] === "1";
 
 /** Kinds that can neither run user code nor throw. */
 const INERT_KINDS = new Set(["numLit", "strLit", "boolLit", "unitLit", "varRef", "dynFrom"]);
@@ -140,13 +147,16 @@ export function findConstructorStructs(mod: IrModule, readsThis: ReadonlySet<str
   fieldReps?: (fields: readonly string[]) => ReadonlyMap<string, ReadonlySet<string>>,
   literals?: { hits: (fields: readonly string[]) => number; minHits: number },
   /** Points-to facts: whether every value of a field (of these literal sites, or of a constructor's objects) is an int32. */
-  ints?: { literal: (sites: readonly IrExpr[], key: string) => boolean; ctor: (fn: string, key: string) => boolean }): CtorStruct[] {
+  ints?: { literal: (sites: readonly IrExpr[], key: string) => boolean; ctor: (fn: string, key: string) => boolean },
+  /** A project-gen run (profile/observed.ts): `aliased(f)`, whether a constructor whose body reads `this` through a local
+   * may be a struct (the run saw objects of it); `stored(put)`, the one kind of value the run saw a put store. */
+  observed?: { aliased: (f: IrFunction) => boolean; stored: (put: IrExpr) => string | undefined }): CtorStruct[] {
   const functions = new Map(mod.functions.map(f => [f.name, f]));
   const out: CtorStruct[] = [];
   const nonInt = typedFields ? nonInt32Keys(mod, reachable, functions, readsThis) : new Set<string>();
   for (const f of mod.functions) {
     if (!reachable.has(f.name) || !f.ownsPrototype || f.async || f.generator || !readsThis.has(f.name)) continue;
-    const c = recognize(f, functions, readsThis, typedFields, nonInt);
+    const c = recognize(f, functions, readsThis, typedFields, nonInt, observed?.aliased(f) === true || ALIASED_ALWAYS);
     // SCRIPTC_WASMGC_CTOR_REPORT=2: the constructor candidates that stay ordinary.
     if (!c && typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_CTOR_REPORT"] === "2") console.error(`ctor-ordinary: ${f.name} (${f.body.length} statements)`);
     if (!c) continue;
@@ -157,6 +167,11 @@ export function findConstructorStructs(mod: IrModule, readsThis: ReadonlySet<str
         const r = reps.get(field.name);
         if (field.kind === "any" && r?.size === 1 && r.has("s") && !nonInt.has(field.name)) { field.kind = "i32"; field.profiled = true; }
       }
+    }
+    // A field every store of the run put an int32 into (`this.tag = tag`): an i32 field, as for a constant.
+    if (typedFields && observed) for (const [node, put] of c.puts) {
+      const field = c.fields[put.field]!;
+      if (field.kind === "any" && !nonInt.has(field.name) && observed.stored(node) === "int32") { field.kind = "i32"; field.profiled = true; }
     }
     // The analysis's int32-only fields (per object, not per property name: nonInt does not apply).
     if (typedFields && ints) for (const field of c.fields) if (field.kind === "any" && ints.ctor(f.name, field.name)) { field.kind = "i32"; field.profiled = true; }
@@ -233,7 +248,7 @@ function nonInt32Keys(mod: IrModule, reachable: ReadonlySet<string>, functions: 
   return out;
 }
 
-function recognize(f: IrFunction, functions: Map<string, IrFunction>, readsThis: ReadonlySet<string>, typedFields: boolean, nonInt: ReadonlySet<string>): CtorStruct | null {
+function recognize(f: IrFunction, functions: Map<string, IrFunction>, readsThis: ReadonlySet<string>, typedFields: boolean, nonInt: ReadonlySet<string>, aliased = false): CtorStruct | null {
   const ctor: CtorStruct = { fn: f.name, key: "", fields: [], puts: new Map(), prefix: f.body.length };
   const thisLocals = new Set<string>();
   /** Hidden locals of the put chains that hold a number constant. */
@@ -297,9 +312,15 @@ function recognize(f: IrFunction, functions: Map<string, IrFunction>, readsThis:
     fail();
   };
   const body = f.body;
+  const immutable = new Set(f.locals.filter(l => !l.mutable).map(l => l.id));
   for (let i = 0; i < body.length; i++) {
     const s = body[i]!;
     if (s.kind === "return" && !s.value && i === body.length - 1) { ctor.prefix = i; break; }
+    // `this` read once into a local the function never reassigns (a strict function nested in a module wrapper, as
+    // esbuild bundles CommonJS: React's FiberNode): the local is `this`, as a put chain's hidden receiver is.
+    // Only in a build with a run that saw objects of the constructor (aliased): without one, the struct's arms at every
+    // site of its keys cost React more than its fields gain (docs/profile-pipeline.md, guarded fast paths).
+    if (aliased && s.kind === "varDecl" && s.init && isThis(s.init) && immutable.has(s.localId) && !ctor.fields.length) { thisLocals.add(s.localId); if (!ALIASED_ALWAYS) ctor.aliased = true; continue; }
     // A statement that is not a put ends the put prefix; it leaves nothing behind.
     const fields = ctor.fields.length, puts = new Set(ctor.puts.keys()), names0 = new Set(names), effectful0 = effectful;
     if (s.kind === "exprStmt") stmt(s, false); else fail();
@@ -321,7 +342,7 @@ function recognize(f: IrFunction, functions: Map<string, IrFunction>, readsThis:
     let clean = true;
     const visit = (e: IrExpr, parent: IrExpr | null): void => {
       if (!clean) return;
-      if (e.kind === "libCall" && e.fn === "dyn.this") {
+      if (isThis(e)) {
         const p = parent;
         const read = p?.kind === "call" && p.args.length === 1 && p.args[0] === e && (p.callee.startsWith("%dyn.class.property.") || p.callee.startsWith("%dyn.generator.get."));
         const put = p?.kind === "call" && p.args.length === 2 && p.args[0] === e && names.has(keySetDispatcherKey(functions.get(p.callee), readsThis) ?? "\0");
@@ -334,7 +355,7 @@ function recognize(f: IrFunction, functions: Map<string, IrFunction>, readsThis:
     for (const s of body.slice(ctor.prefix)) {
       // `return this` hands back the complete struct.
       const v = s.kind === "return" && s.value?.kind === "jsMarshal" ? s.value.value : s.kind === "return" ? s.value : null;
-      if (v?.kind === "libCall" && v.fn === "dyn.this") continue;
+      if (v && isThis(v)) continue;
       children(s, x => visit(x, null));
     }
     if (!clean) return null;

@@ -1,0 +1,12 @@
+{
+ "schema": "scriptw-project-gen/1",
+ "config": "fixture: make-fixture-run.mjs pgo/js-pgo-class-guards.train.mjs",
+ "root": "../..",
+ "inputs": {
+  "fixtures/js-pgo-class-guards-helper.js": "786cdf74df889ea94a1807ba4363a0abe48fff023cf64b8746712a8d1c0893a3"
+ },
+ "compiled": {
+  "fixtures/js-pgo-class-guards-helper.js": "786cdf74df889ea94a1807ba4363a0abe48fff023cf64b8746712a8d1c0893a3"
+ },
+ "outputs": {}
+}

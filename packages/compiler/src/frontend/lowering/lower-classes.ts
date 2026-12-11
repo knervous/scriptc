@@ -5316,6 +5316,30 @@ export function collectInheritedJsFieldWrites(lowerer: Lowerer, files: readonly 
   }
 }
 
+/** Whether a property access is written where it stands: an assignment's target (any operator, or inside a
+ * destructuring target), the operand of ++, -- or delete. */
+function writesProperty(node: ts.Expression): boolean {
+  let x: ts.Node = node, p = node.parent;
+  while (p && (ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p))) { x = p; p = p.parent; }
+  if (!p) return false;
+  if (ts.isBinaryExpression(p)) return p.left === x && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken;
+  if (ts.isDeleteExpression(p)) return true;
+  // `[C.prototype.m] = ...`, `({ a: C.prototype.m } = ...)`: a destructuring assignment's target.
+  return ts.isArrayLiteralExpression(p) || ts.isPropertyAssignment(p) && p.initializer === x || ts.isShorthandPropertyAssignment(p) || ts.isSpreadElement(p);
+}
+
+/** `C.prototype.m` read and used as a value: called (`C.prototype.m(...)`, `.call(...)`, `.apply(...)`, `.bind(...)`), or
+ * stored in a variable or returned. Any other use counts as one that may replace it. */
+function readsPrototypeMethod(node: ts.Expression): boolean {
+  const p = node.parent;
+  if (!p) return false;
+  if (ts.isCallExpression(p) && p.expression === node) return true;
+  if (ts.isPropertyAccessExpression(p) && p.expression === node && ["call", "apply", "bind"].includes(p.name.text))
+    return !!p.parent && ts.isCallExpression(p.parent) && p.parent.expression === p;
+  return ts.isVariableDeclaration(p) && p.initializer === node || ts.isReturnStatement(p);
+}
+
 /** Discover overrides before choosing inferred method ABIs. Class collection
  * visits bases first, including imported bases and class expressions, so the
  * collected subclass graph cannot answer this question yet. The checker
@@ -5338,7 +5362,15 @@ export function collectVirtualJsMethods(lowerer: Lowerer, files: readonly ts.Sou
       if (!isJsSourceFile(file)) typedMethodNames.add(node.name.text);
     }
   });
+  // A name read through a prototype and never written: its slot is observed (materialized for the read), but nothing
+  // replaces it. Every other observation, and any write of the name anywhere (on any receiver: an assignment, a delete,
+  // a definition by name), makes it replaceable (prototypeMethodReadsOnly).
+  const replaceable = new Set<string>(), written = new Set<string>();
+  let reflected = false;
   for (const file of files) ts.walkPreorder(file, (node) => {
+    // A prototype handed whole to a function that defines or copies properties onto it may receive any name.
+    if (ts.isCallExpression(node) && node.arguments.some((a) => ts.isPropertyAccessExpression(a) && a.name.text === "prototype") &&
+        /(?:^|\.)(?:defineProperty|defineProperties|assign|set|setPrototypeOf)$/.test(node.expression.getText())) reflected = true;
     if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return;
     // (A numeric key names the property its canonical string does: `C.prototype[2]` is `C.prototype["2"]`.)
     const name = ts.isPropertyAccessExpression(node) ? node.name.text
@@ -5347,14 +5379,18 @@ export function collectVirtualJsMethods(lowerer: Lowerer, files: readonly ts.Sou
     if (name === null) return;
     const prototype = ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "prototype";
     const assigned = ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (writesProperty(node)) written.add(name);
     const symbol = !assigned ? undefined : ts.isPropertyAccessExpression(node)
       ? lowerer.checker.getSymbolAtLocation(node.name)
       : lowerer.checker.getPropertyOfType(lowerer.typeOf(node.expression), name);
-    if (prototype || symbol && lowerer.checker.declarationsOf(symbol).some(ts.isMethodDeclaration) ||
-        assigned && (isJsSourceFile(node.getSourceFile()) ? typedMethodNames : declaredMethodNames).has(name) && !symbolDeclaresField(lowerer, node, symbol)) {
+    const replacing = symbol && lowerer.checker.declarationsOf(symbol).some(ts.isMethodDeclaration) ||
+      assigned && (isJsSourceFile(node.getSourceFile()) ? typedMethodNames : declaredMethodNames).has(name) && !symbolDeclaresField(lowerer, node, symbol);
+    if (prototype || replacing) {
+      if (replacing || !readsPrototypeMethod(node)) replaceable.add(name);
       lowerer.prototypeMethodAccesses.set(name, node);
     }
   });
+  if (!reflected) for (const name of lowerer.prototypeMethodAccesses.keys()) if (!replaceable.has(name) && !written.has(name)) lowerer.prototypeMethodReadsOnly.add(name);
   const visit = (node: ts.Node): void => {
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
       const accessors = node.members.filter((member): member is ts.GetAccessorDeclaration | ts.SetAccessorDeclaration =>
@@ -6807,7 +6843,7 @@ function argumentsOfRest(lowerer: Lowerer, fnLike: ts.FunctionLikeDeclaration, p
     if (!thisLocal) lowerer.unsupported("SC1080", access);
     const loc = locOf(call);
     const thisRef: IrExpr = { kind: "varRef", localId: thisLocal.id, type: thisLocal.type, loc };
-    if (lowerer.prototypeMethodAccesses.has(access.name.text)) {
+    if (lowerer.replaceableMethod(access.name.text)) {
       const prototype = classPrototypeData(lowerer, cls.base, loc);
       if (prototype) {
         const callee: IrExpr = { kind: "dynKeyGet", value: prototype,

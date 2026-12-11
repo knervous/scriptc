@@ -1,16 +1,23 @@
 #!/usr/bin/env node
-// Builds the scriptw demo site into dist/: the homepage, and one page per example with two builds of the same bundle.
+// Builds the scriptw demo site into dist/: the homepage, and one page per example with two builds of the same program.
 //
-//   node npm/wasmgc/site/build.mjs [--only react,vue] [--profile] [--options '<json>'] [--dist <dir>]
-//
-// Variants for comparing builds (bench.mjs): --profile runs scriptw project-gen on each example first (its bundle,
-// explored in Chrome to saturation; output in .build/profiles/<id>/, unchanged runs skip) and builds with it.
-// --options merges compile options. --dist writes the site elsewhere.
+//   node npm/wasmgc/site/build.mjs [--only react,vue] [--before] [--no-project-gen] [--options '<json>'] [--dist <dir>]
 //
 // Each example is bundled once by esbuild (its framework included, production settings). The JS build is that bundle
-// minified; the WebAssembly build is the same bundle compiled by this repository's compiler, the one the scriptw package
-// ships, as a release build (no runtime fences, wasm-opt -O2). The page loads the compiler's browser host, the module
-// `scriptw/host` exports, bundled into one file.
+// minified. The WebAssembly build is made in two steps, as the scriptw package documents for any app:
+//
+//   1. scriptw project-gen with the migration assistant (migrate assume, apply overlay): a recording build of the program
+//      runs in headless Chrome, explored until no new code is reached; the types it saw at each untyped site become
+//      typed copies of the modules (each edit kept only where the program still type-checks). Output in
+//      .build/profiles/<id>/ (report.html, assistant.json); a run whose inputs are unchanged does nothing.
+//   2. The release build with that directory as its profile (`scriptw build --profile`): this repository's compiler, the
+//      one the scriptw package ships, no runtime fences, wasm-opt -O2.
+//
+// The program compiled is the bundle, or for a typed example its own TypeScript with `npmStatic` packages compiled in.
+// --before also builds the plain release build (no project-gen) into examples/<id>/before/, which the page offers as a
+// third build to compare (?mode=before). --no-project-gen makes the plain build the page's WebAssembly build.
+// --options merges compile options. --dist writes the site elsewhere. The page loads the compiler's browser host, the
+// module `scriptw/host` exports, bundled into one file.
 import fs from "node:fs";
 import zlib from "node:zlib";
 import path from "node:path";
@@ -21,7 +28,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const argv = process.argv.slice(2);
 const dist = argv.includes("--dist") ? path.resolve(argv[argv.indexOf("--dist") + 1]) : path.join(here, "dist");
-const profiled = argv.includes("--profile");
+// project-gen is the default; --profile, its old opt-in, is accepted and changes nothing.
+const projectGenOn = !argv.includes("--no-project-gen");
+const before = argv.includes("--before");
 const extraOptions = argv.includes("--options") ? JSON.parse(argv[argv.indexOf("--options") + 1]) : {};
 const work = path.join(here, ".build");
 const require = createRequire(path.join(here, "package.json"));
@@ -55,6 +64,11 @@ export const EXAMPLES = [
   { id: "cubes-simd", title: "Babylon Lite Cube Field (SIMD)", group: "3d", entry: "cubes-simd/main.tsx", packages: ["@babylonjs/lite", "@scriptw/lui"],
     typed: { npmStatic: ["@babylonjs/lite"] },
     blurb: "Up to 40,000 spinning cubes whose matrices are recomposed every frame: 120,000 4×4 products in batches, which the WebAssembly build runs in four f32 SIMD lanes." },
+  { id: "three", title: "three.js Accretion Disk (SIMD)", group: "3d", entry: "three/main.tsx", packages: ["three", "@scriptw/lui"],
+    // The page needs WebGPU, as every 3D example here does: the WebGL fallback, which project-gen lists among the
+    // classes that never ran, is left out of the module (an intrinsics manifest's leaveOut).
+    typed: { npmStatic: ["three"], intrinsics: "three/webgpu-only.intrinsics.json" },
+    blurb: "Up to 100,000 metal shards orbiting a glowing core in three.js's WebGPU renderer, lit by an environment map built in code. Every shard's matrix is recomposed each frame: 200,000 4×4 products in SIMD batches." },
 ];
 
 const args = process.argv.slice(2);
@@ -83,13 +97,72 @@ const bundleOptions = (example, minify) => ({
   footer: { js: "export {};" }, minify, legalComments: minify ? "none" : "inline", logLevel: "error", absWorkingDir: here,
 });
 
-/** project-gen over an example (the program the WebAssembly build compiles), with the build's own options. */
-async function profileOf(example, entry) {
+/** The compile options the example's program is built with, by project-gen's recording build and the release build. */
+const programOptions = (example) => ({
+  conditions: ["wasmgc"], experimentalTsNativeAny: true, interfaceClassArms: true, experimentalPageBuffersStayPage: true,
+  ...(example.typed?.npmStatic?.length ? { npmStatic: example.typed.npmStatic } : {}),
+  ...(example.typed?.intrinsics ? { intrinsics: path.join(here, "examples", example.typed.intrinsics) } : {}),
+});
+
+/** scriptw project-gen with the migration assistant over an example's program: explored in headless Chrome, its observed
+ * types written as typed copies (an overlay the release build reads). Types come from installed packages only (no
+ * network). Answers the directory and what the run measured. */
+async function projectGenOf(example, entry) {
   const { runProjectGen } = await import(compilerEntry);
   const out = path.join(work, "profiles", example.id);
-  await runProjectGen({ entry, out, deps: "separate", compile: { conditions: ["wasmgc"], experimentalTsNativeAny: true, interfaceClassArms: true,
-    experimentalPageBuffersStayPage: true, ...(example.typed?.npmStatic?.length ? { npmStatic: example.typed.npmStatic } : {}) } }, { log: (l) => console.log(`  ${example.id}: ${l}`) });
-  return out;
+  const t0 = performance.now();
+  const result = await runProjectGen({ entry, out, deps: "separate", types: "installed", migrate: "assume", apply: "overlay", report: "write",
+    compile: programOptions(example) }, { log: (l) => console.log(`  ${example.id}: ${l}`) });
+  const read = (name) => { const file = path.join(out, name); return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null; };
+  const assistant = read("assistant.json"), report = read("report.json");
+  const measure = assistant?.measure;
+  const exploration = report?.exploration;
+  // What the run applied: typed edits (a migration rule's, or a type in a TypeScript copy of a JavaScript module) and the
+  // modules they are in. The program's own dynamic sites are those with a place in its source; the generated code's
+  // (dispatchers for untyped reads) are counted apart.
+  const copies = (assistant?.copies ?? []).filter((c) => !c.withheld);
+  const edits = (assistant?.edits?.kept?.length ?? 0) + copies.reduce((n, c) => n + c.kept.length, 0);
+  const modules = new Set([...(assistant?.edits?.kept ?? []).map((e) => e.file), ...copies.map((c) => c.file)]).size;
+  return {
+    out,
+    upToDate: !!result.upToDate,
+    seconds: result.upToDate ? null : (performance.now() - t0) / 1000,
+    dynamicSites: measure ? { before: measure.before.dynamicSites, after: measure.after.dynamicSites } : null,
+    generatedSites: measure?.before?.generatedSites ?? null,
+    edits, modules,
+    withheld: assistant?.withheld ? { planned: assistant.withheld.edits + assistant.withheld.copies, measured: assistant.withheld.measured.dynamicSites } : null,
+    functions: exploration ? { reached: exploration.reached, total: exploration.functions } : null,
+    exploreMs: report?.ms?.explore ?? null,
+  };
+}
+
+/** One release build of the example's program into `scratch`: answers the module's bytes and the build's line. */
+async function releaseBuild(example, program, scratch, profile) {
+  fs.mkdirSync(scratch, { recursive: true });
+  const result = await compile(program, {
+    outputKind: "wasmgc", outDir: path.join(scratch, "gen"), outPath: path.join(scratch, "app.wasm"),
+    browser: true, dynModel: "native", capabilities: "auto", release: true, optimization: "release",
+    ...programOptions(example),
+    ...(profile ? { profile } : {}),
+    ...extraOptions,
+  });
+  if (!result.ok) {
+    for (const d of result.diagnostics ?? []) console.error(`  ${example.id}: ${String(d.message).replace(/ \[SC\d+ at [^\]]*\]/, "").slice(0, 400)}${d.loc?.file ? ` (${path.relative(here, d.loc.file)} at ${d.loc.start})` : ""}`);
+    throw new Error(`${example.id}: the release build refused (above)`);
+  }
+  // A profile's typed copies count only while their sources are unchanged: a stale one would be silently ignored.
+  const stale = result.overlay?.stale ?? [];
+  if (stale.length) throw new Error(`${example.id}: project-gen's copies are stale (${stale.slice(0, 3).join(", ")}): rerun project-gen`);
+  // The run's guards (member and field sites) count only for the text it compiled: most of them left out is a silent no-op.
+  const seen = result.observed;
+  if (seen && seen.left > seen.used) console.warn(`  ${example.id}: warning: ${seen.left} of the run's ${seen.used + seen.left} sites were left out (${[...seen.staleFiles, ...seen.missingFiles].slice(0, 3).join(", ")}): rerun project-gen`);
+  else if (seen) console.log(`  ${example.id}: ${seen.used} of the run's sites guard the build${seen.left ? `, ${seen.left} left out` : ""}`);
+  // Every module ships as a release build optimized by wasm-opt -O2: the compiler's own receipt must say so.
+  const optimizer = JSON.parse(fs.readFileSync(path.join(scratch, "app.wasm.manifest.json"), "utf8")).optimizer;
+  const ran = optimizer?.runs?.some((run) => run.args?.includes("-O2"));
+  if (optimizer?.level !== 2 || !ran) throw new Error(`${example.id}: the module was not optimized with wasm-opt -O2 (${JSON.stringify(optimizer)?.slice(0, 200)})`);
+  const build = `release · wasm-opt -O2 (binaryen ${/binaryen-version_(\d+)/.exec(optimizer.tool?.native ?? "")?.[1] ?? "?"})`;
+  return { wasm: fs.readFileSync(path.join(scratch, "app.wasm")), build, read: result.overlay?.used?.length ?? 0 };
 }
 
 async function buildExample(example) {
@@ -102,39 +175,43 @@ async function buildExample(example) {
   const bundle = path.join(scratch, "bundle.js");
   await esbuild.build({ ...bundleOptions(example, false), outfile: bundle });
   await esbuild.build({ ...bundleOptions(example, true), outfile: path.join(out, "app.js") });
-  const t0 = performance.now();
   const typed = example.typed;
-  const result = await compile(typed ? path.join(here, "examples", example.entry) : bundle, {
-    outputKind: "wasmgc", outDir: path.join(scratch, "gen"), outPath: path.join(scratch, "app.wasm"),
-    browser: true, dynModel: "native", conditions: ["wasmgc"], capabilities: "auto",
-    experimentalTsNativeAny: true, interfaceClassArms: true, experimentalPageBuffersStayPage: true, release: true, optimization: "release",
-    ...(typed?.npmStatic?.length ? { npmStatic: typed.npmStatic } : {}),
-    // A profiled variant: what project-gen saw running the example.
-    ...(profiled ? { profile: await profileOf(example, typed ? path.join(here, "examples", example.entry) : bundle) } : {}),
-    ...extraOptions,
-  });
-  if (!result.ok) {
-    for (const d of result.diagnostics ?? []) console.error(`  ${example.id}: ${String(d.message).slice(0, 400)}`);
-    throw new Error(`${example.id}: the release build refused (above)`);
-  }
-  // Every module ships as a release build optimized by wasm-opt -O2: the compiler's own receipt must say so.
-  const optimizer = JSON.parse(fs.readFileSync(path.join(scratch, "app.wasm.manifest.json"), "utf8")).optimizer;
-  const ran = optimizer?.runs?.some((run) => run.args?.includes("-O2"));
-  if (optimizer?.level !== 2 || !ran) throw new Error(`${example.id}: the module was not optimized with wasm-opt -O2 (${JSON.stringify(optimizer)?.slice(0, 200)})`);
-  const build = `release · wasm-opt -O2 (binaryen ${/binaryen-version_(\d+)/.exec(optimizer.tool?.native ?? "")?.[1] ?? "?"})`;
+  const program = typed ? path.join(here, "examples", example.entry) : bundle;
+  const t0 = performance.now();
+  const projectGen = projectGenOn ? await projectGenOf(example, program) : null;
+  const t1 = performance.now();
+  const main = await releaseBuild(example, program, path.join(scratch, "release"), projectGen?.out);
+  const t2 = performance.now();
   // The module ships gzipped (the page unpacks it with DecompressionStream), so its download is the gzip size on any host.
-  const wasm = fs.readFileSync(path.join(scratch, "app.wasm"));
-  const wasmGz = zlib.gzipSync(wasm, { level: 9 });
+  const wasmGz = zlib.gzipSync(main.wasm, { level: 9 });
   fs.writeFileSync(path.join(out, "app.wasm.gz"), wasmGz);
   const js = fs.readFileSync(path.join(out, "app.js"));
-  const sizes = { js: js.length, jsGz: zlib.gzipSync(js, { level: 9 }).length, wasm: wasm.length, wasmGz: wasmGz.length };
+  const sizes = { js: js.length, jsGz: zlib.gzipSync(js, { level: 9 }).length, wasm: main.wasm.length, wasmGz: wasmGz.length };
+  // The plain release build, for the page's third build: what the module is without project-gen.
+  // When project-gen changed nothing the module compiles to the same bytes: the page says so instead of offering a copy.
+  let unchanged = false;
+  if (before && projectGen) {
+    const plain = await releaseBuild(example, program, path.join(scratch, "before"), null);
+    unchanged = plain.wasm.equals(main.wasm);
+    if (!unchanged) {
+      const plainGz = zlib.gzipSync(plain.wasm, { level: 9 });
+      fs.mkdirSync(path.join(out, "before"), { recursive: true });
+      fs.writeFileSync(path.join(out, "before", "app.wasm.gz"), plainGz);
+      sizes.before = { wasm: plain.wasm.length, wasmGz: plainGz.length };
+    }
+  }
   const k = (n) => `${(n / 1024).toFixed(0).padStart(5)} KB`;
-  console.log(`${example.id.padEnd(8)} js ${k(sizes.js)} (gz ${k(sizes.jsGz)})   wasm ${k(sizes.wasm)} (gz ${k(sizes.wasmGz)})   ${build}   (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
-  return { ...example, typed: !!typed, sizes, build, versions: Object.fromEntries(example.packages.map((p) => [p, versionOf(p)])) };
+  const secs = (a, b) => `${((b - a) / 1000).toFixed(1)} s`;
+  console.log(`${example.id.padEnd(10)} js ${k(sizes.js)} (gz ${k(sizes.jsGz)})   wasm ${k(sizes.wasm)} (gz ${k(sizes.wasmGz)})${sizes.before ? `   before ${k(sizes.before.wasm)} (gz ${k(sizes.before.wasmGz)})` : unchanged ? "   before: the same bytes" : ""}   ${main.build}`
+    + `   (${projectGen ? `project-gen ${projectGen.upToDate ? "up to date" : secs(t0, t1)}, ${main.read} typed copies read, ` : ""}build ${secs(t1, t2)})`);
+  if (projectGen?.dynamicSites) console.log(`${"".padEnd(10)} the program's dynamic sites ${projectGen.dynamicSites.before} as written, ${projectGen.dynamicSites.after} with project-gen's edits (${projectGen.edits} applied${projectGen.withheld ? `; none applied: they gave ${projectGen.withheld.measured}` : ""}); ${projectGen.generatedSites ?? "?"} more in generated code`);
+  const { out: _dir, upToDate: _fresh, seconds: _s, ...measured } = projectGen ?? {};
+  return { ...example, typed: !!typed, sizes, build: main.build, projectGen: projectGen ? { ...measured, copiesRead: main.read, ...(unchanged ? { unchanged } : {}) } : null,
+    versions: Object.fromEntries(example.packages.map((p) => [p, versionOf(p)])) };
 }
 
 fs.mkdirSync(dist, { recursive: true });
-if (profiled) fs.mkdirSync(path.join(work, "profiles"), { recursive: true });
+if (projectGenOn) fs.mkdirSync(path.join(work, "profiles"), { recursive: true });
 const manifestPath = path.join(work, "manifest.json");
 const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
 const built = {};
@@ -181,4 +258,17 @@ fs.writeFileSync(path.join(dist, "index.html"), renderHome(site));
 // (A page for an example this run did not build still gets written: in another --dist, its directory may not exist yet.)
 for (const example of list) { fs.mkdirSync(path.join(dist, "examples", example.id), { recursive: true }); fs.writeFileSync(path.join(dist, "examples", example.id, "index.html"), renderExample(site, example, sourcesOf(example))); }
 fs.writeFileSync(path.join(dist, "404.html"), renderHome(site));
+// The project-gen walkthrough (src/walkthrough.mjs), from what project-gen/regen.mjs recorded running the tools.
+{
+  const { renderWalkthrough } = await import(path.join(here, "src/walkthrough.mjs"));
+  const { inputsHash } = await import(path.join(here, "project-gen/regen.mjs"));
+  const walkthrough = JSON.parse(fs.readFileSync(path.join(here, "project-gen/walkthrough.json"), "utf8"));
+  if (walkthrough.scriptw !== scriptwVersion || walkthrough.inputs !== inputsHash())
+    console.warn(`walkthrough: project-gen/walkthrough.json is stale (scriptw ${walkthrough.scriptw}, this is ${scriptwVersion}; inputs ${walkthrough.inputs === inputsHash() ? "unchanged" : "changed"}): rerun node project-gen/regen.mjs`);
+  fs.mkdirSync(path.join(dist, "project-gen"), { recursive: true });
+  fs.writeFileSync(path.join(dist, "project-gen/index.html"), renderWalkthrough(site, walkthrough));
+  fs.copyFileSync(path.join(here, "src/walkthrough.css"), path.join(dist, "walkthrough.css"));
+  await esbuild.build({ entryPoints: [path.join(here, "src/walkthrough-page.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022",
+    minify: true, logLevel: "error", outfile: path.join(dist, "walkthrough.js") });
+}
 console.log(`site: ${list.length} examples in ${path.relative(process.cwd(), dist)}`);

@@ -3230,12 +3230,14 @@ export function tryLowerNumberComparedRead(lowerer: Lowerer, operand: IrExpr, lo
       const receiver = lowerer.lowerExpr(access.expression);
       const cmp = defaultStringCmpHelper(lowerer, loc);
       const fnT = funcOf([STRING, STRING], F64);
-      const key = `${method}:${typeKey(STRING)}:2`;
+      // Its own helper, the compact merge (lower-array-sort.ts): the full run-scanning sort is 10 KB of code a module
+      // carried for `Object.keys(map).sort()`. A comparator's sort of strings keeps the full one.
+      const key = `${method}:${typeKey(STRING)}:default`;
       let helper = lowerer.arrHofHelpers.get(key);
       if (!helper) {
         helper = keyedHelperName(lowerer, `%arr.${method}`, key);
         lowerer.arrHofHelpers.set(key, helper);
-        lowerer.liftedFns.push(buildArraySortFn(helper, STRING, 2, copyFirst, null, loc));
+        lowerer.liftedFns.push(buildArraySortFn(helper, STRING, 2, copyFirst, null, loc, true));
       }
       const fnArg: IrExpr = { kind: "closure", fnName: cmp, captures: [], type: fnT, loc };
       return { kind: "call", callee: helper, args: [receiver, fnArg], type: arrT, loc };

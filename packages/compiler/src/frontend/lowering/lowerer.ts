@@ -1755,6 +1755,33 @@ export class Lowerer {
   /** Record fields promoted to an undefined-armed union by an indexed-read
    * value. The key is the concrete emitted shape and field name. */
   readonly runtimeOptionalFields = new Set<string>();
+  /** The property names the program deletes from untyped values (every `delete` in JavaScript, and in TypeScript a delete
+   * whose receiver is `any`), and whether any deletes by computed key (every name): a class field under one of them is
+   * an own property only while it was not deleted, so `key in instance` asks the instance (deletableClassField) rather
+   * than answering from the declaration. A typed receiver's delete cannot reach a class instance (a record's is the
+   * record's; a class's own is refused). Computed once, over every module. */
+  private deletedNames: { names: Set<string>; computed: boolean } | null = null;
+  mayBeDeletedProperty(name: string): boolean {
+    if (this.deletedNames === null) {
+      const found = { names: new Set<string>(), computed: false };
+      for (const sf of this.moduleOrder) ts.walkPreorder(sf, (node) => {
+        if (!ts.isDeleteExpression(node)) return;
+        let target = node.expression;
+        while (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target)) target = target.expression;
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
+        if (!isJsSourceFile(sf) && !(this.typeOf(target.expression).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return;
+        if (ts.isPropertyAccessExpression(target)) found.names.add(target.name.text);
+        else if (ts.isElementAccessExpression(target)) {
+          const key = target.argumentExpression;
+          if (ts.isStringLiteralLike(key)) found.names.add(key.text);
+          else if (ts.isNumericLiteral(key)) found.names.add(String(Number(key.text)));
+          else found.computed = true;
+        }
+      });
+      this.deletedNames = found;
+    }
+    return this.deletedNames.computed || this.deletedNames.names.has(name);
+  }
   /** Callback pattern parameters carry an optional source without making
    * every name destructured from a present source optional. */
   readonly runtimeOptionalPatternTypes = new Map<ts.Node, IrType>();
@@ -2184,6 +2211,14 @@ export class Lowerer {
   /** Named method slots observed before class collection need a callable
    * ABI and shared prototype descriptors instead of call-site specialization. */
   readonly prototypeMethodAccesses = new Map<string, ts.Node>();
+  /** The observed names that are only read through a prototype (`Base.prototype.m.call(this)`, `var f = C.prototype.m`)
+   * and that no code anywhere assigns, deletes or defines: their slot is materialized for the read, but nothing can
+   * replace or shadow the method, so a call `x.m()` stays a direct one (replaceableMethod). */
+  readonly prototypeMethodReadsOnly = new Set<string>();
+  /** Whether a method named `name` may be replaced or shadowed at run time: observed, and not only read. */
+  replaceableMethod(name: string): boolean {
+    return this.prototypeMethodAccesses.has(name) && !this.prototypeMethodReadsOnly.has(name);
+  }
   /** Inferred JS methods participating in an override chain keep a vtable
    * ABI instead of call-site specialization. Filled before class collection. */
   readonly virtualJsMethods = new Set<ts.MethodDeclaration>();
@@ -11928,7 +11963,11 @@ export class Lowerer {
             // A spread literal handed to `any`: the record desugar fences conditional
             // and ordered spreads, but JavaScript composes them left to right onto a
             // fresh object, which is exactly the dyn literal.
-            (contextual !== undefined && (contextual.flags & ts.TypeFlags.Any) !== 0 && x.properties.some((p) => ts.isSpreadAssignment(p)))) {
+            (contextual !== undefined && (contextual.flags & ts.TypeFlags.Any) !== 0 && x.properties.some((p) => ts.isSpreadAssignment(p))) ||
+            // An empty literal handed to `any` (`this.items = {}` for a field typed any): a map its keys are added to
+            // later, as JavaScript builds it. Its own closed shape (`{}`: no slots) would take every key as an expando,
+            // about ten times slower than the dyn object a JavaScript file gets for the same line.
+            (nativeDyn() && contextual !== undefined && (contextual.flags & ts.TypeFlags.Any) !== 0 && x.properties.length === 0)) {
           return lowerDynObjectLiteral(this, x);
         }
         // A TypeScript literal stored through a dyn reference (`bag.gltf = {}`,

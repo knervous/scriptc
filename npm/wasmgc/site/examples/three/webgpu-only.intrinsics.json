@@ -1,0 +1,3 @@
+{
+  "leaveOut": [{ "package": "three", "version": "^0.187.0", "module": "build/three.webgpu.js", "class": "WebGLBackend" }]
+}

@@ -468,6 +468,9 @@ async function build(source, outPath) {
   }
   if (r.overlay?.used.length) console.error(`scriptw: ${r.overlay.used.length} typed module${r.overlay.used.length === 1 ? "" : "s"} read from ${profileDir}/src/`);
   for (const f of r.overlay?.stale ?? []) console.error(`scriptw: warning: ${f} changed since project-gen; its typed copy is not used (run project-gen again)`);
+  if (r.observed?.used) console.error(`scriptw: ${r.observed.used} of the run's sites guard this build`);
+  // A run whose sites were mostly left out guards almost nothing: say so, with the files.
+  if (r.observed && r.observed.left > r.observed.used) console.error(`scriptw: warning: ${r.observed.left} of the run's ${r.observed.used + r.observed.left} sites were left out: ${[...r.observed.staleFiles, ...r.observed.missingFiles].slice(0, 4).join(", ")} ${r.observed.staleFiles.length + r.observed.missingFiles.length > 4 ? "and others " : ""}are not the text the run compiled (run project-gen again)`);
   for (const f of r.partial ?? []) console.error(`scriptw: fenced ${f.kind} ${f.name} (${f.file}:${f.line}): ${f.code}: ${f.message}`);
   for (const w of r.substitutionWarnings ?? []) console.error(`scriptw: warning: ${w}`);
   for (const k of r.kernels?.refused ?? []) console.error(`warning ${k.code}: ${k.message} (${k.file}:${k.line}:${k.column})`);

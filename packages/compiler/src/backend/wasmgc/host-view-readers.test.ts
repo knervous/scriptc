@@ -6,8 +6,10 @@ import { callMethodWith, wasmGcHostImports } from "./host.js";
 class GPUQueue {
   written: number[][] = [];
   calls: number[][] = [];
+  views: ArrayBufferView[] = [];
   writeBuffer(_buffer: unknown, _offset: number, data: ArrayBufferView, dataOffset?: number, size?: number): void {
     if ((data.buffer as ArrayBuffer & { resizable?: boolean }).resizable) throw new TypeError("The provided ArrayBufferView value must not be resizable.");
+    this.views.push(data);
     const per = (data as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1, at = (dataOffset ?? 0) * per;
     this.calls.push([data.byteLength, dataOffset ?? -1, size ?? -1]);
     this.written.push(Array.from(new Uint8Array(data.buffer, data.byteOffset + at, size === undefined ? data.byteLength - at : size * per)));
@@ -163,3 +165,20 @@ describe("WebGL / WebGPU methods by name (js.gpu.*)", () => {
   });
 });
 
+// A fixed memory (views=fixed): its buffer is an ordinary ArrayBuffer that never detaches, so a view-reading call gets
+// the module view itself, with no staging copy.
+describe("view-reading platform methods over a fixed memory", () => {
+  const fixed = new ArrayBuffer(65536);
+  const fixedHost = wasmGcHostImports({}, { memory: { buffer: fixed }, fixedMemory: true } as never).host as Record<string, (...a: unknown[]) => unknown>;
+  test("GPUQueue.writeBuffer receives the module view itself and reads the module's bytes", () => {
+    const view = fixedHost["bytes.toJs"]!({}, F32, 64, 2) as Float32Array;
+    expect(view.buffer).toBe(fixed);
+    view[0] = 1.5; view[1] = -2;
+    const queue = new GPUQueue();
+    fixedHost["js.gpu.writeBuffer.3"]!(queue, null, 0, view);
+    callMethodWith(queue, "writeBuffer", [null, 0, view, 1, 1]);
+    expect(queue.views[0]).toBe(view);
+    expect(queue.views[1]).toBe(view);
+    expect(queue.written).toEqual([Array.from(new Uint8Array(new Float32Array([1.5, -2]).buffer)), Array.from(new Uint8Array(new Float32Array([-2]).buffer))]);
+  });
+});

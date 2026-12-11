@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Serves dist/ locally with the headers the deployed site sends (cross-origin isolation for precise timers).
+// Serves dist/ locally with the headers the deployed site sends (cross-origin isolation for precise timers), on this
+// machine only (localhost: WebGPU needs a secure origin, and nothing here is meant for the network).
 //   node npm/wasmgc/site/serve.mjs [--port 4810]
 import fs from "node:fs";
 import http from "node:http";
@@ -19,4 +20,4 @@ http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream",
     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-cache" });
   fs.createReadStream(file).pipe(res);
-}).listen(port, () => console.log(`scriptw site: http://localhost:${port}/`));
+}).listen(port, "localhost", () => console.log(`scriptw site: http://localhost:${port}/`));

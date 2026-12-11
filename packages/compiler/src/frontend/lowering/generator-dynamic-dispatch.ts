@@ -7,6 +7,14 @@ import { genResultRecord } from "../type-mapper.js";
 import { llvmLaneTarget, nativeDyn } from "../browser-target.js";
 import { dynUndefinedExpr, ENTRY_NAME, type Lowerer } from "./lowerer.js";
 
+/** A number-typed key behind its ToPropertyKey conversion: `dynFrom(n)` or `toString(n)` (both pure, so dropping the
+ * conversion changes no effects). Under native dyn such a read is an index read, which ClassDynamicDispatch's
+ * indexDispatch serves (and the LLVM backend's row-of-numbers path reads); a generator has no member a number names. */
+export const numberKey = (key: IrExpr): IrExpr | null =>
+  key.kind === "dynFrom" && key.value.type.kind === "f64" ? key.value
+    : key.kind === "toString" && key.operand.type.kind === "f64" ? key.operand
+    : null;
+
 type GeneratorType = Extract<IrType, { kind: "generator" }>;
 type Invoke = Extract<IrExpr, { kind: "dynInvoke" }>;
 
@@ -72,12 +80,15 @@ export class GeneratorDynamicDispatch {
       else if (type.kind === "record") lowerer.shapes.get(type.shapeId)?.fields.forEach((field) => discover(field.type));
       else if (type.kind === "union") lowerer.unions.get(type.unionId)?.arms.forEach(discover);
     };
+    // An index read (a number key under native dyn) stays for the class dispatch's index helper: routing it here took
+    // every `list[i]` of a program that hands a generator to untyped code off that path (and off the row-of-numbers one).
+    const indexRead = (key: IrExpr): boolean => nativeDyn() && numberKey(key) !== null;
     const computed = new Set<IrFunction>();
     for (const fn of functions) everyStmtList(fn.body, { stmt: () => true, expr: (expr) => {
       if (expr.kind === "dynFrom") discover(expr.value.type);
       if (expr.kind === "dynInvoke" && ["next", "return", "throw"].includes(expr.method)) rewrite.add(fn);
       if (expr.kind === "dynKeyGet" && expr.key.kind === "strLit" && ["next", "return", "throw"].includes(expr.key.value)) rewrite.add(fn);
-      if (expr.kind === "dynKeyGet" && expr.key.kind !== "strLit") computed.add(fn);
+      if (expr.kind === "dynKeyGet" && expr.key.kind !== "strLit" && !indexRead(expr.key)) computed.add(fn);
       return true;
     } });
     // A read by a computed key may meet a generator once one reaches untyped code.
@@ -89,7 +100,7 @@ export class GeneratorDynamicDispatch {
       // to the generator helper and form an indirect recursion cycle.
       if (this.generated.has(fn) || classHelpers.has(fn) || !rewrite.has(fn)) continue;
       fn.body = transformStmtList(fn.body, { stmt: (stmt) => stmt, expr: (expr) => {
-        if (expr.kind === "dynKeyGet" && expr.key.kind !== "strLit" && this.generators.size > 0) {
+        if (expr.kind === "dynKeyGet" && expr.key.kind !== "strLit" && !indexRead(expr.key) && this.generators.size > 0) {
           const optional = expr.optional === true;
           let keyed = this.keyed.get(optional);
           if (!keyed) {

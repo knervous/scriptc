@@ -58,7 +58,8 @@ function freshName(scope: string, wanted: string): string {
 /* ── arguments → a rest parameter ─────────────────────────────────────────────────────────────────────────────────
  * The compiler refuses `arguments` in TypeScript (SC1090, "a binding form with no lowering"). A function that reads
  * its arguments only through `arguments.length`, `arguments[i]`, `...arguments`, `Array.from(arguments)`,
- * `f.apply(t, arguments)` or `Array.prototype.slice.call(arguments, ...)` reads the same values from a rest array:
+ * `f.apply(t, arguments)` or `Array.prototype.slice.call(arguments, ...)` (or join, indexOf, lastIndexOf, includes)
+ * reads the same values from a rest array:
  * those uses see an array and an arguments object alike. The rename covers arrow functions inside (theirs is the
  * function's own `arguments`) and stops at nested functions and classes (theirs is their own).
  * - No declared parameters: exact. The function's `length` stays 0, and in strict code (every module, every TypeScript
@@ -70,49 +71,72 @@ const argumentsRule: MigrationRule = {
   id: "arguments-rest",
   description: "`arguments` (refused, SC1090) becomes a rest parameter",
   find(file, text, fileName) {
-    const edits: MigrationEdit[] = [];
-    const ts = isTs(fileName);
-    const FUNCTIONS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration, SyntaxKind.Constructor]);
-    const OWN_SCOPE = new Set([...FUNCTIONS, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression]);
-    for (const fn of nodes(file as unknown as ts.Node)) {
-      if (!FUNCTIONS.has(fn.kind) || !fn.body) continue;
-      // The `arguments` references that are this function's own.
-      const refs: AnyNode[] = [];
-      walkPreorder(fn.body as ts.Node, (n) => {
-        const node = n as unknown as AnyNode;
-        if (OWN_SCOPE.has(node.kind)) return "skip";
-        if (node.kind === SyntaxKind.Identifier && node.text === "arguments") refs.push(node);
-        return undefined;
-      });
-      if (refs.length === 0 || !refs.every(allowedUse)) continue;
-      const params: readonly AnyNode[] = fn.parameters ?? [];
-      const plain = params.every((p) => p.name?.kind === SyntaxKind.Identifier && !p.initializer && !p.dotDotDotToken && !p.questionToken && !(p.modifiers?.length));
-      if (!plain) continue;
-      const open = text.indexOf("(", (fn.typeParameters?.length ? fn.typeParameters[fn.typeParameters.length - 1].end : fn.name ? fn.name.end : fn.getStart()));
-      const close = params.length ? text.indexOf(")", params[params.length - 1]!.end) : text.indexOf(")", open);
-      if (open < 0 || close < 0 || close > fn.body.getStart()) continue;
-      const name = freshName(fn.getText(), "args");
-      const sub: MigrationEdit[] = [];
-      const at = (start: number, end: number, replacement: string): void => { sub.push({ rule: this.id, level: "exact", file: fileName, start, end, text: replacement, line: lineOf(text, start), summary: "" }); };
-      at(open + 1, close, `...${name}${ts ? ": any[]" : ""}`);
-      if (params.length) {
-        const binds = params.map((p, k) => `${p.name.text}${ts && p.type ? `: ${p.type.getText()}` : ""} = ${name}[${k}]`).join(", ");
-        const brace = fn.body.getStart();
-        at(brace + 1, brace + 1, ` let ${binds};`);
-      }
-      for (const r of refs) at(r.getStart(), r.end, name);
-      // One edit per function, its pieces applied together.
-      const merged = mergeEdits(text, sub);
-      edits.push({
-        ...merged, rule: this.id, file: fileName, line: lineOf(text, fn.getStart()),
-        level: params.length ? "assume" : "exact",
-        summary: `\`arguments\` in ${fn.name?.text ? `'${fn.name.text}'` : "a function"} becomes the rest parameter '${name}'`,
-        ...(params.length ? { assumption: `nothing reads ${fn.name?.text ? `'${fn.name.text}'` : "the function"}'s length (${params.length} before, 0 after)` } : {}),
-      });
-    }
-    return edits;
+    return argumentsRestPieces(file, text, fileName).map((f) => ({
+      ...mergeEdits(text, f.pieces), rule: "arguments-rest", file: fileName, line: f.line, level: f.level, summary: f.summary,
+      ...(f.assumption ? { assumption: f.assumption } : {}),
+    }));
   },
 };
+
+/** The arguments-rest rule's edits, one entry per function, each in its pieces (the parameter list, the bindings at the
+ * top of the body, each `arguments` read): the rule merges a function's pieces into one edit; project-gen's TypeScript
+ * copies (profile/ts-copy.ts) apply them as they are, beside the types it writes into the same function. */
+export function argumentsRestPieces(file: ts.SourceFile, text: string, fileName: string): { start: number; end: number; line: number; params: number; level: "exact" | "assume"; summary: string; assumption?: string; pieces: MigrationEdit[] }[] {
+  const out: ReturnType<typeof argumentsRestPieces> = [];
+  const ts = isTs(fileName);
+  const FUNCTIONS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration, SyntaxKind.Constructor]);
+  const OWN_SCOPE = new Set([...FUNCTIONS, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression]);
+  for (const fn of nodes(file as unknown as ts.Node)) {
+    if (!FUNCTIONS.has(fn.kind) || !fn.body) continue;
+    // The `arguments` references that are this function's own.
+    const refs: AnyNode[] = [];
+    walkPreorder(fn.body as ts.Node, (n) => {
+      const node = n as unknown as AnyNode;
+      if (OWN_SCOPE.has(node.kind)) return "skip";
+      if (node.kind === SyntaxKind.Identifier && node.text === "arguments") refs.push(node);
+      return undefined;
+    });
+    if (refs.length === 0 || !refs.every(allowedUse)) continue;
+    const params: readonly AnyNode[] = fn.parameters ?? [];
+    const plain = params.every((p) => p.name?.kind === SyntaxKind.Identifier && !p.initializer && !p.dotDotDotToken && !p.questionToken && !(p.modifiers?.length));
+    if (!plain) continue;
+    const open = text.indexOf("(", (fn.typeParameters?.length ? fn.typeParameters[fn.typeParameters.length - 1].end : fn.name ? fn.name.end : fn.getStart()));
+    const close = params.length ? text.indexOf(")", params[params.length - 1]!.end) : text.indexOf(")", open);
+    if (open < 0 || close < 0 || close > fn.body.getStart()) continue;
+    const name = freshName(fn.getText(), "args");
+    const pieces: MigrationEdit[] = [];
+    const at = (start: number, end: number, replacement: string): void => { pieces.push({ rule: "arguments-rest", level: "exact", file: fileName, start, end, text: replacement, line: lineOf(text, start), summary: "" }); };
+    at(open + 1, close, `...${name}${ts ? ": any[]" : ""}`);
+    if (params.length) {
+      const binds = params.map((p, k) => `${p.name.text}${ts && p.type ? `: ${p.type.getText()}` : ""} = ${name}[${k}]`).join(", ");
+      const brace = fn.body.getStart();
+      at(brace + 1, brace + 1, ` let ${binds};`);
+    }
+    // `Array.prototype.slice.call(arguments, 1)` reads the rest array as `args.slice(1)`: the same call on a real array
+    // (no own `slice` to shadow it), and a direct one, where the borrowed form went through a dynamic `.call`.
+    const borrowedSpan = (r: AnyNode): AnyNode | null => {
+      const call = r.parent;
+      if (call?.kind !== SyntaxKind.CallExpression || (call.arguments as AnyNode[])[0] !== r) return null;
+      const callee = call.expression?.getText?.() ?? "";
+      if (!/^(?:Array\.prototype|\[\])\.(?:slice|join|indexOf|lastIndexOf|includes)\.call$/.test(callee)) return null;
+      return refs.some((o) => o !== r && o.getStart() >= call.getStart() && o.end <= call.end) ? null : call;
+    };
+    for (const r of refs) {
+      const call = borrowedSpan(r);
+      if (!call) { at(r.getStart(), r.end, name); continue; }
+      const method = /\.(\w+)\.call$/.exec(call.expression.getText())![1], rest = (call.arguments as AnyNode[]).slice(1).map((x) => x.getText()).join(", ");
+      at(call.getStart(), call.end, `${name}.${method}(${rest})`);
+    }
+    const label = fn.name?.text ? `'${fn.name.text}'` : "a function";
+    out.push({
+      start: Math.min(...pieces.map((p) => p.start)), end: Math.max(...pieces.map((p) => p.end)), line: lineOf(text, fn.getStart()), params: params.length,
+      level: params.length ? "assume" : "exact", summary: `\`arguments\` in ${label} becomes the rest parameter '${name}'`,
+      ...(params.length ? { assumption: `nothing reads ${fn.name?.text ? `'${fn.name.text}'` : "the function"}'s length (${params.length} before, 0 after)` } : {}),
+      pieces,
+    });
+  }
+  return out;
+}
 
 /** Whether an `arguments` reference is one of the uses an array serves alike. */
 function allowedUse(ref: AnyNode): boolean {
@@ -126,7 +150,8 @@ function allowedUse(ref: AnyNode): boolean {
     const args: readonly AnyNode[] = p.arguments ?? [];
     if (callee === "Array.from" && args[0] === ref) return true;
     if (/\.apply$/.test(callee) && args[1] === ref) return true;
-    if (/^(Array\.prototype\.slice|\[\]\.slice)\.call$/.test(callee) && args[0] === ref) return true;
+    // Array methods that read their receiver and keep nothing of it read an array as they read an arguments object.
+    if (/^(?:Array\.prototype|\[\])\.(?:slice|join|indexOf|lastIndexOf|includes)\.call$/.test(callee) && args[0] === ref) return true;
   }
   return false;
 }

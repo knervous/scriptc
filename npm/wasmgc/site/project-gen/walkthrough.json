@@ -1,0 +1,1162 @@
+{
+ "schema": "scriptw-walkthrough/1",
+ "scriptw": "0.5.1",
+ "inputs": "36d25759ebc59aef",
+ "generated": "2026-12-11 15:09 UTC",
+ "node": "v24.18.0",
+ "browser": "158.0.8127.109 (installed)",
+ "files": [
+  {
+   "name": "main.js",
+   "as": "main.ts",
+   "status": "copied",
+   "before": "/* main.js: one day at the desk. Wires the hub, the catalogue and the desk together, takes a few orders (one too big,\n * one with a bad coupon, one placed twice), imports a price list, and prints the day. Then the season: a year of\n * generated orders, the same every run, and its totals. */\nimport EventHub from \"./events.js\";\nimport * as catalogue from \"./catalogue.js\";\nimport { Desk } from \"./orders.js\";\nimport { money } from \"./util.js\";\nimport * as util from \"./util.js\";\n\nvar VERSION = \"1.4.2\";\n\nfunction stockUp(shop) {\n  var Plant = catalogue.Plant, Seedling = catalogue.Seedling;\n  shop.add(new Plant(\"RO-01\", \"Climbing rose\", 1250, { stock: 8, zone: 6, tags: [\"sun\", \"climber\"] }));\n  shop.add(new Plant(\"FE-02\", \"Lady fern\", \"890\", { stock: \"5\", zone: \"4a\", tags: [\"shade\"] }));\n  shop.add(new Plant(\"HO-03\", \"Hosta 'Halcyon'\", 1475, { stock: 4, zone: 3, tags: [\"shade\", \"border\"] }));\n  shop.add(new Plant(\"LA-04\", \"Lavender\", 699, { stock: 20, zone: \"5b\", tags: [\"sun\", \"scent\"] }));\n  shop.add(new Seedling(\"TO-05\", \"Tomato 'Moneymaker'\", 250, { stock: 30, weeks: 5 }));\n  shop.add(new Seedling(\"BA-06\", \"Basil\", \"199\", { stock: \"12\", weeks: \"4\", tags: [\"scent\"] }));\n  shop.add(new Plant(\"OL-07\", \"Olive tree\", 8900, { stock: 2, zone: \"8\" }));\n}\n\nfunction day() {\n  var events = new EventHub();\n  var added = [];\n  events.on(\"catalogue:add\", function (sku) { added.push(sku); });\n\n  var shop = new catalogue.Catalogue(events);\n  stockUp(shop);\n  var desk = new Desk(shop, events, { lowStock: 4 });\n  var receipts = [];\n  var done = function (err, receipt) {\n    if (err) desk.note(\"failed:\", err.message);\n    else receipts.push(receipt.id + \" \" + money(receipt.total, desk.options.currency));\n  };\n\n  var a = desk.open(\"Ana\");\n  a.addLine(\"RO-01\");\n  a.addLine(\"LA-04\", 3);\n  a.addLine(\"LA-04\", \"2\", \"for the path\");\n  desk.applyCoupon(a.id, \"spring10\");\n  desk.place(a.id, done);\n\n  var b = desk.open({ name: \"Brook Gardens\", account: 4471 });\n  b.addLine(\"OL-07\", 3);\n  desk.place(b.id, done);\n  b.lines[0].qty = 1;\n  desk.applyCoupon(b.id, \"NOPE\");\n  desk.place(b.id, done);\n\n  var c = desk.open(\"Cy\");\n  c.addLine(\"HO-03\", 2);\n  c.addLine(\"FE-02\", \"3\");\n  desk.applyCoupon(c.id, \"faf\");\n  events.once(\"order:placed\", function (order) { desk.note(\"first shade order\", order.id, \"for\", order.customerName()); });\n  desk.place(c.id, done);\n  desk.place(c.id, done);\n\n  var changed = shop.importPrices(\"RO-01;1300\\nLA-04;699\\nXX-99;100\\nBA-06;219\");\n  var shade = shop.search(\"tag:shade\").map(function (p) { return p.label(); });\n  var cheap = shop.search({ maxPrice: 900, zone: 5 }).length;\n  var seedlings = shop.search(function (p) { return p instanceof catalogue.Seedling; }).map(function (p) { return p.label(); });\n  events.off(\"catalogue:add\");\n\n  console.log(\"desk \" + VERSION + \": \" + added.length + \" plants added, \" + changed + \" prices changed\");\n  console.log(shop.report());\n  console.log(\"hardy in zone 5:\\n\" + shop.report(\"5\"));\n  console.log(\"shade: \" + shade.join(\"; \"));\n  console.log(\"seedlings: \" + seedlings.join(\"; \") + \"; \" + cheap + \" under \" + money(900) + \" for zone 5\");\n  console.log(\"receipts: \" + receipts.join(\", \") + \" for \" + b.customerName() + \" and others\");\n  console.log(\"log:\\n  \" + desk.log.join(\"\\n  \"));\n  console.log(JSON.stringify(desk.summary()));\n}\n\n/** A season at the desk: `days` days of generated orders (a seeded generator, so every run is the same season),\n * restocking what runs low and repricing weekly. Answers its totals. */\nfunction season(days, seed) {\n  var state = seed;\n  function next(n) {\n    state = (state * 1103515245 + 12345) % 2147483648;\n    return Math.floor(state / 65536) % n;\n  }\n  var events = new EventHub();\n  var shop = new catalogue.Catalogue(events);\n  stockUp(shop);\n  var skus = Object.keys(shop.items).sort();\n  var desk = new Desk(shop, events, { lowStock: 6 });\n  events.on(\"stock:low\", function (sku, left) { shop.find(sku).stock = left + 40; });\n  var codes = [\"SPRING10\", \"bulb5\", \"faf\", \"NOPE\", \"spring10\"];\n  var totals = { placed: 0, failed: 0, revenue: 0, weekly: 0 };\n  var done = function (err, receipt) {\n    if (err) totals.failed++;\n    else { totals.placed++; totals.revenue += receipt.total; }\n  };\n  for (var d = 0; d < days; d++) {\n    var count = 6 + next(8);\n    for (var k = 0; k < count; k++) {\n      var who = next(5) === 0 ? { name: \"Trade \" + next(40), account: 1000 + next(9000) } : \"walk-in \" + next(300);\n      var order = desk.open(who);\n      var lines = 1 + next(4);\n      for (var l = 0; l < lines; l++) order.addLine(skus[next(skus.length)], next(3) === 0 ? String(1 + next(5)) : 1 + next(5));\n      if (next(4) === 0) desk.applyCoupon(order.id, codes[next(codes.length)]);\n      desk.place(order.id, done);\n    }\n    if (d % 7 === 6) {\n      var prices = skus.map(function (sku, i) { return sku + \";\" + (shop.find(sku).price + ((d + i) % 3) - 1); });\n      shop.importPrices(prices.join(\"\\n\"));\n      totals.weekly += desk.summary().revenue % 9973;\n    }\n  }\n  var stock = 0;\n  shop.each(function (p) { stock += p.stock; });\n  return util.extend(totals, { stock: stock, notes: desk.log.length, shade: shop.search(\"tag:shade\").length });\n}\n\nday();\nvar year = season(365, 2011);\nconsole.log(\"season: \" + year.placed + \" placed, \" + year.failed + \" failed, \" + util.money(year.revenue) +\n  \", weekly check \" + year.weekly + \", stock \" + year.stock + \", \" + year.notes + \" notes, \" + year.shade + \" shade plants\");\n",
+   "after": "/* main.js: one day at the desk. Wires the hub, the catalogue and the desk together, takes a few orders (one too big,\n * one with a bad coupon, one placed twice), imports a price list, and prints the day. Then the season: a year of\n * generated orders, the same every run, and its totals. */\nimport EventHub from \"./events.js\";\nimport * as catalogue from \"./catalogue.js\";\nimport { Desk } from \"./orders.js\";\nimport { money } from \"./util.js\";\nimport * as util from \"./util.js\";\nimport type { Order } from \"./orders.js\";\n\nvar VERSION = \"1.4.2\";\n\nfunction stockUp(shop: catalogue.Catalogue) {\n  var Plant = catalogue.Plant, Seedling = catalogue.Seedling;\n  shop.add(new Plant(\"RO-01\", \"Climbing rose\", 1250, { stock: 8, zone: 6, tags: [\"sun\", \"climber\"] }));\n  shop.add(new Plant(\"FE-02\", \"Lady fern\", \"890\", { stock: \"5\", zone: \"4a\", tags: [\"shade\"] }));\n  shop.add(new Plant(\"HO-03\", \"Hosta 'Halcyon'\", 1475, { stock: 4, zone: 3, tags: [\"shade\", \"border\"] }));\n  shop.add(new Plant(\"LA-04\", \"Lavender\", 699, { stock: 20, zone: \"5b\", tags: [\"sun\", \"scent\"] }));\n  shop.add(new Seedling(\"TO-05\", \"Tomato 'Moneymaker'\", 250, { stock: 30, weeks: 5 }));\n  shop.add(new Seedling(\"BA-06\", \"Basil\", \"199\", { stock: \"12\", weeks: \"4\", tags: [\"scent\"] }));\n  shop.add(new Plant(\"OL-07\", \"Olive tree\", 8900, { stock: 2, zone: \"8\" }));\n}\n\nfunction day() {\n  var events: EventHub = new EventHub();\n  var added = [];\n  events.on(\"catalogue:add\", function (sku: string) { added.push(sku); });\n\n  var shop: catalogue.Catalogue = new catalogue.Catalogue(events);\n  stockUp(shop);\n  var desk: Desk = new Desk(shop, events, { lowStock: 4 });\n  var receipts = [];\n  var done = function (err, receipt) {\n    if (err) desk.note(\"failed:\", err.message);\n    else receipts.push(receipt.id + \" \" + money(receipt.total, desk.options.currency));\n  };\n\n  var a: Order = desk.open(\"Ana\");\n  a.addLine(\"RO-01\");\n  a.addLine(\"LA-04\", 3);\n  a.addLine(\"LA-04\", \"2\", \"for the path\");\n  desk.applyCoupon(a.id, \"spring10\");\n  desk.place(a.id, done);\n\n  var b: Order = desk.open({ name: \"Brook Gardens\", account: 4471 });\n  b.addLine(\"OL-07\", 3);\n  desk.place(b.id, done);\n  b.lines[0].qty = 1;\n  desk.applyCoupon(b.id, \"NOPE\");\n  desk.place(b.id, done);\n\n  var c: Order = desk.open(\"Cy\");\n  c.addLine(\"HO-03\", 2);\n  c.addLine(\"FE-02\", \"3\");\n  desk.applyCoupon(c.id, \"faf\");\n  events.once(\"order:placed\", function (order: Order) { desk.note(\"first shade order\", order.id, \"for\", order.customerName()); });\n  desk.place(c.id, done);\n  desk.place(c.id, done);\n\n  var changed: number = shop.importPrices(\"RO-01;1300\\nLA-04;699\\nXX-99;100\\nBA-06;219\");\n  var shade = shop.search(\"tag:shade\").map(function (p: catalogue.Plant): string { return p.label(); });\n  var cheap: number = shop.search({ maxPrice: 900, zone: 5 }).length;\n  var seedlings = shop.search(function (p: catalogue.Plant) { return p instanceof catalogue.Seedling; }).map(function (p: catalogue.Seedling): string { return p.label(); });\n  events.off(\"catalogue:add\");\n\n  console.log(\"desk \" + VERSION + \": \" + added.length + \" plants added, \" + changed + \" prices changed\");\n  console.log(shop.report());\n  console.log(\"hardy in zone 5:\\n\" + shop.report(\"5\"));\n  console.log(\"shade: \" + shade.join(\"; \"));\n  console.log(\"seedlings: \" + seedlings.join(\"; \") + \"; \" + cheap + \" under \" + money(900) + \" for zone 5\");\n  console.log(\"receipts: \" + receipts.join(\", \") + \" for \" + b.customerName() + \" and others\");\n  console.log(\"log:\\n  \" + desk.log.join(\"\\n  \"));\n  console.log(JSON.stringify(desk.summary()));\n}\n\n/** A season at the desk: `days` days of generated orders (a seeded generator, so every run is the same season),\n * restocking what runs low and repricing weekly. Answers its totals. */\nfunction season(days: number, seed: number) {\n  var state: number = seed;\n  function next(n: number) {\n    state = (state * 1103515245 + 12345) % 2147483648;\n    return Math.floor(state / 65536) % n;\n  }\n  var events: EventHub = new EventHub();\n  var shop: catalogue.Catalogue = new catalogue.Catalogue(events);\n  stockUp(shop);\n  var skus = Object.keys(shop.items).sort();\n  var desk: Desk = new Desk(shop, events, { lowStock: 6 });\n  events.on(\"stock:low\", function (sku: string, left: number) { shop.find(sku)!.stock = left + 40; });\n  var codes = [\"SPRING10\", \"bulb5\", \"faf\", \"NOPE\", \"spring10\"];\n  var totals: { placed: number; failed: number; revenue: number; weekly: number } = { placed: 0, failed: 0, revenue: 0, weekly: 0 };\n  var done = function (err, receipt) {\n    if (err) totals.failed++;\n    else { totals.placed++; totals.revenue += receipt.total; }\n  };\n  for (var d = 0; d < days; d++) {\n    var count = 6 + next(8);\n    for (var k = 0; k < count; k++) {\n      var who = next(5) === 0 ? { name: \"Trade \" + next(40), account: 1000 + next(9000) } : \"walk-in \" + next(300);\n      var order: Order = desk.open(who);\n      var lines = 1 + next(4);\n      for (var l = 0; l < lines; l++) order.addLine(skus[next(skus.length)], next(3) === 0 ? String(1 + next(5)) : 1 + next(5));\n      if (next(4) === 0) desk.applyCoupon(order.id, codes[next(codes.length)]);\n      desk.place(order.id, done);\n    }\n    if (d % 7 === 6) {\n      var prices = skus.map(function (sku: string, i: number) { return sku + \";\" + (shop.find(sku)!.price + ((d + i) % 3) - 1); });\n      shop.importPrices(prices.join(\"\\n\"));\n      totals.weekly += desk.summary().revenue % 9973;\n    }\n  }\n  var stock: number = 0;\n  shop.each(function (p: catalogue.Plant) { stock += p.stock; });\n  return util.extend(totals, { stock: stock, notes: desk.log.length, shade: shop.search(\"tag:shade\").length });\n}\n\nday();\nvar year = season(365, 2011);\nconsole.log(\"season: \" + year.placed + \" placed, \" + year.failed + \" failed, \" + util.money(year.revenue) +\n  \", weekly check \" + year.weekly + \", stock \" + year.stock + \", \" + year.notes + \" notes, \" + year.shade + \" shade plants\");\n",
+   "kept": 33,
+   "dropped": 0,
+   "rules": {
+    "param-type-from-run": 14,
+    "local-type-from-run": 15,
+    "result-type-from-run": 2,
+    "non-null": 2,
+    "import-type": 1
+   },
+   "classes": [],
+   "changedLines": 26
+  },
+  {
+   "name": "orders.js",
+   "as": "orders.ts",
+   "status": "copied",
+   "before": "/* orders.js: orders and the desk that takes them. An order is placed through a node-style callback; the desk reserves\n * stock when the hub says an order was placed, and notes when stock runs low. */\nimport * as util from \"./util.js\";\nimport Registry from \"./registry.js\";\n\nvar nextOrderId = 1000;\nvar coupons = new Registry(\"coupons\").register({ SPRING10: 10, BULB5: 5, \"FRIENDS-AND-FAMILY\": 15 }).alias(\"FAF\", \"friends-and-family\");\n\nfunction Order(customer) {\n  this.id = \"ord-\" + (nextOrderId++);\n  this.customer = customer;   // a name, or { name, account } for trade customers\n  this.lines = [];\n  this.status = \"open\";\n  this.discount = 0;          // percent off\n}\n/** addLine(sku), addLine(sku, 2), addLine(sku, \"3\") or addLine(sku, qty, note). */\nOrder.prototype.addLine = function (sku, qty, note) {\n  if (qty === undefined) qty = 1;\n  qty = util.toNumber(qty, 1);\n  for (var i = 0; i < this.lines.length; i++) {\n    if (this.lines[i].sku === sku) { this.lines[i].qty += qty; return this.lines[i]; }\n  }\n  var line = { sku: sku, qty: qty, note: note || \"\" };\n  this.lines.push(line);\n  return line;\n};\nOrder.prototype.total = function (catalogue) {\n  var sum = 0;\n  for (var i = 0; i < this.lines.length; i++) {\n    var plant = catalogue.find(this.lines[i].sku);\n    if (plant) sum += plant.price * this.lines[i].qty;\n  }\n  return Math.round(sum * (100 - this.discount) / 100);\n};\nOrder.prototype.customerName = function () {\n  return typeof this.customer === \"string\" ? this.customer : this.customer.name + \" #\" + this.customer.account;\n};\n\n/** options: { lowStock, currency }, each optional. */\nfunction Desk(catalogue, events, options) {\n  this.catalogue = catalogue;\n  this.events = events;\n  this.options = util.extend({}, { lowStock: 3, currency: \"EUR\" }, options);\n  this.orders = {};           // order id -> Order\n  this.log = [];\n  var self = this;\n  events.on(\"order:placed\", function (order) { self.reserve(order); });\n  events.on(\"stock:low\", function (sku, left) { self.note(\"low stock\", sku, left); });\n}\n/** note(a, b, c, ...): one log line, the arguments joined by spaces. */\nDesk.prototype.note = function () {\n  var msg = Array.prototype.join.call(arguments, \" \");\n  this.log.push(msg);\n  return msg;\n};\nDesk.prototype.open = function (customer) {\n  var order = new Order(customer);\n  this.orders[order.id] = order;\n  return order;\n};\nDesk.prototype.applyCoupon = function (orderId, code) {\n  var order = this.orders[orderId];\n  if (!order) return false;\n  var pct = coupons.lookup(code);\n  if (pct === undefined) { this.note(\"bad coupon\", code, \"on\", orderId); return false; }\n  order.discount = pct;\n  return true;\n};\n/** place(id, done): done(error, null) or done(null, { id, total }). */\nDesk.prototype.place = function (orderId, done) {\n  var order = this.orders[orderId];\n  var self = this;\n  if (!order || order.status !== \"open\") {\n    if (done) done(new Error(\"cannot place \" + orderId), null);\n    return;\n  }\n  var missing = [];\n  order.lines.forEach(function (line) {\n    var plant = self.catalogue.find(line.sku);\n    if (!plant || plant.stock < line.qty) missing.push(line.sku);\n  });\n  if (missing.length) {\n    this.note(\"short\", orderId, missing.join(\",\"));\n    if (done) done(new Error(\"short: \" + missing.join(\", \")), null);\n    return;\n  }\n  order.status = \"placed\";\n  this.events.emit(\"order:placed\", order);\n  if (done) done(null, { id: order.id, total: order.total(this.catalogue) });\n};\nDesk.prototype.reserve = function (order) {\n  for (var i = 0; i < order.lines.length; i++) {\n    var plant = this.catalogue.find(order.lines[i].sku);\n    plant.stock -= order.lines[i].qty;\n    if (plant.stock < this.options.lowStock) this.events.emit(\"stock:low\", plant.sku, plant.stock);\n  }\n};\nDesk.prototype.summary = function () {\n  var byStatus = {};\n  var revenue = 0;\n  for (var id in this.orders) {\n    var o = this.orders[id];\n    byStatus[o.status] = (byStatus[o.status] || 0) + 1;\n    if (o.status === \"placed\") revenue += o.total(this.catalogue);\n  }\n  return { orders: byStatus, revenue: revenue, events: this.events.fired, notes: this.log.length, coupons: coupons.describe() };\n};\n\nexport { Order, Desk };\n",
+   "after": "/* orders.js: orders and the desk that takes them. An order is placed through a node-style callback; the desk reserves\n * stock when the hub says an order was placed, and notes when stock runs low. */\nimport * as util from \"./util.js\";\nimport Registry from \"./registry.js\";\nimport type { Catalogue, Plant } from \"./catalogue.js\";\nimport type EventHub from \"./events.js\";\n\nvar nextOrderId = 1000;\nvar coupons = new Registry(\"coupons\").register({ SPRING10: 10, BULB5: 5, \"FRIENDS-AND-FAMILY\": 15 }).alias(\"FAF\", \"friends-and-family\");\n\nclass Order {\n  id!: string;\n  customer!: any;\n  lines!: { sku: string; qty: number; note: string }[];\n  status!: string;\n  discount!: number;\n\n  constructor(customer) {\n    this.id = \"ord-\" + (nextOrderId++);\n    this.customer = customer;   // a name, or { name, account } for trade customers\n    this.lines = [];\n    this.status = \"open\";\n    this.discount = 0;          // percent off\n  }\n  /** addLine(sku), addLine(sku, 2), addLine(sku, \"3\") or addLine(sku, qty, note). */\n  addLine(sku: string, qty?, note?: string) {\n    if (qty === undefined) qty = 1;\n    qty = util.toNumber(qty, 1);\n    for (var i = 0; i < this.lines.length; i++) {\n      if (this.lines[i].sku === sku) { this.lines[i].qty += qty; return this.lines[i]; }\n    }\n    var line: { sku: string; qty: number; note: string } = { sku: sku, qty: qty, note: note || \"\" };\n    this.lines.push(line);\n    return line;\n  }\n  total(catalogue: Catalogue) {\n    var sum: number = 0;\n    for (var i = 0; i < this.lines.length; i++) {\n      var plant: Plant = catalogue.find(this.lines[i].sku)!;\n      if (plant) sum += plant.price * this.lines[i].qty;\n    }\n    return Math.round(sum * (100 - this.discount) / 100);\n  }\n  customerName(): string {\n    return typeof this.customer === \"string\" ? this.customer : this.customer.name + \" #\" + this.customer.account;\n  }\n}\n\n/** options: { lowStock, currency }, each optional. */\nclass Desk {\n  catalogue!: Catalogue;\n  events!: EventHub;\n  options!: { lowStock: number; currency: string };\n  orders!: Record<string, Order | undefined>;\n  log!: any;\n\n  constructor(catalogue: Catalogue, events: EventHub, options) {\n    this.catalogue = catalogue;\n    this.events = events;\n    this.options = util.extend({}, { lowStock: 3, currency: \"EUR\" }, options);\n    this.orders = {};           // order id -> Order\n    this.log = [];\n    var self: Desk = this;\n    events.on(\"order:placed\", function (order: Order) { self.reserve(order); });\n    events.on(\"stock:low\", function (sku: string, left: number) { self.note(\"low stock\", sku, left); });\n  }\n  /** note(a, b, c, ...): one log line, the arguments joined by spaces. */\n  note(...args: any[]) {\n    var msg = args.join(\" \");\n    this.log.push(msg);\n    return msg;\n  }\n  open(customer): Order {\n    var order: Order = new Order(customer);\n    this.orders[order.id] = order;\n    return order;\n  }\n  applyCoupon(orderId: string, code: string) {\n    var order: Order = this.orders[orderId]!;\n    if (!order) return false;\n    var pct = coupons.lookup(code);\n    if (pct === undefined) { this.note(\"bad coupon\", code, \"on\", orderId); return false; }\n    order.discount = pct;\n    return true;\n  }\n  /** place(id, done): done(error, null) or done(null, { id, total }). */\n  place(orderId: string, done) {\n    var order: Order = this.orders[orderId]!;\n    var self: Desk = this;\n    if (!order || order.status !== \"open\") {\n      if (done) done(new Error(\"cannot place \" + orderId), null);\n      return;\n    }\n    var missing = [];\n    order.lines.forEach(function (line) {\n      var plant: Plant = self.catalogue.find(line.sku)!;\n      if (!plant || plant.stock < line.qty) missing.push(line.sku);\n    });\n    if (missing.length) {\n      this.note(\"short\", orderId, missing.join(\",\"));\n      if (done) done(new Error(\"short: \" + missing.join(\", \")), null);\n      return;\n    }\n    order.status = \"placed\";\n    this.events.emit(\"order:placed\", order);\n    if (done) done(null, { id: order.id, total: order.total(this.catalogue) });\n  }\n  reserve(order: Order) {\n    for (var i = 0; i < order.lines.length; i++) {\n      var plant: Plant = this.catalogue.find(order.lines[i].sku)!;\n      plant.stock -= order.lines[i].qty;\n      if (plant.stock < this.options.lowStock) this.events.emit(\"stock:low\", plant.sku, plant.stock);\n    }\n  }\n  summary() {\n    var byStatus: Record<string, any> = {};\n    var revenue: number = 0;\n    for (var id in this.orders) {\n      var o: Order = this.orders[id]!;\n      byStatus[o.status] = (byStatus[o.status] || 0) + 1;\n      if (o.status === \"placed\") revenue += o.total(this.catalogue);\n    }\n    return { orders: byStatus, revenue: revenue, events: this.events.fired, notes: this.log.length, coupons: coupons.describe() };\n  }\n}\n\nexport { Order, Desk };\n",
+   "kept": 40,
+   "dropped": 0,
+   "rules": {
+    "field-type": 8,
+    "param-type-from-run": 12,
+    "local-type-from-run": 12,
+    "non-null": 3,
+    "result-type-from-run": 2,
+    "lookup-found": 3,
+    "import-type": 1,
+    "prototype-class": 15,
+    "optional-from-run": 2,
+    "arguments-rest": 1,
+    "map-literal": 1
+   },
+   "classes": [
+    {
+     "name": "Order",
+     "base": null,
+     "methods": 3,
+     "fields": 5
+    },
+    {
+     "name": "Desk",
+     "base": null,
+     "methods": 6,
+     "fields": 5
+    }
+   ],
+   "changedLines": 54
+  },
+  {
+   "name": "catalogue.js",
+   "as": "catalogue.ts",
+   "status": "copied",
+   "before": "/* catalogue.js: the plants for sale, keyed by SKU. Suppliers send prices and stock as numbers or as strings, and the\n * hardiness zone as 7 or \"7b\", so the constructors take whichever they are given. */\nimport * as util from \"./util.js\";\n\n/** opts: { stock, zone, tags }. */\nfunction Plant(sku, name, priceCents, opts) {\n  opts = opts || {};\n  this.sku = sku;\n  this.name = name;\n  this.price = util.toNumber(priceCents);\n  this.stock = util.toNumber(opts.stock, 0);\n  this.zone = opts.zone || \"any\";\n  this.tags = opts.tags ? opts.tags.slice() : [];\n}\nPlant.prototype.label = function () {\n  return this.name + \" (\" + this.sku + \")\";\n};\nPlant.prototype.isHardyIn = function (zone) {\n  var mine = parseInt(this.zone, 10), theirs = parseInt(zone, 10);\n  if (isNaN(mine)) return true;\n  return theirs >= mine;\n};\n\n/** A plant sold young: opts also takes { weeks } until it is ready. */\nfunction Seedling(sku, name, priceCents, opts) {\n  Plant.call(this, sku, name, priceCents, opts);\n  this.weeks = util.toNumber(opts && opts.weeks, 6);\n}\nSeedling.prototype = Object.create(Plant.prototype);\nSeedling.prototype.constructor = Seedling;\nSeedling.prototype.label = function () {\n  return Plant.prototype.label.call(this) + \", \" + this.weeks + \" wk\";\n};\n\nfunction Catalogue(events) {\n  this.items = {};      // sku -> Plant\n  this.count = 0;\n  this.events = events;\n}\nCatalogue.prototype.add = function (plant) {\n  if (!this.items[plant.sku]) this.count++;\n  this.items[plant.sku] = plant;\n  this.events.emit(\"catalogue:add\", plant.sku, plant);\n  return plant;\n};\nCatalogue.prototype.find = function (sku) {\n  return Object.prototype.hasOwnProperty.call(this.items, sku) ? this.items[sku] : null;\n};\n/** Calls fn(plant, sku) in SKU order; fn returning false stops. */\nCatalogue.prototype.each = function (fn) {\n  var keys = Object.keys(this.items).sort();\n  for (var i = 0; i < keys.length; i++) if (fn(this.items[keys[i]], keys[i]) === false) break;\n};\n/** search(\"tag:shade\"), search(\"fern\"), search({ maxPrice: 900, zone: 6 }) or search(fn). */\nCatalogue.prototype.search = function (query) {\n  var out = [];\n  var test;\n  if (typeof query === \"function\") {\n    test = query;\n  } else if (typeof query === \"string\") {\n    var parts = query.split(\":\");\n    test = parts[0] === \"tag\"\n      ? function (p) { return p.tags.indexOf(parts[1]) >= 0; }\n      : function (p) { return p.name.toLowerCase().indexOf(query.toLowerCase()) >= 0; };\n  } else {\n    test = function (p) {\n      if (query.maxPrice !== undefined && p.price > query.maxPrice) return false;\n      if (query.zone !== undefined && !p.isHardyIn(query.zone)) return false;\n      return true;\n    };\n  }\n  this.each(function (p) { if (test(p)) out.push(p); });\n  return out;\n};\n/** A price list, one \"SKU;cents\" per line; answers how many prices changed. */\nCatalogue.prototype.importPrices = function (text) {\n  var changed = 0;\n  var rows = text.split(\"\\n\");\n  for (var i = 0; i < rows.length; i++) {\n    var cells = rows[i].split(\";\");\n    var plant = this.find(cells[0]);\n    if (!plant || cells.length < 2) continue;\n    var price = util.toNumber(cells[1], plant.price);\n    if (price !== plant.price) { plant.price = price; changed++; }\n  }\n  return changed;\n};\n/** Every plant, or only those hardy in `zone` when one is given, as a fixed-width table. */\nCatalogue.prototype.report = function (zone) {\n  var rows = [];\n  this.each(function (p, sku) {\n    if (zone !== undefined && !p.isHardyIn(zone)) return;\n    rows.push({ sku: sku, name: p.name, stock: p.stock, price: util.money(p.price) });\n  });\n  return util.table(rows, [[\"sku\", 7], [\"name\", 24], [\"stock\", 6], [\"price\", 11]]);\n};\n\nexport { Plant, Seedling, Catalogue };\n",
+   "after": "/* catalogue.js: the plants for sale, keyed by SKU. Suppliers send prices and stock as numbers or as strings, and the\n * hardiness zone as 7 or \"7b\", so the constructors take whichever they are given. */\nimport * as util from \"./util.js\";\nimport type EventHub from \"./events.js\";\n\n/** opts: { stock, zone, tags }. */\nclass Plant {\n  sku!: string;\n  name!: string;\n  price!: number;\n  stock!: number;\n  zone!: any;\n  tags!: any;\n\n  constructor(sku: string, name: string, priceCents, opts) {\n    opts = opts || {};\n    this.sku = sku;\n    this.name = name;\n    this.price = util.toNumber(priceCents);\n    this.stock = util.toNumber(opts.stock, 0);\n    this.zone = opts.zone || \"any\";\n    this.tags = opts.tags ? opts.tags.slice() : [];\n  }\n  label() {\n    return this.name + \" (\" + this.sku + \")\";\n  }\n  isHardyIn(zone) {\n    var mine = parseInt(this.zone, 10), theirs = parseInt(zone, 10);\n    if (isNaN(mine)) return true;\n    return theirs >= mine;\n  }\n}\n\n/** A plant sold young: opts also takes { weeks } until it is ready. */\nclass Seedling extends Plant {\n  weeks!: number;\n\n  constructor(sku: string, name: string, priceCents, opts) {\n    super(sku, name, priceCents, opts);\n    this.weeks = util.toNumber(opts && opts.weeks, 6);\n  }\n  label() {\n    return super.label() + \", \" + this.weeks + \" wk\";\n  }\n}\n\nclass Catalogue {\n  items!: Record<string, Plant | undefined>;\n  count!: number;\n  events!: EventHub;\n\n  constructor(events: EventHub) {\n    this.items = {};      // sku -> Plant\n    this.count = 0;\n    this.events = events;\n  }\n  add(plant: Plant): Plant {\n    if (!this.items[plant.sku]) this.count++;\n    this.items[plant.sku] = plant;\n    this.events.emit(\"catalogue:add\", plant.sku, plant);\n    return plant;\n  }\n  find(sku: string) {\n    return Object.prototype.hasOwnProperty.call(this.items, sku) ? this.items[sku]! : null;\n  }\n  /** Calls fn(plant, sku) in SKU order; fn returning false stops. */\n  each(fn) {\n    var keys = Object.keys(this.items).sort();\n    for (var i = 0; i < keys.length; i++) if (fn(this.items[keys[i]]!, keys[i]) === false) break;\n  }\n  /** search(\"tag:shade\"), search(\"fern\"), search({ maxPrice: 900, zone: 6 }) or search(fn). */\n  search(query) {\n    var out = [];\n    var test;\n    if (typeof query === \"function\") {\n      test = query;\n    } else if (typeof query === \"string\") {\n      var parts = query.split(\":\");\n      test = parts[0] === \"tag\"\n        ? function (p: Plant) { return p.tags.indexOf(parts[1]) >= 0; }\n        : function (p) { return p.name.toLowerCase().indexOf(query.toLowerCase()) >= 0; };\n    } else {\n      test = function (p: Plant) {\n        if (query.maxPrice !== undefined && p.price > query.maxPrice) return false;\n        if (query.zone !== undefined && !p.isHardyIn(query.zone)) return false;\n        return true;\n      };\n    }\n    this.each(function (p: Plant) { if (test(p)) out.push(p); });\n    return out;\n  }\n  /** A price list, one \"SKU;cents\" per line; answers how many prices changed. */\n  importPrices(text: string) {\n    var changed = 0;\n    var rows = text.split(\"\\n\");\n    for (var i = 0; i < rows.length; i++) {\n      var cells = rows[i].split(\";\");\n      var plant: Plant | null = this.find(cells[0]);\n      if (!plant || cells.length < 2) continue;\n      var price: number = util.toNumber(cells[1], plant.price);\n      if (price !== plant.price) { plant.price = price; changed++; }\n    }\n    return changed;\n  }\n  /** Every plant, or only those hardy in `zone` when one is given, as a fixed-width table. */\n  report(zone?: string) {\n    var rows = [];\n    this.each(function (p: Plant, sku: string) {\n      if (zone !== undefined && !p.isHardyIn(zone)) return;\n      rows.push({ sku: sku, name: p.name, stock: p.stock, price: util.money(p.price) });\n    });\n    return util.table(rows, [[\"sku\", 7], [\"name\", 24], [\"stock\", 6], [\"price\", 11]]);\n  }\n}\n\nexport { Plant, Seedling, Catalogue };\n",
+   "kept": 27,
+   "dropped": 0,
+   "rules": {
+    "field-type": 8,
+    "param-type-from-run": 14,
+    "result-type-from-run": 1,
+    "lookup-found": 2,
+    "local-type-from-run": 2,
+    "import-type": 1,
+    "prototype-class": 21,
+    "optional-from-run": 1
+   },
+   "classes": [
+    {
+     "name": "Plant",
+     "base": null,
+     "methods": 2,
+     "fields": 6
+    },
+    {
+     "name": "Seedling",
+     "base": "Plant",
+     "methods": 1,
+     "fields": 1
+    },
+    {
+     "name": "Catalogue",
+     "base": null,
+     "methods": 6,
+     "fields": 3
+    }
+   ],
+   "changedLines": 51
+  },
+  {
+   "name": "events.js",
+   "as": "events.ts",
+   "status": "copied",
+   "before": "/* events.js: a small event hub, the glue between the catalogue, the orders and the desk. */\n\nfunction EventHub() {\n  this.handlers = {};   // event name -> [{ fn, context, once }]\n  this.fired = 0;\n}\n\n/** on(name, fn) or on(name, fn, context): `this` in fn is the context, when given. */\nEventHub.prototype.on = function (name, fn, context) {\n  var list = this.handlers[name] || (this.handlers[name] = []);\n  list.push({ fn: fn, context: context || null, once: false });\n  return this;\n};\n\nEventHub.prototype.once = function (name, fn, context) {\n  this.on(name, fn, context);\n  var list = this.handlers[name];\n  list[list.length - 1].once = true;\n  return this;\n};\n\n/** off() drops everything, off(name) one event, off(name, fn) one handler. */\nEventHub.prototype.off = function (name, fn) {\n  if (arguments.length === 0) { this.handlers = {}; return this; }\n  var list = this.handlers[name];\n  if (!list) return this;\n  if (!fn) { delete this.handlers[name]; return this; }\n  for (var i = list.length - 1; i >= 0; i--) if (list[i].fn === fn) list.splice(i, 1);\n  return this;\n};\n\n/** emit(name, ...args): calls each handler with the rest of the arguments; answers how many ran. */\nEventHub.prototype.emit = function (name) {\n  var list = this.handlers[name];\n  if (!list) return 0;\n  var args = Array.prototype.slice.call(arguments, 1);\n  var copy = list.slice();\n  var called = 0;\n  for (var i = 0; i < copy.length; i++) {\n    var h = copy[i];\n    h.fn.apply(h.context, args);\n    called++;\n    if (h.once) this.off(name, h.fn);\n  }\n  this.fired += called;\n  return called;\n};\n\nexport default EventHub;\n",
+   "after": "/* events.js: a small event hub, the glue between the catalogue, the orders and the desk. */\n\nclass EventHub {\n  handlers!: Record<string, any>;\n  fired!: number;\n\n  constructor() {\n    this.handlers = {};   // event name -> [{ fn, context, once }]\n    this.fired = 0;\n  }\n\n  /** on(name, fn) or on(name, fn, context): `this` in fn is the context, when given. */\n  on(name: string, fn, context?): EventHub {\n    var list = this.handlers[name] || (this.handlers[name] = []);\n    list.push({ fn: fn, context: context || null, once: false });\n    return this;\n  }\n\n  once(name: string, fn, context?): EventHub {\n    this.on(name, fn, context);\n    var list = this.handlers[name];\n    list[list.length - 1].once = true;\n    return this;\n  }\n\n  /** off() drops everything, off(name) one event, off(name, fn) one handler. */\n  off(...args: any[]): EventHub {\n    let name = args[0], fn = args[1];\n    if (args.length === 0) { this.handlers = {}; return this; }\n    var list = this.handlers[name];\n    if (!list) return this;\n    if (!fn) { delete this.handlers[name]; return this; }\n    for (var i = list.length - 1; i >= 0; i--) if (list[i].fn === fn) list.splice(i, 1);\n    return this;\n  }\n\n  /** emit(name, ...args): calls each handler with the rest of the arguments; answers how many ran. */\n  emit(...args1: any[]) {\n    let name = args1[0];\n    var list = this.handlers[name];\n    if (!list) return 0;\n    var args = args1.slice(1);\n    var copy = list.slice();\n    var called = 0;\n    for (var i = 0; i < copy.length; i++) {\n      var h = copy[i];\n      h.fn.apply(h.context, args);\n      called++;\n      if (h.once) this.off(name, h.fn);\n    }\n    this.fired += called;\n    return called;\n  }\n}\n\nexport default EventHub;\n",
+   "kept": 7,
+   "dropped": 0,
+   "rules": {
+    "field-type": 2,
+    "param-type-from-run": 2,
+    "result-type-from-run": 3,
+    "prototype-class": 7,
+    "optional-from-run": 2,
+    "arguments-rest": 2
+   },
+   "classes": [
+    {
+     "name": "EventHub",
+     "base": null,
+     "methods": 4,
+     "fields": 2
+    }
+   ],
+   "changedLines": 18
+  },
+  {
+   "name": "registry.js",
+   "as": "registry.ts",
+   "status": "copied",
+   "before": "/* registry.js: named values in a string-keyed map, looked up without regard to case, with aliases. The desk keeps its\n * coupons here; anything else that needs a name -> value table can too. */\n\nfunction Registry(label) {\n  this.label = label;\n  this.entries = {};    // upper-cased name -> { name, value, uses }\n  this.aliases = {};    // upper-cased alias -> upper-cased name\n}\n\nRegistry.prototype.key = function (name) {\n  var k = String(name).toUpperCase();\n  return Object.prototype.hasOwnProperty.call(this.aliases, k) ? this.aliases[k] : k;\n};\n\n/** register(name, value) or register({ name: value, ... }): answers the registry, to chain. */\nRegistry.prototype.register = function (name, value) {\n  if (typeof name === \"object\") {\n    for (var each in name) this.register(each, name[each]);\n    return this;\n  }\n  this.entries[this.key(name)] = { name: name, value: value, uses: 0 };\n  return this;\n};\n\nRegistry.prototype.alias = function (alias, name) {\n  this.aliases[String(alias).toUpperCase()] = this.key(name);\n  return this;\n};\n\n/** The value registered under `name`, or `otherwise` (undefined when not given). */\nRegistry.prototype.lookup = function (name, otherwise) {\n  var entry = this.entries[this.key(name)];\n  if (!entry) return otherwise;\n  entry.uses++;\n  return entry.value;\n};\n\n/** \"coupons: SPRING10 x2, BULB5 x0\" */\nRegistry.prototype.describe = function () {\n  var parts = [];\n  for (var k in this.entries) parts.push(this.entries[k].name + \" x\" + this.entries[k].uses);\n  return this.label + \": \" + parts.join(\", \");\n};\n\nexport default Registry;\n",
+   "after": "/* registry.js: named values in a string-keyed map, looked up without regard to case, with aliases. The desk keeps its\n * coupons here; anything else that needs a name -> value table can too. */\n\nclass Registry {\n  label!: string;\n  entries!: Record<string, any>;\n  aliases!: Record<string, string | undefined>;\n\n  constructor(label: string) {\n    this.label = label;\n    this.entries = {};    // upper-cased name -> { name, value, uses }\n    this.aliases = {};    // upper-cased alias -> upper-cased name\n  }\n\n  key(name: string): string {\n    var k = String(name).toUpperCase();\n    return Object.prototype.hasOwnProperty.call(this.aliases, k) ? this.aliases[k]! : k;\n  }\n\n  /** register(name, value) or register({ name: value, ... }): answers the registry, to chain. */\n  register(name, value?: number): Registry {\n    if (typeof name === \"object\") {\n      for (var each in name) this.register(each, name[each]);\n      return this;\n    }\n    this.entries[this.key(name)] = { name: name, value: value, uses: 0 };\n    return this;\n  }\n\n  alias(alias: string, name: string): Registry {\n    this.aliases[String(alias).toUpperCase()] = this.key(name);\n    return this;\n  }\n\n  /** The value registered under `name`, or `otherwise` (undefined when not given). */\n  lookup(name: string, otherwise?): number {\n    var entry = this.entries[this.key(name)];\n    if (!entry) return otherwise;\n    entry.uses++;\n    return entry.value;\n  }\n\n  /** \"coupons: SPRING10 x2, BULB5 x0\" */\n  describe() {\n    var parts = [];\n    for (var k in this.entries) parts.push(this.entries[k].name + \" x\" + this.entries[k].uses);\n    return this.label + \": \" + parts.join(\", \");\n  }\n}\n\nexport default Registry;\n",
+   "kept": 14,
+   "dropped": 0,
+   "rules": {
+    "field-type": 3,
+    "param-type-from-run": 6,
+    "result-type-from-run": 4,
+    "lookup-found": 1,
+    "prototype-class": 8,
+    "optional-from-run": 2
+   },
+   "classes": [
+    {
+     "name": "Registry",
+     "base": null,
+     "methods": 5,
+     "fields": 3
+    }
+   ],
+   "changedLines": 18
+  },
+  {
+   "name": "util.js",
+   "as": "util.ts",
+   "status": "copied",
+   "before": "/* util.js: the helpers every module of the desk leans on. */\n\n/** Copies the own fields of every later argument onto the first: extend(target, a, b, ...). */\nfunction extend(target) {\n  for (var i = 1; i < arguments.length; i++) {\n    var source = arguments[i];\n    if (!source) continue;\n    for (var key in source) {\n      if (Object.prototype.hasOwnProperty.call(source, key)) target[key] = source[key];\n    }\n  }\n  return target;\n}\n\n/** A number from a number, a numeric string (\"12\", \"4.5\"), or the fallback (0 when there is none). */\nfunction toNumber(value, fallback) {\n  if (typeof value === \"number\") return value;\n  if (typeof value === \"string\" && value !== \"\" && !isNaN(value)) return parseFloat(value);\n  return fallback === undefined ? 0 : fallback;\n}\n\n/** pad(text, width) pads with spaces, pad(text, width, \"0\") with zeros. */\nfunction pad(text, width, ch) {\n  text = String(text);\n  ch = ch || \" \";\n  while (text.length < width) text = ch + text;\n  return text;\n}\n\n/** 1250 -> \"EUR 12.50\"; the currency is optional. */\nfunction money(cents, currency) {\n  currency = currency || \"EUR\";\n  var sign = cents < 0 ? \"-\" : \"\";\n  cents = Math.abs(Math.round(cents));\n  return sign + currency + \" \" + Math.floor(cents / 100) + \".\" + pad(cents % 100, 2, \"0\");\n}\n\n/** columns: [\"name\", \"qty\"] (10 wide each) or [[\"name\", 20], [\"qty\", 5]]; rows are objects keyed by column. */\nfunction table(rows, columns) {\n  var names = [], widths = [];\n  for (var c = 0; c < columns.length; c++) {\n    var col = columns[c];\n    names.push(typeof col === \"string\" ? col : col[0]);\n    widths.push(typeof col === \"string\" ? 10 : col[1]);\n  }\n  var lines = [];\n  for (var r = 0; r < rows.length; r++) {\n    var cells = [];\n    for (var k = 0; k < names.length; k++) cells.push(pad(rows[r][names[k]], widths[k]));\n    lines.push(cells.join(\" \"));\n  }\n  return lines.join(\"\\n\");\n}\n\nexport { extend, toNumber, pad, money, table };\n",
+   "after": "/* util.js: the helpers every module of the desk leans on. */\n\n/** Copies the own fields of every later argument onto the first: extend(target, a, b, ...). */\nfunction extend(...args: any[]) {\n  let target = args[0];\n  for (var i = 1; i < args.length; i++) {\n    var source = args[i];\n    if (!source) continue;\n    for (var key in source) {\n      if (Object.prototype.hasOwnProperty.call(source, key)) target[key] = source[key];\n    }\n  }\n  return target;\n}\n\n/** A number from a number, a numeric string (\"12\", \"4.5\"), or the fallback (0 when there is none). */\nfunction toNumber(value, fallback?: number): number {\n  if (typeof value === \"number\") return value;\n  if (typeof value === \"string\" && value !== \"\" && !isNaN(Number(value))) return parseFloat(value);\n  return fallback === undefined ? 0 : fallback;\n}\n\n/** pad(text, width) pads with spaces, pad(text, width, \"0\") with zeros. */\nfunction pad(text, width: number, ch?: string): string {\n  text = String(text);\n  ch = ch || \" \";\n  while (text.length < width) text = ch + text;\n  return text;\n}\n\n/** 1250 -> \"EUR 12.50\"; the currency is optional. */\nfunction money(cents: number, currency?: string) {\n  currency = currency || \"EUR\";\n  var sign = cents < 0 ? \"-\" : \"\";\n  cents = Math.abs(Math.round(cents));\n  return sign + currency + \" \" + Math.floor(cents / 100) + \".\" + pad(cents % 100, 2, \"0\");\n}\n\n/** columns: [\"name\", \"qty\"] (10 wide each) or [[\"name\", 20], [\"qty\", 5]]; rows are objects keyed by column. */\nfunction table(rows, columns) {\n  var names = [], widths = [];\n  for (var c = 0; c < columns.length; c++) {\n    var col = columns[c];\n    names.push(typeof col === \"string\" ? col : col[0]);\n    widths.push(typeof col === \"string\" ? 10 : col[1]);\n  }\n  var lines = [];\n  for (var r = 0; r < rows.length; r++) {\n    var cells = [];\n    for (var k = 0; k < names.length; k++) cells.push(pad(rows[r][names[k]], widths[k]));\n    lines.push(cells.join(\" \"));\n  }\n  return lines.join(\"\\n\");\n}\n\nexport { extend, toNumber, pad, money, table };\n",
+   "kept": 7,
+   "dropped": 0,
+   "rules": {
+    "param-type-from-run": 5,
+    "result-type-from-run": 2,
+    "arguments-rest": 1,
+    "optional-from-run": 3,
+    "number-argument": 1
+   },
+   "classes": [],
+   "changedLines": 8
+  }
+ ],
+ "observed": [
+  {
+   "file": "catalogue.js",
+   "fn": "Plant",
+   "params": [
+    {
+     "name": "sku",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "priceCents",
+     "kinds": [
+      "number",
+      "string"
+     ]
+    },
+    {
+     "name": "opts",
+     "kinds": [
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Plant.isHardyIn",
+   "params": [
+    {
+     "name": "zone",
+     "kinds": [
+      "number",
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Seedling",
+   "params": [
+    {
+     "name": "sku",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "priceCents",
+     "kinds": [
+      "number",
+      "string"
+     ]
+    },
+    {
+     "name": "opts",
+     "kinds": [
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue",
+   "params": [
+    {
+     "name": "events",
+     "kinds": [
+      "EventHub"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.add",
+   "params": [
+    {
+     "name": "plant",
+     "kinds": [
+      "Plant",
+      "Seedling"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.find",
+   "params": [
+    {
+     "name": "sku",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.each",
+   "params": [
+    {
+     "name": "fn",
+     "kinds": [
+      "function"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.search",
+   "params": [
+    {
+     "name": "query",
+     "kinds": [
+      "function",
+      "object",
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.importPrices",
+   "params": [
+    {
+     "name": "text",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "Catalogue.report",
+   "params": [
+    {
+     "name": "zone",
+     "kinds": [
+      "string",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "events.js",
+   "fn": "EventHub.on",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "fn",
+     "kinds": [
+      "function"
+     ]
+    },
+    {
+     "name": "context",
+     "kinds": [
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "events.js",
+   "fn": "EventHub.once",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "fn",
+     "kinds": [
+      "function"
+     ]
+    },
+    {
+     "name": "context",
+     "kinds": [
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "events.js",
+   "fn": "EventHub.off",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "fn",
+     "kinds": [
+      "function",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "events.js",
+   "fn": "EventHub.emit",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "main.js",
+   "fn": "stockUp",
+   "params": [
+    {
+     "name": "shop",
+     "kinds": [
+      "Catalogue"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "main.js",
+   "fn": "done",
+   "params": [
+    {
+     "name": "err",
+     "kinds": [
+      "Error",
+      "null"
+     ]
+    },
+    {
+     "name": "receipt",
+     "kinds": [
+      "null",
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "main.js",
+   "fn": "season",
+   "params": [
+    {
+     "name": "days",
+     "kinds": [
+      "number"
+     ]
+    },
+    {
+     "name": "seed",
+     "kinds": [
+      "number"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "main.js",
+   "fn": "next",
+   "params": [
+    {
+     "name": "n",
+     "kinds": [
+      "number"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "main.js",
+   "fn": "done",
+   "params": [
+    {
+     "name": "err",
+     "kinds": [
+      "Error",
+      "null"
+     ]
+    },
+    {
+     "name": "receipt",
+     "kinds": [
+      "null",
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Order",
+   "params": [
+    {
+     "name": "customer",
+     "kinds": [
+      "object",
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Order.addLine",
+   "params": [
+    {
+     "name": "sku",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "qty",
+     "kinds": [
+      "number",
+      "string",
+      "undefined"
+     ]
+    },
+    {
+     "name": "note",
+     "kinds": [
+      "string",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Order.total",
+   "params": [
+    {
+     "name": "catalogue",
+     "kinds": [
+      "Catalogue"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Desk",
+   "params": [
+    {
+     "name": "catalogue",
+     "kinds": [
+      "Catalogue"
+     ]
+    },
+    {
+     "name": "events",
+     "kinds": [
+      "EventHub"
+     ]
+    },
+    {
+     "name": "options",
+     "kinds": [
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Desk.open",
+   "params": [
+    {
+     "name": "customer",
+     "kinds": [
+      "object",
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Desk.applyCoupon",
+   "params": [
+    {
+     "name": "orderId",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "code",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Desk.place",
+   "params": [
+    {
+     "name": "orderId",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "done",
+     "kinds": [
+      "function"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "orders.js",
+   "fn": "Desk.reserve",
+   "params": [
+    {
+     "name": "order",
+     "kinds": [
+      "Order"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "registry.js",
+   "fn": "Registry",
+   "params": [
+    {
+     "name": "label",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "registry.js",
+   "fn": "Registry.key",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "registry.js",
+   "fn": "Registry.register",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "object",
+      "string"
+     ]
+    },
+    {
+     "name": "value",
+     "kinds": [
+      "number",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "registry.js",
+   "fn": "Registry.alias",
+   "params": [
+    {
+     "name": "alias",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "registry.js",
+   "fn": "Registry.lookup",
+   "params": [
+    {
+     "name": "name",
+     "kinds": [
+      "string"
+     ]
+    },
+    {
+     "name": "otherwise",
+     "kinds": [
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "util.js",
+   "fn": "extend",
+   "params": [
+    {
+     "name": "target",
+     "kinds": [
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "util.js",
+   "fn": "toNumber",
+   "params": [
+    {
+     "name": "value",
+     "kinds": [
+      "number",
+      "string"
+     ]
+    },
+    {
+     "name": "fallback",
+     "kinds": [
+      "number",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "util.js",
+   "fn": "pad",
+   "params": [
+    {
+     "name": "text",
+     "kinds": [
+      "number",
+      "string"
+     ]
+    },
+    {
+     "name": "width",
+     "kinds": [
+      "number"
+     ]
+    },
+    {
+     "name": "ch",
+     "kinds": [
+      "string",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "util.js",
+   "fn": "money",
+   "params": [
+    {
+     "name": "cents",
+     "kinds": [
+      "number"
+     ]
+    },
+    {
+     "name": "currency",
+     "kinds": [
+      "string",
+      "undefined"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "util.js",
+   "fn": "table",
+   "params": [
+    {
+     "name": "rows",
+     "kinds": [
+      "array"
+     ]
+    },
+    {
+     "name": "columns",
+     "kinds": [
+      "array"
+     ]
+    }
+   ]
+  }
+ ],
+ "steps": [
+  {
+   "id": "project-gen",
+   "command": "npx scriptw project-gen main.js --native-any --migrate assume --apply overlay --report write",
+   "ms": 4997,
+   "lines": [
+    "project-gen: record build, 631 sites (889 ms)",
+    "explore: Google Chrome (158.0.8127.109, installed)",
+    "project-gen: catalogue.ts: 27 types kept of 27, in 10 functions; 0 list types left out by the limits",
+    "project-gen: events.ts: 7 types kept of 7, in 3 functions; 2 list types left out by the limits",
+    "project-gen: main.ts: 33 types kept of 35, in 5 functions; 0 list types left out by the limits",
+    "project-gen: orders.ts: 40 types kept of 40, in 10 functions; 0 list types left out by the limits",
+    "project-gen: registry.ts: 14 types kept of 14, in 5 functions; 0 list types left out by the limits",
+    "project-gen: util.ts: 7 types kept of 7, in 3 functions; 0 list types left out by the limits",
+    "project-gen: dynamic sites 1747 -> 711 (and 932 -> 1383 in generated code), fences 0 -> 0 (690 ms)",
+    "project-gen: report .scriptw/gen/report.html",
+    "project-gen: 0 actions, 60/61 functions reached, no-candidates (record 889 ms, explore 866 ms)"
+   ]
+  },
+  {
+   "id": "migrate",
+   "command": "npx scriptw migrate main.js --browser --native-any --level assume --measure",
+   "ms": 1558,
+   "lines": [
+    "events.js:23 [arguments-rest, assume] `arguments` in a function becomes the rest parameter 'args'",
+    "events.js:33 [arguments-rest, assume] `arguments` in a function becomes the rest parameter 'args1'",
+    "orders.js:51 [arguments-rest, exact] `arguments` in a function becomes the rest parameter 'args'",
+    "util.js:4 [arguments-rest, assume] `arguments` in 'extend' becomes the rest parameter 'args'",
+    "4 edits kept, 0 not applied; 2 type checks (the program had 0 diagnostics before)",
+    "compiler: refusals 0 -> 0, dynamic sites 2679 -> 2662"
+   ]
+  },
+  {
+   "id": "build",
+   "command": "npx scriptw build main.js --browser --release --native-any",
+   "ms": 1948,
+   "lines": [
+    "scriptw: 56 of 61 functions take or return a value without a type (the program's own code 56); project-gen ran on 2026-12-11 and its results are in .scriptw/gen (build with --profile .scriptw/gen to use its typed copies)",
+    "scriptw: wrote app.wasm"
+   ]
+  },
+  {
+   "id": "build-profile",
+   "command": "npx scriptw build main.js --browser --release --native-any --profile .scriptw/gen",
+   "ms": 2037,
+   "lines": [
+    "scriptw: 6 typed modules read from .scriptw/gen/src/",
+    "scriptw: wrote app.wasm"
+   ]
+  }
+ ],
+ "run": {
+  "report": {
+   "sitesRecorded": 631,
+   "functions": 61,
+   "reached": 60,
+   "stopped": "no-candidates",
+   "ms": {
+    "record": 889,
+    "explore": 866,
+    "total": 1774
+   }
+  },
+  "sites": 438,
+  "typed": 402,
+  "polymorphic": 36,
+  "classSites": 57
+ },
+ "migrate": {
+  "copies": 6,
+  "leftOut": [],
+  "kept": 128,
+  "classes": 7,
+  "assumptions": [
+   "nothing lists the methods of 'Plant.prototype' (a class's methods are not enumerable)",
+   "nothing lists the methods of 'Seedling.prototype' (a class's methods are not enumerable)",
+   "nothing reads a static of 'Plant' through 'Seedling'",
+   "nothing lists the methods of 'Catalogue.prototype' (a class's methods are not enumerable)",
+   "nothing outside the class stores anything but a string in 'Plant.sku' (the run saw nothing else)",
+   "nothing outside the class stores anything but a string in 'Plant.name' (the run saw nothing else)",
+   "nothing outside the class stores anything but a number in 'Plant.price' (the run saw nothing else)",
+   "nothing outside the class stores anything but a number in 'Plant.stock' (the run saw nothing else)",
+   "every call of 'Plant' passes a string to 'sku' (the run saw nothing else)",
+   "every call of 'Plant' passes a string to 'name' (the run saw nothing else)",
+   "nothing outside the class stores anything but a number in 'Seedling.weeks' (the run saw nothing else)",
+   "every call of 'Seedling' passes a string to 'sku' (the run saw nothing else)",
+   "every call of 'Seedling' passes a string to 'name' (the run saw nothing else)",
+   "nothing stores anything but a Plant in the map 'Catalogue.items' (the run saw nothing else)",
+   "nothing outside the class stores anything but a number in 'Catalogue.count' (the run saw nothing else)",
+   "nothing outside the class stores anything but an EventHub in 'Catalogue.events' (the run saw nothing else)",
+   "every call of 'Catalogue' passes an EventHub to 'events' (the run saw nothing else)",
+   "every call of 'Catalogue.add' passes a Plant to 'plant' (the run saw nothing else)",
+   "'Catalogue.add' answers only Plant (the run saw nothing else)",
+   "every call of 'Catalogue.find' passes a string to 'sku' (the run saw nothing else)",
+   "the 'Catalogue.items' lookup at line 47 finds a value (every one the run made there did)",
+   "the 'Catalogue.items' lookup at line 52 finds a value (every one the run made there did)",
+   "every call of '(anonymous)' passes a Plant to 'p' (the run saw nothing else)",
+   "every call of 'test' passes a Plant to 'p' (the run saw nothing else)",
+   "every call of 'Catalogue.importPrices' passes a string to 'text' (the run saw nothing else)",
+   "'plant' in 'Catalogue.importPrices' holds only Plant or null values (the run saw nothing else)",
+   "'price' in 'Catalogue.importPrices' holds only numbers (the run saw nothing else)",
+   "every call of 'Catalogue.report' passes a string to 'zone' (the run saw nothing else)",
+   "every call of '(anonymous)' passes a string to 'sku' (the run saw nothing else)",
+   "nothing lists the methods of 'EventHub.prototype' (a class's methods are not enumerable)",
+   "nothing reads the function's length (2 before, 0 after)",
+   "nothing reads the function's length (1 before, 0 after)",
+   "nothing outside the class stores anything but a map in 'EventHub.handlers'",
+   "nothing outside the class stores anything but a number in 'EventHub.fired' (the run saw nothing else)",
+   "every call of 'EventHub.on' passes a string to 'name' (the run saw nothing else)",
+   "'EventHub.on' answers only EventHub (the run saw nothing else)",
+   "every call of 'EventHub.once' passes a string to 'name' (the run saw nothing else)",
+   "'EventHub.once' answers only EventHub (the run saw nothing else)",
+   "'EventHub.off' answers only EventHub (the run saw nothing else)",
+   "every call of 'stockUp' passes a catalogue.Catalogue to 'shop' (the run saw nothing else)",
+   "'events' in 'day' holds only EventHub values (the run saw nothing else)",
+   "'shop' in 'day' holds only catalogue.Catalogue values (the run saw nothing else)",
+   "'desk' in 'day' holds only Desk values (the run saw nothing else)",
+   "'a' in 'day' holds only Order values (the run saw nothing else)",
+   "'b' in 'day' holds only Order values (the run saw nothing else)",
+   "'c' in 'day' holds only Order values (the run saw nothing else)",
+   "every call of '(anonymous)' passes an Order to 'order' (the run saw nothing else)",
+   "'changed' in 'day' holds only numbers (the run saw nothing else)",
+   "every call of '(anonymous)' passes a catalogue.Plant to 'p' (the run saw nothing else)",
+   "'(anonymous)' answers only string (the run saw nothing else)",
+   "'cheap' in 'day' holds only numbers (the run saw nothing else)",
+   "every call of '(anonymous)' passes a catalogue.Seedling to 'p' (the run saw nothing else)",
+   "every call of 'season' passes a number to 'days' (the run saw nothing else)",
+   "every call of 'season' passes a number to 'seed' (the run saw nothing else)",
+   "'state' in 'season' holds only numbers (the run saw nothing else)",
+   "every call of 'next' passes a number to 'n' (the run saw nothing else)",
+   "'events' in 'season' holds only EventHub values (the run saw nothing else)",
+   "'shop' in 'season' holds only catalogue.Catalogue values (the run saw nothing else)",
+   "'desk' in 'season' holds only Desk values (the run saw nothing else)",
+   "every call of '(anonymous)' passes a number to 'left' (the run saw nothing else)",
+   "'totals' in 'season' holds only { placed: number",
+   "failed: number",
+   "revenue: number",
+   "weekly: number } values (the run saw nothing else at its keys)",
+   "'order' in 'season' holds only Order values (the run saw nothing else)",
+   "every call of '(anonymous)' passes a number to 'i' (the run saw nothing else)",
+   "'stock' in 'season' holds only numbers (the run saw nothing else)",
+   "nothing lists the methods of 'Order.prototype' (a class's methods are not enumerable)",
+   "nothing lists the methods of 'Desk.prototype' (a class's methods are not enumerable)",
+   "nothing outside the class stores anything but a string in 'Order.id' (the run saw nothing else)",
+   "nothing outside the class stores anything but a { sku: string",
+   "qty: number",
+   "note: string }[] in 'Order.lines'",
+   "nothing outside the class stores anything but a string in 'Order.status' (the run saw nothing else)",
+   "nothing outside the class stores anything but a number in 'Order.discount' (the run saw nothing else)",
+   "every call of 'Order.addLine' passes a string to 'sku' (the run saw nothing else)",
+   "every call of 'Order.addLine' passes a string to 'note' (the run saw nothing else)",
+   "'line' in 'Order.addLine' holds only { sku: string",
+   "note: string } values (the run saw nothing else at its keys)",
+   "every call of 'Order.total' passes a Catalogue to 'catalogue' (the run saw nothing else)",
+   "'sum' in 'Order.total' holds only numbers (the run saw nothing else)",
+   "'plant' in 'Order.total' holds only Plant values (the run saw nothing else)",
+   "'Order.customerName' answers only string (the run saw nothing else)",
+   "nothing outside the class stores anything but a Catalogue in 'Desk.catalogue' (the run saw nothing else)",
+   "nothing outside the class stores anything but an EventHub in 'Desk.events' (the run saw nothing else)",
+   "what 'util.extend' merges over the defaults of 'Desk.options' holds only their keys, each of its default's type",
+   "nothing outside the class stores anything else in it",
+   "nothing stores anything but an Order in the map 'Desk.orders' (the run saw nothing else)",
+   "every call of 'Desk' passes a Catalogue to 'catalogue' (the run saw nothing else)",
+   "every call of 'Desk' passes an EventHub to 'events' (the run saw nothing else)",
+   "'self' in 'Desk' holds only Desk values (the run saw nothing else)",
+   "'Desk.open' answers only Order (the run saw nothing else)",
+   "'order' in 'Desk.open' holds only Order values (the run saw nothing else)",
+   "every call of 'Desk.applyCoupon' passes a string to 'orderId' (the run saw nothing else)",
+   "every call of 'Desk.applyCoupon' passes a string to 'code' (the run saw nothing else)",
+   "'order' in 'Desk.applyCoupon' holds only Order values (the run saw nothing else)",
+   "the 'Desk.orders' lookup at line 62 finds a value (every one the run made there did)",
+   "every call of 'Desk.place' passes a string to 'orderId' (the run saw nothing else)",
+   "'order' in 'Desk.place' holds only Order values (the run saw nothing else)",
+   "the 'Desk.orders' lookup at line 71 finds a value (every one the run made there did)",
+   "'self' in 'Desk.place' holds only Desk values (the run saw nothing else)",
+   "'plant' in '(anonymous)' holds only Plant values (the run saw nothing else)",
+   "every call of 'Desk.reserve' passes an Order to 'order' (the run saw nothing else)",
+   "'plant' in 'Desk.reserve' holds only Plant values (the run saw nothing else)",
+   "'revenue' in 'Desk.summary' holds only numbers (the run saw nothing else)",
+   "'o' in 'Desk.summary' holds only Order values (the run saw nothing else)",
+   "the 'Desk.orders' lookup at line 102 finds a value (every one the run made there did)",
+   "nothing lists the methods of 'Registry.prototype' (a class's methods are not enumerable)",
+   "nothing outside the class stores anything but a string in 'Registry.label' (the run saw nothing else)",
+   "nothing outside the class stores anything but a map in 'Registry.entries'",
+   "nothing stores anything but a string in the map 'Registry.aliases' (the run saw nothing else)",
+   "every call of 'Registry' passes a string to 'label' (the run saw nothing else)",
+   "every call of 'Registry.key' passes a string to 'name' (the run saw nothing else)",
+   "'Registry.key' answers only string (the run saw nothing else)",
+   "the 'Registry.aliases' lookup at line 12 finds a value (every one the run made there did)",
+   "every call of 'Registry.register' passes a number to 'value' (the run saw nothing else)",
+   "'Registry.register' answers only Registry (the run saw nothing else)",
+   "every call of 'Registry.alias' passes a string to 'alias' (the run saw nothing else)",
+   "every call of 'Registry.alias' passes a string to 'name' (the run saw nothing else)",
+   "'Registry.alias' answers only Registry (the run saw nothing else)",
+   "every call of 'Registry.lookup' passes a string to 'name' (the run saw nothing else)",
+   "'Registry.lookup' answers only number (the run saw nothing else)",
+   "nothing reads 'extend''s length (1 before, 0 after)",
+   "every call of 'toNumber' passes a number to 'fallback' (the run saw nothing else)",
+   "'toNumber' answers only number (the run saw nothing else)",
+   "every call of 'pad' passes a number to 'width' (the run saw nothing else)",
+   "every call of 'pad' passes a string to 'ch' (the run saw nothing else)",
+   "'pad' answers only string (the run saw nothing else)",
+   "every call of 'money' passes a number to 'cents' (the run saw nothing else)",
+   "every call of 'money' passes a string to 'currency' (the run saw nothing else)"
+  ],
+  "dynamicSites": {
+   "before": 1747,
+   "after": 711
+  },
+  "rules": {
+   "edits": 4,
+   "dynamicSites": [
+    2679,
+    2662
+   ]
+  }
+ },
+ "tsc": {
+  "version": "5.9.3",
+  "before": {
+   "total": 117,
+   "byCode": {
+    "TS7006": 81,
+    "TS7053": 22,
+    "TS7034": 5,
+    "TS7005": 6,
+    "TS7008": 2,
+    "TS2345": 1
+   },
+   "byFile": {
+    "main.js": 16,
+    "orders.js": 29,
+    "catalogue.js": 32,
+    "events.js": 15,
+    "registry.js": 14,
+    "util.js": 11
+   },
+   "examples": {
+    "TS7006": "Parameter 'sku' implicitly has an 'any' type.",
+    "TS7053": "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type '{}'.",
+    "TS7034": "Variable 'out' implicitly has type 'any[]' in some locations where its type cannot be determined.",
+    "TS7005": "Variable 'test' implicitly has an 'any' type.",
+    "TS7008": "Member 'lines' implicitly has an 'any[]' type.",
+    "TS2345": "Argument of type 'string' is not assignable to parameter of type 'number'."
+   }
+  },
+  "after": {
+   "total": 38,
+   "byCode": {
+    "TS7006": 27,
+    "TS7034": 5,
+    "TS7005": 6
+   },
+   "byFile": {
+    "main.js": 6,
+    "orders.js": 8,
+    "catalogue.js": 14,
+    "events.js": 4,
+    "registry.js": 2,
+    "util.js": 4
+   },
+   "examples": {
+    "TS7006": "Parameter 'priceCents' implicitly has an 'any' type.",
+    "TS7034": "Variable 'out' implicitly has type 'any[]' in some locations where its type cannot be determined.",
+    "TS7005": "Variable 'test' implicitly has an 'any' type."
+   }
+  }
+ },
+ "timing": {
+  "rounds": 9,
+  "browser": "158.0.8127.109",
+  "load": [
+   5.45,
+   8.94,
+   14.58
+  ],
+  "run": {
+   "js": {
+    "min": 17.79,
+    "median": 17.91
+   },
+   "plain": {
+    "min": 57.93,
+    "median": 58.68
+   },
+   "typed": {
+    "min": 24.72,
+    "median": 25.25
+   }
+  },
+  "instantiate": {
+   "plain": {
+    "min": 1.45,
+    "median": 1.49
+   },
+   "typed": {
+    "min": 1.47,
+    "median": 1.52
+   }
+  }
+ },
+ "build": {
+  "js": {
+   "bytes": 9448,
+   "gz": 3819
+  },
+  "plain": {
+   "bytes": 178584,
+   "gz": 47100
+  },
+  "typed": {
+   "bytes": 184604,
+   "gz": 55099
+  },
+  "sameOutput": {
+   "plain": true,
+   "typed": true
+  },
+  "output": [
+   "desk 1.4.2: 7 plants added, 2 prices changed",
+   "  BA-06                    Basil     12    EUR 2.19",
+   "  FE-02                Lady fern      2    EUR 8.90",
+   "  HO-03          Hosta 'Halcyon'      2   EUR 14.75",
+   "  LA-04                 Lavender     15    EUR 6.99",
+   "  OL-07               Olive tree      1   EUR 89.00",
+   "  RO-01            Climbing rose      7   EUR 13.00",
+   "  TO-05      Tomato 'Moneymaker'     30    EUR 2.50",
+   "hardy in zone 5:",
+   "  BA-06                    Basil     12    EUR 2.19",
+   "  FE-02                Lady fern      2    EUR 8.90",
+   "  HO-03          Hosta 'Halcyon'      2   EUR 14.75",
+   "  LA-04                 Lavender     15    EUR 6.99",
+   "  TO-05      Tomato 'Moneymaker'     30    EUR 2.50",
+   "shade: Lady fern (FE-02); Hosta 'Halcyon' (HO-03)",
+   "seedlings: Basil (BA-06), 4 wk; Tomato 'Moneymaker' (TO-05), 5 wk; 4 under EUR 9.00 for zone 5",
+   "receipts: ord-1000 EUR 42.71, ord-1001 EUR 89.00, ord-1002 EUR 47.77 for Brook Gardens #4471 and others",
+   "log:",
+   "  short ord-1001 OL-07",
+   "  failed: short: OL-07",
+   "  bad coupon NOPE on ord-1001",
+   "  low stock OL-07 1",
+   "  low stock HO-03 2",
+   "  low stock FE-02 2",
+   "  first shade order ord-1002 for Cy",
+   "  failed: cannot place ord-1002",
+   "{\"orders\":{\"placed\":3},\"revenue\":17993,\"events\":14,\"notes\":8,\"coupons\":\"coupons: SPRING10 x1, BULB5 x0, FRIENDS-AND-FAMILY x1\"}",
+   "season: 3432 placed, 19 failed, EUR 507875.80, weekly check 247685, stock 202, 837 notes, 2 shade plants"
+  ]
+ }
+}

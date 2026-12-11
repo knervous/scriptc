@@ -1,0 +1,615 @@
+{
+ "schema": "scriptw-profile/2",
+ "root": ".",
+ "scope": "program",
+ "sites": [
+  {
+   "kind": "param",
+   "name": "Base.constructor",
+   "start": 213,
+   "end": 264,
+   "index": 1,
+   "param": "id",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Base.constructor",
+   "type": "int32"
+  },
+  {
+   "kind": "return",
+   "name": "Base.get label",
+   "start": 281,
+   "end": 305,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Base.get label",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "Base.get label",
+   "start": 288,
+   "end": 294,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Base.get label",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "Base.get label",
+   "start": 297,
+   "end": 304,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Base.get label",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "Leaf.constructor",
+   "start": 373,
+   "end": 433,
+   "index": 1,
+   "param": "id",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Leaf.constructor",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "Leaf.constructor",
+   "start": 373,
+   "end": 433,
+   "index": 2,
+   "param": "weight",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Leaf.constructor",
+   "type": "int32"
+  },
+  {
+   "kind": "return",
+   "name": "Leaf.kind",
+   "start": 445,
+   "end": 459,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Leaf.kind",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "Branch.constructor",
+   "start": 501,
+   "end": 584,
+   "index": 2,
+   "param": "children",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Branch.constructor",
+   "type": "array"
+  },
+  {
+   "kind": "param",
+   "name": "Branch.constructor",
+   "start": 501,
+   "end": 584,
+   "index": 1,
+   "param": "id",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "Branch.constructor",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "describe",
+   "start": 836,
+   "end": 948,
+   "index": 0,
+   "param": "x",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "describe",
+   "start": 873,
+   "end": 881,
+   "param": "kind",
+   "op": "call",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 873,
+   "end": 934,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 873,
+   "end": 916,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 873,
+   "end": 903,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 873,
+   "end": 887,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 873,
+   "end": 881,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 884,
+   "end": 887,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "describe",
+   "start": 890,
+   "end": 897,
+   "param": "label",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 890,
+   "end": 897,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "describe",
+   "start": 906,
+   "end": 910,
+   "param": "id",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 906,
+   "end": 910,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "describe",
+   "start": 919,
+   "end": 928,
+   "param": "version",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 919,
+   "end": 928,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "describe",
+   "start": 937,
+   "end": 945,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "describe",
+   "start": 937,
+   "end": 945,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "describe",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "bump",
+   "start": 949,
+   "end": 1051,
+   "index": 1,
+   "param": "by",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "bump",
+   "start": 949,
+   "end": 1051,
+   "index": 0,
+   "param": "x",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "bump",
+   "start": 979,
+   "end": 1005,
+   "param": "version",
+   "op": "set",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "bump",
+   "start": 991,
+   "end": 1000,
+   "param": "version",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "bump",
+   "start": 991,
+   "end": 1000,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "bump",
+   "start": 1003,
+   "end": 1005,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "bump",
+   "start": 1007,
+   "end": 1030,
+   "param": "weight",
+   "op": "set",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "bump",
+   "start": 1018,
+   "end": 1026,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "bump",
+   "start": 1018,
+   "end": 1026,
+   "op": "*",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "bump",
+   "start": 1029,
+   "end": 1030,
+   "op": "*",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "return",
+   "name": "bump",
+   "start": 1032,
+   "end": 1049,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "bump",
+   "start": 1039,
+   "end": 1048,
+   "param": "version",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "bump",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "weigh",
+   "start": 1052,
+   "end": 1163,
+   "index": 0,
+   "param": "list",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "array"
+  },
+  {
+   "kind": "local",
+   "name": "weigh",
+   "start": 1086,
+   "end": 1087,
+   "param": "w",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "weigh",
+   "start": 1109,
+   "end": 1110,
+   "op": "<",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "weigh",
+   "start": 1113,
+   "end": 1124,
+   "param": "length",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "array"
+  },
+  {
+   "kind": "operand",
+   "name": "weigh",
+   "start": 1113,
+   "end": 1124,
+   "op": "<",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "weigh",
+   "start": 1131,
+   "end": 1132,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "weigh",
+   "start": 1136,
+   "end": 1150,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "instance",
+   "classes": [
+    {
+     "kind": "class",
+     "name": "Leaf",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 373
+    },
+    {
+     "kind": "class",
+     "name": "Branch",
+     "file": "fixtures/js-pgo-class-guards-helper.js",
+     "start": 501
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "weigh",
+   "start": 1136,
+   "end": 1150,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  },
+  {
+   "kind": "return",
+   "name": "weigh",
+   "start": 1152,
+   "end": 1161,
+   "file": "fixtures/js-pgo-class-guards-helper.js",
+   "fn": "weigh",
+   "type": "int32"
+  }
+ ],
+ "unreached": []
+}

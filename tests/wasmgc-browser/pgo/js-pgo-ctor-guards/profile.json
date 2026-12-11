@@ -1,0 +1,778 @@
+{
+ "schema": "scriptw-profile/2",
+ "root": ".",
+ "scope": "program",
+ "sites": [
+  {
+   "kind": "param",
+   "name": "Cell",
+   "start": 269,
+   "end": 393,
+   "index": 1,
+   "param": "key",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "Cell",
+   "start": 269,
+   "end": 393,
+   "index": 0,
+   "param": "tag",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "Cell",
+   "start": 299,
+   "end": 313,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "Cell",
+   "start": 319,
+   "end": 333,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "Cell",
+   "start": 339,
+   "end": 368,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "null"
+  },
+  {
+   "kind": "field",
+   "name": "Cell",
+   "start": 351,
+   "end": 368,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "null"
+  },
+  {
+   "kind": "field",
+   "name": "Cell",
+   "start": 374,
+   "end": 388,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "Cell",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "chain",
+   "start": 524,
+   "end": 759,
+   "index": 2,
+   "param": "Kind",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "function"
+  },
+  {
+   "kind": "param",
+   "name": "chain",
+   "start": 524,
+   "end": 759,
+   "index": 0,
+   "param": "n",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "chain",
+   "start": 524,
+   "end": 759,
+   "index": 1,
+   "param": "tag",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "chain",
+   "start": 563,
+   "end": 567,
+   "param": "head",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 593,
+   "end": 594,
+   "op": "-",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 597,
+   "end": 598,
+   "op": "-",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "chain",
+   "start": 627,
+   "end": 628,
+   "param": "c",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 640,
+   "end": 643,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 647,
+   "end": 652,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "chain",
+   "start": 671,
+   "end": 694,
+   "param": "flags",
+   "op": "set",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "chain",
+   "start": 702,
+   "end": 715,
+   "param": "next",
+   "op": "set",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "chain",
+   "start": 743,
+   "end": 755,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walk",
+   "start": 762,
+   "end": 1009,
+   "index": 0,
+   "param": "head",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walk",
+   "start": 792,
+   "end": 795,
+   "param": "sum",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "walk",
+   "start": 801,
+   "end": 805,
+   "param": "keys",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "walk",
+   "start": 825,
+   "end": 826,
+   "param": "x",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 851,
+   "end": 857,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 871,
+   "end": 876,
+   "param": "tag",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 884,
+   "end": 887,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 891,
+   "end": 894,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 906,
+   "end": 913,
+   "param": "flags",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 906,
+   "end": 913,
+   "op": "&",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 916,
+   "end": 917,
+   "op": "&",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 919,
+   "end": 922,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 926,
+   "end": 928,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 936,
+   "end": 939,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 943,
+   "end": 948,
+   "param": "tag",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 943,
+   "end": 948,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 956,
+   "end": 960,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 964,
+   "end": 969,
+   "param": "key",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 964,
+   "end": 969,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 988,
+   "end": 997,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 988,
+   "end": 991,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 994,
+   "end": 997,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 1000,
+   "end": 1004,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "retag",
+   "start": 1012,
+   "end": 1084,
+   "index": 1,
+   "param": "v",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "retag",
+   "start": 1012,
+   "end": 1084,
+   "index": 0,
+   "param": "x",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "retag",
+   "start": 1035,
+   "end": 1044,
+   "param": "tag",
+   "op": "set",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "retag",
+   "start": 1046,
+   "end": 1067,
+   "param": "flags",
+   "op": "set",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "retag",
+   "start": 1056,
+   "end": 1063,
+   "param": "flags",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "retag",
+   "start": 1056,
+   "end": 1063,
+   "op": "|",
+   "side": 0,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "retag",
+   "start": 1066,
+   "end": 1067,
+   "op": "|",
+   "side": 1,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "int32"
+  },
+  {
+   "kind": "return",
+   "name": "retag",
+   "start": 1069,
+   "end": 1082,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "retag",
+   "start": 1076,
+   "end": 1081,
+   "param": "tag",
+   "op": "get",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "retag",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Cell",
+     "file": "fixtures/js-pgo-ctor-guards-helper.js",
+     "start": 269,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 1144,
+   "end": 1193,
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1153,
+   "end": 1157,
+   "param": "Cell",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1159,
+   "end": 1164,
+   "param": "Other",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1166,
+   "end": 1171,
+   "param": "chain",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1173,
+   "end": 1177,
+   "param": "walk",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1179,
+   "end": 1184,
+   "param": "retag",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 1186,
+   "end": 1190,
+   "param": "make",
+   "file": "fixtures/js-pgo-ctor-guards-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  }
+ ],
+ "unreached": []
+}

@@ -2,18 +2,23 @@
 // ordinary JavaScript outside the example, the same in both builds, so the numbers compare like with like:
 //   load        fetch, compile + instantiate (WebAssembly only), and running the example's top level
 //   operations  every toolbar button and row click, timed from the click to the frame that shows its result
-//   frames      animation-frame intervals, and the example's own per-frame work when it reports it (Babylon Lite)
+//   frames      animation-frame intervals, and the example's own per-frame work when it reports it (the 3D examples'
+//               math, and three.js's render call)
 
-type Mode = "js" | "wasm";
+import { sourcePanels } from "./source-panel.ts";
+
+/** js: the bundle; wasm: the release build project-gen typed; before: the plain release build, when the site has it. */
+type Mode = "js" | "wasm" | "before";
 interface Config {
   id: string;
   title: string;
   group: "ui" | "3d";
-  sizes: { js: number; jsGz: number; wasm: number; wasmGz: number };
+  sizes: { js: number; jsGz: number; wasm: number; wasmGz: number; before?: { wasm: number; wasmGz: number } };
   versions: string[];
   scriptwVersion: string;
   build: string;
   typed: boolean;
+  projectGen: boolean;
 }
 interface LoadTiming { fetchMs: number; instantiateMs: number; startMs: number; bytes: number; transfer: number }
 
@@ -22,8 +27,11 @@ const KEY = "scriptw-site-mode";
 const asked = new URLSearchParams(location.search).get("mode");
 let stored: string | null = null;
 try { stored = sessionStorage.getItem(KEY); } catch { /* storage blocked */ }
-const mode: Mode = asked === "js" || asked === "wasm" ? asked : stored === "js" ? "js" : "wasm";
-try { sessionStorage.setItem(KEY, mode); } catch { /* storage blocked */ }
+const mode: Mode = asked === "js" || asked === "wasm" ? asked : asked === "before" && config.sizes.before ? "before" : stored === "js" ? "js" : "wasm";
+// The plain build is a look back, not a choice to keep: other pages open the project-gen build.
+try { sessionStorage.setItem(KEY, mode === "before" ? "wasm" : mode); } catch { /* storage blocked */ }
+const compiled = mode !== "js";
+const shownMode = mode === "before" ? "wasm" : mode;
 
 const $ = <T extends Element>(selector: string): T => document.querySelector(selector) as T;
 const kb = (bytes: number): string => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`);
@@ -41,15 +49,18 @@ for (const link of document.querySelectorAll<HTMLAnchorElement>(".modes a")) {
 }
 for (const id of ["prev", "next"]) {
   const link = document.getElementById(id) as HTMLAnchorElement | null;
-  if (link) link.href = `${link.getAttribute("href")}?mode=${mode}`;
+  if (link) link.href = `${link.getAttribute("href")}?mode=${shownMode}`;
 }
 $<HTMLSelectElement>("#picker").addEventListener("change", (event) => {
-  location.href = `/examples/${(event.target as HTMLSelectElement).value}/?mode=${mode}`;
+  location.href = `/examples/${(event.target as HTMLSelectElement).value}/?mode=${shownMode}`;
 });
 const what = config.versions.length ? config.versions.join(", ") : "no framework";
-$("#stage-label").textContent = `${config.title}${config.versions[0] ? ` · ${config.versions[0].split(" ").pop()}` : ""} · ${mode === "wasm" ? "WebAssembly" : "JavaScript"}`;
-$("#compiled").innerHTML = mode === "wasm"
-  ? `This page runs one WebAssembly module (${kb(config.sizes.wasmGz)} gzipped): the example with ${escapeHtml(what)}, compiled by scriptw ${escapeHtml(config.scriptwVersion)} ${config.typed ? "from the example's TypeScript and the same packages the JavaScript build bundles" : "from the same bundle the JavaScript build ships"}. Only the small page shell around it is JavaScript.`
+$("#stage-label").textContent = `${config.title}${config.versions[0] ? ` · ${config.versions[0].split(" ").pop()}` : ""} · ${mode === "before" ? "WebAssembly before project-gen" : compiled ? "WebAssembly" : "JavaScript"}`;
+const how = config.projectGen ? ", typed by project-gen from a run of the program (below)" : "";
+$("#compiled").innerHTML = mode === "before"
+  ? `This page runs the plain release build (${kb(config.sizes.before?.wasmGz ?? 0)} gzipped): the same program compiled by scriptw ${escapeHtml(config.scriptwVersion)} without project-gen's types, for comparison. The WASM build is the one project-gen typed.`
+  : mode === "wasm"
+  ? `This page runs one WebAssembly module (${kb(config.sizes.wasmGz)} gzipped): the example with ${escapeHtml(what)}, compiled by scriptw ${escapeHtml(config.scriptwVersion)} ${config.typed ? "from the example's TypeScript and the same packages the JavaScript build bundles" : "from the same bundle the JavaScript build ships"}${how}. Only the small page shell around it is JavaScript.`
   : `This page runs the JavaScript bundle (${kb(config.sizes.jsGz)} gzipped): the example with ${escapeHtml(what)}, as a browser normally gets it. Switch to WASM to run the same bundle compiled by scriptw.`;
 
 // ── measurements ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -59,11 +70,13 @@ const ops = new Map<string, number[]>();
 let lastOp: { name: string; ms: number } | null = null;
 const frames: number[] = [];
 const updates: number[] = [];
+const renders: number[] = [];
 const KEEP = 240;
 const push = (list: number[], value: number): void => { list.push(value); if (list.length > KEEP) list.shift(); };
 
 (globalThis as unknown as { __scriptwReport: (kind: string, ms: number) => void }).__scriptwReport = (kind, value) => {
   if (kind === "update") push(updates, value);
+  else if (kind === "render") push(renders, value);
 };
 let last = 0;
 const tick = (t: number): void => { if (last) push(frames, t - last); last = t; requestAnimationFrame(tick); };
@@ -131,11 +144,11 @@ const set = (id: string, html: string): void => {
 };
 function render(): void {
   if (failed) set("headline", `<span class="bad">failed to start</span><br><small>${escapeHtml(failed)}</small>`);
-  else if (load) set("headline", `ready in <b>${ms(load.fetchMs + load.instantiateMs + load.startMs, 0)}</b> · ${kb(load.transfer)} gzipped · ${mode === "wasm" ? "WebAssembly" : "JavaScript"}`);
+  else if (load) set("headline", `ready in <b>${ms(load.fetchMs + load.instantiateMs + load.startMs, 0)}</b> · ${kb(load.transfer)} gzipped · ${mode === "before" ? "WebAssembly, before project-gen" : compiled ? "WebAssembly" : "JavaScript"}`);
   set("load-table", load === null ? "<tr><td>loading…</td></tr>" : [
     `<tr><td>download (gzipped)</td><td>${kb(load.transfer)}</td></tr>`,
-    `<tr><td>${mode === "wasm" ? "fetch + unpack" : "fetch"}</td><td>${ms(load.fetchMs, 0)}</td></tr>`,
-    mode === "wasm" ? `<tr><td>compile + instantiate</td><td>${ms(load.instantiateMs, 0)}</td></tr>` : "",
+    `<tr><td>${compiled ? "fetch + unpack" : "fetch"}</td><td>${ms(load.fetchMs, 0)}</td></tr>`,
+    compiled ? `<tr><td>compile + instantiate</td><td>${ms(load.instantiateMs, 0)}</td></tr>` : "",
     `<tr><td>run top level</td><td>${ms(load.startMs, 0)}</td></tr>`,
   ].join(""));
   if (config.group === "ui") {
@@ -148,6 +161,7 @@ function render(): void {
     `<tr><td>frame interval</td><td>${ms(quantile(frames, 0.5))} / ${ms(quantile(frames, 0.95))}</td></tr>`,
     `<tr><td>frame rate</td><td>${Number.isFinite(fps) ? fps.toFixed(0) : "—"} fps</td></tr>`,
     updates.length ? `<tr><td>per-frame math</td><td>${ms(quantile(updates, 0.5), 2)} / ${ms(quantile(updates, 0.95), 2)}</td></tr>` : "",
+    renders.length ? `<tr><td>render call (CPU)</td><td>${ms(quantile(renders, 0.5), 2)} / ${ms(quantile(renders, 0.95), 2)}</td></tr>` : "",
   ].join(""));
 }
 setInterval(render, 250);
@@ -169,37 +183,22 @@ async function start(): Promise<void> {
   const hostUrl = "/host.js"; // the compiler's browser host, served beside the pages (a runtime import, not bundled)
   const { instantiateWasmGc } = await import(/* @vite-ignore */ hostUrl);
   // The module ships gzipped; the browser's own DecompressionStream unpacks it as it arrives.
-  const response = await fetch(`${base}app.wasm.gz`);
-  if (!response.ok || !response.body) throw new Error(`no ${base}app.wasm.gz`);
+  const file = `${base}${mode === "before" ? "before/" : ""}app.wasm.gz`;
+  const response = await fetch(file);
+  if (!response.ok || !response.body) throw new Error(`no ${file}`);
   const bytes = new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
   const t1 = performance.now();
   const module = await instantiateWasmGc(bytes, { error: (...x: unknown[]) => console.error(...x) });
   const t2 = performance.now();
   await module.main();
-  load = { fetchMs: t1 - t0, instantiateMs: t2 - t1, startMs: performance.now() - t2, bytes: bytes.length, transfer: config.sizes.wasmGz };
+  load = { fetchMs: t1 - t0, instantiateMs: t2 - t1, startMs: performance.now() - t2, bytes: bytes.length, transfer: mode === "before" ? config.sizes.before?.wasmGz ?? 0 : config.sizes.wasmGz };
 }
 start().catch((e: unknown) => {
   failed = String(e instanceof Error ? e.message : e);
   console.error(e);
 });
-(globalThis as unknown as { scriptwSite: unknown }).scriptwSite = { mode, snapshot: () => ({ load, failed, ops: Object.fromEntries(ops), frames: { median: quantile(frames, 0.5) }, updates: { median: quantile(updates, 0.5) } }) };
+(globalThis as unknown as { scriptwSite: unknown }).scriptwSite = { mode, snapshot: () => ({ load, failed, ops: Object.fromEntries(ops), frames: { median: quantile(frames, 0.5), p95: quantile(frames, 0.95) }, updates: { median: quantile(updates, 0.5), p10: quantile(updates, 0.1), count: updates.length }, renders: { median: quantile(renders, 0.5), p10: quantile(renders, 0.1), count: renders.length } }) };
 
-// The source panel: one file shown at a time, and Copy puts the shown file on the clipboard.
-const sourcePanel = document.querySelector<HTMLElement>(".source");
-if (sourcePanel) {
-  const panes = [...sourcePanel.querySelectorAll<HTMLElement>("pre.code")];
-  const tabs = [...sourcePanel.querySelectorAll<HTMLButtonElement>(".source-tabs button")];
-  for (const tab of tabs) tab.addEventListener("click", () => {
-    for (const t of tabs) t.setAttribute("aria-selected", String(t === tab));
-    for (const pane of panes) pane.hidden = pane.dataset["file"] !== tab.dataset["file"];
-  });
-  const copy = sourcePanel.querySelector<HTMLButtonElement>("#source-copy");
-  copy?.addEventListener("click", () => {
-    const shown = panes.find((pane) => !pane.hidden);
-    if (!shown) return;
-    void navigator.clipboard.writeText(shown.textContent ?? "").then(() => {
-      copy.textContent = "Copied";
-      setTimeout(() => { copy.textContent = "Copy"; }, 1200);
-    });
-  });
-}
+// The source panel: one file shown at a time, and Copy puts the shown file on the clipboard (src/source-panel.ts, which
+// the project-gen walkthrough's viewers share).
+sourcePanels();

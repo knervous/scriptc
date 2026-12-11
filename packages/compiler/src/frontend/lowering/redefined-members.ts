@@ -3,7 +3,7 @@
 import { dirname, relative } from "node:path";
 import { BOOL, DYN, F64, STRING, typeKey, type IrExpr, type IrFunction, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { dynUndefinedExpr, varRef } from "../../ir/build.js";
-import { llvmLaneTarget } from "../browser-target.js";
+import { llvmLaneTarget, nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
 import { recordBuildNote } from "../build-notes.js";
 import { typedPortFile } from "../typed-ports.js";
 import { findMethodOn, type ClassInfo } from "./lower-classes.js";
@@ -112,7 +112,7 @@ function callHelper(lowerer: Lowerer, member: IrFunction, loc: SrcLoc): string {
 }
 
 /** Guards the members of every class whose complete prototype view the program builds (reflectClassPrototype), in a program
- * that also defines properties on untyped values: each such member, at entry, asks the view for its member and, when that is
+ * that also defines properties on untyped values or writes them (by name: `names`, the members under those names only): each such member, at entry, asks the view for its member and, when that is
  * no longer the function the view first held, calls it with the instance and the arguments instead. On the LLVM lane the
  * view, once built, is marked (dyn.guardPrototype), and the runtime advances an epoch whenever any marked member changes
  * (dyn.prototypeEpoch). Each member keeps the epoch at which it last found itself unreplaced (%g.%prototype.checked.<class>.
@@ -121,7 +121,7 @@ function callHelper(lowerer: Lowerer, member: IrFunction, loc: SrcLoc): string {
  * when nothing replaced it. So one class's redefinition costs every other guarded member one question, and only a member
  * that was replaced keeps asking. The question and the call are shared helpers, one for all members and one per
  * signature. `guarded` names the members already guarded (one call per dispatch wave). True when it changed any function. */
-export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFunction[], guarded: Set<string>): boolean {
+export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFunction[], guarded: Set<string>, names?: ReadonlySet<string>): boolean {
   let changed = false;
   let byName: Map<string, IrFunction> | undefined;
   const marked = llvmLaneTarget();
@@ -134,7 +134,8 @@ export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFu
     let guardedHere = false;
     for (const member of info.reflectedMembers) {
       const name = `%${info.def.name}.${member.method}`;
-      if (guarded.has(name)) continue;
+      // (A program that only writes untyped values by name: the members under those names.)
+      if (guarded.has(name) || names !== undefined && !names.has(member.key)) continue;
       byName ??= new Map(functions.map((fn) => [fn.name, fn]));
       const fn = byName.get(name);
       if (!fn) continue;
@@ -223,6 +224,18 @@ function markView(lowerer: Lowerer, helperName: string): void {
   init.then.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.guardPrototype", args: [varRef(`%g.${helperName}`, DYN, loc)], type: { kind: "void" }, loc }, loc });
 }
 
+/** A view's answer for a member: the function it holds now under `key` (its value, getter or setter, by `kind`) when that
+ * is not `original`; undefined otherwise. On WasmGC under native dyn the view's own entry is read in place
+ * (dyn.ownMember, a shared helper per kind); elsewhere the shared helper builds the property's descriptor and reads its
+ * field by name, which every guarded call paid for. */
+function question(lowerer: Lowerer, view: IrExpr, key: IrExpr, kind: IrExpr, original: IrExpr, loc: SrcLoc): IrExpr {
+  const constantKey = key.kind === "dynFrom" && key.value.kind === "strLit" ? key.value.value : null;
+  const constantKind = kind.kind === "strLit" ? ["value", "get", "set"].indexOf(kind.value) : -1;
+  return nativeDyn() && wasmGcLaneTarget() && !llvmLaneTarget() && constantKey !== null && constantKind >= 0
+    ? { kind: "libCall", fn: "dyn.ownMember", args: [view, { kind: "strLit", value: constantKey, type: STRING, loc }, { kind: "numLit", value: constantKind, type: F64, loc }, original], type: DYN, loc }
+    : { kind: "call", callee: replacementHelper(lowerer, loc), args: [view, key, kind, original], type: DYN, loc };
+}
+
 /** `if (<view ready>) { r = replacement(view, key, kind, original); if (r is a function) return call(r, this, ...args) }`:
  * the question of one view, and the call of what replaced the member there, over the parameters of `host`. */
 function askView(lowerer: Lowerer, host: IrFunction, member: IrFunction, helperName: string, key: IrExpr, kind: IrExpr, original: IrExpr, loc: SrcLoc): IrStmt {
@@ -232,7 +245,7 @@ function askView(lowerer: Lowerer, host: IrFunction, member: IrFunction, helperN
   const call: IrExpr = { kind: "call", callee: callHelper(lowerer, member, loc), type: member.returnType, loc,
     args: [replacement, lowerer.coerceToExpected(varRef(hostSelf!.localId, hostSelf!.type, loc), DYN), ...rest.map((param) => varRef(param.localId, param.type, loc))] };
   return { kind: "if", cond: varRef(`%g.${helperName}.ready`, BOOL, loc), then: [
-    { kind: "varDecl", localId: local, init: { kind: "call", callee: replacementHelper(lowerer, loc), args: [varRef(`%g.${helperName}`, DYN, loc), key, kind, original], type: DYN, loc }, loc },
+    { kind: "varDecl", localId: local, init: question(lowerer, varRef(`%g.${helperName}`, DYN, loc), key, kind, original, loc), loc },
     { kind: "if", cond: { kind: "dynTest", test: "function", value: replacement, type: BOOL, loc }, then: returned(call, member, loc), else_: null, loc },
   ], else_: null, loc };
 }
@@ -300,8 +313,7 @@ function refreshInherited(lowerer: Lowerer, functions: readonly IrFunction[], ma
       const mine: IrStmt = { kind: "if", cond: { kind: "instanceOf", value: varRef(self.localId, self.type, loc), className: view.def.name, type: BOOL, loc },
         then: returned(call, member, loc), else_: null, loc };
       return { kind: "if", cond: varRef(`%g.${helper}.ready`, BOOL, loc), then: [
-        { kind: "varDecl", localId: local, init: { kind: "call", callee: replacementHelper(lowerer, loc),
-          args: [varRef(`%g.${helper}`, DYN, loc), site.key, site.kind, dynUndefinedExpr(loc)], type: DYN, loc }, loc },
+        { kind: "varDecl", localId: local, init: question(lowerer, varRef(`%g.${helper}`, DYN, loc), site.key, site.kind, dynUndefinedExpr(loc), loc), loc },
         { kind: "if", cond: { kind: "dynTest", test: "function", value: held, type: BOOL, loc }, then: [
           ...(site.shadowed ? [{ kind: "assign", localId: site.shadowed, value: { kind: "boolLit", value: true, type: BOOL, loc }, loc } as IrStmt] : []),
           mine,

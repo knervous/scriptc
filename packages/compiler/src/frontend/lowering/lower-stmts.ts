@@ -5513,8 +5513,9 @@ export function isStrictDelete(node: ts.DeleteExpression): boolean {
       const strict = { kind: "boolLit", value: isStrictDelete(expr), type: BOOL, loc } as const;
       // A dyn receiver may be a class instance, whose added properties live in its property bag
       // (where the class-aware computed and named writes put them): delete there. The helper
-      // answers any other value itself.
-      if (isJsSourceFile(expr.getSourceFile()) && [...lowerer.classes.values()].some(info => !info.def.runtime && info.decl)
+      // answers any other value itself. (TypeScript too, under native dyn: `delete (inst as any).n` removes the field as
+      // the same delete in JavaScript does.)
+      if ((isJsSourceFile(expr.getSourceFile()) || nativeDyn()) && [...lowerer.classes.values()].some(info => !info.def.runtime && info.decl)
         && !(obj.kind === "call" && obj.callee === "%dyn.class.properties")) {
         obj = { kind: "call", callee: classPropertiesHelper(lowerer, loc).name, args: [obj], type: DYN, loc };
       }
@@ -9559,14 +9560,9 @@ function readonlyTupleAsArray(lowerer: Lowerer, node: ts.Expression, shapeId: st
           const shapeId = receiver.type.shapeId;
           const recvRef = (): IrExpr => ({ kind: "varRef", localId: recv.id, type: receiver.type, loc });
           const keys = objectIterOverIndexShape(lowerer, stmt.expression, "keys", receiver.type, rShape, recvRef(), keysT, loc);
-          const guard = (kRef: IrExpr): IrExpr => ({
-            kind: "arrIntrinsic",
-            method: "includes",
-            receiver: { kind: "recordOvfKeys", obj: recvRef(), shapeId, type: keysT, loc },
-            args: [kRef],
-            type: BOOL,
-            loc,
-          });
+          // The key's own lookup: listing every key (an allocation, a sort) to search it made each step linear in the
+          // map's size, and every for-in over a map quadratic (400 keys: 5 µs a key, against 0.08 for a dyn object).
+          const guard = (kRef: IrExpr): IrExpr => ({ kind: "recordOvfHas", obj: recvRef(), shapeId, key: kRef, type: BOOL, loc });
           const loop = lowerForInOverKeys(lowerer, stmt, keys, labels, guard);
           return {
             kind: "block",

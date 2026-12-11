@@ -22,7 +22,9 @@ import { ChromePage } from "./chrome.js";
 import type { BrowserSetting } from "./browser.js";
 import { PACKAGE_SCRIPT, explorePackage } from "./explore-package.js";
 
-export interface ProfileDump { sites: number; data: number[] }
+/** The record build's counters (SITE_SLOTS per site); per site the classes of its first two class slots (`cls`, class
+ * numbers, 0 for none), and each class number's key (`keys[c - 1]`, JSON: kind, name, file, start). */
+export interface ProfileDump { sites: number; data: number[]; cls?: number[]; keys?: string[] }
 
 export interface ExploreOptions {
   url: string;

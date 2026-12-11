@@ -27,6 +27,16 @@ test("arguments-rest: plain parameters become bindings from the rest array, assu
   expect(assume).toBe("function f(...args: any[]) { let a: number = args[0], b = args[1]; return a + b + args.length; }");
 });
 
+test("arguments-rest: an array method borrowed for the arguments reads the rest array directly", () => {
+  expect(run("arguments-rest", "function f(name) { var rest = Array.prototype.slice.call(arguments, 1); return name + rest.length; }", "/virtual/m.js").assume)
+    .toBe("function f(...args) { let name = args[0]; var rest = args.slice(1); return name + rest.length; }");
+  expect(run("arguments-rest", "function note() { return [].join.call(arguments, \" \") + Array.prototype.indexOf.call(arguments, 'x'); }", "/virtual/m.js").exact)
+    .toBe("function note(...args) { return args.join(\" \") + args.indexOf('x'); }");
+  // An arguments read inside the borrowed call's own arguments keeps the borrowed form.
+  expect(run("arguments-rest", "function g() { return Array.prototype.slice.call(arguments, arguments.length - 1); }", "/virtual/m.js").exact)
+    .toBe("function g(...args) { return Array.prototype.slice.call(args, args.length - 1); }");
+});
+
 test("arguments-rest: other uses, nested functions and complex parameters are left alone", () => {
   expect(run("arguments-rest", "function f() { return g(arguments); }").edits).toEqual([]);
   expect(run("arguments-rest", "function f() { return function () { return arguments[0]; }; }").edits.length).toBe(1); // the inner one only

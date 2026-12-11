@@ -1,0 +1,1300 @@
+{
+ "schema": "scriptw-profile/2",
+ "root": ".",
+ "scope": "program",
+ "sites": [
+  {
+   "kind": "param",
+   "name": "Node",
+   "start": 380,
+   "end": 478,
+   "index": 0,
+   "param": "id",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "Node",
+   "start": 380,
+   "end": 478,
+   "index": 1,
+   "param": "weight",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "Node",
+   "start": 408,
+   "end": 420,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "Node",
+   "start": 422,
+   "end": 442,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "Node",
+   "start": 444,
+   "end": 460,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "null"
+  },
+  {
+   "kind": "field",
+   "name": "Node",
+   "start": 462,
+   "end": 475,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "Node",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "chain",
+   "start": 596,
+   "end": 751,
+   "index": 1,
+   "param": "Kind",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "function"
+  },
+  {
+   "kind": "param",
+   "name": "chain",
+   "start": 596,
+   "end": 751,
+   "index": 0,
+   "param": "n",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "chain",
+   "start": 628,
+   "end": 632,
+   "param": "head",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 656,
+   "end": 657,
+   "op": "-",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "chain",
+   "start": 660,
+   "end": 661,
+   "op": "-",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "chain",
+   "start": 684,
+   "end": 685,
+   "param": "x",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "chain",
+   "start": 708,
+   "end": 721,
+   "param": "next",
+   "op": "set",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "chain",
+   "start": 737,
+   "end": 749,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "chain",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walk",
+   "start": 841,
+   "end": 1035,
+   "index": 0,
+   "param": "head",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walk",
+   "start": 876,
+   "end": 877,
+   "param": "x",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walk",
+   "start": 886,
+   "end": 887,
+   "param": "s",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 921,
+   "end": 922,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 926,
+   "end": 930,
+   "param": "id",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 926,
+   "end": 975,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 926,
+   "end": 936,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 926,
+   "end": 930,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 933,
+   "end": 936,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 939,
+   "end": 947,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 939,
+   "end": 947,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 951,
+   "end": 957,
+   "param": "mark",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 981,
+   "end": 1000,
+   "param": "mark",
+   "op": "set",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 990,
+   "end": 996,
+   "param": "mark",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 990,
+   "end": 996,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walk",
+   "start": 999,
+   "end": 1000,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walk",
+   "start": 1010,
+   "end": 1016,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walk",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walkWithGetter",
+   "start": 1036,
+   "end": 1244,
+   "index": 1,
+   "param": "g",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object"
+  },
+  {
+   "kind": "param",
+   "name": "walkWithGetter",
+   "start": 1036,
+   "end": 1244,
+   "index": 0,
+   "param": "head",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walkWithGetter",
+   "start": 1084,
+   "end": 1085,
+   "param": "x",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walkWithGetter",
+   "start": 1094,
+   "end": 1095,
+   "param": "s",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1129,
+   "end": 1130,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithGetter",
+   "start": 1134,
+   "end": 1138,
+   "param": "id",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1134,
+   "end": 1161,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1134,
+   "end": 1144,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1134,
+   "end": 1138,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1141,
+   "end": 1144,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithGetter",
+   "start": 1147,
+   "end": 1155,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1147,
+   "end": 1155,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1167,
+   "end": 1168,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithGetter",
+   "start": 1172,
+   "end": 1178,
+   "param": "tick",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1172,
+   "end": 1178,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1184,
+   "end": 1185,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1189,
+   "end": 1209,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1189,
+   "end": 1192,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithGetter",
+   "start": 1195,
+   "end": 1203,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithGetter",
+   "start": 1195,
+   "end": 1203,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithGetter",
+   "start": 1219,
+   "end": 1225,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithGetter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walkWithValueOf",
+   "start": 1245,
+   "end": 1420,
+   "index": 0,
+   "param": "head",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walkWithValueOf",
+   "start": 1245,
+   "end": 1420,
+   "index": 1,
+   "param": "v",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "walkWithValueOf",
+   "start": 1294,
+   "end": 1295,
+   "param": "x",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walkWithValueOf",
+   "start": 1304,
+   "end": 1305,
+   "param": "s",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1339,
+   "end": 1340,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithValueOf",
+   "start": 1344,
+   "end": 1352,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1344,
+   "end": 1385,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1344,
+   "end": 1368,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1344,
+   "end": 1362,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1344,
+   "end": 1352,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1356,
+   "end": 1361,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1356,
+   "end": 1357,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1360,
+   "end": 1361,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1365,
+   "end": 1368,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithValueOf",
+   "start": 1371,
+   "end": 1379,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkWithValueOf",
+   "start": 1371,
+   "end": 1379,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walkWithValueOf",
+   "start": 1395,
+   "end": 1401,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkWithValueOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "walkConvertingOwn",
+   "start": 1421,
+   "end": 1682,
+   "index": 0,
+   "param": "head",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walkConvertingOwn",
+   "start": 1469,
+   "end": 1470,
+   "param": "x",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "kinds": [
+    "null",
+    "object"
+   ],
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "walkConvertingOwn",
+   "start": 1479,
+   "end": 1480,
+   "param": "s",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1514,
+   "end": 1515,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1519,
+   "end": 1527,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1519,
+   "end": 1533,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1519,
+   "end": 1527,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1530,
+   "end": 1533,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1543,
+   "end": 1547,
+   "param": "id",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1581,
+   "end": 1585,
+   "param": "id",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1610,
+   "end": 1611,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1615,
+   "end": 1623,
+   "param": "weight",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1615,
+   "end": 1647,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1615,
+   "end": 1641,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1615,
+   "end": 1623,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1627,
+   "end": 1634,
+   "param": "extra",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1627,
+   "end": 1640,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "walkConvertingOwn",
+   "start": 1644,
+   "end": 1647,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "walkConvertingOwn",
+   "start": 1657,
+   "end": 1663,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "walkConvertingOwn",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "trainWalks",
+   "start": 2979,
+   "end": 2982,
+   "param": "out",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "trainWalks",
+   "type": "emptyList"
+  },
+  {
+   "kind": "property",
+   "name": "trainWalks",
+   "start": 3095,
+   "end": 3098,
+   "param": "tick",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "trainWalks",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "trainWalks",
+   "start": 3150,
+   "end": 3153,
+   "param": "own",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "trainWalks",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "Node",
+     "file": "fixtures/js-ctor-chain-handoff-helper.js",
+     "start": 380,
+     "end": 478
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "trainWalks",
+   "start": 3223,
+   "end": 3233,
+   "param": "length",
+   "op": "get",
+   "file": "fixtures/js-ctor-chain-handoff-helper.js",
+   "fn": "trainWalks",
+   "type": "array"
+  }
+ ],
+ "unreached": []
+}

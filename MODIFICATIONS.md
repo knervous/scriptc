@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1237 files are modified from that upstream commit and 6866 files are new; 23233 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1237 files are modified from that upstream commit and 6939 files are new; 23233 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -3012,17 +3012,33 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `npm/wasmgc/site/examples/shared/report.ts`
 - `npm/wasmgc/site/examples/shared/rows.ts`
 - `npm/wasmgc/site/examples/solid/main.tsx`
+- `npm/wasmgc/site/examples/three/main.tsx`
+- `npm/wasmgc/site/examples/three/webgpu-only.intrinsics.json`
 - `npm/wasmgc/site/examples/vanilla/main.ts`
 - `npm/wasmgc/site/examples/vue/main.ts`
 - `npm/wasmgc/site/package-lock.json`
 - `npm/wasmgc/site/package.json`
+- `npm/wasmgc/site/project-gen/legacy/catalogue.js`
+- `npm/wasmgc/site/project-gen/legacy/events.js`
+- `npm/wasmgc/site/project-gen/legacy/main.js`
+- `npm/wasmgc/site/project-gen/legacy/orders.js`
+- `npm/wasmgc/site/project-gen/legacy/package.json`
+- `npm/wasmgc/site/project-gen/legacy/registry.js`
+- `npm/wasmgc/site/project-gen/legacy/util.js`
+- `npm/wasmgc/site/project-gen/regen.mjs`
+- `npm/wasmgc/site/project-gen/walkthrough.json`
 - `npm/wasmgc/site/serve.mjs`
 - `npm/wasmgc/site/src/_headers`
 - `npm/wasmgc/site/src/favicon.svg`
 - `npm/wasmgc/site/src/highlight.mjs`
+- `npm/wasmgc/site/src/line-diff.mjs`
 - `npm/wasmgc/site/src/pages.mjs`
 - `npm/wasmgc/site/src/shell.ts`
 - `npm/wasmgc/site/src/site.css`
+- `npm/wasmgc/site/src/source-panel.ts`
+- `npm/wasmgc/site/src/walkthrough-page.ts`
+- `npm/wasmgc/site/src/walkthrough.css`
+- `npm/wasmgc/site/src/walkthrough.mjs`
 - `npm/wasmgc/site/wrangler.toml`
 - `npm/wasmgc/test/browser.mjs`
 - `npm/wasmgc/test/checkout.test.mjs`
@@ -3081,6 +3097,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/backend/llvm/composed-messages.test.ts`
 - `packages/compiler/src/backend/llvm/composed-messages.ts`
 - `packages/compiler/src/backend/llvm/constructor-table.ts`
+- `packages/compiler/src/backend/llvm/dyn-numbers.test.ts`
 - `packages/compiler/src/backend/llvm/dyn-numbers.ts`
 - `packages/compiler/src/backend/llvm/expr-island.ts`
 - `packages/compiler/src/backend/llvm/field-tables.test.ts`
@@ -3157,6 +3174,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/backend/wasmgc/number-shadows.test.ts`
 - `packages/compiler/src/backend/wasmgc/number-shadows.ts`
 - `packages/compiler/src/backend/wasmgc/optional-number.ts`
+- `packages/compiler/src/backend/wasmgc/release-source-paths.test.ts`
 - `packages/compiler/src/backend/wasmgc/scope-env.test.ts`
 - `packages/compiler/src/backend/wasmgc/scope-env.ts`
 - `packages/compiler/src/backend/wasmgc/simd.ts`
@@ -3380,6 +3398,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/native/runtime-typescript.ts`
 - `packages/compiler/src/partial/partial.test.ts`
 - `packages/compiler/src/partial/partial.ts`
+- `packages/compiler/src/profile/assistant.test.ts`
 - `packages/compiler/src/profile/assistant.ts`
 - `packages/compiler/src/profile/browser.ts`
 - `packages/compiler/src/profile/check.test.ts`
@@ -3390,6 +3409,9 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/profile/explore-page.ts`
 - `packages/compiler/src/profile/functions.test.ts`
 - `packages/compiler/src/profile/functions.ts`
+- `packages/compiler/src/profile/observed.test.ts`
+- `packages/compiler/src/profile/observed.ts`
+- `packages/compiler/src/profile/overlay.test.ts`
 - `packages/compiler/src/profile/overlay.ts`
 - `packages/compiler/src/profile/package-program.test.ts`
 - `packages/compiler/src/profile/package-program.ts`
@@ -3401,6 +3423,8 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/profile/refusals.test.ts`
 - `packages/compiler/src/profile/refusals.ts`
 - `packages/compiler/src/profile/report-html.ts`
+- `packages/compiler/src/profile/ts-copy-classes.test.ts`
+- `packages/compiler/src/profile/ts-copy-classes.ts`
 - `packages/compiler/src/profile/ts-copy.test.ts`
 - `packages/compiler/src/profile/ts-copy.ts`
 - `packages/compiler/src/profile/unused-classes.test.ts`
@@ -4692,6 +4716,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/typed-source/cases/a-missing-element-in-a-nullable-variable.ts`
 - `tests/typed-source/cases/buffers-the-platform-makes.ts`
 - `tests/typed-source/cases/calls-keep-their-receiver.ts`
+- `tests/typed-source/cases/class-field-delete.ts`
 - `tests/typed-source/cases/data-without-a-required-number.ts`
 - `tests/typed-source/cases/electron-updater-port.out`
 - `tests/typed-source/cases/electron-updater-port.ts`
@@ -6242,6 +6267,8 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/js-class-extends-comma-list-lib/base.js`
 - `tests/wasmgc-browser/fixtures/js-class-extends-comma-list-lib/classes.js`
 - `tests/wasmgc-browser/fixtures/js-class-extends-comma-list.ts`
+- `tests/wasmgc-browser/fixtures/js-class-field-delete-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-field-delete.ts`
 - `tests/wasmgc-browser/fixtures/js-class-field-reader-front-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-field-reader-front.ts`
 - `tests/wasmgc-browser/fixtures/js-class-instance-delete-helper.js`
@@ -6258,8 +6285,14 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/js-class-method-overrides.ts`
 - `tests/wasmgc-browser/fixtures/js-class-new-any-constructor-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-new-any-constructor.ts`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-computed-writes-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-computed-writes.ts`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-descriptor-routes-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-descriptor-routes.ts`
 - `tests/wasmgc-browser/fixtures/js-class-prototype-descriptors-untyped-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-prototype-descriptors-untyped.ts`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-member-replaced-helper.js`
+- `tests/wasmgc-browser/fixtures/js-class-prototype-member-replaced.ts`
 - `tests/wasmgc-browser/fixtures/js-class-prototype-members-redefined-helper.js`
 - `tests/wasmgc-browser/fixtures/js-class-prototype-members-redefined.ts`
 - `tests/wasmgc-browser/fixtures/js-class-site-flip-helper.js`
@@ -6294,9 +6327,15 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/js-condition-skippable-operand.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-cache-across-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-cache-across-call.ts`
+- `tests/wasmgc-browser/fixtures/js-ctor-cache-conversions-helper.js`
+- `tests/wasmgc-browser/fixtures/js-ctor-cache-conversions.ts`
+- `tests/wasmgc-browser/fixtures/js-ctor-chain-handoff-helper.js`
+- `tests/wasmgc-browser/fixtures/js-ctor-chain-handoff.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-instanceof-modules-helper.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-instanceof-modules-user.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-instanceof-modules.ts`
+- `tests/wasmgc-browser/fixtures/js-ctor-mixed-kind-key-helper.js`
+- `tests/wasmgc-browser/fixtures/js-ctor-mixed-kind-key.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-return-documented-this-helper.js`
 - `tests/wasmgc-browser/fixtures/js-ctor-return-documented-this.ts`
 - `tests/wasmgc-browser/fixtures/js-ctor-return-foreign-helper.js`
@@ -6496,6 +6535,12 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/js-page-state-facade.ts`
 - `tests/wasmgc-browser/fixtures/js-page-symbol-key-write-helper.js`
 - `tests/wasmgc-browser/fixtures/js-page-symbol-key-write.ts`
+- `tests/wasmgc-browser/fixtures/js-pgo-class-guards-helper.js`
+- `tests/wasmgc-browser/fixtures/js-pgo-class-guards.ts`
+- `tests/wasmgc-browser/fixtures/js-pgo-ctor-cache-conversions.ts`
+- `tests/wasmgc-browser/fixtures/js-pgo-ctor-chain-handoff.ts`
+- `tests/wasmgc-browser/fixtures/js-pgo-ctor-guards-helper.js`
+- `tests/wasmgc-browser/fixtures/js-pgo-ctor-guards.ts`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.profile.json`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.ts`
@@ -6507,10 +6552,14 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/js-promise-void-executor.ts`
 - `tests/wasmgc-browser/fixtures/js-proto-literal-helper.js`
 - `tests/wasmgc-browser/fixtures/js-proto-literal.ts`
+- `tests/wasmgc-browser/fixtures/js-prototype-method-call-direct-helper.js`
+- `tests/wasmgc-browser/fixtures/js-prototype-method-call-direct.ts`
 - `tests/wasmgc-browser/fixtures/js-queue-microtask-order-helper.js`
 - `tests/wasmgc-browser/fixtures/js-queue-microtask-order.ts`
 - `tests/wasmgc-browser/fixtures/js-reassigned-var-helper.js`
 - `tests/wasmgc-browser/fixtures/js-reassigned-var.ts`
+- `tests/wasmgc-browser/fixtures/js-record-open-keys-page-helper.js`
+- `tests/wasmgc-browser/fixtures/js-record-open-keys-page.ts`
 - `tests/wasmgc-browser/fixtures/js-sloppy-arguments-unaliased-helper.cjs`
 - `tests/wasmgc-browser/fixtures/js-sloppy-arguments-unaliased.ts`
 - `tests/wasmgc-browser/fixtures/js-spread-call-helper.js`
@@ -7786,6 +7835,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/ts-any-direct-callbacks-helper.js`
 - `tests/wasmgc-browser/fixtures/ts-any-direct-callbacks-holes.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-direct-callbacks.ts`
+- `tests/wasmgc-browser/fixtures/ts-any-empty-object-map.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-number-keys.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-record-accessors.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-rest-callables-helper.js`
@@ -7795,11 +7845,16 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/ts-any-typed-array-callbacks-helper.js`
 - `tests/wasmgc-browser/fixtures/ts-any-typed-array-callbacks.ts`
 - `tests/wasmgc-browser/fixtures/ts-any-typed-eq.ts`
+- `tests/wasmgc-browser/fixtures/ts-array-sort-strings-default.ts`
 - `tests/wasmgc-browser/fixtures/ts-instanceof-js-constructor-helper.js`
 - `tests/wasmgc-browser/fixtures/ts-instanceof-js-constructor.ts`
 - `tests/wasmgc-browser/fixtures/ts-native-any-dyn-update.ts`
 - `tests/wasmgc-browser/fixtures/ts-native-any.ts`
+- `tests/wasmgc-browser/fixtures/ts-prototype-method-call-direct.ts`
 - `tests/wasmgc-browser/fixtures/ts-pure-scalar.ts`
+- `tests/wasmgc-browser/fixtures/ts-record-for-in-presence.ts`
+- `tests/wasmgc-browser/fixtures/ts-record-hasown-scalar-key.ts`
+- `tests/wasmgc-browser/fixtures/ts-record-in-number-key.ts`
 - `tests/wasmgc-browser/fixtures/ts-untyped-shapes-helper.js`
 - `tests/wasmgc-browser/fixtures/ts-untyped-shapes.ts`
 - `tests/wasmgc-browser/fixtures/tu-class-unions.ts`
@@ -7915,6 +7970,7 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/fixtures/unknown-slot-identity.ts`
 - `tests/wasmgc-browser/fixtures/unset-untyped-fields.ts`
 - `tests/wasmgc-browser/fixtures/untagged-union-beside-its-smaller-member.ts`
+- `tests/wasmgc-browser/fixtures/untyped-list-reads.ts`
 - `tests/wasmgc-browser/fixtures/untyped-read-native-class-fields-helper.js`
 - `tests/wasmgc-browser/fixtures/untyped-read-native-class-fields.ts`
 - `tests/wasmgc-browser/fixtures/untyped-view-unset-fields.ts`
@@ -8031,12 +8087,29 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/wasmgc-browser/known-defect.mjs`
 - `tests/wasmgc-browser/known-defect.test.mjs`
 - `tests/wasmgc-browser/make-fixture-profile.mjs`
+- `tests/wasmgc-browser/make-fixture-run.mjs`
 - `tests/wasmgc-browser/node-flags.mjs`
 - `tests/wasmgc-browser/node-flags.test.mjs`
+- `tests/wasmgc-browser/page-imports.mjs`
+- `tests/wasmgc-browser/page-imports.test.mjs`
 - `tests/wasmgc-browser/paged-escape-census.mjs`
+- `tests/wasmgc-browser/pgo/js-pgo-class-guards.train.mjs`
+- `tests/wasmgc-browser/pgo/js-pgo-class-guards/profile.json`
+- `tests/wasmgc-browser/pgo/js-pgo-class-guards/project-gen.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-cache-conversions.train.mjs`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-cache-conversions/profile.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-cache-conversions/project-gen.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-chain-handoff.train.mjs`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-chain-handoff/profile.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-chain-handoff/project-gen.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-guards.train.mjs`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-guards/profile.json`
+- `tests/wasmgc-browser/pgo/js-pgo-ctor-guards/project-gen.json`
+- `tests/wasmgc-browser/pgo/mkconv.py`
 - `tests/wasmgc-browser/prelude.mjs`
 - `tests/wasmgc-browser/record-class-sites.mjs`
 - `tests/wasmgc-browser/release-contract.mjs`
+- `tests/wasmgc-browser/release-paths.test.mjs`
 - `tests/wasmgc-browser/replay-fixes.mjs`
 - `tests/wasmgc-browser/run-wasm.mjs`
 - `tests/wasmgc-browser/slice.mjs`

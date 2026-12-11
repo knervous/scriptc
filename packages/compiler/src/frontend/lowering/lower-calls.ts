@@ -6097,6 +6097,7 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
         // TestContext surface (t.test/t.skip/t.diagnostic), t.assert.*.
         lowerer.lowerTestMethodCall(expr, expr.expression) ??
         lowerer.lowerTimeoutMethodCall(expr, expr.expression) ??
+        lowerClassPrototypeMethodCall(lowerer, expr, expr.expression) ??
         lowerArrayPrototypeBorrowCall(lowerer, expr, expr.expression) ??
         lowerObjectOwnPrototypeCall(lowerer, expr, expr.expression) ??
         lowerObjectPrototypeCall(lowerer, expr, expr.expression) ??
@@ -6998,6 +6999,34 @@ const ARRAY_BORROW_METHODS = new Set([
   "indexOf", "lastIndexOf", "map", "reduce", "reduceRight", "slice", "some",
 ]);
 
+/** `C.prototype.m.call(recv, ...args)` for a class C, where nothing may replace or shadow a method named m
+ * (Lowerer.replaceableMethod: the program only reads such a method through a prototype) and recv is statically an
+ * instance of C or of a class extending it: C's own m (or the one C inherits), called directly on recv, as `super.m()`
+ * is. ES5 code's call of its base's method (`Plant.prototype.label.call(this)`) read the method out of the
+ * prototype's data and called it untyped: 3.4x the time of the direct call on a two-class loop. */
+function lowerClassPrototypeMethodCall(lowerer: Lowerer, call: ts.CallExpression, access: ts.PropertyAccessExpression): IrExpr | null {
+  if (call.questionDotToken || access.questionDotToken || access.name.text !== "call" || call.arguments.length === 0 ||
+      call.arguments.some(ts.isSpreadElement)) return null;
+  const method = access.expression;
+  if (!ts.isPropertyAccessExpression(method) || method.questionDotToken || !ts.isPropertyAccessExpression(method.expression) ||
+      method.expression.questionDotToken || method.expression.name.text !== "prototype") return null;
+  const info = exactClassOfReceiver(lowerer, method.expression.expression);
+  const name = method.name.text;
+  if (!info || info.generic || info.genericInstance || lowerer.replaceableMethod(name) || findGenericMethodOn(lowerer, info, name)) return null;
+  const found = lowerer.findMethodOn(info, name);
+  if (!found || found.sig.abstract || found.declarer.builtinError || found.declarer.def.runtime || found.declarer.builtinEmitter ||
+      found.declarer.builtinStream !== undefined || found.declarer.generic || found.declarer.genericInstance) return null;
+  // The receiver, by its type before it is lowered: an instance of C or of a class extending it.
+  const recvT = lowerer.mapTypeOf(lowerer.typeOf(call.arguments[0]!));
+  if (recvT?.kind !== "object" || !(recvT.className === info.def.name || lowerer.isSubclassOf(recvT.className, info.def.name))) return null;
+  const loc = locOf(call);
+  const receiver = lowerer.lowerExpr(call.arguments[0]!);
+  if (receiver.type.kind !== "object") return null;
+  lowerer.noteEdge(`%${found.declarer.def.name}.${name}`);
+  const args = lowerer.completeArgs(call.arguments.slice(1), found.sig.params, loc, call);
+  return { kind: "call", callee: `%${found.declarer.def.name}.${name}`, args: [lowerer.upcastTo(receiver, found.declarer.def.name), ...args], type: found.sig.ret, loc };
+}
+
 function lowerArrayPrototypeBorrowCall(
   lowerer: Lowerer,
   call: ts.CallExpression,
@@ -7117,8 +7146,14 @@ function lowerObjectOwnCall(
     if (!isSafeToDiscard(effect)) stmts.push({ kind: "exprStmt", expr: effect, loc: locOf(extra) });
   }
   let key: IrExpr | null = keyRef;
+  // A key that may be a symbol or an object takes the untyped path (its property key is the symbol, or what its
+  // toString answers). One of strings, numbers, booleans, null and undefined has its string form (ownPropertyKey), so a
+  // record's own lookup answers it: a parameter widened to `string | undefined` by an unchecked argument (`find(cells[0])`)
+  // kept every `hasOwnProperty.call(map, sku)` in it on the untyped path, an atom interned per call.
+  const scalarKey = keyRef?.type.kind === "union" && (lowerer.unions.get(keyRef.type.unionId)?.arms.every((arm) =>
+    arm.kind === "string" || arm.kind === "f64" || arm.kind === "bool" || isUnitType(arm)) ?? false);
   if (lowerer.dynConvertible(receiverRef.type) && keyRef && (receiverRef.type.kind === "object" || keyRef.type.kind === "symbol" || keyRef.type.kind === "dyn" ||
-      keyRef.type.kind === "union" && lowerer.dynConvertible(keyRef.type))) {
+      keyRef.type.kind === "union" && !scalarKey && lowerer.dynConvertible(keyRef.type))) {
     const result: IrExpr = { kind: "libCall", fn: enumerable ? "dyn.propertyIsEnumerableComputed" : "dyn.hasOwnComputed", args: [lowerer.coerceToExpected(receiverRef, DYN), lowerer.coerceToExpected(keyRef, DYN)], type: BOOL, loc };
     return { kind: "seqExpr", stmts, result, type: BOOL, loc };
   }
@@ -12072,7 +12107,11 @@ export function lowerPromiseMethodCall(lowerer: Lowerer, call: ts.CallExpression
       }
       const descriptorPrimitive = member === "getOwnPropertyDescriptor" && target &&
         (target.type.kind === "bool" || target.type.kind === "f64" || target.type.kind === "string");
-      if (!target || (target.type.kind !== "dyn" && !isUnitType(target.type) && !descriptorPrimitive)) return null;
+      // A class value (`Object.getOwnPropertyDescriptor(Plant, "prototype")`): its own properties as compiled code answers
+      // them (the class dispatch gives `prototype` the class's prototype), where the page's function answered with its
+      // own `prototype`, an object nothing compiled reads.
+      const classValue = member === "getOwnPropertyDescriptor" && target?.type.kind === "classval" && nativeDyn() && lowerer.dynConvertible(target.type);
+      if (!target || (target.type.kind !== "dyn" && !isUnitType(target.type) && !descriptorPrimitive && !classValue)) return null;
       if (target.type.kind !== "dyn") target = { kind: "dynFrom", value: target, type: DYN, loc: locOf(call.arguments[0]!) };
       const key = lowerer.lowerExprExpecting(call.arguments[1]!, DYN);
       if (key.type.kind !== "dyn") return null;

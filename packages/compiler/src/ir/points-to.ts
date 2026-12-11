@@ -626,6 +626,12 @@ function analyzePass(mod: IrModule, opts: PointsToOptions): PointsTo {
         load(a[0]!, k, field(d, "value")); defKey(d, "value"); for (const f of ["writable", "enumerable", "configurable"]) { defKey(d, f); prim(field(d, f), "bool"); }
         return out;
       }
+      case "dyn.ownMember": {
+        const k = x.args[1]?.kind === "strLit" ? x.args[1].value : ANY;
+        each(a[0]!, o => { if (isPage(o)) add(out, "H"); });
+        load(a[0]!, k, out); prim(out, "undef");
+        return out;
+      }
       case "dyn.objectPrototype": add(out, "H:g:Object.prototype"); return out;
       case "error.nodeThrow": return out; // throws
       case "dyn.assignAll": { edge(a[0]!, out); const src = node(); load(a[1]!, ANY, src); copyFields(src, a[0]!); return out; }

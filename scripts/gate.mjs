@@ -23,7 +23,9 @@
 // Suites, by level:
 //   browser         quick + full   tests/wasmgc-browser/domain-gate.mjs: every fixture, each lane's verdicts as gate.mjs
 //                                  would give them (cases share domain programs; content-addressed run caches)
-//   gate-self       quick + full   node --test on the gate's own judging, cache keys, domain planning and pin rule
+//   gate-self       quick + full   node --test on the gate's own judging, cache keys, domain planning and pin rule, and
+//                                  release modules that name no folder of the machine that built them, and what a page
+//                                  loads importing no Node built-in (page-imports.mjs)
 //   units           full           vitest run packages/compiler/src
 //   corpus          full           vitest run tests/harness/differential.test.ts (the native corpus: needs the LLVM
 //                                  helper and the runtime pack for this host, their build:native scripts)
@@ -100,7 +102,7 @@ const suites = [
   },
   {
     name: "gate-self", levels: ["quick", "full"],
-    command: [nodeBin, "--test", "--test-reporter=tap", ...["known-defect", "node-flags", "gate-cache", "domain-plan", "domain-hits", "stale-dist"].map((t) => `tests/wasmgc-browser/${t}.test.mjs`), "tests/jobserver/jobserver.test.mjs", "tests/gate-select/gate-select.test.mjs", "tests/gate-select/node-pin.test.mjs", "tests/gate-select/release-candidate.test.mjs", "tests/electron-gen/notes.test.mjs"],
+    command: [nodeBin, "--test", "--test-reporter=tap", ...["known-defect", "node-flags", "gate-cache", "domain-plan", "domain-hits", "stale-dist", "release-paths", "page-imports"].map((t) => `tests/wasmgc-browser/${t}.test.mjs`), "tests/jobserver/jobserver.test.mjs", "tests/gate-select/gate-select.test.mjs", "tests/gate-select/node-pin.test.mjs", "tests/gate-select/release-candidate.test.mjs", "tests/electron-gen/notes.test.mjs"],
     blocked: () => null,
     parse: (out) => nodeTestSummary(out),
   },

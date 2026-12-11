@@ -8,7 +8,7 @@
  *
  * A JavaScript module can instead have a TypeScript copy (`as`: `x.mts` for `x.mjs`), which a build reads as a file of
  * that name beside the module: TypeScript and the compiler resolve `./x.mjs` to `./x.mts` first, so every import of the
- * module takes the copy and no importer changes.
+ * module takes the copy and no importer changes. The program's entry, which nothing imports, builds from its copy.
  *
  * A copy is used only while its source still hashes as recorded: an edited source compiles as written, and the build
  * names it as stale. `catchesAnnotated` says the copies annotate every catch variable the program reads, so a project with
@@ -59,7 +59,7 @@ export function writeOverlay(out: string, root: string, copies: Map<string, { ba
 
 /** The overlay in a project-gen output directory, as a source rewrite: a source whose text still hashes as its copy's
  * base reads as the copy. Null when the directory has no overlay. `used` and `stale` fill in as the build reads files. */
-export function readOverlay(profileDir: string): { rewrite: (path: string, text: string) => string | undefined; virtual: Map<string, string>; used: Set<string>; stale: Set<string>; fences: number; catchesAnnotated: boolean } | null {
+export function readOverlay(profileDir: string): { rewrite: (path: string, text: string) => string | undefined; virtual: Map<string, string>; copyOf: Map<string, string>; used: Set<string>; stale: Set<string>; fences: number; catchesAnnotated: boolean } | null {
   const out = resolve(profileDir);
   const at = join(out, "overlay.json");
   if (!existsSync(at)) return null;
@@ -69,13 +69,13 @@ export function readOverlay(profileDir: string): { rewrite: (path: string, text:
   const bySource = new Map(m.files.filter((f) => !f.as).map((f) => [resolve(root, f.path), f]));
   const used = new Set<string>(), stale = new Set<string>();
   // TypeScript copies: files beside their modules while each module is unchanged (frontend/input-tracker.ts).
-  const virtual = new Map<string, string>();
+  const virtual = new Map<string, string>(), copyOf = new Map<string, string>();
   for (const f of m.files) {
     if (!f.as) continue;
     const source = resolve(root, f.path);
     let text: string | null = null;
     try { text = readFileSync(source, "utf8"); } catch { text = null; }
-    if (text !== null && sha(text) === f.base) { virtual.set(resolve(root, f.as), readFileSync(join(out, f.copy), "utf8")); used.add(source); }
+    if (text !== null && sha(text) === f.base) { virtual.set(resolve(root, f.as), readFileSync(join(out, f.copy), "utf8")); copyOf.set(source, resolve(root, f.as)); used.add(source); }
     else stale.add(source);
   }
   const seen = new Map<string, string | undefined>();
@@ -91,5 +91,5 @@ export function readOverlay(profileDir: string): { rewrite: (path: string, text:
     seen.set(file, answer);
     return answer;
   };
-  return { rewrite, virtual, used, stale, fences: m.files.reduce((a, f) => a + f.fences, 0), catchesAnnotated: m.catchesAnnotated === true };
+  return { rewrite, virtual, copyOf, used, stale, fences: m.files.reduce((a, f) => a + f.fences, 0), catchesAnnotated: m.catchesAnnotated === true };
 }

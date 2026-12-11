@@ -1,0 +1,81 @@
+/* The project-gen walkthrough page (/project-gen/), on top of site.css. */
+.walkthrough h1 { font-size: clamp(38px, 5.4vw, 62px); }
+.walkthrough code { font-family: var(--mono); font-size: 0.92em; color: #d9dcf0; }
+.provenance { font-size: 12px; color: var(--faint); margin: -6px 0 26px; letter-spacing: 0.02em; }
+.how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 8px; }
+.how article { background: linear-gradient(180deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: 16px; padding: 20px 20px 18px; }
+.how .kicker { font-size: 11px; letter-spacing: 0.18em; color: var(--wasm); text-transform: uppercase; margin: 0 0 8px; }
+.how h3 { font-size: 18px; letter-spacing: -0.015em; margin-bottom: 6px; }
+.how p { color: #b8bdcc; font-size: 14.5px; margin: 0; }
+.part { margin-top: 18px; }
+.part .section-head h2 .num { color: var(--wasm); font-size: 15px; margin-right: 8px; letter-spacing: 0.06em; }
+
+/* the source viewer's Before/After switch, beside its file tabs */
+.source-sides { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+.source-sides button { font-size: 12px; color: var(--muted); background: none; border: 0; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.source-sides button[aria-selected="true"][data-side="before"] { background: var(--js-soft); color: var(--js); }
+.source-sides button[aria-selected="true"][data-side="after"] { background: var(--wasm-soft); color: #cfc6ff; }
+.source pre.code .line { display: inline-block; min-width: 100%; }
+.source pre.code .line.was { background: rgba(241, 212, 76, 0.07); box-shadow: inset 2px 0 0 rgba(241, 212, 76, 0.55); }
+.source pre.code .line.now { background: rgba(143, 125, 255, 0.11); box-shadow: inset 2px 0 0 var(--wasm); }
+.source pre.code .line.added { background: rgba(110, 214, 150, 0.09); box-shadow: inset 2px 0 0 rgba(110, 214, 150, 0.6); }
+
+/* the steps */
+.steps { display: flex; flex-direction: column; gap: 18px; }
+.step { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); padding: 18px 18px 16px; }
+.step-head { display: flex; align-items: baseline; gap: 12px; }
+.step-num { color: var(--wasm); font-size: 13px; border: 1px solid var(--line); border-radius: 7px; padding: 1px 8px; }
+.step h3 { font-size: 18px; letter-spacing: -0.01em; }
+.step-what { color: #c0c4d3; font-size: 15px; margin: 8px 0 12px; max-width: 920px; }
+.step-what b { color: var(--text); }
+.term { border: 1px solid var(--line-soft); border-radius: 10px; background: #0c0d14; overflow: hidden; margin-top: 10px; }
+.term-cmd { display: flex; gap: 8px; padding: 9px 12px; font-size: 13px; color: #e3e5f0; border-bottom: 1px solid var(--line-soft); overflow-x: auto; white-space: nowrap; }
+.term-cmd .prompt { color: var(--wasm); user-select: none; }
+.term-ms { margin-left: auto; color: var(--faint); padding-left: 16px; }
+.term-out { margin: 0; padding: 10px 12px; font-size: 12.5px; line-height: 1.6; color: #a9aec0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.observed { margin-top: 12px; font-size: 14px; }
+.observed summary { cursor: pointer; color: var(--muted); }
+.observed summary:hover { color: var(--text); }
+.observed table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
+.observed th { text-align: left; color: var(--faint); font-weight: normal; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.observed td { padding: 4px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.observed .file { color: var(--faint); }
+.observed .param { display: inline-block; margin-right: 12px; }
+.observed ul { margin: 8px 0 0; padding-left: 18px; color: #b8bdcc; font-size: 13.5px; }
+.kind { color: #c9b8ff; }
+.kind-string { color: #9fdcb0; }
+.kind-number { color: #f3c88a; }
+.kind-object, .kind-function, .kind-array, .kind-Error { color: #8cc8ff; }
+.kind-undefined, .kind-null { color: var(--faint); }
+.bar { color: var(--faint); margin: 0 2px; }
+
+/* the copies, module by module */
+table.files { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
+table.files th { text-align: left; font-weight: normal; color: var(--faint); font-size: 12px; letter-spacing: 0.06em; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+table.files td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+table.files .num, table.errors .num { text-align: right; font-family: var(--mono); }
+.chip { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin: 1px 2px 1px 0; color: #c9cde0; white-space: nowrap; }
+.faint { color: var(--faint); }
+
+/* the outcome */
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.tile { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.tile .label { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.tile b { font: 650 26px/1.2 var(--mono); letter-spacing: -0.02em; }
+.tile b small { font-size: 15px; color: var(--faint); font-weight: 500; }
+.tile span:last-child { font-size: 13px; color: var(--faint); }
+.tile.good b { color: var(--good); }
+.tile.warn b { color: #f3c88a; }
+.outcome { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
+.outcome h3 { font-size: 15px; margin-bottom: 8px; }
+table.errors { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table.errors th { text-align: left; font-weight: normal; color: var(--faint); font-size: 12px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+table.errors td { padding: 5px 8px; border-bottom: 1px solid var(--line-soft); color: #c9cde0; }
+table.errors td.down { color: var(--good); }
+.note { color: var(--muted); font-size: 14px; max-width: 900px; }
+.note code { font-size: 0.9em; }
+
+@media (max-width: 900px) {
+  .how, .outcome { grid-template-columns: 1fr; }
+  .tiles { grid-template-columns: 1fr 1fr; }
+}

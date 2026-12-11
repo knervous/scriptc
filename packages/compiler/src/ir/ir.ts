@@ -1896,6 +1896,10 @@ export interface IrClassDef {
    * bag. Its descriptors preserve presence and insertion order independently
    * of native layout order; field values remain in their native slots. */
   tracksOwnFields?: boolean;
+  /** A tracked TypeScript class whose declared fields are own properties from construction: an instance without a
+   * bag has them all, and its bag gets their presence when it is made (frontend class-dynamic-dispatch.ts
+   * presentFromConstruction). */
+  fieldsFromConstruction?: boolean;
   /** Error subclasses: the field an instance's own `name` follows among its
    * own properties, or null when it precedes every field. Absent when no
    * class of the chain sets `name` during construction, and then an own

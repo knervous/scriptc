@@ -2,7 +2,7 @@
   "name": "scriptw-site",
   "private": true,
   "type": "module",
-  "description": "The scriptw demo site: UI frameworks and Babylon Lite, each built as JavaScript and compiled to WebAssembly by scriptw.",
+  "description": "The scriptw demo site: UI frameworks, Babylon Lite and three.js, each built as JavaScript and compiled to WebAssembly by scriptw.",
   "scripts": {
     "build": "node build.mjs",
     "serve": "node serve.mjs",
@@ -13,6 +13,7 @@
     "@babel/preset-typescript": "7.29.16",
     "@babylonjs/lite": "1.43.0",
     "@scriptw/lui": "file:../../../packages/lui",
+    "@types/three": "0.187.0",
     "babel-preset-solid": "1.9.19",
     "esbuild": "0.25.12",
     "lit": "3.3.3",
@@ -20,6 +21,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "solid-js": "1.9.20",
+    "three": "0.187.0",
     "vue": "3.5.46"
   }
 }

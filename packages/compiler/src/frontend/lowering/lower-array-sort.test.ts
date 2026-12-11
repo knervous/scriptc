@@ -48,10 +48,12 @@ function nestedRedeclarations(body: IrStmt[], refLocals: ReadonlySet<string>): s
 }
 
 test.each([
-  ["sort", false],
-  ["toSorted", true],
-])("%s's helper never redeclares an element local inside its live scope", (_name, copyFirst) => {
-  const fn = buildArraySortFn("%arr.sort.test", STRING, 2, copyFirst, null, loc);
+  ["sort", false, false],
+  ["toSorted", true, false],
+  ["the default string sort", false, true],
+  ["the default string toSorted", true, true],
+])("%s's helper never redeclares an element local inside its live scope", (_name, copyFirst, compact) => {
+  const fn = buildArraySortFn("%arr.sort.test", STRING, 2, copyFirst, null, loc, compact);
   const elementLocals = new Set(fn.locals.filter((l) => l.type.kind === "string").map((l) => l.id));
   expect(elementLocals.size).toBeGreaterThan(0);
   expect(nestedRedeclarations(fn.body, elementLocals)).toEqual([]);

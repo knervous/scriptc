@@ -1,0 +1,8989 @@
+{
+ "schema": "scriptw-profile/2",
+ "root": ".",
+ "scope": "program",
+ "sites": [
+  {
+   "kind": "param",
+   "name": "C0",
+   "start": 577,
+   "end": 637,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C0",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C0",
+   "start": 577,
+   "end": 637,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C0",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C0",
+   "start": 597,
+   "end": 608,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C0",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C0",
+   "start": 610,
+   "end": 621,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C0",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C0",
+   "start": 623,
+   "end": 634,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C0",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C1",
+   "start": 638,
+   "end": 698,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C1",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C1",
+   "start": 638,
+   "end": 698,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C1",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C1",
+   "start": 658,
+   "end": 669,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C1",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C1",
+   "start": 671,
+   "end": 682,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C1",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C1",
+   "start": 684,
+   "end": 695,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C1",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C2",
+   "start": 699,
+   "end": 759,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C2",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C2",
+   "start": 699,
+   "end": 759,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C2",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C2",
+   "start": 719,
+   "end": 730,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C2",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C2",
+   "start": 732,
+   "end": 743,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C2",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C2",
+   "start": 745,
+   "end": 756,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C2",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C3",
+   "start": 760,
+   "end": 820,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C3",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C3",
+   "start": 760,
+   "end": 820,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C3",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C3",
+   "start": 780,
+   "end": 791,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C3",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C3",
+   "start": 793,
+   "end": 804,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C3",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C3",
+   "start": 806,
+   "end": 817,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C3",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C4",
+   "start": 821,
+   "end": 881,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C4",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C4",
+   "start": 821,
+   "end": 881,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C4",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C4",
+   "start": 841,
+   "end": 852,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C4",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C4",
+   "start": 854,
+   "end": 865,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C4",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C4",
+   "start": 867,
+   "end": 878,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C4",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C5",
+   "start": 882,
+   "end": 942,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C5",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C5",
+   "start": 882,
+   "end": 942,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C5",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C5",
+   "start": 902,
+   "end": 913,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C5",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C5",
+   "start": 915,
+   "end": 926,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C5",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C5",
+   "start": 928,
+   "end": 939,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C5",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C6",
+   "start": 943,
+   "end": 1003,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C6",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C6",
+   "start": 943,
+   "end": 1003,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C6",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C6",
+   "start": 963,
+   "end": 974,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C6",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C6",
+   "start": 976,
+   "end": 987,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C6",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C6",
+   "start": 989,
+   "end": 1000,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C6",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C7",
+   "start": 1004,
+   "end": 1064,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C7",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C7",
+   "start": 1004,
+   "end": 1064,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C7",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C7",
+   "start": 1024,
+   "end": 1035,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C7",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C7",
+   "start": 1037,
+   "end": 1048,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C7",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C7",
+   "start": 1050,
+   "end": 1061,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C7",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C8",
+   "start": 1065,
+   "end": 1125,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C8",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C8",
+   "start": 1065,
+   "end": 1125,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C8",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C8",
+   "start": 1085,
+   "end": 1096,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C8",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C8",
+   "start": 1098,
+   "end": 1109,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C8",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C8",
+   "start": 1111,
+   "end": 1122,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C8",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C9",
+   "start": 1126,
+   "end": 1186,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C9",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C9",
+   "start": 1126,
+   "end": 1186,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C9",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C9",
+   "start": 1146,
+   "end": 1157,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C9",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C9",
+   "start": 1159,
+   "end": 1170,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C9",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C9",
+   "start": 1172,
+   "end": 1183,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C9",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C10",
+   "start": 1187,
+   "end": 1251,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C10",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C10",
+   "start": 1187,
+   "end": 1251,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C10",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C10",
+   "start": 1208,
+   "end": 1220,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C10",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C10",
+   "start": 1222,
+   "end": 1234,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C10",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C10",
+   "start": 1236,
+   "end": 1248,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C10",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C11",
+   "start": 1252,
+   "end": 1316,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C11",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C11",
+   "start": 1252,
+   "end": 1316,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C11",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C11",
+   "start": 1273,
+   "end": 1285,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C11",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C11",
+   "start": 1287,
+   "end": 1299,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C11",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C11",
+   "start": 1301,
+   "end": 1313,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C11",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C12",
+   "start": 1317,
+   "end": 1381,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C12",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C12",
+   "start": 1317,
+   "end": 1381,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C12",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C12",
+   "start": 1338,
+   "end": 1350,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C12",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C12",
+   "start": 1352,
+   "end": 1364,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C12",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C12",
+   "start": 1366,
+   "end": 1378,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C12",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C13",
+   "start": 1382,
+   "end": 1446,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C13",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C13",
+   "start": 1382,
+   "end": 1446,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C13",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C13",
+   "start": 1403,
+   "end": 1415,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C13",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C13",
+   "start": 1417,
+   "end": 1429,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C13",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C13",
+   "start": 1431,
+   "end": 1443,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C13",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C14",
+   "start": 1447,
+   "end": 1511,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C14",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C14",
+   "start": 1447,
+   "end": 1511,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C14",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C14",
+   "start": 1468,
+   "end": 1480,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C14",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C14",
+   "start": 1482,
+   "end": 1494,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C14",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C14",
+   "start": 1496,
+   "end": 1508,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C14",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C15",
+   "start": 1512,
+   "end": 1576,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C15",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C15",
+   "start": 1512,
+   "end": 1576,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C15",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C15",
+   "start": 1533,
+   "end": 1545,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C15",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C15",
+   "start": 1547,
+   "end": 1559,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C15",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C15",
+   "start": 1561,
+   "end": 1573,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C15",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "convert15",
+   "start": 1618,
+   "end": 1636,
+   "param": "a15",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "convert15",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "param",
+   "name": "C16",
+   "start": 1640,
+   "end": 1704,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C16",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C16",
+   "start": 1640,
+   "end": 1704,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C16",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C16",
+   "start": 1661,
+   "end": 1673,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C16",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C16",
+   "start": 1675,
+   "end": 1687,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C16",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C16",
+   "start": 1689,
+   "end": 1701,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C16",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "C17",
+   "start": 1705,
+   "end": 1769,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C17",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "C17",
+   "start": 1705,
+   "end": 1769,
+   "index": 0,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C17",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C17",
+   "start": 1726,
+   "end": 1738,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C17",
+   "type": "int32"
+  },
+  {
+   "kind": "field",
+   "name": "C17",
+   "start": 1740,
+   "end": 1752,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C17",
+   "type": "string"
+  },
+  {
+   "kind": "field",
+   "name": "C17",
+   "start": 1754,
+   "end": 1766,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "C17",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "getter",
+   "start": 1805,
+   "end": 1806,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "getter",
+   "start": 1847,
+   "end": 1848,
+   "param": "g",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "getter",
+   "start": 1851,
+   "end": 1895,
+   "param": "configurable",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "boolean"
+  },
+  {
+   "kind": "property",
+   "name": "getter",
+   "start": 1851,
+   "end": 1895,
+   "param": "enumerable",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "boolean"
+  },
+  {
+   "kind": "property",
+   "name": "getter",
+   "start": 1853,
+   "end": 1893,
+   "param": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 1863,
+   "end": 1879,
+   "param": "a0",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 1881,
+   "end": 1891,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "getter",
+   "start": 1903,
+   "end": 1904,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1954,
+   "end": 1955,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 1959,
+   "end": 1963,
+   "param": "a0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1959,
+   "end": 1982,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1959,
+   "end": 1969,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1959,
+   "end": 1963,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1966,
+   "end": 1969,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 1972,
+   "end": 1976,
+   "param": "b0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1972,
+   "end": 1976,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1988,
+   "end": 1989,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 1993,
+   "end": 1996,
+   "param": "x",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 1993,
+   "end": 1996,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2002,
+   "end": 2003,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 2007,
+   "end": 2011,
+   "param": "a0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2007,
+   "end": 2043,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2007,
+   "end": 2030,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2007,
+   "end": 2017,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2007,
+   "end": 2011,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2014,
+   "end": 2017,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 2020,
+   "end": 2024,
+   "param": "b0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2020,
+   "end": 2024,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 2033,
+   "end": 2037,
+   "param": "n0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2033,
+   "end": 2037,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 2049,
+   "end": 2064,
+   "param": "n0",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "getter",
+   "start": 2056,
+   "end": 2060,
+   "param": "n0",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C0",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 577,
+     "end": 637
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2056,
+   "end": 2060,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2063,
+   "end": 2064,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2079,
+   "end": 2080,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "getter",
+   "start": 2083,
+   "end": 2086,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "getter",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "setter",
+   "start": 2155,
+   "end": 2156,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "setter",
+   "start": 2197,
+   "end": 2198,
+   "param": "g",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "setter",
+   "start": 2201,
+   "end": 2259,
+   "param": "configurable",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "boolean"
+  },
+  {
+   "kind": "property",
+   "name": "setter",
+   "start": 2201,
+   "end": 2259,
+   "param": "enumerable",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "boolean"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 2203,
+   "end": 2257,
+   "index": 0,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "property",
+   "name": "setter",
+   "start": 2203,
+   "end": 2257,
+   "param": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 2214,
+   "end": 2231,
+   "param": "extra1",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 2233,
+   "end": 2254,
+   "param": "b1",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "setter",
+   "start": 2267,
+   "end": 2268,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2318,
+   "end": 2319,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2323,
+   "end": 2327,
+   "param": "a1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2323,
+   "end": 2346,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2323,
+   "end": 2333,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2323,
+   "end": 2327,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2330,
+   "end": 2333,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2336,
+   "end": 2340,
+   "param": "b1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2336,
+   "end": 2340,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2352,
+   "end": 2359,
+   "param": "x",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2365,
+   "end": 2366,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2370,
+   "end": 2374,
+   "param": "a1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2370,
+   "end": 2406,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2370,
+   "end": 2393,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2370,
+   "end": 2380,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2370,
+   "end": 2374,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2377,
+   "end": 2380,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2383,
+   "end": 2387,
+   "param": "b1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2383,
+   "end": 2387,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2396,
+   "end": 2400,
+   "param": "n1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2396,
+   "end": 2400,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2412,
+   "end": 2427,
+   "param": "n1",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "setter",
+   "start": 2419,
+   "end": 2423,
+   "param": "n1",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C1",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 638,
+     "end": 698
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2419,
+   "end": 2423,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2426,
+   "end": 2427,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2442,
+   "end": 2443,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "setter",
+   "start": 2446,
+   "end": 2449,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "setter",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "valueOfPlus",
+   "start": 2523,
+   "end": 2524,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "valueOfPlus",
+   "start": 2565,
+   "end": 2566,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "valueOfPlus",
+   "start": 2571,
+   "end": 2629,
+   "param": "valueOf",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 2601,
+   "end": 2616,
+   "param": "a2",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "valueOfPlus",
+   "start": 2639,
+   "end": 2640,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "valueOfPlus",
+   "start": 2647,
+   "end": 2648,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2690,
+   "end": 2691,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2695,
+   "end": 2699,
+   "param": "a2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2695,
+   "end": 2718,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2695,
+   "end": 2705,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2695,
+   "end": 2699,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2702,
+   "end": 2705,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2708,
+   "end": 2712,
+   "param": "b2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2708,
+   "end": 2712,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "kinds": [
+    "string",
+    "undefined"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2724,
+   "end": 2725,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2729,
+   "end": 2734,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2729,
+   "end": 2730,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2733,
+   "end": 2734,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2740,
+   "end": 2741,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2745,
+   "end": 2749,
+   "param": "a2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2745,
+   "end": 2781,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2745,
+   "end": 2768,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2745,
+   "end": 2755,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2745,
+   "end": 2749,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2752,
+   "end": 2755,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2758,
+   "end": 2762,
+   "param": "b2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2758,
+   "end": 2762,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "undefined"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2771,
+   "end": 2775,
+   "param": "n2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2771,
+   "end": 2775,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2787,
+   "end": 2802,
+   "param": "n2",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "valueOfPlus",
+   "start": 2794,
+   "end": 2798,
+   "param": "n2",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C2",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 699,
+     "end": 759
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2794,
+   "end": 2798,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2801,
+   "end": 2802,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2817,
+   "end": 2824,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2817,
+   "end": 2818,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2821,
+   "end": 2824,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfPlus",
+   "start": 2827,
+   "end": 2828,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfPlus",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "valueOfLess",
+   "start": 2898,
+   "end": 2899,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "valueOfLess",
+   "start": 2940,
+   "end": 2941,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "valueOfLess",
+   "start": 2946,
+   "end": 2987,
+   "param": "valueOf",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 2958,
+   "end": 2974,
+   "param": "a3",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "valueOfLess",
+   "start": 2997,
+   "end": 2998,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3048,
+   "end": 3049,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3053,
+   "end": 3057,
+   "param": "a3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3053,
+   "end": 3076,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3053,
+   "end": 3063,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3053,
+   "end": 3057,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3060,
+   "end": 3063,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3066,
+   "end": 3070,
+   "param": "b3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3066,
+   "end": 3070,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3088,
+   "end": 3089,
+   "op": "<",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3092,
+   "end": 3093,
+   "op": "<",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3108,
+   "end": 3109,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3113,
+   "end": 3117,
+   "param": "a3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3113,
+   "end": 3149,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3113,
+   "end": 3136,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3113,
+   "end": 3123,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3113,
+   "end": 3117,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3120,
+   "end": 3123,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3126,
+   "end": 3130,
+   "param": "b3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3126,
+   "end": 3130,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3139,
+   "end": 3143,
+   "param": "n3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3139,
+   "end": 3143,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3155,
+   "end": 3170,
+   "param": "n3",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "valueOfLess",
+   "start": 3162,
+   "end": 3166,
+   "param": "n3",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C3",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 760,
+     "end": 820
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3162,
+   "end": 3166,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3169,
+   "end": 3170,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3185,
+   "end": 3186,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "valueOfLess",
+   "start": 3189,
+   "end": 3192,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "valueOfLess",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "toStringTemplate",
+   "start": 3271,
+   "end": 3272,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toStringTemplate",
+   "start": 3313,
+   "end": 3314,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "toStringTemplate",
+   "start": 3319,
+   "end": 3387,
+   "param": "toString",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 3332,
+   "end": 3349,
+   "param": "extra4",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 3351,
+   "end": 3372,
+   "param": "b4",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toStringTemplate",
+   "start": 3397,
+   "end": 3398,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3448,
+   "end": 3449,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3453,
+   "end": 3457,
+   "param": "a4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3453,
+   "end": 3476,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3453,
+   "end": 3463,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3453,
+   "end": 3457,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3460,
+   "end": 3463,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3466,
+   "end": 3470,
+   "param": "b4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3466,
+   "end": 3470,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3506,
+   "end": 3507,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3511,
+   "end": 3515,
+   "param": "a4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3511,
+   "end": 3547,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3511,
+   "end": 3534,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3511,
+   "end": 3521,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3511,
+   "end": 3515,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3518,
+   "end": 3521,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3524,
+   "end": 3528,
+   "param": "b4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3524,
+   "end": 3528,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3537,
+   "end": 3541,
+   "param": "n4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3537,
+   "end": 3541,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3553,
+   "end": 3568,
+   "param": "n4",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "toStringTemplate",
+   "start": 3560,
+   "end": 3564,
+   "param": "n4",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C4",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 821,
+     "end": 881
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3560,
+   "end": 3564,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3567,
+   "end": 3568,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3583,
+   "end": 3584,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toStringTemplate",
+   "start": 3587,
+   "end": 3590,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toStringTemplate",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "toPrimitive",
+   "start": 3664,
+   "end": 3665,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toPrimitive",
+   "start": 3706,
+   "end": 3707,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 3755,
+   "end": 3770,
+   "param": "a5",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toPrimitive",
+   "start": 3793,
+   "end": 3794,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3844,
+   "end": 3845,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3849,
+   "end": 3853,
+   "param": "a5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3849,
+   "end": 3872,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3849,
+   "end": 3859,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3849,
+   "end": 3853,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3856,
+   "end": 3859,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3862,
+   "end": 3866,
+   "param": "b5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3862,
+   "end": 3866,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "kinds": [
+    "string",
+    "undefined"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3891,
+   "end": 3892,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3896,
+   "end": 3900,
+   "param": "a5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3896,
+   "end": 3932,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3896,
+   "end": 3919,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3896,
+   "end": 3906,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3896,
+   "end": 3900,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3903,
+   "end": 3906,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3909,
+   "end": 3913,
+   "param": "b5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3909,
+   "end": 3913,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "undefined"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3922,
+   "end": 3926,
+   "param": "n5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3922,
+   "end": 3926,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3938,
+   "end": 3953,
+   "param": "n5",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "toPrimitive",
+   "start": 3945,
+   "end": 3949,
+   "param": "n5",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C5",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 882,
+     "end": 942
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3945,
+   "end": 3949,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3952,
+   "end": 3953,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3968,
+   "end": 3969,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toPrimitive",
+   "start": 3972,
+   "end": 3975,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toPrimitive",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "computedKey",
+   "start": 4049,
+   "end": 4050,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "computedKey",
+   "start": 4091,
+   "end": 4092,
+   "param": "o",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "computedKey",
+   "start": 4100,
+   "end": 4101,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "computedKey",
+   "start": 4111,
+   "end": 4112,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "computedKey",
+   "start": 4117,
+   "end": 4161,
+   "param": "toString",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 4130,
+   "end": 4146,
+   "param": "a6",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "computedKey",
+   "start": 4171,
+   "end": 4172,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "computedKey",
+   "start": 4179,
+   "end": 4180,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4222,
+   "end": 4223,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4227,
+   "end": 4231,
+   "param": "a6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4227,
+   "end": 4250,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4227,
+   "end": 4237,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4227,
+   "end": 4231,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4234,
+   "end": 4237,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4240,
+   "end": 4244,
+   "param": "b6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4240,
+   "end": 4244,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4256,
+   "end": 4257,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "lookup",
+   "name": "computedKey",
+   "start": 4261,
+   "end": 4265,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4261,
+   "end": 4265,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4271,
+   "end": 4272,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4276,
+   "end": 4280,
+   "param": "a6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4276,
+   "end": 4312,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4276,
+   "end": 4299,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4276,
+   "end": 4286,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4276,
+   "end": 4280,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4283,
+   "end": 4286,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4289,
+   "end": 4293,
+   "param": "b6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4289,
+   "end": 4293,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4302,
+   "end": 4306,
+   "param": "n6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4302,
+   "end": 4306,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4318,
+   "end": 4333,
+   "param": "n6",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "computedKey",
+   "start": 4325,
+   "end": 4329,
+   "param": "n6",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C6",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 943,
+     "end": 1003
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4325,
+   "end": 4329,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4332,
+   "end": 4333,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4348,
+   "end": 4355,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4348,
+   "end": 4349,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4352,
+   "end": 4355,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "computedKey",
+   "start": 4358,
+   "end": 4359,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "computedKey",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "forOf",
+   "start": 4423,
+   "end": 4424,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "forOf",
+   "start": 4465,
+   "end": 4467,
+   "param": "it",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object"
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 4505,
+   "end": 4665,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 4514,
+   "end": 4662,
+   "param": "next",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 4538,
+   "end": 4555,
+   "param": "extra7",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 4557,
+   "end": 4578,
+   "param": "b7",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 4582,
+   "end": 4660,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 4608,
+   "end": 4609,
+   "param": "value",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 4617,
+   "end": 4622,
+   "param": "done",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "boolean"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 4636,
+   "end": 4645,
+   "param": "value",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "undefined"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 4653,
+   "end": 4657,
+   "param": "done",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "boolean"
+  },
+  {
+   "kind": "local",
+   "name": "forOf",
+   "start": 4677,
+   "end": 4678,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "forOf",
+   "start": 4685,
+   "end": 4686,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4728,
+   "end": 4729,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4733,
+   "end": 4737,
+   "param": "a7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4733,
+   "end": 4756,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4733,
+   "end": 4743,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4733,
+   "end": 4737,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4740,
+   "end": 4743,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4746,
+   "end": 4750,
+   "param": "b7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4746,
+   "end": 4750,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4762,
+   "end": 4789,
+   "param": "done",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4762,
+   "end": 4789,
+   "param": "next",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4762,
+   "end": 4789,
+   "param": "value",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object"
+  },
+  {
+   "kind": "local",
+   "name": "forOf",
+   "start": 4773,
+   "end": 4774,
+   "param": "x",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4782,
+   "end": 4783,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4787,
+   "end": 4788,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4794,
+   "end": 4795,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4799,
+   "end": 4803,
+   "param": "a7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4799,
+   "end": 4835,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4799,
+   "end": 4822,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4799,
+   "end": 4809,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4799,
+   "end": 4803,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4806,
+   "end": 4809,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4812,
+   "end": 4816,
+   "param": "b7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4812,
+   "end": 4816,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4825,
+   "end": 4829,
+   "param": "n7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4825,
+   "end": 4829,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4841,
+   "end": 4856,
+   "param": "n7",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "forOf",
+   "start": 4848,
+   "end": 4852,
+   "param": "n7",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C7",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1004,
+     "end": 1064
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4848,
+   "end": 4852,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4855,
+   "end": 4856,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4871,
+   "end": 4878,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4871,
+   "end": 4872,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4875,
+   "end": 4878,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forOf",
+   "start": 4881,
+   "end": 4882,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forOf",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "spread",
+   "start": 4947,
+   "end": 4948,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "spread",
+   "start": 4989,
+   "end": 4991,
+   "param": "it",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object"
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 5029,
+   "end": 5182,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 5038,
+   "end": 5179,
+   "param": "next",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 5080,
+   "end": 5095,
+   "param": "a8",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 5099,
+   "end": 5177,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 5125,
+   "end": 5126,
+   "param": "value",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 5134,
+   "end": 5139,
+   "param": "done",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "boolean"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 5153,
+   "end": 5162,
+   "param": "value",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "undefined"
+  },
+  {
+   "kind": "property",
+   "name": "<anonymous>",
+   "start": 5170,
+   "end": 5174,
+   "param": "done",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "boolean"
+  },
+  {
+   "kind": "local",
+   "name": "spread",
+   "start": 5194,
+   "end": 5195,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5245,
+   "end": 5246,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5250,
+   "end": 5254,
+   "param": "a8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5250,
+   "end": 5273,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5250,
+   "end": 5260,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5250,
+   "end": 5254,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5257,
+   "end": 5260,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5263,
+   "end": 5267,
+   "param": "b8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5263,
+   "end": 5267,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "kinds": [
+    "string",
+    "undefined"
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5284,
+   "end": 5298,
+   "param": "length",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "numbers"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5304,
+   "end": 5305,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5309,
+   "end": 5313,
+   "param": "a8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5309,
+   "end": 5345,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5309,
+   "end": 5332,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5309,
+   "end": 5319,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5309,
+   "end": 5313,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5316,
+   "end": 5319,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5322,
+   "end": 5326,
+   "param": "b8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5322,
+   "end": 5326,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "undefined"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5335,
+   "end": 5339,
+   "param": "n8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5335,
+   "end": 5339,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5351,
+   "end": 5366,
+   "param": "n8",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "spread",
+   "start": 5358,
+   "end": 5362,
+   "param": "n8",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C8",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1065,
+     "end": 1125
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5358,
+   "end": 5362,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5365,
+   "end": 5366,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5381,
+   "end": 5382,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "spread",
+   "start": 5385,
+   "end": 5388,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "spread",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "forEach",
+   "start": 5458,
+   "end": 5459,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "forEach",
+   "start": 5500,
+   "end": 5504,
+   "param": "list",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "numbers"
+  },
+  {
+   "kind": "local",
+   "name": "forEach",
+   "start": 5521,
+   "end": 5522,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5572,
+   "end": 5573,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5577,
+   "end": 5581,
+   "param": "a9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5577,
+   "end": 5600,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5577,
+   "end": 5587,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5577,
+   "end": 5581,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5584,
+   "end": 5587,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5590,
+   "end": 5594,
+   "param": "b9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5590,
+   "end": 5594,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 5619,
+   "end": 5672,
+   "index": 0,
+   "param": "x",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 5643,
+   "end": 5659,
+   "param": "a9",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5679,
+   "end": 5680,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5684,
+   "end": 5688,
+   "param": "a9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5684,
+   "end": 5720,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5684,
+   "end": 5707,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5684,
+   "end": 5694,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5684,
+   "end": 5688,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5691,
+   "end": 5694,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5697,
+   "end": 5701,
+   "param": "b9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5697,
+   "end": 5701,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5710,
+   "end": 5714,
+   "param": "n9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5710,
+   "end": 5714,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5726,
+   "end": 5741,
+   "param": "n9",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "forEach",
+   "start": 5733,
+   "end": 5737,
+   "param": "n9",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C9",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1126,
+     "end": 1186
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5733,
+   "end": 5737,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5740,
+   "end": 5741,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5756,
+   "end": 5757,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "forEach",
+   "start": 5760,
+   "end": 5763,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "forEach",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "sortComparator",
+   "start": 5840,
+   "end": 5841,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "sortComparator",
+   "start": 5883,
+   "end": 5887,
+   "param": "list",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "numbers"
+  },
+  {
+   "kind": "local",
+   "name": "sortComparator",
+   "start": 5907,
+   "end": 5908,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5958,
+   "end": 5959,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 5963,
+   "end": 5968,
+   "param": "a10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5963,
+   "end": 5988,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5963,
+   "end": 5974,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5963,
+   "end": 5968,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5971,
+   "end": 5974,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 5977,
+   "end": 5982,
+   "param": "b10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 5977,
+   "end": 5982,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 6012,
+   "end": 6083,
+   "index": 0,
+   "param": "a",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 6012,
+   "end": 6083,
+   "index": 1,
+   "param": "b",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 6024,
+   "end": 6042,
+   "param": "extra10",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 6044,
+   "end": 6066,
+   "param": "b10",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6098,
+   "end": 6099,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 6103,
+   "end": 6108,
+   "param": "a10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6103,
+   "end": 6142,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6103,
+   "end": 6128,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6103,
+   "end": 6114,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6103,
+   "end": 6108,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6111,
+   "end": 6114,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 6117,
+   "end": 6122,
+   "param": "b10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6117,
+   "end": 6122,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 6131,
+   "end": 6136,
+   "param": "n10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6131,
+   "end": 6136,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 6148,
+   "end": 6165,
+   "param": "n10",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "sortComparator",
+   "start": 6156,
+   "end": 6161,
+   "param": "n10",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C10",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1187,
+     "end": 1251
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6156,
+   "end": 6161,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6164,
+   "end": 6165,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6180,
+   "end": 6181,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "sortComparator",
+   "start": 6184,
+   "end": 6187,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "sortComparator",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "jsonReplacer",
+   "start": 6262,
+   "end": 6263,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "jsonReplacer",
+   "start": 6305,
+   "end": 6309,
+   "param": "data",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "jsonReplacer",
+   "start": 6317,
+   "end": 6318,
+   "param": "a",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "jsonReplacer",
+   "start": 6328,
+   "end": 6329,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6379,
+   "end": 6380,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6384,
+   "end": 6389,
+   "param": "a11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6384,
+   "end": 6409,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6384,
+   "end": 6395,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6384,
+   "end": 6389,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6392,
+   "end": 6395,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6398,
+   "end": 6403,
+   "param": "b11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6398,
+   "end": 6403,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "kinds": [
+    "string",
+    "undefined"
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6420,
+   "end": 6509,
+   "param": "length",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 6441,
+   "end": 6501,
+   "index": 0,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 6441,
+   "end": 6501,
+   "index": 1,
+   "param": "v",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "kinds": [
+    "int32",
+    "object"
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 6472,
+   "end": 6488,
+   "param": "a11",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 6490,
+   "end": 6499,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "kinds": [
+    "int32",
+    "object"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6515,
+   "end": 6516,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6520,
+   "end": 6525,
+   "param": "a11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6520,
+   "end": 6559,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6520,
+   "end": 6545,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6520,
+   "end": 6531,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6520,
+   "end": 6525,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6528,
+   "end": 6531,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6534,
+   "end": 6539,
+   "param": "b11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6534,
+   "end": 6539,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "undefined"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6548,
+   "end": 6553,
+   "param": "n11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6548,
+   "end": 6553,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6565,
+   "end": 6582,
+   "param": "n11",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "jsonReplacer",
+   "start": 6573,
+   "end": 6578,
+   "param": "n11",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C11",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1252,
+     "end": 1316
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6573,
+   "end": 6578,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6581,
+   "end": 6582,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6597,
+   "end": 6598,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "jsonReplacer",
+   "start": 6601,
+   "end": 6604,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "jsonReplacer",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "toJSON",
+   "start": 6673,
+   "end": 6674,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toJSON",
+   "start": 6716,
+   "end": 6720,
+   "param": "data",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "toJSON",
+   "start": 6725,
+   "end": 6767,
+   "param": "toJSON",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 6736,
+   "end": 6754,
+   "param": "a12",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "toJSON",
+   "start": 6777,
+   "end": 6778,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6828,
+   "end": 6829,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6833,
+   "end": 6838,
+   "param": "a12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6833,
+   "end": 6858,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6833,
+   "end": 6844,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6833,
+   "end": 6838,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6841,
+   "end": 6844,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6847,
+   "end": 6852,
+   "param": "b12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6847,
+   "end": 6852,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6902,
+   "end": 6903,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6907,
+   "end": 6912,
+   "param": "a12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6907,
+   "end": 6946,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6907,
+   "end": 6932,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6907,
+   "end": 6918,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6907,
+   "end": 6912,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6915,
+   "end": 6918,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6921,
+   "end": 6926,
+   "param": "b12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6921,
+   "end": 6926,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6935,
+   "end": 6940,
+   "param": "n12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6935,
+   "end": 6940,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6952,
+   "end": 6969,
+   "param": "n12",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "toJSON",
+   "start": 6960,
+   "end": 6965,
+   "param": "n12",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C12",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1317,
+     "end": 1381
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6960,
+   "end": 6965,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6968,
+   "end": 6969,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6984,
+   "end": 6985,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "toJSON",
+   "start": 6988,
+   "end": 6991,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "toJSON",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "throwCaught",
+   "start": 7065,
+   "end": 7066,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "throwCaught",
+   "start": 7108,
+   "end": 7112,
+   "param": "boom",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "boom",
+   "start": 7123,
+   "end": 7141,
+   "param": "extra13",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "boom",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "boom",
+   "start": 7143,
+   "end": 7165,
+   "param": "b13",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "boom",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "throwCaught",
+   "start": 7198,
+   "end": 7199,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7249,
+   "end": 7250,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7254,
+   "end": 7259,
+   "param": "a13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7254,
+   "end": 7279,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7254,
+   "end": 7265,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7254,
+   "end": 7259,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7262,
+   "end": 7265,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7268,
+   "end": 7273,
+   "param": "b13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7268,
+   "end": 7273,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7327,
+   "end": 7328,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7332,
+   "end": 7337,
+   "param": "a13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7332,
+   "end": 7371,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7332,
+   "end": 7357,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7332,
+   "end": 7343,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7332,
+   "end": 7337,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7340,
+   "end": 7343,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7346,
+   "end": 7351,
+   "param": "b13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7346,
+   "end": 7351,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7360,
+   "end": 7365,
+   "param": "n13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7360,
+   "end": 7365,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7377,
+   "end": 7394,
+   "param": "n13",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "throwCaught",
+   "start": 7385,
+   "end": 7390,
+   "param": "n13",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C13",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1382,
+     "end": 1446
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7385,
+   "end": 7390,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7393,
+   "end": 7394,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7409,
+   "end": 7410,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwCaught",
+   "start": 7413,
+   "end": 7416,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwCaught",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "proxyGet",
+   "start": 7487,
+   "end": 7488,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "proxyGet",
+   "start": 7530,
+   "end": 7531,
+   "param": "p",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "other"
+  },
+  {
+   "kind": "property",
+   "name": "proxyGet",
+   "start": 7549,
+   "end": 7550,
+   "param": "x",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 7556,
+   "end": 7619,
+   "index": 1,
+   "param": "k",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "string"
+  },
+  {
+   "kind": "param",
+   "name": "<anonymous>",
+   "start": 7556,
+   "end": 7619,
+   "index": 0,
+   "param": "o",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object"
+  },
+  {
+   "kind": "property",
+   "name": "proxyGet",
+   "start": 7556,
+   "end": 7619,
+   "param": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 7587,
+   "end": 7603,
+   "param": "a14",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "return",
+   "name": "<anonymous>",
+   "start": 7605,
+   "end": 7617,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "lookup",
+   "name": "<anonymous>",
+   "start": 7612,
+   "end": 7616,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "proxyGet",
+   "start": 7630,
+   "end": 7631,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "proxyGet",
+   "start": 7638,
+   "end": 7639,
+   "param": "t",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7681,
+   "end": 7682,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7686,
+   "end": 7691,
+   "param": "a14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7686,
+   "end": 7711,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7686,
+   "end": 7697,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7686,
+   "end": 7691,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7694,
+   "end": 7697,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7700,
+   "end": 7705,
+   "param": "b14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7700,
+   "end": 7705,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "kinds": [
+    "string",
+    "undefined"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7717,
+   "end": 7718,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7722,
+   "end": 7725,
+   "param": "x",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "other"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7722,
+   "end": 7725,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7731,
+   "end": 7732,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7736,
+   "end": 7741,
+   "param": "a14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7736,
+   "end": 7775,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7736,
+   "end": 7761,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7736,
+   "end": 7747,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7736,
+   "end": 7741,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "number"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7744,
+   "end": 7747,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7750,
+   "end": 7755,
+   "param": "b14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7750,
+   "end": 7755,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "undefined"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7764,
+   "end": 7769,
+   "param": "n14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7764,
+   "end": 7769,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7781,
+   "end": 7798,
+   "param": "n14",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "proxyGet",
+   "start": 7789,
+   "end": 7794,
+   "param": "n14",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C14",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1447,
+     "end": 1511
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7789,
+   "end": 7794,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7797,
+   "end": 7798,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7813,
+   "end": 7820,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7813,
+   "end": 7814,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7817,
+   "end": 7820,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "proxyGet",
+   "start": 7823,
+   "end": 7824,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "proxyGet",
+   "type": "int32"
+  },
+  {
+   "kind": "local",
+   "name": "awaited",
+   "start": 7896,
+   "end": 7897,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "awaited",
+   "start": 7937,
+   "end": 7938,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 7981,
+   "end": 7982,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 7986,
+   "end": 7991,
+   "param": "a15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 7986,
+   "end": 8011,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 7986,
+   "end": 7997,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 7986,
+   "end": 7991,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 7994,
+   "end": 7997,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8000,
+   "end": 8005,
+   "param": "b15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8000,
+   "end": 8005,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8040,
+   "end": 8041,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8045,
+   "end": 8050,
+   "param": "a15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8045,
+   "end": 8084,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8045,
+   "end": 8070,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8045,
+   "end": 8056,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8045,
+   "end": 8050,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8053,
+   "end": 8056,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8059,
+   "end": 8064,
+   "param": "b15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8059,
+   "end": 8064,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8073,
+   "end": 8078,
+   "param": "n15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8073,
+   "end": 8078,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8090,
+   "end": 8107,
+   "param": "n15",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "awaited",
+   "start": 8098,
+   "end": 8103,
+   "param": "n15",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C15",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1512,
+     "end": 1576
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8098,
+   "end": 8103,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8106,
+   "end": 8107,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8122,
+   "end": 8123,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "awaited",
+   "start": 8126,
+   "end": 8129,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "awaited",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "microtask",
+   "start": 8197,
+   "end": 8198,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "microtask",
+   "start": 8238,
+   "end": 8239,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8282,
+   "end": 8283,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8287,
+   "end": 8292,
+   "param": "a16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8287,
+   "end": 8312,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8287,
+   "end": 8298,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8287,
+   "end": 8292,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "kinds": [
+    "int32",
+    "string"
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8295,
+   "end": 8298,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8301,
+   "end": 8306,
+   "param": "b16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8301,
+   "end": 8306,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "<anonymous>",
+   "start": 8349,
+   "end": 8367,
+   "param": "a16",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "<anonymous>",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8389,
+   "end": 8390,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8394,
+   "end": 8399,
+   "param": "a16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8394,
+   "end": 8433,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8394,
+   "end": 8419,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8394,
+   "end": 8405,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8394,
+   "end": 8399,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8402,
+   "end": 8405,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8408,
+   "end": 8413,
+   "param": "b16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8408,
+   "end": 8413,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8422,
+   "end": 8427,
+   "param": "n16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8422,
+   "end": 8427,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "int32"
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8439,
+   "end": 8456,
+   "param": "n16",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "microtask",
+   "start": 8447,
+   "end": 8452,
+   "param": "n16",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C16",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1640,
+     "end": 1704
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8447,
+   "end": 8452,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8455,
+   "end": 8456,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8471,
+   "end": 8472,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "microtask",
+   "start": 8475,
+   "end": 8478,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "microtask",
+   "type": "string"
+  },
+  {
+   "kind": "local",
+   "name": "throwAroundLoop",
+   "start": 8546,
+   "end": 8547,
+   "param": "c",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "throwAroundLoop",
+   "start": 8589,
+   "end": 8593,
+   "param": "boom",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "function"
+  },
+  {
+   "kind": "member",
+   "name": "boom",
+   "start": 8604,
+   "end": 8622,
+   "param": "a17",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "boom",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "local",
+   "name": "throwAroundLoop",
+   "start": 8655,
+   "end": 8656,
+   "param": "s",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8711,
+   "end": 8712,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8716,
+   "end": 8721,
+   "param": "a17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8716,
+   "end": 8741,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8716,
+   "end": 8727,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8716,
+   "end": 8721,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8724,
+   "end": 8727,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8730,
+   "end": 8735,
+   "param": "b17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8730,
+   "end": 8735,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8776,
+   "end": 8793,
+   "param": "n17",
+   "op": "set",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8784,
+   "end": 8789,
+   "param": "n17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8784,
+   "end": 8789,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8792,
+   "end": 8793,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8817,
+   "end": 8818,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8822,
+   "end": 8831,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8837,
+   "end": 8838,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8842,
+   "end": 8847,
+   "param": "a17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8842,
+   "end": 8875,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8842,
+   "end": 8867,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8842,
+   "end": 8853,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8842,
+   "end": 8847,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8850,
+   "end": 8853,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8856,
+   "end": 8861,
+   "param": "b17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8856,
+   "end": 8861,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "member",
+   "name": "throwAroundLoop",
+   "start": 8870,
+   "end": 8875,
+   "param": "n17",
+   "op": "get",
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "object",
+   "classes": [
+    {
+     "kind": "function",
+     "name": "C17",
+     "file": "fixtures/js-ctor-cache-conversions-helper.js",
+     "start": 1705,
+     "end": 1769
+    }
+   ]
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8870,
+   "end": 8875,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "int32"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8886,
+   "end": 8887,
+   "op": "+",
+   "side": 0,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  },
+  {
+   "kind": "operand",
+   "name": "throwAroundLoop",
+   "start": 8890,
+   "end": 8893,
+   "op": "+",
+   "side": 1,
+   "file": "fixtures/js-ctor-cache-conversions-helper.js",
+   "fn": "throwAroundLoop",
+   "type": "string"
+  }
+ ],
+ "unreached": []
+}

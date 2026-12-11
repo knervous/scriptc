@@ -10,10 +10,11 @@ import { alwaysReturns } from "../../ir/control-flow.js";
 import { everyStmtList, transformExpr, transformStmtList } from "../../ir/traverse.js";
 import { dynUndefinedExpr, PoisonError, type Lowerer } from "./lowerer.js";
 import { erasedGenericInstance, implicitDefaultInstance, type ParamShape } from "./lower-calls.js";
+import { classExtraFieldsOf } from "./lower-classes.js";
 import { accessorCall, classValueRef, findGenericMethodOn, findGenericStaticOn, findMethodOn, findStaticOn, genericOverrideBelow, upcastTo, type ClassInfo } from "./lower-classes.js";
 import { classPrototypeData, hasClassPrototypeData, reflectClassPrototype } from "./class-prototypes.js";
 import { errorPropertyRead, errorPropertyWrite, errorToStringCall, errorToStringMethod, refreshErrorPropertyDispatch, refreshErrorMethodDispatch } from "./error-methods.js";
-import { GeneratorDynamicDispatch } from "./generator-dynamic-dispatch.js";
+import { GeneratorDynamicDispatch, numberKey } from "./generator-dynamic-dispatch.js";
 import { BAG_LOCAL, FIELD_LOCAL, getterAlone, keyArgument, methodAssignment, plainField, probeKeyTable, readKeyTable, slotProbeTable, slotReadTable, slotWriteTable, STORED_LOCAL, storesRecordedByTable, writeKeyTable } from "./class-key-tables.js";
 import { boxedAsItsClass, classMethodValue, erasableGenericMethod, reflectedClassStaticMethodValue, refreshClassMethodValueSelections, untypedStaticValue } from "./class-method-values.js";
 import { classStaticData } from "./class-static-data.js";
@@ -294,6 +295,24 @@ const mentionsThis = (node: ts.Node): boolean => {
 type DefinedRecord = { owner: string; call: ts.CallExpression; configurable: boolean };
 type ConstructedFields = { fields: Map<string, string>; tight: boolean; defined: Map<string, DefinedRecord> ; readonly overridden: Set<string>};
 const definedAtConstruction = new WeakMap<Lowerer, Map<string, ConstructedFields | null>>();
+/** TypeScript classes that track their fields' presence (tracksOwnFields: a `declare` field, or a field untyped code
+ * deletes) and whose declared fields are own properties from construction, as TypeScript defines them (`declare` fields
+ * aside): the property bag gets their presence when it is created, in declaration order before anything added, instead
+ * of at each constructor write. An instance that never reaches untyped code has no bag and pays nothing; a write records
+ * presence again only on an instance that has a bag, once a delete has run (a delete makes the bag). */
+const presentFromConstruction = new WeakMap<Lowerer, Set<string>>();
+/** The fields `className`'s instances have from construction (presentFromConstruction), in creation order, or null. */
+function fieldsFromConstruction(lowerer: Lowerer, className: string, loc: SrcLoc): string[] | null {
+  if (!presentFromConstruction.get(lowerer)?.has(className)) return null;
+  const info = lowerer.classes.get(className);
+  if (!info) return null;
+  const extra = new Set<string>();
+  for (let at: ClassInfo | null = info; at; at = at.base ?? null) {
+    if (at.decl) for (const field of classExtraFieldsOf(lowerer, at.def.name, at.decl)) extra.add(field.name);
+  }
+  return [...info.fields.keys()].filter((name) => isClassOwnEnumerableFieldName(name) && !extra.has(name) &&
+    !freshDeclareField(lowerer, className, name) && symbolMemberKey(lowerer, info, name, loc) === null);
+}
 /** The JavaScript class whose construction defines `field` on every instance of `className`, kept as an own property
  * until a delete runs, or null.
  *
@@ -495,6 +514,24 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
     const root = rootDefinedField(lowerer, className, field);
     return root !== null && (native || fnName !== `%${root}.constructor`);
   };
+  const fromConstruction = new Map<string, string[] | null>();
+  const constructionFields = (className: string): string[] | null => {
+    if (!fromConstruction.has(className)) fromConstruction.set(className, fieldsFromConstruction(lowerer, className, loc));
+    return fromConstruction.get(className)!;
+  };
+  // A field the instance has from construction: present unless deleted, which made the bag (presentFromConstruction).
+  const restoredOnBag = (receiver: IrExpr, className: string, field: string, statement: IrStmt, at: SrcLoc): IrStmt | null =>
+    constructionFields(className)?.includes(field) && lowerer.classes.get(className)?.fields.has(PROPERTY_BAG) ? {
+      kind: "if", cond: { kind: "logical", op: "&&", left: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc: at },
+        right: { kind: "unary", op: "!", operand: { kind: "dynTest", test: "undefined",
+          value: { kind: "fieldGet", obj: receiver, className, field: PROPERTY_BAG, type: DYN, loc: at }, type: BOOL, loc: at }, type: BOOL, loc: at },
+        type: BOOL, loc: at }, then: [statement], else_: null, loc: at } : null;
+  const ownUndefined = (bag: IrExpr, field: string, at: SrcLoc): IrStmt => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.defineProperty", args: [bag,
+    lowerer.coerceToExpected({ kind: "strLit", value: field, type: STRING, loc: at }, DYN), { kind: "dynObjLit", fields: [
+      { key: { kind: "strLit", value: "value", type: STRING, loc: at }, value: dynUndefinedExpr(at) },
+      ...["writable", "enumerable", "configurable"].map((key) => ({ key: { kind: "strLit" as const, value: key, type: STRING, loc: at },
+        value: lowerer.coerceToExpected({ kind: "boolLit", value: true, type: BOOL, loc: at }, DYN) })),
+    ], type: DYN, loc: at }], type: DYN, loc: at }, loc: at });
   for (const fn of functions) {
     const instrumented = new WeakSet<object>();
     const guarded = (statement: IrStmt, className: string, field: string): IrStmt => !intact(fn.name, className, field) ? statement
@@ -506,13 +543,23 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
     };
     fn.body = transformStmtList(fn.body, {
       stmt: (statement) => {
+        if (!native && statement.kind === "fieldSet" && statement.field === PROPERTY_BAG && !instrumented.has(statement) && constructionFields(statement.className)) {
+          const opened = local(DYN, statement.loc);
+          const store: Extract<IrStmt, { kind: "fieldSet" }> = { ...statement, value: opened };
+          instrumented.add(store);
+          return { kind: "block", body: [
+            { kind: "varDecl", localId: opened.localId, init: statement.value, loc: statement.loc },
+            ...constructionFields(statement.className)!.map((field) => ownUndefined(opened, field, statement.loc)),
+            store,
+          ], loc: statement.loc };
+        }
         if (native && statement.kind === "fieldSet" && statement.field === PROPERTY_BAG && !instrumented.has(statement) && lowerer.classes.get(statement.className)?.def.tracksOwnFields) {
           const opened = local(DYN, statement.loc);
           const store: Extract<IrStmt, { kind: "fieldSet" }> = { ...statement, value: opened };
           instrumented.add(store);
           return { kind: "block", body: [
             { kind: "varDecl", localId: opened.localId, init: { kind: "libCall", fn: "dyn.classBag", args: [statement.value], type: DYN, loc: statement.loc }, loc: statement.loc },
-            ...constructedFieldOrder(lowerer, statement.className).map((field): IrStmt => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.bagCreateField",
+            ...(constructionFields(statement.className) ?? constructedFieldOrder(lowerer, statement.className)).map((field): IrStmt => ({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.bagCreateField",
               args: [opened, { kind: "strLit", value: field, type: STRING, loc: statement.loc }], type: BOOL, loc: statement.loc }, loc: statement.loc })),
             store,
           ], loc: statement.loc };
@@ -522,9 +569,10 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
         const receiver = local(statement.obj.type, statement.loc);
         const store: Extract<IrStmt, { kind: "fieldSet" }> = { ...statement, obj: receiver };
         instrumented.add(store);
+        const record = created(receiver, statement.className, statement.field, statement.loc);
         return { kind: "block", body: [
           { kind: "varDecl", localId: receiver.localId, init: statement.obj, loc: statement.loc },
-          store, guarded(created(receiver, statement.className, statement.field, statement.loc), statement.className, statement.field),
+          store, restoredOnBag(receiver, statement.className, statement.field, record, statement.loc) ?? guarded(record, statement.className, statement.field),
         ], loc: statement.loc };
       },
       expr: (expression) => {
@@ -535,7 +583,8 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
         return { kind: "seqExpr", stmts: [
           { kind: "varDecl", localId: receiver.localId, init: expression.obj, loc: expression.loc },
           { kind: "varDecl", localId: result.localId, init: update, loc: expression.loc },
-          guarded(created(receiver, expression.className, expression.field, expression.loc), expression.className, expression.field),
+          restoredOnBag(receiver, expression.className, expression.field, created(receiver, expression.className, expression.field, expression.loc), expression.loc) ??
+            guarded(created(receiver, expression.className, expression.field, expression.loc), expression.className, expression.field),
         ], result, type: expression.type, loc: expression.loc };
       },
     });
@@ -562,12 +611,6 @@ export function trackClassFieldCreation(lowerer: Lowerer, functions: IrFunction[
 
 type ComputedDispatch = Omit<PropertyDispatch, "name"> & { keyLocal: string; branchIndex: number; dynamicKey: boolean; numericKey: boolean; probe: "in" | "own" | "enumerable" | undefined };
 
-/** A number-typed key behind its ToPropertyKey conversion: `dynFrom(n)` or
- * `toString(n)` (both pure, so dropping the conversion changes no effects). */
-const numberKey = (key: IrExpr): IrExpr | null =>
-  key.kind === "dynFrom" && key.value.type.kind === "f64" ? key.value
-    : key.kind === "toString" && key.operand.type.kind === "f64" ? key.operand
-    : null;
 
 /** Calls on native class capsules keep the instance's compiled methods. The
  * reachable-body fixed point discovers both the boxed classes and method
@@ -594,6 +637,10 @@ interface DispatchSiteSummary {
   reflectsMembers: boolean;
   /** Defines properties on an untyped value (REDEFINITION_LIB_CALLS, redefinesThroughPage). */
   redefines: boolean;
+  /** Writes untyped values' properties (`o.m = f`, `o[k] = f`), any of which may be a prototype view a program reached: the
+   * names written by name, and whether any by computed key (every name). */
+  writtenNames: string[];
+  writesComputed: boolean;
   /** Sites the dispatch rewrite can change. */
   rewrite: boolean;
 }
@@ -634,6 +681,14 @@ function mayBeView(target: IrExpr | undefined): boolean {
   const kind = target.value.type.kind;
   return kind === "dyn" || kind === "jsval" || kind === "union";
 }
+/** Whether a reflection's target may be a class value: an untyped value, or a class value itself; not a literal the call
+ * builds, nor the untyped view of a value whose own type is something else (a record, a list, a class instance). */
+function mayBeClassValue(target: IrExpr | undefined): boolean {
+  if (target === undefined) return true;
+  if (target.kind !== "dynFrom") return true;
+  const kind = target.value.type.kind;
+  return kind === "dyn" || kind === "jsval" || kind === "union" || kind === "classval";
+}
 const definingHelper = (name: string): boolean => name === "%dyn.class.defineProperty" ||
   ["%prototype.data.", "%prototype.descriptor.", "%ns.object", "%cjs.exports"].some((prefix) => name.startsWith(prefix));
 
@@ -642,12 +697,14 @@ const DISPATCH_REWRITE_LIB_CALLS = new Set([
   "bytes.construct", "dyn.keySet", "dyn.keySetComputed", "dyn.iterator", "dyn.arrayFromIterator", "dyn.toString",
   "dyn.stringConstructor", "dyn.forInKeys", "dyn.hasKeyComputed", "dyn.hasOwnComputed", "dyn.propertyIsEnumerableComputed",
   "dyn.defineProperty", "dyn.getPrototype", "dyn.classTestPrototype", "dyn.reflectGet", "dyn.reflectSet",
+  "dyn.getOwnPropertyDescriptor", "dyn.getOwnPropertyDescriptors",
 ]);
 
 function scanDispatchSites(body: IrStmt[]): DispatchSiteSummary {
   const summary: DispatchSiteSummary = {
     statements: body, length: body.length, first: body[0], last: body[body.length - 1],
-    discovered: [], escapes: [], serializes: false, fromPage: false, readsPrototype: false, reflectsMembers: false, redefines: false, rewrite: false,
+    discovered: [], escapes: [], serializes: false, fromPage: false, readsPrototype: false, reflectsMembers: false, redefines: false,
+    writtenNames: [], writesComputed: false, rewrite: false,
   };
   everyStmtList(body, {
     stmt: (statement) => {
@@ -694,6 +751,14 @@ function scanDispatchSites(body: IrStmt[]): DispatchSiteSummary {
           if (expr.fn === "dyn.getPrototype" || expr.fn === "dyn.classTestPrototype") summary.readsPrototype = true;
           if (REFLECTION_LIB_CALLS.has(expr.fn)) summary.reflectsMembers = true;
           if (REDEFINITION_LIB_CALLS.has(expr.fn) && mayBeView(expr.args[0])) summary.redefines = true;
+          // A write straight into a class's prototype view (`C.prototype[k] = f`, class-prototypes.ts): it may replace a member.
+          if ((expr.fn === "dyn.keySetComputed" || expr.fn === "dyn.keySet") && expr.args[0]?.kind === "call" && expr.args[0].callee.startsWith("%prototype.data.")) summary.redefines = true;
+          // A write into an untyped value that may be a prototype view (a descriptor's value, Object.getPrototypeOf's
+          // answer): it replaces a member as a definition does.
+          if ((expr.fn === "dyn.keySet" || expr.fn === "dyn.keySetComputed") && mayBeView(expr.args[0])) {
+            if (expr.fn === "dyn.keySet" && expr.args[1]?.kind === "strLit") summary.writtenNames.push(expr.args[1].value);
+            else summary.writesComputed = true;
+          }
           if (DISPATCH_REWRITE_LIB_CALLS.has(expr.fn)) summary.rewrite = true;
           break;
       }
@@ -705,7 +770,8 @@ function scanDispatchSites(body: IrStmt[]): DispatchSiteSummary {
 
 /** A summary's content, for SCRIPTC_CHECK_DISPATCH_SCANS. */
 const summaryKey = (s: DispatchSiteSummary): unknown => [
-  s.discovered.map((d) => [typeKey(d.type), d.fieldClass ?? null]), s.escapes.map(typeKey), s.serializes, s.fromPage, s.readsPrototype, s.reflectsMembers, s.redefines, s.rewrite,
+  s.discovered.map((d) => [typeKey(d.type), d.fieldClass ?? null]), s.escapes.map(typeKey), s.serializes, s.fromPage, s.readsPrototype, s.reflectsMembers, s.redefines,
+  s.writtenNames, s.writesComputed, s.rewrite,
 ];
 
 /** Every string-keyed set and map of a dispatch state, by field name, as sorted keys: what its program-dependent
@@ -772,6 +838,8 @@ export class ClassDynamicDispatch {
   private serializesClasses = false;
   private descriptorHelper: IrFunction | null = null;
   private prototypeHelper: IrFunction | null = null;
+  /** `%dyn.class.ownDescriptorOf` / `ownDescriptorsOf`, once made (a class value's own `prototype` descriptor). */
+  private descriptorHelpers = new Map<string, IrFunction>();
   private readonly prototypeClasses = new Set<string>();
   /** The prototype reads that only compare: `Object.getPrototypeOf(x) === y` and a class test's walk, each with the
    * classes it already answers for. */
@@ -816,6 +884,10 @@ export class ClassDynamicDispatch {
   private reflectsMembers = false;
   /** Whether the program defines properties on untyped values (redefines), outside the prototype views' own helpers. */
   private redefines = false;
+  /** The names the program writes into untyped values by name, and whether it writes any by computed key: a member of a
+   * prototype view under one of them may be replaced by a plain write (redefined-members.ts guards it). */
+  private writtenNames = new Set<string>();
+  private writesComputed = false;
   /** PAGE_REFLECTION_HELPERS, once made. */
   private pageReflection: IrFunction[] | null = null;
   /** The class members redefined-members.ts has guarded. */
@@ -1033,11 +1105,16 @@ export class ClassDynamicDispatch {
       if (sites.readsPrototype) this.readsPrototype = true;
       if (sites.reflectsMembers) this.reflectsMembers = true;
       if (sites.redefines && !definingHelper(fn.name)) this.redefines = true;
+      if (!definingHelper(fn.name) && !this.generated.has(fn)) {
+        for (const name of sites.writtenNames) this.writtenNames.add(name);
+        if (sites.writesComputed) this.writesComputed = true;
+      }
       if (sites.rewrite) rewrite.add(fn);
     }
     // A program that defines properties on untyped values may redefine a member on a class's prototype view: the members of
     // every class with a view run what the view holds once it holds another function.
-    if (this.redefines) changed = guardRedefinedMembers(lowerer, functions, this.guardedMembers) || changed;
+    if (this.redefines || this.writesComputed) changed = guardRedefinedMembers(lowerer, functions, this.guardedMembers) || changed;
+    else if (this.writtenNames.size > 0) changed = guardRedefinedMembers(lowerer, functions, this.guardedMembers, this.writtenNames) || changed;
     // WasmGC native dyn: a class value that reaches the page is a page function; in a program that reflects, the page's
     // reflection on it answers the compiled class's own properties (its statics) through these helpers.
     if (this.reflectsMembers && !this.pageReflection && nativeDyn() && browserTarget() && !llvmLaneTarget()) {
@@ -1289,19 +1366,36 @@ export class ClassDynamicDispatch {
       if (this.bagClasses.has(plan.key)) continue;
       this.bagClasses.add(plan.key);
       this.ensurePropertyBag(info);
-      // JS classes, and TS classes with a fresh `declare` field (a property
-      // that exists only once assigned): presence is tracked, not layout.
+      // JS classes, TS classes with a fresh `declare` field (a property that exists only once assigned), and classes with a
+      // field untyped code may delete (`delete o.n`: then no longer an own property; Lowerer.mayBeDeletedProperty):
+      // presence is tracked, not layout. A family all of TypeScript has its declared fields from construction
+      // (presentFromConstruction).
       const freshDeclare = (at: ClassInfo): boolean => [...at.fields.keys()].some((name) => freshDeclareField(lowerer, at.def.name, name)) ||
         at.subclasses.some(freshDeclare);
-      if (info.decl && (isJsSourceFile(info.decl.getSourceFile()) || freshDeclare(info))) {
-        let root = info;
-        while (root.base && !root.base.def.runtime) root = root.base;
+      let root = info;
+      while (root.base && !root.base.def.runtime) root = root.base;
+      const deleted = (at: ClassInfo): boolean => [...at.fields.keys()].some((name) => isClassOwnEnumerableFieldName(name) && lowerer.mayBeDeletedProperty(name)) ||
+        at.subclasses.some(deleted);
+      if (info.decl && (isJsSourceFile(info.decl.getSourceFile()) || freshDeclare(info) || nativeDyn() && deleted(root))) {
         const track = (current: ClassInfo): void => {
           current.def.tracksOwnFields = true;
           current.subclasses.forEach(track);
         };
+        const typescript = (current: ClassInfo): boolean => !!current.decl && !isJsSourceFile(current.decl.getSourceFile()) && current.subclasses.every(typescript);
         // Runtime-owned roots keep their dedicated property contracts.
-        if (!root.base?.def.runtime) track(root);
+        if (!root.base?.def.runtime) {
+          track(root);
+          if (typescript(root)) {
+            const set = presentFromConstruction.get(lowerer) ?? new Set<string>();
+            presentFromConstruction.set(lowerer, set);
+            const add = (current: ClassInfo): void => {
+              set.add(current.def.name);
+              current.def.fieldsFromConstruction = true;
+              current.subclasses.forEach(add);
+            };
+            add(root);
+          }
+        }
       }
       const loc = this.propertyBag.loc;
       const { receiver, condition } = this.propertyReceiver(plan, loc);
@@ -1442,6 +1536,46 @@ export class ClassDynamicDispatch {
               changed = true;
             }
             return { kind: "call", callee: this.prototypeHelper.name, args: expr.args, type: DYN, loc: expr.loc };
+          }
+          // A class value's own `prototype` property, read as a descriptor (Object.getOwnPropertyDescriptor or
+          // Reflect.getOwnPropertyDescriptor, or Object.getOwnPropertyDescriptors): its value is the class's prototype, the
+          // object `C.prototype` reads, not the page function's. A write through it then reaches the prototype the program
+          // runs, where before it went to a page object nothing compiled reads.
+          if (expr.kind === "libCall" && (expr.fn === "dyn.getOwnPropertyDescriptor" || expr.fn === "dyn.getOwnPropertyDescriptors") && nativeDyn() &&
+              expr.args[0]?.kind !== "dynObjLit" && mayBeClassValue(expr.args[0])) {
+            const name = expr.fn === "dyn.getOwnPropertyDescriptor" ? "%dyn.class.ownDescriptorOf" : "%dyn.class.ownDescriptorsOf";
+            if (!this.descriptorHelpers.has(name)) {
+              const loc = expr.loc, value = varRef("value", DYN, loc), key = varRef("key", DYN, loc);
+              const prototypeRead = this.memberRead(lowerer, "prototype", loc);
+              const descriptor: IrExpr = { kind: "dynObjLit", fields: [
+                { key: { kind: "strLit", value: "value", type: STRING, loc }, value: { kind: "call", callee: prototypeRead, args: [value], type: DYN, loc } },
+                ...["writable", "enumerable", "configurable"].map((attr) => ({ key: { kind: "strLit" as const, value: attr, type: STRING, loc },
+                  value: lowerer.coerceToExpected({ kind: "boolLit", value: false, type: BOOL, loc }, DYN) })),
+              ], type: DYN, loc };
+              const isClass: IrExpr = { kind: "libCall", fn: "dyn.isClassValue", args: [value], type: BOOL, loc };
+              const fn: IrFunction = name === "%dyn.class.ownDescriptorOf"
+                ? { name, params: [{ localId: "value", name: "value", type: DYN }, { localId: "key", name: "key", type: DYN }], returnType: DYN, loc,
+                    locals: [{ id: "value", name: "value", type: DYN, mutable: false }, { id: "key", name: "key", type: DYN, mutable: false }],
+                    body: [
+                      { kind: "if", cond: { kind: "logical", op: "&&", left: isClass,
+                        right: { kind: "dynScalarEq", left: key, right: { kind: "strLit", value: "prototype", type: STRING, loc }, type: BOOL, loc }, type: BOOL, loc },
+                        then: [{ kind: "return", value: descriptor, loc }], else_: null, loc },
+                      { kind: "return", value: { ...expr, args: [value, key] } as IrExpr, loc },
+                    ] as IrStmt[] }
+                : { name, params: [{ localId: "value", name: "value", type: DYN }], returnType: DYN, loc,
+                    locals: [{ id: "value", name: "value", type: DYN, mutable: false }, { id: "all", name: "all", type: DYN, mutable: false }],
+                    body: [
+                      { kind: "varDecl", localId: "all", init: { ...expr, args: [value] } as IrExpr, loc },
+                      { kind: "if", cond: isClass, then: [{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.keySet",
+                        args: [varRef("all", DYN, loc), { kind: "strLit", value: "prototype", type: STRING, loc }, descriptor], type: VOID, loc }, loc }], else_: null, loc },
+                      { kind: "return", value: varRef("all", DYN, loc), loc },
+                    ] as IrStmt[] };
+              this.descriptorHelpers.set(name, fn);
+              this.generated.add(fn);
+              lowerer.liftedFns.push(fn);
+              changed = true;
+            }
+            return { kind: "call", callee: name, args: expr.args, type: DYN, loc: expr.loc };
           }
           if (expr.kind === "libCall" && (expr.fn === "dyn.toString" || expr.fn === "dyn.stringConstructor") && lowerer.classes.has("%Error")) {
             const key = JSON.stringify([expr.fn, ...expr.args.map((arg) => typeKey(arg.type))]);
@@ -3055,8 +3189,8 @@ export class ClassDynamicDispatch {
         const symbol = symbolMemberKey(lowerer, info, name, loc);
         const key: IrExpr = symbol ?? { kind: "strLit", value: name, type: STRING, loc };
         const probe: IrExpr = { kind: "libCall", fn: symbol ? "dyn.hasOwnComputed" : "dyn.hasOwn", args: [bag, key], type: BOOL, loc };
-        // A field every instance has from construction (rootDefinedField): present unless a delete has run.
-        const present: IrExpr = !symbol && rootDefinedField(lowerer, info.def.name, name) !== null
+        // A field every instance has from construction (rootDefinedField, fieldsFromConstruction): present unless a delete has run.
+        const present: IrExpr = !symbol && (rootDefinedField(lowerer, info.def.name, name) !== null || !!fieldsFromConstruction(lowerer, info.def.name, loc)?.includes(name))
           ? { kind: "ternary", cond: { kind: "libCall", fn: "dyn.bagDeleted", args: [], type: BOOL, loc }, then: probe, else_: { kind: "boolLit", value: true, type: BOOL, loc }, type: BOOL, loc }
           : probe;
         const absent: IrExpr = { kind: "libCall", fn: symbol ? "dyn.reflectGet" : "dyn.bagGet", args: [bag, key, instance], type: DYN, loc };

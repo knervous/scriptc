@@ -1,0 +1,12 @@
+{
+ "schema": "scriptw-project-gen/1",
+ "config": "fixture: make-fixture-run.mjs pgo/js-pgo-ctor-chain-handoff.train.mjs",
+ "root": "../..",
+ "inputs": {
+  "fixtures/js-ctor-chain-handoff-helper.js": "3912cb17245ff3f27b96963f0fa6cac9844f653478c158ecc03a0bdc244c51ed"
+ },
+ "compiled": {
+  "fixtures/js-ctor-chain-handoff-helper.js": "3912cb17245ff3f27b96963f0fa6cac9844f653478c158ecc03a0bdc244c51ed"
+ },
+ "outputs": {}
+}

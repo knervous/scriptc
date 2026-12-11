@@ -5,7 +5,7 @@ import type { IrReader, IrWriter } from "./codec.js";
 
 /** A digest of the coders below: an encoding written with other coders is
  * refused instead of misread, also after a change that keeps IR_VERSION. */
-export const IR_CODEC_LAYOUT = "dd1e94ee589cd2af";
+export const IR_CODEC_LAYOUT = "8d09c7f3e880760e";
 
 /** Writes `mod` field by field (codec.ts describes the bytes). */
 export function encodeIrModule(w: IrWriter, mod: IrModule): void {
@@ -44,7 +44,7 @@ const KEYS16: readonly string[] = ["kind","shapeId"];
 const KEYS17: readonly string[] = ["kind","unionId"];
 const KEYS18: readonly string[] = ["file","start","end"];
 const KEYS19: readonly string[] = ["yieldT","nextT","resultType","closesSource","tag","inheritsTag","bindAtCall"];
-const KEYS20: readonly string[] = ["name","localCaptures","localBaseCapture","baseValueGlobal","jsName","jsLength","ownStaticFields","prototypeDataHelper","instancePrototypeHelper","stringTagHelper","viewAccessors","tracksOwnFields","errorNameAfter","errorBagOrder","symbolFields","runtime","arrayElem","arrayFields","arraySpecies","base","fields","methods","declaredMethods","pageVisible","prototypeNames","abstract","abstractMethods","genericOf","loc"];
+const KEYS20: readonly string[] = ["name","localCaptures","localBaseCapture","baseValueGlobal","jsName","jsLength","ownStaticFields","prototypeDataHelper","instancePrototypeHelper","stringTagHelper","viewAccessors","tracksOwnFields","fieldsFromConstruction","errorNameAfter","errorBagOrder","symbolFields","runtime","arrayElem","arrayFields","arraySpecies","base","fields","methods","declaredMethods","pageVisible","prototypeNames","abstract","abstractMethods","genericOf","loc"];
 const KEYS21: readonly string[] = ["id","name","type","mutable","tdz","tdzFlag","initFlag","source"];
 const KEYS22: readonly string[] = ["id","fields","tuple","indexValue","freezable","declaredOrder","accessorOrder","orderVariants"];
 const KEYS23: readonly string[] = ["id","arms","discriminant"];
@@ -1711,6 +1711,11 @@ function encIrClassDef(w: IrWriter, v: IrClassDef): void {
     w.byte(1);
     w.bool(v.tracksOwnFields);
   }
+  if (v.fieldsFromConstruction === undefined) w.byte(0);
+  else {
+    w.byte(1);
+    w.bool(v.fieldsFromConstruction);
+  }
   if (v.errorNameAfter === undefined) w.byte(0);
   else if (v.errorNameAfter === null) w.byte(1);
   else {
@@ -1803,24 +1808,25 @@ function decIrClassDef(r: IrReader): IrClassDef {
   const f9 = r.tag(2, "IrModule.classes[].stringTagHelper") === 0 ? undefined : r.str();
   const f10 = r.tag(2, "IrModule.classes[].viewAccessors") === 0 ? undefined : decT54(r);
   const f11 = r.tag(2, "IrModule.classes[].tracksOwnFields") === 0 ? undefined : r.bool();
-  const f12 = r.tag(3, "IrModule.classes[].errorNameAfter") === 0 ? undefined : r.lastTag === 1 ? null : r.str();
-  const f13 = r.tag(2, "IrModule.classes[].errorBagOrder") === 0 ? undefined : r.bool();
-  const f14 = r.tag(2, "IrModule.classes[].symbolFields") === 0 ? undefined : decT55(r);
-  const f15 = r.tag(2, "IrModule.classes[].runtime") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["runtime"]>);
-  const f16 = r.tag(2, "IrModule.classes[].arrayElem") === 0 ? undefined : decIrType(r);
-  const f17 = r.tag(2, "IrModule.classes[].arrayFields") === 0 ? undefined : r.str();
-  const f18 = r.tag(2, "IrModule.classes[].arraySpecies") === 0 ? undefined : r.str();
-  const f19 = r.tag(2, "IrModule.classes[].base") === 0 ? undefined : r.str();
-  const f20 = decT56(r);
-  const f21 = r.tag(2, "IrModule.classes[].methods") === 0 ? undefined : decT2(r);
-  const f22 = r.tag(2, "IrModule.classes[].declaredMethods") === 0 ? undefined : decT2(r);
-  const f23 = r.tag(2, "IrModule.classes[].pageVisible") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["pageVisible"]>);
-  const f24 = r.tag(2, "IrModule.classes[].prototypeNames") === 0 ? undefined : decT2(r);
-  const f25 = r.tag(2, "IrModule.classes[].abstract") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["abstract"]>);
-  const f26 = r.tag(2, "IrModule.classes[].abstractMethods") === 0 ? undefined : decT2(r);
-  const f27 = r.tag(2, "IrModule.classes[].genericOf") === 0 ? undefined : r.str();
-  const f28 = decSrcLoc(r);
-  const o: IrClassDef = { name: f0, ...(f1 !== undefined ? { localCaptures: f1 } : {}), ...(f2 !== undefined ? { localBaseCapture: f2 } : {}), ...(f3 !== undefined ? { baseValueGlobal: f3 } : {}), ...(f4 !== undefined ? { jsName: f4 } : {}), ...(f5 !== undefined ? { jsLength: f5 } : {}), ...(f6 !== undefined ? { ownStaticFields: f6 } : {}), ...(f7 !== undefined ? { prototypeDataHelper: f7 } : {}), ...(f8 !== undefined ? { instancePrototypeHelper: f8 } : {}), ...(f9 !== undefined ? { stringTagHelper: f9 } : {}), ...(f10 !== undefined ? { viewAccessors: f10 } : {}), ...(f11 !== undefined ? { tracksOwnFields: f11 } : {}), ...(f12 !== undefined ? { errorNameAfter: f12 } : {}), ...(f13 !== undefined ? { errorBagOrder: f13 } : {}), ...(f14 !== undefined ? { symbolFields: f14 } : {}), ...(f15 !== undefined ? { runtime: f15 } : {}), ...(f16 !== undefined ? { arrayElem: f16 } : {}), ...(f17 !== undefined ? { arrayFields: f17 } : {}), ...(f18 !== undefined ? { arraySpecies: f18 } : {}), ...(f19 !== undefined ? { base: f19 } : {}), fields: f20, ...(f21 !== undefined ? { methods: f21 } : {}), ...(f22 !== undefined ? { declaredMethods: f22 } : {}), ...(f23 !== undefined ? { pageVisible: f23 } : {}), ...(f24 !== undefined ? { prototypeNames: f24 } : {}), ...(f25 !== undefined ? { abstract: f25 } : {}), ...(f26 !== undefined ? { abstractMethods: f26 } : {}), ...(f27 !== undefined ? { genericOf: f27 } : {}), loc: f28 };
+  const f12 = r.tag(2, "IrModule.classes[].fieldsFromConstruction") === 0 ? undefined : r.bool();
+  const f13 = r.tag(3, "IrModule.classes[].errorNameAfter") === 0 ? undefined : r.lastTag === 1 ? null : r.str();
+  const f14 = r.tag(2, "IrModule.classes[].errorBagOrder") === 0 ? undefined : r.bool();
+  const f15 = r.tag(2, "IrModule.classes[].symbolFields") === 0 ? undefined : decT55(r);
+  const f16 = r.tag(2, "IrModule.classes[].runtime") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["runtime"]>);
+  const f17 = r.tag(2, "IrModule.classes[].arrayElem") === 0 ? undefined : decIrType(r);
+  const f18 = r.tag(2, "IrModule.classes[].arrayFields") === 0 ? undefined : r.str();
+  const f19 = r.tag(2, "IrModule.classes[].arraySpecies") === 0 ? undefined : r.str();
+  const f20 = r.tag(2, "IrModule.classes[].base") === 0 ? undefined : r.str();
+  const f21 = decT56(r);
+  const f22 = r.tag(2, "IrModule.classes[].methods") === 0 ? undefined : decT2(r);
+  const f23 = r.tag(2, "IrModule.classes[].declaredMethods") === 0 ? undefined : decT2(r);
+  const f24 = r.tag(2, "IrModule.classes[].pageVisible") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["pageVisible"]>);
+  const f25 = r.tag(2, "IrModule.classes[].prototypeNames") === 0 ? undefined : decT2(r);
+  const f26 = r.tag(2, "IrModule.classes[].abstract") === 0 ? undefined : (r.bool() as NonNullable<IrClassDef["abstract"]>);
+  const f27 = r.tag(2, "IrModule.classes[].abstractMethods") === 0 ? undefined : decT2(r);
+  const f28 = r.tag(2, "IrModule.classes[].genericOf") === 0 ? undefined : r.str();
+  const f29 = decSrcLoc(r);
+  const o: IrClassDef = { name: f0, ...(f1 !== undefined ? { localCaptures: f1 } : {}), ...(f2 !== undefined ? { localBaseCapture: f2 } : {}), ...(f3 !== undefined ? { baseValueGlobal: f3 } : {}), ...(f4 !== undefined ? { jsName: f4 } : {}), ...(f5 !== undefined ? { jsLength: f5 } : {}), ...(f6 !== undefined ? { ownStaticFields: f6 } : {}), ...(f7 !== undefined ? { prototypeDataHelper: f7 } : {}), ...(f8 !== undefined ? { instancePrototypeHelper: f8 } : {}), ...(f9 !== undefined ? { stringTagHelper: f9 } : {}), ...(f10 !== undefined ? { viewAccessors: f10 } : {}), ...(f11 !== undefined ? { tracksOwnFields: f11 } : {}), ...(f12 !== undefined ? { fieldsFromConstruction: f12 } : {}), ...(f13 !== undefined ? { errorNameAfter: f13 } : {}), ...(f14 !== undefined ? { errorBagOrder: f14 } : {}), ...(f15 !== undefined ? { symbolFields: f15 } : {}), ...(f16 !== undefined ? { runtime: f16 } : {}), ...(f17 !== undefined ? { arrayElem: f17 } : {}), ...(f18 !== undefined ? { arrayFields: f18 } : {}), ...(f19 !== undefined ? { arraySpecies: f19 } : {}), ...(f20 !== undefined ? { base: f20 } : {}), fields: f21, ...(f22 !== undefined ? { methods: f22 } : {}), ...(f23 !== undefined ? { declaredMethods: f23 } : {}), ...(f24 !== undefined ? { pageVisible: f24 } : {}), ...(f25 !== undefined ? { prototypeNames: f25 } : {}), ...(f26 !== undefined ? { abstract: f26 } : {}), ...(f27 !== undefined ? { abstractMethods: f27 } : {}), ...(f28 !== undefined ? { genericOf: f28 } : {}), loc: f29 };
   return o;
 }
 

@@ -1,6 +1,7 @@
 // A small TypeScript and TSX highlighter for the examples' source panels, run at build time: the page ships highlighted
 // HTML and no highlighter. It colours comments, strings (template strings whole, their ${...} parts included), numbers,
-// keywords, type names (capitalised identifiers), called functions and, in JSX, tags and attribute names, with the
+// keywords, type names (capitalised identifiers, and TypeScript's own types where a type goes: after `:`, `|`, `&`,
+// `as` or inside a type's `<...>`), called functions and, in JSX, tags and attribute names, with the
 // text between tags left plain and each {...} inside JSX highlighted as code again. A `<` starts JSX where an
 // expression may start (after an operator, a bracket, `=>`, `return` and the like), never after a name or a closing
 // bracket, which is where `<` is a comparison or a type's arguments. It is a scanner, not a parser: regex literals come
@@ -12,6 +13,10 @@ const KEYWORDS = new Set([
   "let", "new", "null", "of", "readonly", "return", "static", "switch", "this", "throw", "true", "try", "type", "typeof",
   "undefined", "var", "void", "while", "yield", "keyof", "satisfies",
 ]);
+/** TypeScript's own type names: coloured as types where a type goes (string, number... are also plain names in code). */
+const TYPE_WORDS = new Set(["string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint"]);
+/** Keywords only where TypeScript reads them so: `declare` before a name, `constructor` before its parameters. */
+const CONTEXTUAL = { declare: /^\s+[A-Za-z_$]/, constructor: /^\s*\(/, implements: /^\s+[A-Za-z_$]/, abstract: /^\s+(class|[A-Za-z_$])/ };
 /** Keywords after which an expression starts (so a `<` there opens JSX). */
 const EXPRESSION_KEYWORDS = new Set(["return", "case", "default", "yield", "await", "else", "do", "in", "of", "typeof", "void", "delete", "throw", "new"]);
 
@@ -34,7 +39,8 @@ export function highlightTs(source) {
 
   /** Code from `at` until an unmatched `}` (left unconsumed) or the end. */
   const code = (inBraces) => {
-    let out = "", depth = 0, last = "start";
+    // typeAt: a type goes next (after `:`, `|`, `&`, `as`, `extends`, `keyof`, or inside a type's `<...>`: angles).
+    let out = "", depth = 0, last = "start", typeAt = false, angles = 0;
     while (at < source.length) {
       TOKEN.lastIndex = at;
       const m = TOKEN.exec(source);
@@ -42,6 +48,9 @@ export function highlightTs(source) {
       const g = m.groups, text = m[0];
       if (g.space) { out += esc(text); at += text.length; continue; }
       if (g.punct === "<" && last !== "value" && /[A-Za-z>]/.test(source[at + 1] ?? "")) { out += jsx(); last = "value"; continue; }
+      // A type's arguments: `<` right after a name (`Record<string, T>`), to its `>`.
+      if (g.punct === "<" && last === "value" && /[\w$]/.test(source[at - 1] ?? "") && /^<[A-Za-z_$({\["'`]/.test(source.slice(at))) angles++;
+      else if (g.punct === ">" && angles > 0 && source[at - 1] !== "=") angles--;
       if (g.punct === "}" && inBraces && depth === 0) return out;
       at += text.length;
       if (g.comment) { out += span("c", text); continue; }
@@ -49,15 +58,22 @@ export function highlightTs(source) {
       if (g.string) out += span("s", text);
       else if (g.number) out += span("n", text);
       else if (g.word) {
-        if (KEYWORDS.has(text)) { out += span("k", text); last = EXPRESSION_KEYWORDS.has(text) ? "operator" : (text === "this" || text === "true" || text === "false" || text === "null" || text === "undefined" ? "value" : "operator"); continue; }
+        if (TYPE_WORDS.has(text) && (typeAt || angles > 0)) { out += span("t", text); last = "value"; typeAt = false; continue; }
+        if (Object.hasOwn(CONTEXTUAL, text) && CONTEXTUAL[text].test(source.slice(at))) { out += span("k", text); last = "operator"; typeAt = false; continue; }
+        if (KEYWORDS.has(text)) {
+          typeAt = text === "as" || text === "extends" || text === "keyof" || text === "implements"; out += span("k", text); last = EXPRESSION_KEYWORDS.has(text) ? "operator" : (text === "this" || text === "true" || text === "false" || text === "null" || text === "undefined" ? "value" : "operator"); continue; }
         out += /^\s*\(/.test(source.slice(at)) ? span("f", text) : /^[A-Z]/.test(text) ? span("t", text) : esc(text);
         last = "value";
+        typeAt = false;
         continue;
       } else {
         if (g.punct === "{") depth++;
         else if (g.punct === "}") depth--;
         out += esc(text);
         last = g.punct === ")" || g.punct === "]" || g.punct === "}" ? "value" : "operator";
+        // A `:` that types what precedes it (not a `?:` conditional's, nor an object literal's value after a key: either
+        // way a plain name follows, which colours the same), a union's `|`, an intersection's `&`.
+        typeAt = g.punct === ":" || g.punct === "|" || g.punct === "&" || (typeAt && (g.punct === "(" || g.punct === "["));
         continue;
       }
       last = "value";

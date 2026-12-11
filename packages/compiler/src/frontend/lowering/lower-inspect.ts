@@ -1,6 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedHelperName } from "./stable-names.js";
 import { InternalCompilerError } from "../../errors.js";
+import { pageSourcePath } from "../browser-target.js";
 /* The node:util inspect/format lowering (a spoke module like
  * lower-assert.ts): STATIC util.inspect — one synthesized traversal
  * helper per argument type (the deepStrictEqual precedent, interned per
@@ -1544,7 +1545,7 @@ function lowerGetCallSitesCall(lowerer: Lowerer, expr: ts.CallExpression, loc: S
       kind: "dynObjLit",
       fields: [
         field("functionName", { kind: "strLit", value: "", type: STRING, loc }),
-        field("scriptName", { kind: "strLit", value: expr.getSourceFile().fileName, type: STRING, loc }),
+        field("scriptName", { kind: "strLit", value: pageSourcePath(expr.getSourceFile().fileName), type: STRING, loc }),
         field("scriptId", { kind: "strLit", value: "0", type: STRING, loc }),
         field("lineNumber", { kind: "numLit", value: 0, type: F64, loc }),
         field("column", { kind: "numLit", value: 0, type: F64, loc }),

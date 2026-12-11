@@ -1,0 +1,12 @@
+{
+ "schema": "scriptw-project-gen/1",
+ "config": "fixture: make-fixture-run.mjs pgo/js-pgo-ctor-cache-conversions.train.mjs",
+ "root": "../..",
+ "inputs": {
+  "fixtures/js-ctor-cache-conversions-helper.js": "c7fad88cd7f4c1074fea87fa98f55ee56e5675349c0dcd936ab25d1760a549d9"
+ },
+ "compiled": {
+  "fixtures/js-ctor-cache-conversions-helper.js": "c7fad88cd7f4c1074fea87fa98f55ee56e5675349c0dcd936ab25d1760a549d9"
+ },
+ "outputs": {}
+}

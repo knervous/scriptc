@@ -188,6 +188,10 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.definePropertyShapes": { argTypes: [DYN, DYN, DYN], result: DYN },
   "dyn.objCreateWithPropertiesShapes": { argTypes: [DYN, DYN], result: DYN },
   "dyn.getOwnPropertyDescriptor": { argTypes: [DYN, DYN], result: DYN },
+  /** The redefined-members guard's question, asked at every guarded call: an object's own property `key` (a constant),
+   * read without a descriptor, as its value (kind 0), getter (1) or setter (2), when that is not `original` (the function
+   * it first held); undefined otherwise. */
+  "dyn.ownMember": { argTypes: [DYN, STRING, F64, DYN], result: DYN },
   "dyn.arrayProtoCall": { argTypes: [DYN, STRING, DYN], result: DYN },
   /** The same call through the array-like unit (JavaScript sources):
    * Array.prototype's generic algorithms over a receiver that is not a

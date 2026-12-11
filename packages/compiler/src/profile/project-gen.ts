@@ -27,7 +27,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { fileURLToPath } from "node:url";
 import type { FunctionDecision } from "./functions.js";
 import { explorePage, type ExploreResult } from "./explore-page.js";
-import { SITE_SLOTS, VALUE_KINDS, type ProfileSiteInfo } from "../ir/profile-record.js";
+import { CLASS_SLOT, SITE_SLOTS, VALUE_KINDS, type ProfileSiteInfo } from "../ir/profile-record.js";
 import type { PartialFence } from "../partial/partial.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import { getCatchSetting, getSourceRewrite, setCatchSetting, setSourceRewrite, sourceRewriteIdentity, withSyntaxRewritten } from "../frontend/program.js";
@@ -83,8 +83,12 @@ export interface ProjectGenConfig {
   allowDirty?: boolean;
 }
 
-/** One site's decision. `type`: the kind it always (by `monomorphic`) saw; else `kinds`, what it saw, sorted. */
-export interface DecidedSite extends Omit<ProfileSiteInfo, "file" | "fn"> { file: string; fn: string; type?: string; kinds?: string[] }
+/** A class an object at a site was made by: a constructor function (an ES5 class) or a class, where it is declared. */
+export interface SiteClass { kind: "function" | "class"; name: string; file: string; start: number }
+/** One site's decision. `type`: the kind it always (by `monomorphic`) saw; else `kinds`, what it saw, sorted. A parameter
+ * the run saw left out keeps "undefined" in its kinds however rarely. `classes`: when every object the site saw was made
+ * by one class, or by one of two, those classes (the most seen first). */
+export interface DecidedSite extends Omit<ProfileSiteInfo, "file" | "fn"> { file: string; fn: string; type?: string; kinds?: string[]; classes?: SiteClass[] }
 /** `functions`: what a counted native run showed (profile/functions.ts). `root`: the directory, from this file's, their files are
  * named from; a profile without them has ".". */
 export interface Profile { schema: typeof PROFILE_SCHEMA; root: string; scope: string; sites: DecidedSite[]; unreached: string[]; functions?: FunctionDecision[] }
@@ -100,17 +104,53 @@ const stable = (v: unknown) => JSON.stringify(v, null, 1) + "\n";
 /** The compiler's dist root (this file is dist/profile/project-gen.js). */
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+const NULLISH_SITES = new Set(["param", "local", "return", "field", "property", "element", "lookup"]);
 /** A site's decision from its counts: the kind it saw in at least `threshold` of its values (`type`), else the kinds it
- * saw (`kinds`, sorted). A parameter, local or result that saw `undefined` or `null` keeps them however rarely: a lookup
+ * saw (`kinds`, sorted). A parameter, local, result, field or lookup that saw `undefined` or `null` keeps them however rarely: a lookup
  * that found nothing once in a thousand calls still answers null, and a type written from the site (a migration's
  * TypeScript copy) has to allow it, or the typed code throws where the null arrives. Its other kind still decides, with
  * the nullish kinds beside it. */
 export function decideKinds(site: string, counts: ReadonlyMap<string, number>, total: number, threshold: number): { type: string } | { kinds: string[] } {
   const seen = [...counts].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  const nullish = site === "param" || site === "local" || site === "return" ? ["null", "undefined"].filter((n) => (counts.get(n) ?? 0) > 0) : [];
+  // A `!` at a lookup is written only where none missed.
+  const nullish = NULLISH_SITES.has(site) ? ["null", "undefined"].filter((n) => (counts.get(n) ?? 0) > 0) : [];
   const rest = seen.filter(([n]) => !nullish.includes(n)), held = total - nullish.reduce((a, n) => a + (counts.get(n) ?? 0), 0);
   if (nullish.length > 0 && rest.length > 0) return rest[0]![1] >= threshold * held ? { kinds: [rest[0]![0], ...nullish].sort() } : { kinds: seen.map(([n]) => n).sort() };
   return seen[0]![1] >= threshold * total ? { type: seen[0]![0] } : { kinds: seen.map(([n]) => n).sort() };
+}
+
+/** A recorded site's decision from a run's counters (its kinds, its classes), or null when the run did not reach it.
+ * `rel` names a file from the project root. */
+export function decideRecordedSite(s: ProfileSiteInfo, k: number, dump: { data: number[]; cls?: number[]; keys?: string[] }, threshold: number, rel: (file: string) => string): DecidedSite | null {
+  const base = k * SITE_SLOTS, total = dump.data[base] ?? 0, file = rel(s.file);
+  if (!total) return null;
+  // int32 is a number: a site that saw both is a number (a timestamp is whole or not by chance), so the decision
+  // does not flip between runs on how many fractions it happened to see.
+  const counts = new Map(VALUE_KINDS.map((name, j) => [name as string, dump.data[base + 1 + j] ?? 0]));
+  if (counts.get("number")! > 0 && counts.get("int32")! > 0) { counts.set("number", counts.get("number")! + counts.get("int32")!); counts.set("int32", 0); }
+  // Lists: an empty one fits a list of numbers or a list of such lists. One site that saw both, or other lists, saw
+  // lists. One that saw only empty ones stays "emptyList": a local filled by push after it starts empty is seen so,
+  // and takes its type from where it goes (profile/ts-copy.ts).
+  const empty = counts.get("emptyList")!, numbers = counts.get("numbers")!, lists = counts.get("numberLists")!, other = counts.get("array")!;
+  if (empty + numbers + lists > 0) {
+    const into = other > 0 || (numbers > 0 && lists > 0) ? "array" : numbers > 0 ? "numbers" : lists > 0 ? "numberLists" : "emptyList";
+    for (const k of ["emptyList", "numbers", "numberLists"]) counts.set(k, 0);
+    counts.set(into, (into === "array" ? other : 0) + empty + numbers + lists);
+  }
+  const { file: _f, fn: _fn, ...info } = s;
+  // The classes of its objects: one, or two, when no object was of another (or of none the program declares).
+  const objects = (counts.get("object") ?? 0) + (counts.get("instance") ?? 0);
+  const inA = dump.data[base + CLASS_SLOT] ?? 0, inB = dump.data[base + CLASS_SLOT + 1] ?? 0, outside = dump.data[base + CLASS_SLOT + 2] ?? 0;
+  const classOf = (slot: number): SiteClass | null => {
+    const c = dump.cls?.[k * 2 + slot] ?? 0, key = c > 0 ? dump.keys?.[c - 1] : undefined;
+    if (!key) return null;
+    const parsed = JSON.parse(key) as SiteClass;
+    return parsed.file ? { ...parsed, file: rel(parsed.file) } : null;
+  };
+  const classes = objects > 0 && outside === 0 && inA + inB === objects ? [classOf(0), ...(inB > 0 ? [classOf(1)] : [])] : [];
+  const ordered = inB > inA ? classes.reverse() : classes;
+  const decided: DecidedSite = { ...info, file, fn: s.name ?? s.fn, ...decideKinds(s.kind, counts, total, threshold), ...(ordered.length && ordered.every((c) => c !== null) ? { classes: ordered as SiteClass[] } : {}) };
+  return decided;
 }
 
 /** Writes `text` at `path` unless the file already holds it; answers whether it wrote. */
@@ -137,7 +177,9 @@ const mod = await instantiateWasmGc(bytes, { error: (...x) => console.error(...x
 const ex = mod.instance.exports;
 globalThis.__scriptwProfile = {
   coverage: () => (ex.__prof_cov ? ex.__prof_cov() : 0),
-  dump: () => { if (!ex.__prof_n) return { sites: 0, data: [] }; const n = ex.__prof_n(), data = new Array(n * ${SITE_SLOTS}); for (let i = 0; i < data.length; i++) data[i] = ex.__prof_get(i); return { sites: n, data }; },
+  dump: () => { if (!ex.__prof_n) return { sites: 0, data: [] }; const n = ex.__prof_n(), data = new Array(n * ${SITE_SLOTS}); for (let i = 0; i < data.length; i++) data[i] = ex.__prof_get(i);
+    const cls = ex.__prof_cls ? Array.from({ length: n * 2 }, (_, i) => ex.__prof_cls(i)) : [], keys = ex.__prof_cls_n ? Array.from({ length: ex.__prof_cls_n() }, (_, c) => String(ex.__prof_cls_key(c + 1))) : [];
+    return { sites: n, data, cls, keys }; },
 };
 globalThis.__scriptwProfile.text = (e) => String(e instanceof WebAssembly.Exception && ex.exnText ? ex.exnText(e.getArg(ex.exn, 0)) : e && e.message !== undefined ? e.message : e);
 try { await mod.main(); } catch (e) { console.error("main threw: " + (e instanceof WebAssembly.Exception ? globalThis.__scriptwProfile.text(e) : e)); throw e; }
@@ -280,7 +322,7 @@ export async function projectGen(config: ProjectGenConfig,
     if (!rec.ok) throw new Error(`project-gen: the record build failed${rec.message ? `: ${rec.message}` : ""}${refused ? `\n${refused}` : ""}`);
     const fences = rec.fences ?? [];
     for (const f of fences) log(`project-gen: fenced ${f.kind} ${f.name} (${f.module ?? relative(root, f.file)}:${f.line}): ${f.code}`);
-    const table = JSON.parse(readFileSync(join(dir, "app.wasm.profile-sites.json"), "utf8")) as { sites: ProfileSiteInfo[] };
+    const table = JSON.parse(readFileSync(join(dir, "app.wasm.profile-sites.json"), "utf8")) as { sites: ProfileSiteInfo[]; texts?: Record<string, string> };
     const tRecord = Date.now() - t0;
     log(`project-gen: record build, ${table.sites.length} sites (${tRecord} ms)`);
     const texts = new Map<string, string>();
@@ -321,28 +363,14 @@ export async function projectGen(config: ProjectGenConfig,
         if (pkg !== null) ran.set(s.file, [...(ran.get(s.file) ?? []), { start: s.start, reached: total > 0 }]);
         return;
       }
-      if (!total) return;
-      // int32 is a number: a site that saw both is a number (a timestamp is whole or not by chance), so the decision
-      // does not flip between runs on how many fractions it happened to see.
-      const counts = new Map(VALUE_KINDS.map((name, j) => [name as string, run.dump.data[base + 1 + j] ?? 0]));
-      if (counts.get("number")! > 0 && counts.get("int32")! > 0) { counts.set("number", counts.get("number")! + counts.get("int32")!); counts.set("int32", 0); }
-      // Lists: an empty one fits a list of numbers or a list of such lists. One site that saw both, or other lists, saw
-      // lists. One that saw only empty ones stays "emptyList": a local filled by push after it starts empty is seen so,
-      // and takes its type from where it goes (profile/ts-copy.ts).
-      const empty = counts.get("emptyList")!, numbers = counts.get("numbers")!, lists = counts.get("numberLists")!, other = counts.get("array")!;
-      if (empty + numbers + lists > 0) {
-        const into = other > 0 || (numbers > 0 && lists > 0) ? "array" : numbers > 0 ? "numbers" : lists > 0 ? "numberLists" : "emptyList";
-        for (const k of ["emptyList", "numbers", "numberLists"]) counts.set(k, 0);
-        counts.set(into, (into === "array" ? other : 0) + empty + numbers + lists);
-      }
-      const { file: _f, fn: _fn, ...info } = s;
-      const decided: DecidedSite = { ...info, file, fn: s.name ?? s.fn, ...decideKinds(s.kind, counts, total, threshold) };
-      sc.sites.push(decided);
+      const decided = decideRecordedSite(s, k, run.dump, threshold, rel);
+      if (decided) sc.sites.push(decided);
     });
 
     const written: string[] = [], outputs: Record<string, string> = {};
     const emit = (name: string, text: string) => { if (put(join(out, name), text)) written.push(join(out, name)); outputs[name] = sha(text); };
-    const order = (a: DecidedSite, b: DecidedSite) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start || a.kind.localeCompare(b.kind) || (a.index ?? 0) - (b.index ?? 0) || (a.side ?? 0) - (b.side ?? 0);
+    const order = (a: DecidedSite, b: DecidedSite) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start || a.kind.localeCompare(b.kind) || (a.index ?? 0) - (b.index ?? 0) || (a.side ?? 0) - (b.side ?? 0)
+      || (a.op ?? "").localeCompare(b.op ?? "") || (a.param ?? "").localeCompare(b.param ?? "");
     for (const [name, sc] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
       const counted = name ? {} : countedFunctions(join(out, "profile.json"));
       const profile: Profile = { schema: PROFILE_SCHEMA, root: ".", scope: name || "program", sites: sc.sites.sort(order), unreached: [...sc.fns].filter((f) => !sc.reached.has(f)).sort(), ...counted };
@@ -409,7 +437,11 @@ export async function projectGen(config: ProjectGenConfig,
     }
     const inputs: Record<string, string> = {};
     for (const [file, text] of [...texts].sort(([a], [b]) => a.localeCompare(b))) inputs[rel(file)] = sha(text);
-    if (put(manifestPath, stable({ schema: MANIFEST_SCHEMA, config: configHash, inputs, outputs }))) written.push(manifestPath);
+    // `root`: the directory the inputs' (and the sites') files are named from, from this file's. `compiled`: the sha256 of
+    // each site file's text as the record build read it (its source rewrites applied), which a build given this run
+    // compares with the text it reads (profile/observed.ts).
+    const compiled = Object.fromEntries(Object.entries(table.texts ?? {}).map(([f, h]): [string, string] => [rel(f), h]).sort((x, y) => x[0].localeCompare(y[0])));
+    if (put(manifestPath, stable({ schema: MANIFEST_SCHEMA, config: configHash, root: slashed(relative(out, root)) || ".", inputs, compiled, outputs }))) written.push(manifestPath);
     log(`project-gen: ${run.actions} actions, ${reached}/${functions} functions reached, ${run.stopped} (record ${tRecord} ms, explore ${tExplore} ms); ${written.length ? `wrote ${written.map((w) => relative(out, w)).join(", ")}` : "outputs unchanged"}`);
     return { upToDate: false, out, written, report };
   } finally { setCatchSetting(catches); if (process.env["SCRIPTW_PROJECT_GEN_KEEP"] === "1") log(`project-gen: kept ${dir}`); else rmSync(dir, { recursive: true, force: true }); }

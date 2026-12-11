@@ -151,6 +151,9 @@ export interface CompileBaseOptions {
   profileRoot?: string;
   /** Internal (compile() sets it from `profile`): the profile.json whose cold functions a native build compiles for size. */
   functionProfile?: string;
+  /** Internal (compile() sets it from `profile`): the project-gen output directory whose member and field decisions a
+   * browser native WasmGC build guards its dynamic sites with (profile/observed.ts). */
+  observedProfile?: string;
   /** A `scriptw project-gen` output directory (docs/profile-pipeline.md): what running the program showed, for the
    * build to guard typed paths on. */
   profile?: string;
@@ -391,9 +394,10 @@ export interface CompileBaseOptions {
   /** The folder that source paths in runtime text (stack frames, refusal and fence messages, module names) are relative
    * to: `node_modules/pkg/index.js`, `src/main.ts`. A file outside it shows as `external-<hash>/` and its path from the
    * folder around its package. `import.meta.url` and asset URLs keep `sourcePathPrefixMap`'s paths. Default: for a native
-   * build with `optimization: "release"` and no `sourcePathPrefixMap`, the repository around the entry (the nearest folder
-   * with a `.git`, else with a package.json, else the entry's own), so an executable does not name its developer's
-   * folders; otherwise, and with `false`, the text has the paths `sourcePathPrefixMap` gives. */
+   * build with `optimization: "release"` and for a WasmGC `release` build, with no `sourcePathPrefixMap`, the repository
+   * around the entry (the nearest folder with a `.git`, else with a package.json, else the entry's own), so a shipped
+   * binary does not name its developer's folders (a WasmGC module's `__dirname` and `__filename` take that form too);
+   * otherwise, and with `false`, the text has the paths `sourcePathPrefixMap` gives. */
   sourceTextRoot?: string | false;
   /** The tsconfig whose options, `types` and declaration files (`include`) the program takes, instead of the one nearest
    * the entry. A native page program's worker modules compile under the page program's config this way (their own

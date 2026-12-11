@@ -55,7 +55,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compilerProvenance, staleDist } from "../provenance.mjs";
-import { compileOptions, createChecker, firstErrorLine, here, laneSettings, line, normalizeError, outcomeOf, preludeImport, prelude, runner, sha, skipReason, usesHostHandlesSrc } from "./gate-check.mjs";
+import { compileOptions, createChecker, firstErrorLine, here, laneSettings, line, namedMachineFolder, normalizeError, outcomeOf, preludeImport, prelude, runner, sha, skipReason, usesHostHandlesSrc } from "./gate-check.mjs";
 import { cache, cacheable, cacheRoot, closureHash, closureOwns, importClosure, oracleKeyParts, outsideHash, runKeyParts, runtimeHash } from "./gate-cache.mjs";
 import { DOMAIN_NAMES, applySplits, cleanDomainEntries, domainInput, domainOf, optionsKeyOf, pinFor, pinnedAlone, planDomains, soloReason, splitFrames, syncCase, writeDomainEntry } from "./domain-plan.mjs";
 import { fixtureDirs, fixtureIndex, reportsDir } from "./fixture-dirs.mjs";
@@ -714,6 +714,12 @@ async function workerMain() {
           for (const n of named) res.alone.push({ name: n, why: `the domain's ${mode} compile names it: ${first}`, kind: "compile" });
           res.domains.push(subDomain(d, live.filter((n) => !named.has(n)), "r", true));
         } else split(d, live, `the domain's ${mode} compile failed: ${first}`, res);
+        return res;
+      }
+      // A strict release module that names a folder of the machine that built it: its cases are judged alone, where
+      // gate-check.mjs fails the one that does.
+      if (L.strictRelease && mode === "release" && namedMachineFolder(wasm) !== null) {
+        for (const n of live) res.alone.push({ name: n, why: "the domain's release module names a folder of the machine that built it", kind: "compile" });
         return res;
       }
       const run = cached("run", runKey(wasm, d.entry, { env, cwd, domain: true }), () => runNodeSync([runner, wasm], { env, cwd, domain: true }), "runMs");

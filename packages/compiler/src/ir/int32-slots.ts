@@ -577,6 +577,7 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   // instance's view, of a function's table, of an object's entry, or the
   // answer of a proxy's trap.
   "dyn.getOwnPropertyDescriptor",
+  "dyn.ownMember",
   "dyn.getOwnPropertyNames",
   "dyn.getPrototype",
   "dyn.classTestPrototype",

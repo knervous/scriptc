@@ -59,6 +59,10 @@ export interface DynObjectContext {
   callSetter(fn: number, receiver: number, value: number): number;
   /** Constructor structs (ctor-structs.ts), in id order: none leaves every path as it was. */
   ctorStructs?: readonly CtorStructLayout[];
+  /** Names that are keys of compiled objects from the start (keyUnseen answers no for them): the fields of class
+   * instances that are own properties before any bag records them (frontend class-dynamic-dispatch.ts
+   * presentFromConstruction: a tracked TypeScript class's bag gets them only when it is made). */
+  keyedFromStart?: readonly string[];
   /** A number's dyn box (an f64 expression in), for typed constructor fields. */
   boxNum?(v: number): number;
   /** Is a dyn value a number (either form), and its f64 (experimentalDynI31: an i31 or a box). */
@@ -1552,7 +1556,7 @@ export function dynObjects(ctx: DynObjectContext) {
     if (ctx.shared) declareGlobals();
     if (!globalsDeclared) return;
     // Constructor-struct shapes are constant globals, built without $shape.add: their keys are recorded here.
-    const ctorKeys = [...new Set(ctors.flatMap(k => k.fields.map(f => atom(f.name))))];
+    const ctorKeys = [...new Set([...ctors.flatMap(k => k.fields.map(f => atom(f.name))), ...(ctx.keyedFromStart ?? []).map(atom)])];
     m.addFunction("$atoms.seed", N, N, [], m.block(null, [...atomNames.map(name => m.drop(m.call(intern(), [ctx.stringConst(name)], I))),
       ...ctorKeys.map(k => m.call(markKey(), [c(k)], N))]));
     // A shared-runtime client: before any module runs, its own compile-time

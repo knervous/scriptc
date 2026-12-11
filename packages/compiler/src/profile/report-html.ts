@@ -5,7 +5,9 @@ import type { RefusalReport } from "./refusals.js";
 
 export type ModuleState = "static" | "dynamic" | "fenced" | "excluded";
 
-export interface MeasuredBuild { ok: boolean; refusals: number; dynamicSites: number; wasmBytes?: number; compileMs?: number }
+/** dynamicSites: the program's own (a place in its source); generatedSites: those of the code the compiler generates
+ * (dispatchers and helpers), counted apart. */
+export interface MeasuredBuild { ok: boolean; refusals: number; dynamicSites: number; generatedSites?: number; wasmBytes?: number; compileMs?: number }
 
 export interface AssistantReport {
   entry: string;
@@ -21,10 +23,16 @@ export interface AssistantReport {
   modules: { file: string; pkg: string | null; state: ModuleState; sites: number; dynamicSites: number; fenced: { line: number; code: string; message: string }[]; reason?: string }[];
   /** TypeScript copies of JavaScript modules (profile/ts-copy.ts): the types kept and dropped, the functions they type,
    * and the list types the limits left out. */
-  copies?: { file: string; as: string; functions: string[]; kept: { line: number; rule: string; text: string }[]; dropped: { line: number; rule: string; reason: string }[]; left: string[] }[];
+  copies?: { file: string; as: string; functions: string[]; withheld?: true; kept: { line: number; rule: string; text: string }[]; dropped: { line: number; rule: string; reason: string }[]; left: string[];
+    /** The copy's own rewrites (ES5 classes as classes, `arguments` as a rest parameter, optional parameters), one per kind and place. */
+    rewrites?: { line: number; rule: string; text: string }[];
+    classes?: { name: string; line: number; base?: string; methods: string[]; fields: string[] }[] }[];
   copiesLeftOut?: { file: string; why: string }[];
   edits: { kept: { file: string; line: number; rule: string; text: string }[]; dropped: { file: string; line: number; rule: string; reason: string }[]; assumptions: string[] };
   measure: { before: MeasuredBuild; after: MeasuredBuild } | null;
+  /** Set when no edit was applied because none lowered the program's dynamic sites: why, how many were planned, and
+   * what the program measured with them. `measure.after` is then the program as written. */
+  withheld?: { reason: string; edits: number; copies: number; measured: { dynamicSites: number; refusals: number } };
   refusals: { code: string; message: string; hint?: string; locations: string[] }[];
   unreached: string[];
   /** What apply did: overlay files written, files edited, the patch, files refused (uncommitted changes). */
@@ -108,7 +116,7 @@ export function renderAssistantReport(r: AssistantReport): string {
   const summary = `
 <section id="summary"><h2>Summary</h2>
 <p class="lede">project-gen ran <code>${esc(r.entry)}</code> in ${esc(/^\d/.test(r.exploration.browser) ? `Chrome ${r.exploration.browser}` : r.exploration.browser)}, recorded what every untyped site saw, and
-${r.edits.kept.length ? `kept ${n(r.edits.kept.length)} typed edit${r.edits.kept.length === 1 ? " that type-checks" : "s that type-check"}` : "found no typed edit that type-checks"}.
+${r.edits.kept.length ? `kept ${n(r.edits.kept.length)} typed edit${r.edits.kept.length === 1 ? " that type-checks and lowers" : "s that type-check and lower"} the program's dynamic sites` : r.withheld ? `applied no edit: ${esc(r.withheld.reason)}` : "found no typed edit that type-checks"}.
 ${r.apply === "overlay" && r.applied.overlay.length ? `The typed modules are in <code>${esc(r.out)}/src/</code>; the build prefers them while the sources are unchanged.` : r.apply === "write" && r.applied.written.length ? `The kept edits were written into ${n(r.applied.written.length)} source file${r.applied.written.length === 1 ? "" : "s"}.` : "Nothing outside the output directory was changed."}</p>
 ${m ? `<div class="gauges">${gauge("As written", m.before.dynamicSites, m.before.dynamicSites)}${gauge("Edited", m.after.dynamicSites, m.before.dynamicSites)}</div>` : `<p class="note">No before and after build was measured in this run, so there is no measured change to show.</p>`}
 <div class="tiles">
@@ -153,9 +161,11 @@ ${r.errors.length ? `<h3>Errors while exploring (${r.errors.length})</h3><ul cla
 
   const benefit = `
 <section id="benefit"><h2>Benefit</h2>
-<p>A dynamic site is a place where the compiled program has to ask, while it runs, what kind of value it holds: a type check, a lookup by name, a conversion. Each one a typed edit removes becomes direct code, and the type checker can now catch mistakes there before the program runs.</p>
+<p>A dynamic site is a place where the compiled program has to ask, while it runs, what kind of value it holds: a type check, a lookup by name, a conversion. Each one a typed edit removes becomes direct code, and the type checker can now catch mistakes there before the program runs. The program's own are the ones with a place in its source; the code the compiler generates for untyped reads (a dispatcher per property name) is counted apart. Edits are applied only when they lower the program's own.</p>
+${r.withheld ? `<p class="note">No edit applied: ${esc(r.withheld.reason)}.</p>` : ""}
 ${m ? `<table class="measure"><thead><tr><th></th><th class="num">As written</th><th class="num">With the edits</th><th class="num">Change</th></tr></thead><tbody>
-<tr><td>Dynamic sites</td><td class="num">${n(m.before.dynamicSites)}</td><td class="num">${n(m.after.dynamicSites)}</td><td class="num">${delta(m.before.dynamicSites, m.after.dynamicSites, n)}</td></tr>
+<tr><td>Dynamic sites (the program's own)</td><td class="num">${n(m.before.dynamicSites)}</td><td class="num">${n(m.after.dynamicSites)}</td><td class="num">${delta(m.before.dynamicSites, m.after.dynamicSites, n)}</td></tr>
+${m.before.generatedSites !== undefined && m.after.generatedSites !== undefined ? `<tr><td>Dynamic sites in generated code (dispatchers, helpers)</td><td class="num">${n(m.before.generatedSites)}</td><td class="num">${n(m.after.generatedSites)}</td><td class="num">${delta(m.before.generatedSites, m.after.generatedSites, n)}</td></tr>` : ""}
 <tr><td>Refusals</td><td class="num">${n(m.before.refusals)}</td><td class="num">${n(m.after.refusals)}</td><td class="num">${delta(m.before.refusals, m.after.refusals, n)}</td></tr>
 </tbody></table>` : `<p class="note">Not measured in this run.</p>`}
 <p class="note">Speed is not estimated here. A page that reports its own operations is timed by the site's benchmark; without one, this report claims no speed change.</p>

@@ -197,7 +197,7 @@ $ npx scriptw project-gen src/main.ts --apply write             # or write the e
 ```
 
 - `--report` writes `<out>/report.html`, a static page on what the run did, each module's state (static, dynamic or fenced), what still keeps the program dynamic, and what the edits gain, all measured. It opens in your default browser; `--report write` only writes it.
-- The edits are the migration rules above, plus a type for each parameter the run saw hold one kind of value on every call (`assume` level: a run shows what the program did, not every call it can make). Each is type-checked, and the program's dynamic sites are counted with and without them.
+- The edits are the migration rules above, plus a type for each parameter the run saw hold one kind of value on every call (`assume` level: a run shows what the program did, not every call it can make). Each is type-checked, and the program's dynamic sites are counted with and without them; the edits are applied only when they lower that count (the code the compiler generates for untyped reads is counted apart).
 - `--apply overlay` keeps your files as they are: typed copies go into `<out>/src/`, and `build --profile <out>` uses each copy only while its source is unchanged. `--apply write` edits your files and writes `<out>/applied.patch`; a file with uncommitted changes is left alone unless `--allow-dirty`.
 
 **On a package.** Give `project-gen` or `migrate` an installed package's name, or a directory with a `package.json`, instead of an entry:

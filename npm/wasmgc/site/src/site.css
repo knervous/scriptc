@@ -101,6 +101,8 @@ h3 { margin: 0; }
 .art-react { background: linear-gradient(135deg, #1d5a6a, #0f1a22); }
 .art-vue { background: linear-gradient(135deg, #1f6b4f, #0f1d18); }
 .art-lite { background: radial-gradient(circle at 70% 30%, #6a3aa8, #1a1030 60%, #0d0b16); }
+.art-three { background: radial-gradient(ellipse at 50% 53%, #b4682f 0%, #4a2340 34%, #160f24 64%, #0b0a14); }
+.art-three::before { background: none; }
 .art-lite::before { background: repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 1px, transparent 1px 14px), repeating-linear-gradient(180deg, rgba(255,255,255,0.05) 0 1px, transparent 1px 14px); }
 .card-meta { display: flex; justify-content: space-between; font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); margin: 16px 8px 4px; }
 .card-meta .num { color: var(--wasm); }
@@ -128,6 +130,34 @@ h3 { margin: 0; }
 .stage-bar span { margin-left: 8px; }
 #app { padding: 18px; }
 .compiled { color: var(--muted); font-size: 14px; max-width: 900px; margin: 14px 0 0; }
+
+/* how the WebAssembly build is made: project-gen */
+.pgen { margin-top: 28px; border: 1px solid var(--line); border-radius: 16px; padding: 22px 22px 16px;
+  background: radial-gradient(700px 260px at 100% 0%, rgba(143, 125, 255, 0.10), transparent 70%), linear-gradient(180deg, var(--panel-2), var(--panel)); }
+.pgen-head .kicker { font-size: 11px; letter-spacing: 0.18em; color: var(--wasm); text-transform: uppercase; margin: 0 0 6px; }
+.pgen-head h2 { font-size: 24px; letter-spacing: -0.02em; margin: 0 0 6px; }
+.pgen-head p:last-child { color: #b8bdcc; font-size: 15px; max-width: 820px; margin: 0 0 16px; }
+.pgen-steps { list-style: none; padding: 0; margin: 0 0 16px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; counter-reset: none; }
+.pgen-steps li { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: rgba(10, 11, 16, 0.45); }
+.pgen-steps li:not(:last-child)::after { content: "→"; position: absolute; right: -10px; top: 50%; transform: translate(50%, -50%); color: var(--faint); font-size: 14px; z-index: 1; }
+.pgen-steps span { display: block; font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--wasm); }
+.pgen-steps b { display: block; font-size: 15px; margin: 4px 0 4px; letter-spacing: -0.01em; }
+.pgen-steps p { margin: 0; color: #aab0c2; font-size: 13px; line-height: 1.5; }
+.pgen-cmd { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
+.pgen-cmd code { display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; font-size: 13px; color: #d6d9e6; overflow-x: auto; white-space: nowrap; }
+.pgen-cmd .prompt { color: var(--wasm); margin-right: 8px; user-select: none; }
+.pgen-numbers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; padding: 12px 0 4px; border-top: 1px solid var(--line-soft); }
+.pgen-numbers div { display: flex; flex-direction: column; }
+.pgen-numbers b { font: 600 19px var(--mono); }
+.pgen-numbers b.good { color: var(--good); }
+.pgen-numbers span { font-size: 12px; color: var(--faint); }
+.pgen-numbers span a { color: var(--muted); }
+.pgen-numbers .to { color: var(--faint); font-size: 18px; }
+.pgen-numbers .nochange { flex: 1 1 420px; }
+.pgen-numbers .nochange b { font: 600 15px var(--sans); }
+.pgen-numbers .nochange span { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.pgen-foot { margin: 10px 0 0; font-size: 13px; color: var(--faint); }
+.pgen-foot a { color: var(--muted); }
 
 /* links to the packages an example or a section runs */
 .pkg-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
@@ -189,6 +219,7 @@ h3 { margin: 0; }
 #app .lite-seg button.on { color: var(--text); border-color: var(--wasm); background: var(--wasm-soft); }
 #app .lite-seg .swatch::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 #app .swatch-violet::before { background: #9b7cff; } #app .swatch-ember::before { background: #ff8a4c; } #app .swatch-sea::before { background: #3fc4c9; }
+#app .swatch-ice::before { background: #9ed2ff; } #app .swatch-aurora::before { background: #7dffc4; }
 #app .lite-panel input[type="range"] { width: 100%; accent-color: var(--wasm); margin: 0; }
 #app .lite-readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 #app .lite-readout div { display: flex; flex-direction: column; }
@@ -223,6 +254,8 @@ body.example:has(.modes a[data-mode="js"][aria-current]) .stats .run { backgroun
 @media (max-width: 900px) {
   .reasons { grid-template-columns: 1fr; }
   .workbench { grid-template-columns: 1fr; }
+  .pgen-steps { grid-template-columns: 1fr 1fr; }
+  .pgen-steps li::after { display: none; }
   .stats { position: static; }
   .toolbar { flex-wrap: wrap; }
   .toolbar select { min-width: 0; flex: 1 1 160px; }

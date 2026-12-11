@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { sourceSitePaths, sourceTextPaths } from "./source-paths.js";
+
+// The page host reaches these modules (browser-target.ts imports source-paths.ts): a Node built-in import there stops a
+// page's program before it starts (project-gen's explore saw "the page never started the program").
+test("source-paths.ts and browser-target.ts import no Node built-in", () => {
+  for (const file of ["source-paths.ts", "frontend/browser-target.ts"]) {
+    expect({ file, imports: readFileSync(new URL(`./${file}`, import.meta.url), "utf8").match(/from "node:[^"]+"/g) ?? [] }).toEqual({ file, imports: [] });
+  }
+});
 
 test("a project's files show from its root, others without the folders above their package", () => {
   const text = sourceTextPaths("/home/me/app", (folder) => folder === "/home/me/shared/kit");
@@ -13,6 +22,13 @@ test("a project's files show from its root, others without the folders above the
   expect(text("src/main.ts")).toBe("src/main.ts");
   // A folder whose name starts like the root's is another folder.
   expect(text("/home/me/app2/a.ts")).toMatch(/^external-/);
+});
+
+test("a folder outside the root is hashed by its path from the root: the same layout gives the same name anywhere", () => {
+  const here = sourceTextPaths("/home/me/app", () => false), there = sourceTextPaths("/srv/build/app", () => false);
+  expect(here("/home/me/vendor/node_modules/pkg/index.js")).toBe(sourceTextPaths("/srv/x", () => false, "/home/me/app")("/home/me/vendor/node_modules/pkg/index.js"));
+  expect(here("/home/me/vendor/node_modules/pkg/index.js")).toBe(there("/srv/build/vendor/node_modules/pkg/index.js"));
+  expect(here("/home/me/vendor/node_modules/pkg/index.js")).not.toBe(here("/home/me/other/node_modules/pkg/index.js"));
 });
 
 test("a Windows root matches either slash and any case of the drive", () => {

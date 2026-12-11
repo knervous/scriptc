@@ -104,12 +104,17 @@ export const sourceSitePath = (file: string): string => sourceSiteOf(file);
  * program finds files by, keep sourceSitePath. Set after the map. */
 let sourceTextRootDir: string | null = null;
 let sourceTextOf: ((file: string) => string) | null = null;
-export const setSourceTextRoot = (root: string | null, hasPackage: (folder: string) => boolean = () => false): void => {
+export const setSourceTextRoot = (root: string | null, hasPackage: (folder: string) => boolean = () => false, real: string | null = root): void => {
   sourceTextRootDir = root;
-  sourceTextOf = root === null ? null : sourceTextPaths(root, hasPackage);
-  sourceSiteOf = sourceSitePaths(sourcePathMap, root, hasPackage);
+  sourceTextOf = root === null ? null : sourceTextPaths(root, hasPackage, real ?? root);
+  sourceSiteOf = sourceSitePaths(sourcePathMap, root, hasPackage, real);
 };
 export const sourceTextRoot = (): string | null => sourceTextRootDir;
+/** A file as a WasmGC page module's runtime text and file globals show it: from the text root when the build has one (a
+ * release build: CompileBaseOptions.sourceTextRoot), else `fallback` (the absolute path, or a form of it). A page has no
+ * file system to find the absolute one in, and a shipped module names no folder of the machine that built it. */
+export const pageSourcePath = (file: string, fallback: (file: string) => string = (f) => f): string =>
+  browser && !llvmLane && sourceTextRootDir !== null ? sourceTextPath(file) : fallback(file);
 export const sourceTextPath = (file: string): string => (sourceTextOf ?? sourceSitePath)(file);
 /** CompileBaseOptions.projectLib: check against the libraries the tsconfig's `lib` names. */
 let projectLibOn = false;

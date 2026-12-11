@@ -1,0 +1,6 @@
+{
+  "name": "greenhouse-desk",
+  "private": true,
+  "type": "module",
+  "main": "main.js"
+}

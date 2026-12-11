@@ -26,7 +26,7 @@ export type { CompileOutputKind, CompileBaseOptions, CompileOptions, CompileSour
 import { compilePackedLibrary } from "./backend/library-pack.js";
 import { InternalCompilerError } from "./errors.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { clearCcCaches, configuredTargetPlatform, type NativeArtifactDependency } from "./backend/native-toolchain.js";
 import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache, withBuildCacheSettings } from "./backend/build-cache.js";
@@ -75,8 +75,9 @@ import { type IrModule, type SrcLoc } from "./ir/ir.js";
 import { moduleFetchesNatively, moduleRuntimeFeatures } from "./ir/runtime-features.js";
 import { hostReach, mergeHostReach } from "./backend/host-features.js";
 import { checkClosedProfile } from "./backend/wasmgc/closed-profile.js";
+import { readObserved, type ObservedIndex } from "./profile/observed.js";
 import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./backend/wasmgc/site-profile.js";
-import { profileRecordPass, VALUE_KINDS } from "./ir/profile-record.js";
+import { profileRecordPass, SITE_SLOTS, VALUE_KINDS } from "./ir/profile-record.js";
 import { coldFunctions, countFunctions, type FunctionDecision } from "./profile/functions.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
@@ -102,7 +103,7 @@ import { executableLinkFeatures } from "./backend/executable-features.js";
 import { withRequiredLinkFeatures } from "./backend/native-link-info-core.js";
 import { hostCacheIdentity, linksHostIsland, moduleCallsHost, type HostLinkOptions } from "./backend/host-island.js";
 import { androidMainTarget, writeAndroidMainVersionScript } from "./backend/android-main.js";
-import { FrontendInputTracker, trackedReadFile } from "./frontend/input-tracker.js";
+import { FrontendInputTracker, trackedReadFile, virtualSource } from "./frontend/input-tracker.js";
 import { libraryFrontendImplementationFingerprint, publishEarlyLibraryCache, readEarlyLibraryCache, readSemanticLibraryCache, type EarlyLibraryCacheOptions, type EarlyLibraryCachePublish, type EarlyLibraryNativeFeatures, type SemanticLibraryCacheHit } from "./library/library-cache.js";
 import { executableLaneIdentity } from "./executable/cache-identity.js";
 import { ts7Executable } from "./frontend/ts7/executable.js";
@@ -508,9 +509,10 @@ async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions
   const { readOverlay } = await import("./profile/overlay.js");
   const { profile: _profile, ...others } = opts as CompileRequestOptions & { profile?: string };
   const functionProfile = join(resolve(profileDir), "profile.json");
-  const rest = existsSync(functionProfile) ? { ...others, functionProfile } : others;
+  // The run's decisions, for the WasmGC build's guarded paths (profile/observed.ts).
+  const rest = { ...(existsSync(functionProfile) ? { ...others, functionProfile } : others), observedProfile: resolve(profileDir) };
   const overlay = readOverlay(profileDir);
-  if (overlay === null) return compile(entryPath, rest as CompileRequestOptions);
+  if (overlay === null) { const result = await compile(entryPath, rest as CompileRequestOptions); return Object.assign(result, observedSummary(opts)); }
   const outer = getSourceRewrite(), outerIdentity = sourceRewriteIdentity();
   setSourceRewrite(outer ? (path, text) => { const t = outer(path, text) ?? text; return overlay.rewrite(path, t) ?? (t === text ? undefined : t); } : overlay.rewrite);
   const catches = getCatchSetting();
@@ -519,9 +521,22 @@ async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions
   const { setVirtualSources, virtualSourcesNow } = await import("./frontend/input-tracker.js");
   const virtualBefore = overlay.virtual.size ? setVirtualSources(new Map([...virtualSourcesNow(), ...overlay.virtual])) : null;
   try {
-    const result = await compile(entryPath, rest as CompileRequestOptions);
-    return Object.assign(result, { overlay: { used: [...overlay.used].sort(), stale: [...overlay.stale].sort() } });
+    // The entry is imported by nothing: when it has a TypeScript copy, the build starts from the copy.
+    const result = await compile(overlay.copyOf.get(resolve(entryPath)) ?? entryPath, rest as CompileRequestOptions);
+    return Object.assign(result, { overlay: { used: [...overlay.used].sort(), stale: [...overlay.stale].sort() }, ...observedSummary(opts) });
   } finally { setSourceRewrite(outer, outerIdentity); setCatchSetting(catches); if (overlay.virtual.size) setVirtualSources(virtualBefore); }
+}
+
+/** What a build given a project-gen run used of it (`<out>.observed.json`): the run's member and field sites it read
+ * (`used`), the ones it left out (`left`: their files' text is not what the record build read), and those files. A run
+ * whose sites were mostly left out guards almost nothing, so callers warn. */
+function observedSummary(opts: CompileRequestOptions): { observed?: { used: number; left: number; staleFiles: string[]; missingFiles: string[] } } {
+  const outPath = (opts as { outPath?: string }).outPath;
+  if (outPath === undefined || !existsSync(`${outPath}.observed.json`)) return {};
+  try {
+    const r = JSON.parse(readFileSync(`${outPath}.observed.json`, "utf8")) as { sites: { member: number; field: number; stale: number }; files: { stale: string[]; missing: string[] } };
+    return { observed: { used: r.sites.member + r.sites.field, left: r.sites.stale, staleFiles: r.files.stale, missingFiles: r.files.missing } };
+  } catch { return {}; }
 }
 
 /** compile() as a partial build (CompileOptions.partial, partial/partial.ts): a refusal fences the smallest function or
@@ -532,8 +547,9 @@ async function compilePartial(entryPath: string, opts: CompileRequestOptions): P
   const { partial: _partial, ...rest } = opts as CompileRequestOptions & { partial?: boolean };
   const outer = getSourceRewrite(), outerIdentity = sourceRewriteIdentity();
   // The text the checker reads, which the refusals' offsets point into: a .tsx file's JSX is rewritten into calls (with
-  // an import before its first line), so its offsets are not the file's on disk, and its fences go into that text.
-  const read = (path: string): string => { const raw = readFileSync(path, "utf8"); return withSyntaxRewritten(path, outer?.(path, raw) ?? raw); };
+  // an import before its first line), so its offsets are not the file's on disk, and its fences go into that text. A
+  // virtual source (project-gen's TypeScript copy of a JavaScript module) is read as the checker reads it, not from disk.
+  const read = (path: string): string => { const raw = virtualSource(path) ?? readFileSync(path, "utf8"); return withSyntaxRewritten(path, outer?.(path, raw) ?? raw); };
   try {
     const { result, fences, rounds, texts, refusals } = await buildPartial(async (rewrite, fenced) => {
       if (rewrite) setSourceRewrite((path, text) => rewrite(path, text) ?? outer?.(path, text), textIdentity([outerIdentity, ...[...fenced].flat()]));
@@ -673,10 +689,15 @@ async function compileProgram(entryPath: string, opts: CompileRequestOptions, se
   setHostHandles(browser && opts.dynModel === "native" && opts.hostHandles === true);
   setStripSourceSites(opts.stripSourceSites === true);
   setSourcePathPrefixMap(opts.sourcePathPrefixMap ?? []);
-  setSourceTextRoot(opts.sourceTextRoot === false ? null
+  // A shipped build names no folder of the machine that built it: a native build that is not a dev build, and a WasmGC
+  // release build, show source paths from the repository around the entry. A WasmGC dev build keeps them absolute.
+  const shipped = llvmLaneTarget() ? opts.optimization !== "dev" : (opts as { outputKind?: string }).outputKind === "wasmgc" && (opts as { release?: boolean }).release === true;
+  const textRoot = opts.sourceTextRoot === false ? null
     : opts.sourceTextRoot !== undefined ? resolve(opts.sourceTextRoot)
-      : llvmLaneTarget() && opts.optimization !== "dev" && opts.sourcePathPrefixMap === undefined ? repositoryAround(entryPath) : null,
-  (folder) => existsSync(join(folder, "package.json")));
+      : shipped && opts.sourcePathPrefixMap === undefined ? repositoryAround(entryPath) : null;
+  // The root also by its real path: a package's files arrive by their real paths (macOS's /var is /private/var).
+  const realTextRoot = textRoot === null ? null : (() => { try { return realpathSync(textRoot); } catch { return textRoot; } })();
+  setSourceTextRoot(textRoot, (folder) => existsSync(join(folder, "package.json")), realTextRoot);
   setProjectLib(opts.projectLib === true);
   setDeferredSink(opts.onDeferred ?? null);
   setProcessModules(opts.processModules ?? null);
@@ -1172,6 +1193,14 @@ async function prepareExecutableInput(
     }
   }
 
+  // A project-gen run's decisions (CompileOptions.profile): member and field sites for the guarded paths.
+  let observed: ObservedIndex | undefined;
+  const observedDir = (opts as { observedProfile?: string }).observedProfile;
+  if (observedDir !== undefined && outputKind === "wasmgc" && opts.browser && opts.dynModel === "native") {
+    const onDisk = (file: string): string | undefined => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+    observed = readObserved(observedDir, file => sourceTexts.get(file) ?? onDisk(file), dirname(resolve(entryPath))) ?? undefined;
+  }
+
   // Experiment: plain-object sites guarded by a layout predicted from the program (static-plain-sites.ts), without a run.
   if (!profileSites && outputKind === "wasmgc" && opts.browser && opts.dynModel === "native" &&
       (opts.experimentalStaticPlainSites === true || process.env["SCRIPTC_JS_STATIC_PLAIN_SITES"] === "1")) {
@@ -1190,7 +1219,7 @@ async function prepareExecutableInput(
   } else await rm(`${opts.outPath}.closed.json`, { force: true });
 
   if (outputKind === "wasmgc" && opts.emitIr && opts.outPath) await writeFile(`${opts.outPath}.ir`, serializeModule(mod, true));
-  if (outputKind === "wasmgc") return emitWasmGcArtifacts(mod, opts, entryPath, sourceTexts, profileSites);
+  if (outputKind === "wasmgc") return emitWasmGcArtifacts(mod, opts, entryPath, sourceTexts, profileSites, observed);
 
   const functions = nativeFunctionProfile(mod, opts, entryPath, sourceTexts);
   if (outputKind === "llvm" || outputKind === "asm" || outputKind === "obj") {
@@ -2333,7 +2362,7 @@ async function compileLibraryTracked(
 /** The WasmGC output under its capability modes (docs/capabilities.md §4): the preferred artifact, then at most one
  * compat variant when a declared target needs one and the program uses the feature that differs. */
 async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
-  profileSites: SiteProfileIndex | undefined): Promise<CompileRequestResult> {
+  profileSites: SiteProfileIndex | undefined, observed?: ObservedIndex): Promise<CompileRequestResult> {
   // Run-wide defaults for two experimental options, for a test run that turns one on for every build (a fixture's own
   // options win): SCRIPTC_WASMGC_KERNEL_DISCOVERY=report|count|lower|shadow and SCRIPTC_WASMGC_TYPED_LOOP_TWINS=1.
   const envDiscovery = process.env["SCRIPTC_WASMGC_KERNEL_DISCOVERY"];
@@ -2385,7 +2414,11 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
     const rec = profileRecordPass(mod);
     mod = rec.module;
     recordSiteCounts.set(mod, rec.sites.length);
-    await writeFile(`${opts.outPath}.profile-sites.json`, JSON.stringify({ schema: "scriptw-profile-sites/1", kinds: VALUE_KINDS, sites: rec.sites }) + "\n");
+    // `texts`: the sha256 of each file's text as this build read it (an npm package's after its source rewrites, a
+    // .tsx file's with its JSX rewritten), which the sites' spans point into: a build given the run (profile/observed.ts)
+    // uses a file's sites only while it reads that same text.
+    const texts = Object.fromEntries([...new Set(rec.sites.map((s) => s.file))].sort().flatMap((f) => { const t = sourceTexts.get(f); return t === undefined ? [] : [[f, createHash("sha256").update(t).digest("hex")]]; }));
+    await writeFile(`${opts.outPath}.profile-sites.json`, JSON.stringify({ schema: "scriptw-profile-sites/1", kinds: VALUE_KINDS, slots: SITE_SLOTS, sites: rec.sites, texts }) + "\n");
   }
   const parsedCaps = typeof opts.capabilities === "object" ? { request: opts.capabilities, errors: [] as string[] } : parseCapabilities(opts.capabilities);
   const parsedTargets = parseTargets(opts.targets ?? DEFAULT_TARGETS);
@@ -2395,14 +2428,14 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
   const explicitCaps = opts.capabilities !== undefined || opts.targets !== undefined;
   const request: CapabilityRequest = { ...parsedCaps.request, ...(explicitCaps ? {} : { preset: "baseline" as const }), ...(parsedCaps.request.relaxedSimd === undefined && opts.experimentalRelaxedSimd === true ? { relaxedSimd: true } : {}) };
   let preferred = preferredMode(request);
-  let first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred");
+  let first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred", observed);
   if (!first.ok || first.artifact.kind !== "wasmgc") return first;
   // A browser module that hands byte views to the page gets fixed memory unless the build asked for resizable views
   // (pageViewsMode): whether it does is known once the module is emitted, so the preferred artifact is emitted again.
   const fixedViews = pageViewsMode(request, preferred, first.artifact.capabilityUses!, opts.browser === true);
   if (fixedViews) {
     preferred = fixedViews;
-    first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred");
+    first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred", observed);
     if (!first.ok || first.artifact.kind !== "wasmgc") return first;
   }
   const uses = first.artifact.capabilityUses!;
@@ -2412,7 +2445,7 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
   const compatPath = opts.outPath.replace(/(\.wasm)?$/, ".compat.wasm");
   const variants: { path: string; key: string; requires: Requirement[] }[] = [{ path: opts.outPath, key: first.artifact.capabilities!.key, requires: first.artifact.capabilities!.requires }];
   if (plan.compat) {
-    const second = await emitWasmGcArtifact(mod, { ...opts, outPath: compatPath }, entryPath, sourceTexts, profileSites, fences0(mod), plan.compat, "compat");
+    const second = await emitWasmGcArtifact(mod, { ...opts, outPath: compatPath }, entryPath, sourceTexts, profileSites, fences0(mod), plan.compat, "compat", observed);
     if (!second.ok || second.artifact.kind !== "wasmgc") return second;
     variants.push({ path: compatPath, key: second.artifact.capabilities!.key, requires: second.artifact.capabilities!.requires });
     const set: VariantSet = { schema: VARIANTS_SCHEMA, variants: variants.map(v => ({ file: basename(v.path), key: v.key, requires: v.requires })) };
@@ -2461,7 +2494,7 @@ function hostMathOn(opts: CompileRequestOptions): boolean {
 }
 
 async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
-  profileSites: SiteProfileIndex | undefined, collected: ReturnType<typeof collectFences>, capabilityMode: CapabilityMode, capabilityVariant: "preferred" | "compat"): Promise<CompileRequestResult> {
+  profileSites: SiteProfileIndex | undefined, collected: ReturnType<typeof collectFences>, capabilityMode: CapabilityMode, capabilityVariant: "preferred" | "compat", observed?: ObservedIndex): Promise<CompileRequestResult> {
   // One list for the release gate and the fence receipt (the emitter copies before it changes the IR), so a fence
   // refuses a release exactly when the receipt reports it.
   const fences = collected;
@@ -2483,7 +2516,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(recordSiteCounts.has(mod) ? { profileRecordSites: recordSiteCounts.get(mod)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(recordSiteCounts.has(mod) ? { profileRecordSites: recordSiteCounts.get(mod)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...(observed ? { observed } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -2525,6 +2558,9 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       // Lifted functions have no source name: their spans key CPU-profile frames back to source (and to profile sites' fn).
       functions: Object.fromEntries(mod.functions.filter(f => f.name.startsWith("%") && f.loc?.file).map(f => [f.name, f.loc])) }, null, 2) + "\n");
     else await rm(`${opts.outPath}.specialization.json`, { force: true });
+    // A project-gen run's decisions: which files' sites the build used, which were stale, and what they guarded.
+    if (observed) await writeFile(`${opts.outPath}.observed.json`, JSON.stringify({ schema: "scriptw-observed/1", profile: observed.dir, ...observed.report, guarded: emitted.observedReport ?? null }, null, 1) + "\n");
+    else await rm(`${opts.outPath}.observed.json`, { force: true });
     // The class-site experiment: which mode and profile built this module, and what it guarded (receipts cite it).
     // A recording build's site table also gets the sha256 of each source text its sites name, as the compiler read it
     // (an npm package's text can differ from its file), so a site profile made from it matches those spans.

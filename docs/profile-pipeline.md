@@ -38,6 +38,22 @@ scriptw project-gen <entry> [--config scriptw.project-gen.json] [--out <dir>] [-
   5. write             <out>/profile.json, <out>/deps/<package>.json, report.json, project-gen.json (the manifest)
 ```
 
+**What a site records** (`ir/profile-record.ts`). The record build observes untyped parameters, results, operands,
+locals, the values a function stores into its own `this` (`this.price = p`, kind `field`), and the values an object
+literal of the program's own gives each key (`{ sku: sku, qty: qty }`, kind `property`), the values stored by a
+computed key (`this.items[sku] = plant`, kind `element`) and those read by one (`this.items[sku]`, kind `lookup`: a
+lookup that found nothing reads undefined). Each site counts the
+kinds of value it saw and, for objects, the class that made them: the constructor function an object's prototype names
+(an ES5 class: `new Plant()`), or a compiled class. A site remembers the first two classes it met and counts any other;
+the module answers them by number (`__prof_cls`) and each number's declaration (`__prof_cls_key`). A `var`'s
+`undefined` before its first store is not counted.
+
+**What it decides** (`profile/project-gen.ts`). A site's type is the kind it saw in at least 99% of its values. A
+parameter, local, result, field, stored or looked-up value that saw `null` or `undefined` keeps them in its kinds
+however rarely (a lookup that found nothing once in a thousand calls still answers null): a type written from the site
+has to allow them. When every
+object a site saw was made by one class, or by one of two, `classes` names them.
+
 **A package in place of the entry** (`profile/package-program.ts`, `profile/explore-package.ts`). `project-gen zod` and
 `project-gen ./packages/core` need no program: one is generated in `.scriptw/packages/<name>/program`.
 
@@ -189,6 +205,95 @@ they hit, or are cold, are dropped from the profile, and the next compile builds
 --profile <p>` turns stable observations into source edits (JSDoc in JavaScript, annotations in TypeScript), kept
 only when they type-check and lower the compiler's dynamic-site count: the reviewable, permanent form of the profile.
 
+## Guarded fast paths from the run (WasmGC)
+
+Status: 2026-12-11: slice 1 (constructor objects) and slice 2 (class instances) built.
+
+`build --profile <out>` read only the overlay's typed copies. A program the run saw but that got no copy (a TypeScript
+program, a bundle, the packages compiled in: React, three.js, Babylon Lite) built exactly as without the profile. The
+build now also reads the run's decisions and guards its dynamic sites with them.
+
+**Correctness never depends on the profile.** Every fast path tests what the run saw (a type, a class, a flag) and,
+when the test fails, runs the unchanged dynamic code. A wrong, stale or foreign profile costs speed and nothing else:
+no trap, no other value.
+
+**What the run records** (`ir/profile-record.ts`), besides the value sites above:
+
+- `member`: the receiver of each constant-key property read and write in untyped code (`fiber.sibling`,
+  `fiber.sibling.return = x`) and of each method call through its name's dispatcher (`node.getUpdateType()`), the
+  program's and the packages', keyed by the access's span (a write's: the assignment's) and the key (`param`), `op`
+  `get`, `set` or `call`. Its counts are a value site's: the kinds, and for objects the
+  first two classes and how many were of neither. Compiler-made code (dispatchers, module helpers) has no source span
+  and gets no site.
+- `field` sites also through a function's `this` alias (a strict function inside a module wrapper reads `this` once
+  into a local: React's `FiberNode` in a bundle), which were missed.
+
+**What it decides** (`profile/project-gen.ts`): a member site that saw objects of one class, or of two, names them
+(`classes`), as any site does. Sites seen fewer than 2 times are left out.
+
+**What the build specializes**, slice by slice:
+
+1. Constructor objects (slice 1). A constructor struct (`backend/wasmgc/ctor-structs.ts`: an object built by
+   `new F` keeps F's properties in struct fields) is the fast representation; the profile decides three things:
+   - a constructor whose body reads `this` through an alias (above) is a struct when the run saw objects of it;
+   - a field every store of the run put an int32 into is an i32 field (`fiber.tag`, `fiber.mode`), read unboxed by
+     comparisons and bitwise operators;
+   - at a member site that saw only one or two constructors' objects, only their arms are emitted, inline, with the
+     receiver's cached cast (`receiverCache`); a site that saw none (plain objects, class instances) emits none and
+     calls the dispatcher directly. Without a profile every constructor holding the key gets an arm, and a key two
+     constructors hold (`tag`: `FiberNode`, `FiberRootNode`) sends every read through the dispatcher.
+2. Class instances (slice 2): a constant-key read, write or method call whose receivers were
+   instances of one compiled class or of two (member sites now note method calls too, `op` "call") tests for those
+   classes inline (one `ref.test` for a class nothing extends, a class-index compare otherwise) and calls the class's
+   own arm, the function the name's dispatcher would reach for it; anything else calls the dispatcher. These are the
+   class-site experiment's arms (`SCRIPTC_WASMGC_CLASS_SITES`), fed by the run.
+3. Hot loops over constructor objects (next, for React). After slices 1 and 2 and the constructor-cache change below,
+   React's create-10k still spends most of its extra time in one loop (`getHostSibling`, an n² walk over sibling
+   fibers): a micro-benchmark of it runs JavaScript 231 ms, plain 1083, profile-guided 359, while a statically typed
+   `FiberNode` compiled the same way runs 167. What separates the profile-guided loop from the typed one is per-access
+   cache tests and one type test per reassignment (`fiber = fiber.sibling`); handing the cache from one node to the
+   next at that reassignment (tried, backed out) measured level. The next step is a typed clone of the loop: the
+   receiver held in a local of the struct type, one guard per entry and per reassignment, and on a miss an exit to
+   the general loop at the same point of the same iteration. Because the reassignments sit inside nested loops,
+   that exit needs the general loop split into resumable segments (as the async state machines are), not a restart.
+   A constructor field the run saw hold only objects of one constructor, or null, as a field of that struct's
+   reference type (converting the object on any other store, as i32 fields do) would let the clone keep its receiver
+   typed across `fiber = fiber.sibling` without the type test.
+4. Numbers: arithmetic and comparison operands the run saw as numbers, unboxed behind one test.
+5. Calls whose target was always one function: an identity test, then a direct call.
+6. Strings, and the reflective paths of three.js's node system (computed reads, own-descriptor and `hasOwn` probes on
+   class instances).
+
+**Constructor caches** (all builds). A receiver cache of a constructor struct is set only while the constructor is
+clean, and survives a call only while it stays clean: its flag is read once after each call that may convert objects,
+and every inline conversion clears all caches. So a cache hit needs no flag read of its own. Fixtures
+`js-ctor-cache-conversions` and `js-pgo-ctor-cache-conversions` convert the cached object from user code the loop does
+not call by name (getters, setters, coercions, iterators, builtin callbacks, a Proxy trap, a throw, async
+continuations); a compiler without the post-call test fails nine of their eighteen loops.
+
+**Guards and fallbacks.** A constructor arm tests the constructor's clean flag (no object of it was ever converted to an
+ordinary object) and `ref.test` of its struct, then reads or writes the field; otherwise it calls the property's
+dispatcher, as without the profile. An i32 field takes only int32 stores: any other value converts the object first
+(the existing conversion), which clears the flag, so every arm falls through from then on.
+
+**Size.** Arms go only where the run saw the receivers. Unreached sites keep the build's static code. Each slice
+reports module bytes (and gzipped) against the plain build.
+
+**Site identity.** A site is its file, span, kind and key; both builds compile the same files, so the IR locations of
+the record build's sites are the release build's. A package compiled in is named by its path (`node_modules/...`) or,
+in a bundle, by the bundle's own path. Sites are matched by key, never by index. The record build writes the sha256 of
+each site file's text as it read it (an npm package's after its source rewrites, a .tsx file's with its JSX rewritten);
+project-gen keeps them in its manifest (`project-gen.json`, `compiled`). A file whose text, as the build reads it,
+hashes otherwise is stale (a module the overlay replaced with a typed copy is too): its sites are not used, and the
+build reports how many were left out.
+
+**Stale profile.** A class that no longer comes is a guard that misses: the dispatcher answers. A field that now gets
+a non-integer converts those objects and leaves the arms. A file edited since the run loses its sites. Each costs
+speed only.
+
+**Target-neutral.** The decisions are in `profile.json` (and `deps/<package>.json`); the WasmGC backend reads them
+first, the native backend can read the same.
+
 ## Hot and cold functions (native)
 
 Native code for an untyped program is large because its fast paths are inline. Most of it hardly runs. A counted run says
@@ -261,6 +366,13 @@ After the profile (steps 1–5 above):
 8. **Measure.** The program is lowered twice as the WasmGC build lowers it (nothing is emitted): once as it is and
    once with the kept edits, each as a partial build. Each gives its dynamic sites (per module, for a bundle by
    esbuild's module comments) and its refusals.
+   - The program's dynamic sites are those with a place in its source. The code the compiler generates for untyped
+     reads (a dispatcher per property name, module helpers) has none and is counted apart (`generatedSites`): with
+     three.js compiled in it is most of the total.
+   - The edits are applied only when they lower the program's dynamic sites and add no refusal. Otherwise the edits
+     of the modules that lowered their own are measured alone and kept if they lower the program's; otherwise none is
+     applied, and `assistant.json` says why (`withheld`). A typed parameter can raise the count: each untyped caller
+     converts its argument.
 9. **Apply** (`apply`):
    - `none` (the default): nothing outside the out directory changes.
    - `overlay`: typed copies of the changed modules (the edits, and a partial build's fences) under `<out>/src/`,
@@ -281,8 +393,40 @@ After the profile (steps 1–5 above):
        alone: a typed rule would take its types from the callers the run had (a test's literals, say).
      - Where it adds no types the copy is checked as leniently as JavaScript (implicit `any`, unread declarations),
        an empty `new Set()` or `new Map()` holds `any`, and an object literal that gains properties later is `any`.
-       A copy with other errors as it is leaves the module out, with the first error.
-     - A module with top-level `let` or `var` gets no copy.
+       A copy with other errors as it is leaves the module out, with the first error; so does one that does not
+       type-check beside the other copies, or that the compiler would fence (its fenced code would throw where the
+       module ran).
+     - Before the types go in, the copy is shaped so TypeScript reads it as the JavaScript runs: an ES5 class (a
+       constructor function and the methods assigned to its prototype right after it, `Object.create` for its base)
+       becomes a class, its fields declared and typed from what the class assigns them: as fields (`sku!: string`)
+       where the constructor assigns every one of them first, in that order, before anything can see the instance (and
+       its bases do so and never hand the instance out), else with `declare` (nothing added at run time, which the
+       compiler pays for at every store: it tracks when such a field comes to exist); a base's method called on the
+       instance through its prototype (`Plant.prototype.label.call(this)`) is `super.label()`; a function reading `arguments` takes a rest parameter; a parameter the run saw left out is
+       optional; an object literal used as a map is a `Record<string, any>`; an `isNaN` or `isFinite` argument that is
+       not a number is converted as they convert it. A class is written only where it means the same (nothing calls the
+       function without `new`, here or in an importer; nothing touches its prototype elsewhere or assigns it a static;
+       nothing that runs before it can reach it); it assumes nothing lists its prototype's methods.
+     - The program's entry gets a copy too: checks, measures and `build --profile` start from it.
+     - A site whose objects were made by one class is typed by that class (two: their base when one extends the other
+       in its module, else both, `A | B`), as the module can name it: its own declaration, an import's binding (a
+       namespace's member), or a name an added `import type` brings in. A class's fields are typed from what the run
+       saw its constructor and methods store in them. A local that held null is `T | null`; a result that sometimes
+       answered null or undefined stays untyped, since callers written without a check would not type-check.
+     - A variable holding an object literal is typed by what the run saw at the literal's keys (`{ sku: string; qty:
+       number }`, `any` for a key it saw nothing typed at), and a class's list field by the objects it pushes into it.
+     - A class's map (a field it sets to `{}` and writes by key) is typed by the values the run saw stored, when every
+       such store in the module ran and all agreed: `Record<string, Plant | undefined>`, a key not stored reading
+       undefined. A lookup the run saw find a value every time, where the value is used rather than tested, takes a
+       `!` (`this.items[sku]!`). Where a typed value then meets code that reads it as there, the type check says so
+       and the copy follows: a variable the run typed `Plant` takes `find(sku)`'s `Plant | null` with a `!` (what its
+       type assumed), and an object read from or called (`find(sku)!.price`) takes one as JavaScript reads it (a
+       TypeError either way). A `!` is dropped with the type it serves.
+     - A field set to a merge over defaults (`util.extend({}, { lowStock: 3, currency: "EUR" }, options)`, or
+       `Object.assign`) is typed by the defaults, `{ lowStock: number; currency: string }`, assuming what the merge
+       lays over them holds only their keys, of their types. A merge function is the program's own when it copies the
+       own properties of its later arguments onto its first (`target[key] = source[key]` in a for-in over each) and
+       returns the first.
      - A list type stays inside the module: a typed list that untyped code holds throws when that code stores a
        non-number in it, and a list an untyped caller hands to a typed parameter becomes typed for the caller too.
        So a list is typed only where the module made it and it never leaves: not returned to, stored for or passed to
