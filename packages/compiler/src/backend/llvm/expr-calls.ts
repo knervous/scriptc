@@ -70,6 +70,7 @@ import { emitCallArrayRead } from "./local-array-reads.js";
 import { emitScalarOptional, isScalarOptionalSource } from "./local-union-storage.js";
 import { emitStackMapRead } from "./map-read-lifetimes.js";
 import { emitDynElement } from "./dyn-numbers.js";
+import { emitAssertedRead } from "./asserted-reads.js";
 import {
   borrowableInputs,
   emitBorrowedInput,
@@ -129,7 +130,7 @@ export function emitCallExpr(
         if (lowered) return lowered;
       }
       if (!plainCall && !awaitEntry && !resultSlot && !stackResult) {
-        const element = emitDynElement(host, e);
+        const element = emitDynElement(host, e) ?? emitAssertedRead(host, e);
         if (element) return element;
       }
       const callee = host.fnByName.get(e.callee);
@@ -1713,6 +1714,8 @@ export function emitBorrowedResultCall(host: LlvmEmitterContext, e: ExprOf<"call
   const callee = host.fnByName.get(e.callee);
   if (!callee || !host.borrowedReturns.has(e.callee))
     throw new InternalCompilerError(`llvm emitter bug: borrowed result of ${e.callee}`);
+  const element = emitAssertedRead(host, e, true);
+  if (element) return element;
   const args = e.args.map((arg) =>
     isRefCounted(arg.type) ? host.emitReadReceiver(arg) : host.emitExpr(arg),
   );

@@ -37,3 +37,11 @@ Reference-equality assertions terminate with a distinct harness-refusal result: 
 Raw tests, module variants, agents, resolution negatives, and runtime negatives remain excluded. Parse negatives pass only when a source-matched syntax or vetted JavaScript early-error diagnostic appears; TypeScript type errors and harness-only failures never satisfy a negative expectation. `$262`, dynamic evaluation, observable script-global state, and other unsupported host requirements are excluded as well. The runtime and compiler continue to enforce their existing refusal boundaries for admitted source.
 
 To expand the regression profile, review the original test's execution requirements, copy its source and license unchanged from the pinned snapshot, add its path and SHA-256 to `upstream.json`, and execute it under the upstream Node harness and static scriptc. Preserve meaningful failures with narrowly documented expectations. Extend the host adapter only with controls that demonstrate both successful and deliberately failing assertions; then run the focused harness and the full sandbox gate.
+
+## Native-any surveys
+
+`--profile native-any` compiles each test as untyped JavaScript on the native target, as `tests/untyped-js` does (a native page program with native any; the host pack in `SCRIPTW_HOST_PACK`). The test runs as Test262 wrote it, after the upstream harness files themselves (`assert.js`, `sta.js` and its includes, from the snapshot's `harness/`), as one script: strict variants with a `"use strict"` prologue, sloppy ones as a CommonJS entry. Only what that script cannot express is excluded: other phases' negatives, module and raw tests, agents, `$262` and `print`, and a global `this`. The profile is a survey: no expectations apply, and every result other than a pass counts as unexpected.
+
+```bash
+SCRIPTW_HOST_PACK=<host pack> pnpm test:test262 --profile native-any --root <snapshot> --filter built-ins/Reflect --workers 2
+```

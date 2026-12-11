@@ -4,11 +4,13 @@
  *
  * The scan is textual over the scripts' module graph, packages included: static imports depth first, then the modules
  * `import()` names. A sheet's `@import` of a local file is put in its place, and a local file `url()` names is shipped
- * beside the sheet under its name and a hash of its bytes. What it can't do is a note: a class map
- * (`import styles from "./x.module.css"`), a preprocessor's file, a file that is missing. */
+ * beside the sheet under its name and a hash of its bytes. A CSS module (`import styles from "./x.module.css"`) joins
+ * with its local names scoped as the compiler's class map names them (frontend/css-modules.ts). What it can't do is a
+ * note: names taken from a stylesheet that is not a CSS module, a preprocessor's file, a file that is missing. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isCssModuleSpecifier, scopeCssModule } from "../frontend/css-modules.js";
 import { isNodeModulesPath, resolveBareModule, resolveExports, resolveRelativeModule } from "../frontend/resolve.js";
 
 export interface PageStyles {
@@ -166,11 +168,13 @@ export function pageStyles(page: PageModules, app: string): PageStyles {
   const parts: string[] = [];
   for (const { from, spec, bound, target } of page.sheets) {
     if (PREPROCESSED.test(spec)) { notes.push(`${shown(from)} imports ${spec}, which needs its preprocessor: import the CSS it makes`); continue; }
-    if (bound) { notes.push(`${shown(from)} imports names from ${spec}: class maps are not supported natively`); continue; }
+    const module = isCssModuleSpecifier(spec);
+    if (bound && !module) { notes.push(`${shown(from)} imports names from ${spec}, which is not a CSS module (.module.css): class maps are not supported natively`); continue; }
     if (target === null || !isFile(target)) { notes.push(`${shown(from)} imports ${spec}, which is missing`); continue; }
     if (sheets.includes(target)) continue;
     sheets.push(target);
-    parts.push(`/* ${shown(target)} */\n${bundled(target, [target]).trim()}\n`);
+    const text = bundled(target, [target]).trim();
+    parts.push(`/* ${shown(target)} */\n${module ? scopeCssModule(target, text, readFileSync(target, "utf8")).css : text}\n`);
   }
   return { css: [...remote, ...parts].join("\n"), sheets, files: [...files].map(([source, name]) => ({ source, name })), notes };
 }

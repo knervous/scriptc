@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { batchRoots, browserTarget, isBundlerSpecifier, isHostModule, llvmLaneTarget, wasmGcLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, nodeHost, projectConfig, projectDeclarationRoots, projectLib, strictFrontend, tsFencesEnabled } from "./browser-target.js";
+import { batchRoots, browserTarget, isAssetSpecifier, isBundlerSpecifier, isHostModule, llvmLaneTarget, wasmGcLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, nodeHost, projectConfig, projectDeclarationRoots, projectLib, strictFrontend, tsFencesEnabled, tsUntyped, pageWorkerRoots } from "./browser-target.js";
 import { readdirSync as browserReaddir, readFileSync as browserRead, statSync as browserStat } from "node:fs";
 /* THE program lifecycle: load → preflight — tsconfig adoption, the tsc
  * gate with its project-world second chance, the import/export form
@@ -45,11 +45,13 @@ import { readdirSync as browserReaddir, readFileSync as browserRead, statSync as
 import { builtinModules, createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import * as ts from "./ts7/adapter.js";
-import { rewriteJsx } from "./jsx-rewrite.js";
+import { bundlerJsxRuntimesKey, importSourceOf as jsxImportSourceOf, rewriteJsx } from "./jsx-rewrite.js";
+import { rewriteCjsNamespaceImports, rewriteCssModuleImports, rewriteJsonNamedImports, rewriteJsonRequires } from "./css-modules.js";
 import { rewriteHoistedMemberKeys, rewriteRegisteredMemberKeys } from "./hoisted-member-keys.js";
 import { rewriteDecoratedMembers } from "./decorated-members.js";
 import { rewriteStaticBlockFields } from "./static-block-fields.js";
 import { rewriteComputedErrorBases } from "./computed-error-base.js";
+import { rewriteCommaHeritage } from "./comma-heritage.js";
 import { rewriteAsyncMethodBodies } from "./async-method-bodies.js";
 import { rewriteTypeOnlyImports } from "./import-elision.js";
 import { rewriteLegacyDecorators } from "./legacy-decorators.js";
@@ -66,6 +68,7 @@ import {
 } from "../diagnostics/diagnostic.js";
 import { compileConditions, isNodeModulesPath, nearestInvalidPackageJsonPath, nearestPackageType, nearestPkgJsonPath, formatTwinSibling, isImportedTwin, projectDtsRuntimeSibling, setImportedTwins, resolveBareModule, resolveProjectModule, resolveTypeDirective, resolveWorkspaceSourceModule, setProjectPathMappings, setProjectRealm } from "./resolve.js";
 import { probeNodeImportRefusal, probeNodeRequireRefusal } from "./npm.js";
+import { nodeWorldPackageJson, nodeWorldRewrite, resolutionWorldMisses, setResolutionWorldEntry } from "./resolution-worlds.js";
 import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticOrigin, npmStaticPackageOfPath, reportNpmStaticOffender, setNpmStaticDeclarationFunctions, setNpmStaticDeclarationOverloads, setNpmStaticDeclarationTypes, setNpmStaticPackages } from "./npm-static.js";
 import { hasPrunableSourcePackage, isPrunedNpmReexport, planNpmStaticReexports } from "./npm-static-prune.js";
 import { isNpmStaticSubclassArgument } from "./npm-static-subtyping.js";
@@ -102,8 +105,9 @@ import {
   isJsSourceFileName,
   JS_ANY_OPERATOR_CODES,
   JS_RELAXED_TSC_CODES,
+  JS_UNTYPED_TSC_CODES,
 } from "./tsc-codes.js";
-import { trackedFileExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
+import { trackedFileExists, trackedReadFile, trackedRealpath, virtualSource } from "./input-tracker.js";
 import { forkTargetPaths } from "./fork-target.js";
 import { workerTargetPaths } from "./worker-target.js";
 import { inferredJsDiagnosticSuppressed } from "./inferred-js-diagnostics.js";
@@ -829,7 +833,8 @@ function loadProgram7(
   // Browser target: lib.dom is the ambient world; Scriptc's Node-flavoured
   // ambients (TextEncoder, process, ...) would merge over the DOM's.
   // nodeHost: the realm's own declarations join, as tsc's `types` would load them (nodeHostTypeRoots).
-  const coreRoots = browserTarget() ? [entryPath, ...(nodeHost() ? nodeHostTypeRoots(entryPath) : [])] : [entryPath, ambientDtsPath(), nodeTypes ?? fallbackDtsPath()];
+  // A worker piece that holds several page workers has each of their modules as a root (CompileBaseOptions.pageWorkers).
+  const coreRoots = browserTarget() ? [entryPath, ...pageWorkerRoots(), ...(nodeHost() ? nodeHostTypeRoots(entryPath) : [])] : [entryPath, ambientDtsPath(), nodeTypes ?? fallbackDtsPath()];
   const programRoots = [...coreRoots];
   // Browser target: the project's own .d.ts files (Window augmentations, Vite env types), from the config the program
   // compiles under (CompileBaseOptions.projectConfig), else the entry's nearest.
@@ -1078,6 +1083,9 @@ export function loadProgram(
   // module) takes that project's realm, so a module both reach is read the
   // same way in both, its twins hidden or kept alike.
   setProjectRealm(projectConfig() ?? entryPath);
+  // A program that resolves in two worlds scans its module graph from here (resolution-worlds.ts) when the host first
+  // reads a file, the project's paths known by then.
+  setResolutionWorldEntry(entryPath);
   const configFile = projectConfig() ?? ts.findConfigFile(dirname(entryPath), ts.sys.fileExists) ?? null;
   legacyDecorators = configFile !== null && inheritedOption(configFile, "experimentalDecorators") === true;
   catchIsAny = configFile !== null && (inheritedOption(configFile, "useUnknownInCatchVariables") ?? inheritedOption(configFile, "strict")) === false;
@@ -1089,7 +1097,7 @@ export function loadProgram(
   // the checker, so its resolution lands on the JS Node actually loads;
   // resolve.ts answers the same sibling for scriptc's own edges).
   const npmShadow = npmStaticFsShadow(services, (path, text) => {
-    const source = activeSourceRewrite?.(path, text) ?? text;
+    const source = withBundlerImportsRewritten(path, activeSourceRewrite?.(path, text) ?? text);
     return /\.[cm]?js$/.test(path) ? withJsRewritten(path, source) : withMemberKeysRewritten(source);
   });
   // In a native page program, and for a WasmGC program's statically imported twins, a JavaScript module whose declaration
@@ -1117,7 +1125,9 @@ export function loadProgram(
   const fsShadow = {
     // A source file reaches the checker through the active source rewrite (setSourceRewrite: the migration rules),
     // then, a .tsx/.jsx file with JSX, rewritten into calls of its JSX runtime (jsx-rewrite.ts).
-    readFile: (path: string) => npmShadow?.readFile(path) ?? withTwinTypes(path, shadowSource(path)),
+    // A program that resolves in two worlds reads every package.json with its Node world's subpaths
+    // (resolution-worlds.ts; an opted-in package's through npm-static's transform).
+    readFile: (path: string) => npmShadow?.readFile(path) ?? nodeWorldPackageJson(path) ?? withTwinTypes(path, shadowSource(path)),
     hideFile: (path: string) => {
       if (npmShadow?.hideFile(path) ?? false) return true;
       if (projectDtsRuntimeSibling(path) === null) return false;
@@ -1151,6 +1161,10 @@ export function loadProgram(
       host = services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
       load = loadProgram7(host, entryPath, externalTypes);
     }
+    // A program that resolves in two worlds: an import the world scan did not see, in a module it reached, would load
+    // in a world nobody decided. Each fails the build (resolution-worlds.ts).
+    const worldMisses = resolutionWorldMisses(load.program.getSourceFiles());
+    if (worldMisses.length > 0) load = { ...load, configDiags: [...load.configDiags, ...worldMisses] };
     frontendStamp("load");
     let authoredHost: ts.Ts7Host | null = null;
     let authoredLoad: ReturnType<typeof loadProgram7> | null = null;
@@ -1389,7 +1403,9 @@ const TS7_JS_RELAXED_EXTRA: ReadonlySet<number> = new Set([2309, 2323, 2507]);
 
 function suppressedJsStrictness7(d: ts.Diagnostic): boolean {
   const file = d.fileName;
-  if (!file || !isJsSourceFileName(file)) return false;
+  if (!file) return false;
+  // A TypeScript copy of a JavaScript module (a project-gen overlay's) is as lenient as the module where it adds no types.
+  if (!isJsSourceFileName(file)) return JS_UNTYPED_TSC_CODES.has(d.code) && virtualSource(file) !== undefined;
   if (JS_RELAXED_TSC_CODES.has(d.code) || TS7_JS_RELAXED_EXTRA.has(d.code)) return true;
   // The 8xxx range is TypeScript's JSDoc-specific diagnostic family
   // (malformed tags, signature/tag mismatches): comment semantics with no
@@ -1421,7 +1437,7 @@ function rewriteLeftUnused(p: ts.Program, d: ts.Diagnostic): boolean {
  * recognizer preflight edges, global collection, and statement lowering
  * share — anything require-shaped it does NOT match (computed specifiers,
  * extra arguments) is not a module edge and fences at its use site. */
-function requireSpecOf7(node: ts.Node): string | null {
+function requireSpecOf7(node: ts.Node, aliases?: ReadonlySet<string>): string | null {
   let value = node;
   while (
     ts.isParenthesizedExpression(value) || ts.isAsExpression(value) ||
@@ -1430,10 +1446,32 @@ function requireSpecOf7(node: ts.Node): string | null {
     value = value.expression;
   }
   if (!ts.isCallExpression(value)) return null;
-  if (!ts.isIdentifier(value.expression) || value.expression.text !== "require") return null;
+  if (!ts.isIdentifier(value.expression) || (value.expression.text !== "require" && !aliases?.has(value.expression.text))) return null;
   if (value.arguments.length !== 1) return null;
   const arg = value.arguments[0]!;
   return ts.isStringLiteral(arg) ? arg.text : null;
+}
+
+/** The names a file gives createRequire's loader other than `require` (`const requireLayer =
+ * createRequire(import.meta.url)`): a literal call through one is a module edge as `require("x")` is, so the module it
+ * names runs there (before, it was a root of the program outside the module order, and the call ran nothing). The
+ * walks confirm each call's binding (requireCallBindingKind7). */
+function createRequireAliasesOf7(program: ts.Program, sf: ts.SourceFile): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (sf.isDeclarationFile || !sf.text.includes("createRequire")) return out;
+  ts.walkPreorder(sf, (n) => {
+    if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || n.name.text === "require" || n.initializer === undefined) return undefined;
+    if (ts.isCallExpression(stripRequireCasts7(n.initializer)) && isCreateRequireBaseCall7(program, n.initializer)) out.add(n.name.text);
+    return undefined;
+  });
+  return out;
+}
+
+/** The callee's name of a require-shaped call or declaration (requireSpecOf7's forms). */
+function requireCalleeName7(node: ts.Node): string | null {
+  const raw = ts.isVariableDeclaration(node) ? node.initializer : node;
+  const call = raw && ts.isExpression(raw) ? stripRequireCasts7(raw) : raw;
+  return call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) ? call.expression.text : null;
 }
 
 /** True for statements that are CommonJS require IMPORTS at a module's top
@@ -1452,9 +1490,10 @@ function isRequireStatement7(stmt: ts.Statement): boolean {
  * forms and the bare side-effect call. Empty for everything else. */
 function requiresOf7(
   stmt: ts.Statement,
+  aliases?: ReadonlySet<string>,
 ): { spec: string; node: ts.Node; decl: ts.VariableDeclaration | null }[] {
   if (ts.isExpressionStatement(stmt)) {
-    const spec = requireSpecOf7(stmt.expression);
+    const spec = requireSpecOf7(stmt.expression, aliases);
     if (spec !== null) return [{ spec, node: stmt.expression, decl: null }];
     // `module.exports = require("./impl")`: a whole-module re-export (a NODE_ENV-switched entry once its switch
     // folds) is a module edge too; importers bind through it to the required module's exports.
@@ -1469,7 +1508,7 @@ function requiresOf7(
   if (!ts.isVariableStatement(stmt)) return [];
   const out: { spec: string; node: ts.Node; decl: ts.VariableDeclaration | null }[] = [];
   for (const decl of stmt.declarationList.declarations) {
-    const spec = decl.initializer !== undefined ? requireSpecOf7(decl.initializer) : null;
+    const spec = decl.initializer !== undefined ? requireSpecOf7(decl.initializer, aliases) : null;
     if (spec !== null) out.push({ spec, node: decl, decl });
   }
   return out;
@@ -1551,8 +1590,9 @@ function pureCjsExport7(program: ts.Program, stmt: ts.Statement): boolean {
   if (value.text === "undefined" && !sourceBinding7(program, value)) return true;
   const checker = program.getTypeChecker();
   const symbol = checker.getSymbolAtLocation(value);
+  // A class is published only after its declaration (before it, the read throws).
   return symbol !== undefined && checker.declarationsOf(symbol).some(
-    (decl) => ts.isFunctionDeclaration(decl) && decl.parent === stmt.parent,
+    (decl) => (ts.isFunctionDeclaration(decl) || (ts.isClassDeclaration(decl) && decl.end <= stmt.pos)) && decl.parent === stmt.parent,
   );
 }
 
@@ -1666,11 +1706,45 @@ export function bindingEarlyUse7(
       return undefined;
     });
   };
+  // A class declaration runs, as it is defined, only its heritage, its decorators, its computed member names, its
+  // static field initializers and its static blocks: its methods and instance fields run when something reaches the
+  // class, which then scans it whole (a reference pushes it to `work`).
+  const definitionParts = (c: ts.ClassDeclaration): ts.Node[] => {
+    const parts: ts.Node[] = [...(c.heritageClauses ?? []), ...(c.modifiers ?? []).filter((m) => m.kind === ts.SyntaxKind.Decorator)];
+    for (const m of c.members) {
+      parts.push(...(m.modifiers ?? []).filter((mod) => mod.kind === ts.SyntaxKind.Decorator));
+      if (m.name !== undefined && ts.isComputedPropertyName(m.name)) parts.push(m.name);
+      const isStatic = (ts.getModifiers(m) ?? []).some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword);
+      if (ts.isClassStaticBlockDeclaration(m)) parts.push(m);
+      else if (isStatic && ts.isPropertyDeclaration(m) && m.initializer !== undefined) parts.push(m.initializer);
+    }
+    return parts;
+  };
+  // Publishing a hoisted function or an earlier class (`module.exports = Range`) runs neither; only code that later
+  // calls the export reaches its body, and in this file's own prefix that code names `module`, `exports` or `this`
+  // (a cycle through another module's require is the module graph's fence). Without such a reader, the publishing
+  // statement is no root.
+  const prefix = stmts.slice(0, k);
+  const readsExports = (n: ts.Node): boolean => {
+    let found = false;
+    ts.walkPreorder(n, (x) => {
+      if (x.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(x) && (x.text === "module" || x.text === "exports") && !sourceBinding7(program, x))) {
+        found = true;
+        return "stop";
+      }
+      return undefined;
+    });
+    return found;
+  };
+  const publishing = prefix.filter((stmt) => pureCjsExport7(program, stmt));
+  const skipPublishing = publishing.length > 0 &&
+    [...prefix.filter((stmt) => !publishing.includes(stmt) && !ts.isFunctionDeclaration(stmt) && !isRequireStatement7(stmt)), ...precedingDecls]
+      .flatMap((stmt) => ts.isClassDeclaration(stmt) ? definitionParts(stmt) : [stmt]).every((n) => !readsExports(n));
   // These are the exact roots the TDZ analysis scans eagerly. Their files
   // are phase-managed already, so warm their deferred identifiers as one
   // symbol-only batch instead of paying one IPC query per occurrence.
   const roots = [
-    ...stmts.slice(0, k).filter((stmt) => !ts.isFunctionDeclaration(stmt)),
+    ...prefix.filter((stmt) => !ts.isFunctionDeclaration(stmt) && !(skipPublishing && publishing.includes(stmt))).flatMap((stmt) => ts.isClassDeclaration(stmt) ? definitionParts(stmt) : [stmt]),
     ...precedingDecls,
   ];
   checker.prefetchSymbolRoots(roots);
@@ -1691,7 +1765,7 @@ export function bindingEarlyUse7(
 /** Bare `require("...")` EXPRESSION STATEMENTS anywhere below the top
  * level of a file — inside top-level ifs/blocks/loops and inside function
  * bodies (the lazy-require idiom). No bindings, pure side-effect loads. */
-function nestedBareRequiresOf7(sf: ts.SourceFile): ts.CallExpression[] {
+function nestedBareRequiresOf7(sf: ts.SourceFile, aliases?: ReadonlySet<string>): ts.CallExpression[] {
   const out: ts.CallExpression[] = [];
   // Iterative walk (walkPreorder): this sweep sees every JS file whole,
   // including pathologically deep expression chains that must live to be
@@ -1701,7 +1775,7 @@ function nestedBareRequiresOf7(sf: ts.SourceFile): ts.CallExpression[] {
       ts.isExpressionStatement(n) &&
       !ts.isSourceFile(n.parent) &&
       ts.isCallExpression(n.expression) &&
-      requireSpecOf7(n.expression) !== null
+      requireSpecOf7(n.expression, aliases) !== null
     ) {
       out.push(n.expression);
     }
@@ -2030,6 +2104,17 @@ function isNodeEsmFile7(sf: ts.SourceFile, program?: ts.Program): boolean {
   }
   program?.analysis.nodeEsmFiles.set(sf, result);
   return result;
+}
+
+/** Whether Node runs a source file as an ES module, isNodeEsmFile7's question asked by path, before any program exists
+ * (project-gen's scaffold loads a CommonJS preload through a require and an ES module through import()). */
+export function nodeRunsAsEsm(fileName: string): boolean {
+  if (fileName.endsWith(".cjs") || fileName.endsWith(".cts")) return false;
+  if (fileName.endsWith(".mjs") || fileName.endsWith(".mts")) return true;
+  const packageType = nearestPackageType(fileName);
+  if (packageType !== null) return packageType === "module";
+  const kind = fileName.endsWith(".tsx") ? "tsx" : fileName.endsWith(".ts") ? "ts" : fileName.endsWith(".jsx") ? "jsx" : "js";
+  return nodeEsmSyntaxMarker7(parseSourceFile(fileName, browserRead(fileName, "utf8"), kind) as unknown as ts.SourceFile) !== null;
 }
 
 /** A JavaScript source file Node treats as CommonJS (not an ES module):
@@ -3037,6 +3122,9 @@ function preflight7(load: LoadResult): {
       const npm = isBare && projDep === null && !spec.startsWith("#")
         ? resolveNpmImport7(sf.fileName, spec)
         : null;
+      // A host module (compile option hostModules) comes from the host, as a bundler's module does, including a Node
+      // builtin the runtime doesn't serve and the host does (the Electron host's node:sqlite).
+      if (browserTarget() && isHostModule(spec)) continue;
       if (npm && isNodeTypesPath(npm.typesFile)) {
         diags.push(unsupportedDiag("SC1010", locOf7(stmt), unsupportedModuleFeatureOf(spec)));
         continue;
@@ -3167,7 +3255,7 @@ function preflight7(load: LoadResult): {
           spec === "process" || spec === "node:process" ||
           builtinDefaultImportModule(spec) !== null ||
           ((isJsSourceFileName(sf.fileName) || syntheticDefaultsOn) && canonicalBuiltinModule(spec) !== null);
-        if (clause.name && !isJson && dep === null && !defaultOk && !(browserTarget() && isBundlerSpecifier(spec))) {
+        if (clause.name && !isJson && dep === null && !defaultOk && !(browserTarget() && isBundlerSpecifier(spec)) && !(browserTarget() && llvmLaneTarget() && isAssetSpecifier(spec))) {
           diags.push(unsupportedDiag("SC1012", locOf7(clause.name)));
         }
         if (clause.namedBindings && ts.isNamedImports(clause.namedBindings) && isJson) {
@@ -3221,11 +3309,13 @@ function preflight7(load: LoadResult): {
       stmts.forEach((s, i) => {
         if (firstRunnable < 0 && !purePrefixStmt7(program, s)) firstRunnable = i;
       });
+      const createRequireAliases = createRequireAliasesOf7(program, sf);
       for (let k = 0; k < stmts.length; k++) {
         const stmt = stmts[k]!;
-        for (const req of requiresOf7(stmt)) {
+        for (const req of requiresOf7(stmt, createRequireAliases)) {
           const loc = { file: sf.fileName, start: req.node.getStart(sf), end: req.node.getEnd() };
           const bindingKind = requireCallBindingKind7(program, req.node);
+          if (requireCalleeName7(req.node) !== "require" && bindingKind !== "createRequire") continue;
           // TypeScript source files join this scan only through the
           // canonical createRequire bridge. Their ordinary require-shaped
           // calls retain the existing checker/lowering diagnostics; JS
@@ -3274,6 +3364,9 @@ function preflight7(load: LoadResult): {
               // MODULE_NOT_FOUND throws. Only resolved program targets are
               // module-order edges in this preflight walk.
               if (bindingKind === "createRequire") continue;
+              // A host module (compile option hostModules: `require("electron")` in a CommonJS preload) comes from
+              // the host, as its import does.
+              if (browserTarget() && isHostModule(req.spec)) continue;
               if (
                 canonicalBuiltinModule(req.spec) === null &&
                 !processModuleAliasRequire7(req.spec, req.decl)
@@ -3321,14 +3414,15 @@ function preflight7(load: LoadResult): {
           if (dep) deps.push({ dep });
         }
       }
-      const nestedBareRequires = nestedBareRequiresOf7(sf);
+      const nestedBareRequires = nestedBareRequiresOf7(sf, createRequireAliases);
       program.getTypeChecker().prefetchSymbolNodesExact(
         nestedBareRequires.flatMap((call) => ts.isIdentifier(call.expression) ? [call.expression] : []),
       );
       for (const call of nestedBareRequires) {
-        const spec = requireSpecOf7(call)!;
+        const spec = requireSpecOf7(call, createRequireAliases)!;
         const loc = { file: sf.fileName, start: call.getStart(sf), end: call.getEnd() };
         const bindingKind = requireCallBindingKind7(program, call);
+        if (requireCalleeName7(call) !== "require" && bindingKind !== "createRequire") continue;
         if (!jsRequireFile && bindingKind !== "createRequire") continue;
         if (isNodeEsmFile7(sf, program)) {
           if (bindingKind !== "createRequire") {
@@ -3359,6 +3453,7 @@ function preflight7(load: LoadResult): {
             continue;
           }
           if (bindingKind === "createRequire") continue;
+          if (browserTarget() && isHostModule(spec)) continue;
           if (canonicalBuiltinModule(spec) === null && !processModuleAliasRequire7(spec, null)) {
             // Binding-less by construction — same require-site throw
             // channel as the statement-level form above.
@@ -4310,9 +4405,9 @@ export function getSourceRewrite(): ((path: string, text: string) => string | un
  * undefined when neither changes it. */
 function shadowSource(path: string): string | undefined {
   if (!/\.(tsx|jsx|ts|mts|cts|js|mjs|cjs)$/.test(path)) return undefined;
-  if (activeSourceRewrite === null && !legacyDecorators && !/\.(tsx|jsx|[cm]?js)$/.test(path)) return undefined;
+  if (activeSourceRewrite === null && !legacyDecorators && !tsUntyped() && !/\.(tsx|jsx|[cm]?js)$/.test(path) && !(browserTarget() && llvmLaneTarget() && /(?<!\.d)\.m?ts$/.test(path))) return undefined;
   let text: string;
-  try { text = browserRead(path, "utf8"); } catch { return undefined; }
+  try { text = virtualSource(path) ?? browserRead(path, "utf8"); } catch { return undefined; }
   const result = withSyntaxRewritten(path, activeSourceRewrite?.(path, text) ?? text);
   return result === text ? undefined : result;
 }
@@ -4337,31 +4432,68 @@ let elideImports = false;
  * calls (jsx-rewrite.ts), and under `experimentalDecorators` a TypeScript file's decorators into calls
  * (legacy-decorators.ts); any other file as it is. The offsets of the diagnostics in such a file are offsets into this
  * text (a partial build fences there). One rewrite per file text. */
-const syntaxRewrites = new Map<string, { text: string; legacy: boolean; out: string }>();
+const syntaxRewrites = new Map<string, { text: string; legacy: boolean; untyped: boolean; jsxRuntimes: string; jsxSource: string | null; out: string }>();
 const withMemberKeysRewritten = (text: string): string => {
   const hoisted = rewriteHoistedMemberKeys(text) ?? text;
   return rewriteRegisteredMemberKeys(hoisted) ?? hoisted;
 };
 const withJsRewritten = (path: string, text: string): string => {
-  const keyed = withMemberKeysRewritten(text);
+  const rekeyed = withMemberKeysRewritten(text);
+  // esbuild's decorated subclasses (`class extends (_a = Base, _dec = [d], _a)`) on every lane (comma-heritage.ts).
+  const keyed = rewriteCommaHeritage(path, rekeyed, parseSourceFile) ?? rekeyed;
   if (!browserTarget()) return keyed;
   if (!llvmLaneTarget()) return rewriteComputedErrorBases(path, keyed, parseSourceFile) ?? keyed;
   const decorated = rewriteDecoratedMembers(path, keyed, parseSourceFile) ?? keyed;
   const fields = rewriteStaticBlockFields(path, decorated, parseSourceFile) ?? decorated;
   return (nativeAnyEnabled() ? rewriteAsyncMethodBodies(path, fields, parseSourceFile) : null) ?? fields;
 };
+/** Whether a bare import from `from` reaches a CommonJS package entry: its runtime JavaScript is `.cjs`, or `.js` in a
+ * package that is not `"type": "module"` and has no import or export statement. A specifier the tsconfig maps
+ * outside node_modules (a typed port) is program source, not a package. */
+function commonJsPackageEntry(from: string, spec: string): boolean {
+  if (spec.startsWith("node:") || isHostModule(spec)) return false;
+  const types = resolveBareModule(from, spec);
+  if (types !== null && !isNodeModulesPath(types.typesFile)) return false;
+  const js = resolveBareModule(from, spec, "js-only");
+  if (js === null || /\.mjs$/.test(js.typesFile)) return false;
+  if (/\.cjs$/.test(js.typesFile)) return true;
+  if (nearestPackageType(js.typesFile) === "module") return false;
+  const source = trackedReadFile(js.typesFile) ?? "";
+  return !/^\s*(?:import\s*[\w{*"']|export\s)/m.test(source);
+}
+
+/** On the native page lane, which has no bundler, a source's imports as a bundler answers them (css-modules.ts): a CSS
+ * module's class map, a JSON document's named imports and requires, and a CommonJS package's namespace import. The
+ * program's own files and npm packages' files both read through it. */
+function withBundlerImportsRewritten(path: string, text: string): string {
+  // A main-process module's imports that Node answers with another file than the page does name that file's world
+  // (resolution-worlds.ts).
+  text = nodeWorldRewrite(path, text) ?? text;
+  if (!(browserTarget() && llvmLaneTarget())) return text;
+  text = rewriteCssModuleImports(path, text, trackedReadFile) ?? text;
+  text = rewriteJsonNamedImports(text) ?? text;
+  text = rewriteCjsNamespaceImports(text, (spec) => commonJsPackageEntry(path, spec)) ?? text;
+  if (/\.[cm]?js$/.test(path)) text = rewriteJsonRequires(path, text, trackedReadFile) ?? text;
+  return text;
+}
+
 export function withSyntaxRewritten(path: string, text: string): string {
+  text = withBundlerImportsRewritten(path, text);
   if (/\.[cm]?js$/.test(path)) return withJsRewritten(path, text);
   const jsx = /\.(tsx|jsx)$/.test(path);
   const legacy = legacyDecorators && /\.(tsx|[cm]?ts)$/.test(path) && !/[\\/]node_modules[\\/]/.test(path);
-  if (!jsx && !legacy) return text;
+  if (!jsx && !legacy) return (tsUntyped() && !/\.d\.[cm]?ts$/.test(path) ? rewriteAsyncMethodBodies(path, text, parseSourceFile, "ts") : null) ?? text;
+  // The JSX runtime the file's calls import, looked up again on every use: it comes from the nearest tsconfig.json, which
+  // the build reads (and the executable cache keys) whether the rewrite is made now or was made before.
+  const jsxSource = jsx && text.includes("<") ? jsxImportSourceOf(path, text) : null;
   const known = syntaxRewrites.get(path);
-  if (known && known.text === text && known.legacy === legacy) return known.out;
+  if (known && known.text === text && known.legacy === legacy && known.untyped === tsUntyped() && known.jsxRuntimes === bundlerJsxRuntimesKey() && known.jsxSource === jsxSource) return known.out;
   let out = legacy ? withMemberKeysRewritten(text) : text;
   if (legacy) out = rewriteLegacyDecorators(path, out, parseSourceFile) ?? out;
+  if (!jsx && tsUntyped()) out = rewriteAsyncMethodBodies(path, out, parseSourceFile, "ts") ?? out;
   if (jsx) out = rewriteJsx(path, out, parseSourceFile) ?? out;
   // After the JSX: its factory (`React.createElement`) is a use of an import the source does not name.
   if (legacy && elideImports) out = rewriteTypeOnlyImports(path, out, parseSourceFile) ?? out;
-  syntaxRewrites.set(path, { text, legacy, out });
+  syntaxRewrites.set(path, { text, legacy, untyped: tsUntyped(), jsxRuntimes: bundlerJsxRuntimesKey(), jsxSource, out });
   return out;
 }

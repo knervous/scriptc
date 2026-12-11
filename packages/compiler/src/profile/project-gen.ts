@@ -30,7 +30,8 @@ import { explorePage, type ExploreResult } from "./explore-page.js";
 import { SITE_SLOTS, VALUE_KINDS, type ProfileSiteInfo } from "../ir/profile-record.js";
 import type { PartialFence } from "../partial/partial.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
-import { getCatchSetting, setCatchSetting, withSyntaxRewritten } from "../frontend/program.js";
+import { getCatchSetting, getSourceRewrite, setCatchSetting, setSourceRewrite, sourceRewriteIdentity, withSyntaxRewritten } from "../frontend/program.js";
+import { unusedClasses, type RanFunction } from "./unused-classes.js";
 import { packageOfPath, packageResolver } from "./packages.js";
 import type { ObservedParam } from "../migrate/profile-rules.js";
 import { refusalReport, type RefusalReport } from "./refusals.js";
@@ -99,6 +100,19 @@ const stable = (v: unknown) => JSON.stringify(v, null, 1) + "\n";
 /** The compiler's dist root (this file is dist/profile/project-gen.js). */
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+/** A site's decision from its counts: the kind it saw in at least `threshold` of its values (`type`), else the kinds it
+ * saw (`kinds`, sorted). A parameter, local or result that saw `undefined` or `null` keeps them however rarely: a lookup
+ * that found nothing once in a thousand calls still answers null, and a type written from the site (a migration's
+ * TypeScript copy) has to allow it, or the typed code throws where the null arrives. Its other kind still decides, with
+ * the nullish kinds beside it. */
+export function decideKinds(site: string, counts: ReadonlyMap<string, number>, total: number, threshold: number): { type: string } | { kinds: string[] } {
+  const seen = [...counts].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const nullish = site === "param" || site === "local" || site === "return" ? ["null", "undefined"].filter((n) => (counts.get(n) ?? 0) > 0) : [];
+  const rest = seen.filter(([n]) => !nullish.includes(n)), held = total - nullish.reduce((a, n) => a + (counts.get(n) ?? 0), 0);
+  if (nullish.length > 0 && rest.length > 0) return rest[0]![1] >= threshold * held ? { kinds: [rest[0]![0], ...nullish].sort() } : { kinds: seen.map(([n]) => n).sort() };
+  return seen[0]![1] >= threshold * total ? { type: seen[0]![0] } : { kinds: seen.map(([n]) => n).sort() };
+}
+
 /** Writes `text` at `path` unless the file already holds it; answers whether it wrote. */
 const slashed = (path: string): string => path.split(sep).join("/");
 function put(path: string, text: string): boolean {
@@ -154,6 +168,55 @@ async function serve(dir: string, html: string): Promise<{ url: string; close: (
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, close: () => new Promise((ok) => server.close(() => ok())) };
 }
 
+/** node:test in a record build (a test file as the entry, so a module's own tests drive its run): test() and it() queue
+ * each test, which runs in order once the modules have loaded, its failure printed; describe() runs its body at once.
+ * Options that skip a test skip it. Subtests run in place. No hooks, no mocks. */
+export const NODE_TEST_RUNNER = `// node:test for a scriptw project-gen record build (profile/project-gen.ts)
+const queue = []
+let started = false
+async function runOne(name, body) {
+  try {
+    await body({ name, test: (inner, options, fn) => runOne(String(inner), typeof options === 'function' ? options : fn), diagnostic() {} })
+    console.log('ok - ' + name)
+  } catch (error) {
+    console.error('not ok - ' + name + ': ' + (error && error.message !== undefined ? error.message : String(error)))
+  }
+}
+async function runAll() {
+  for (let i = 0; i < queue.length; i++) await runOne(queue[i].name, queue[i].body)
+}
+export default function test(name, options, fn) {
+  const body = typeof options === 'function' ? options : fn
+  if (typeof body !== 'function' || (options !== null && typeof options === 'object' && (options.skip || options.todo))) return
+  queue.push({ name: String(name), body })
+  if (!started) { started = true; Promise.resolve().then(runAll) }
+}
+export { test, test as it }
+export function describe(name, options, fn) {
+  const body = typeof options === 'function' ? options : fn
+  if (typeof body === 'function') body()
+}
+export { describe as suite }
+`;
+/** Imports of node:test, as the record build reads them, and whether a file has one. */
+const NODE_TEST_IMPORT = /(\bfrom\s*|\bimport\s*\(?\s*)(["'])node:test\2/g;
+const importsNodeTest = (text: string): boolean => /(?:\bfrom|\bimport)\s*\(?\s*["']node:test["']/.test(text);
+
+/** `build` with the program's imports of node:test taking NODE_TEST_RUNNER, written into `dir`. The importing files' own
+ * offsets move with the import's length, so their sites are not profiled (the modules they test are). */
+export async function withNodeTestRunner<T>(dir: string, build: () => Promise<T>): Promise<T> {
+  const runner = join(dir, "node-test.mjs");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(runner, NODE_TEST_RUNNER);
+  const outer = getSourceRewrite(), outerIdentity = sourceRewriteIdentity();
+  setSourceRewrite((path, text) => {
+    const t = outer?.(path, text) ?? text;
+    const r = importsNodeTest(t) ? t.replace(NODE_TEST_IMPORT, (_m, head: string, q: string) => `${head}${q}${runner}${q}`) : t;
+    return r === text ? undefined : r;
+  }, `project-gen node:test ${sha(NODE_TEST_RUNNER)}${outerIdentity ? ` ${outerIdentity}` : ""}`);
+  try { return await build(); } finally { setSourceRewrite(outer, outerIdentity || undefined); }
+}
+
 /** Runs project-gen. `compileRecord` builds the record build at the path it is given, with the config's options. */
 export async function projectGen(config: ProjectGenConfig,
   compileRecord: (entry: string, outPath: string, options: Record<string, unknown>) => Promise<{ ok: boolean; message?: string; fences?: PartialFence[]; refusals?: readonly ScrDiagnostic[] }>,
@@ -185,7 +248,7 @@ export async function projectGen(config: ProjectGenConfig,
   setCatchSetting("project");
   try {
     const t0 = Date.now();
-    const record = () => compileRecord(entry, join(dir, "app.wasm"), { ...config.compile, ...(config.partial === false ? {} : { partial: true }) });
+    const record = () => withNodeTestRunner(dir, () => compileRecord(entry, join(dir, "app.wasm"), { ...config.compile, ...(config.partial === false ? {} : { partial: true }) }));
     let rec = await record();
     // JavaScript whose JSDoc does not type-check: with native any those types are comments (frontend/program.ts).
     const inJs = (d: ScrDiagnostic): boolean => d.code === "SC0001" && /\.[cm]?jsx?$/.test(d.loc?.file ?? "");
@@ -244,23 +307,36 @@ export async function projectGen(config: ProjectGenConfig,
     const scopes = new Map<string, { sites: DecidedSite[]; fns: Set<string>; reached: Set<string> }>();
     const scope = (name: string) => { let s = scopes.get(name); if (!s) scopes.set(name, s = { sites: [], fns: new Set(), reached: new Set() }); return s; };
     let functions = 0, reached = 0;
+    const ran = new Map<string, RanFunction[]>();
     table.sites.forEach((s, k) => {
       const file = rel(s.file);
-      if (!keep(file)) return;
+      if (!keep(file) || importsNodeTest(texts.get(s.file) ?? "") || resolve(s.file) === join(dir, "node-test.mjs")) return;
       const pkg = pkgOf(s);
       if (pkg !== null && deps === "exclude") return;
       const sc = scope(pkg !== null && deps === "separate" ? pkg : "");
       const base = k * SITE_SLOTS, total = run.dump.data[base] ?? 0;
       const fnKey = `${file}:${s.start}-${s.end} ${s.name ?? s.fn}`;
-      if (s.kind === "entry") { sc.fns.add(fnKey); functions++; if (total) { sc.reached.add(fnKey); reached++; } return; }
+      if (s.kind === "entry") {
+        sc.fns.add(fnKey); functions++; if (total) { sc.reached.add(fnKey); reached++; }
+        if (pkg !== null) ran.set(s.file, [...(ran.get(s.file) ?? []), { start: s.start, reached: total > 0 }]);
+        return;
+      }
       if (!total) return;
       // int32 is a number: a site that saw both is a number (a timestamp is whole or not by chance), so the decision
       // does not flip between runs on how many fractions it happened to see.
       const counts = new Map(VALUE_KINDS.map((name, j) => [name as string, run.dump.data[base + 1 + j] ?? 0]));
       if (counts.get("number")! > 0 && counts.get("int32")! > 0) { counts.set("number", counts.get("number")! + counts.get("int32")!); counts.set("int32", 0); }
-      const seen = [...counts].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+      // Lists: an empty one fits a list of numbers or a list of such lists. One site that saw both, or other lists, saw
+      // lists. One that saw only empty ones stays "emptyList": a local filled by push after it starts empty is seen so,
+      // and takes its type from where it goes (profile/ts-copy.ts).
+      const empty = counts.get("emptyList")!, numbers = counts.get("numbers")!, lists = counts.get("numberLists")!, other = counts.get("array")!;
+      if (empty + numbers + lists > 0) {
+        const into = other > 0 || (numbers > 0 && lists > 0) ? "array" : numbers > 0 ? "numbers" : lists > 0 ? "numberLists" : "emptyList";
+        for (const k of ["emptyList", "numbers", "numberLists"]) counts.set(k, 0);
+        counts.set(into, (into === "array" ? other : 0) + empty + numbers + lists);
+      }
       const { file: _f, fn: _fn, ...info } = s;
-      const decided: DecidedSite = { ...info, file, fn: s.name ?? s.fn, ...(seen[0]![1] >= threshold * total ? { type: seen[0]![0] } : { kinds: seen.map(([n]) => n).sort() }) };
+      const decided: DecidedSite = { ...info, file, fn: s.name ?? s.fn, ...decideKinds(s.kind, counts, total, threshold) };
       sc.sites.push(decided);
     });
 
@@ -305,6 +381,18 @@ export async function projectGen(config: ProjectGenConfig,
       if (none.length) log(`project-gen: no published types for ${none.map((t) => `${t.package} (${t.why})`).join(", ")}`);
       emit("types.json", stable(rows));
     }
+    // Classes of those packages the run never used, to choose from for an intrinsics manifest's leaveOut. A package run
+    // calls what it can reach with made-up values, so what it did not use says nothing.
+    const unused = run.called ? [] : [...ran].flatMap(([f, fns]) => {
+      const name = packageOfPath(slashed(f)), at = name ? slashed(f).lastIndexOf(`node_modules/${name}/`) : -1;
+      if (name === null || at < 0) return [];
+      const dir = f.slice(0, at + `node_modules/${name}`.length), { version } = JSON.parse(onDisk(join(dir, "package.json")) ?? "{}") as { version?: string };
+      return version ? unusedClasses(f, texts.get(f) ?? "", fns).map((c) => ({ package: name, version, module: slashed(relative(dir, f)), ...c })) : [];
+    }).sort((a, b) => b.bytes - a.bytes);
+    if (unused.length) {
+      emit("unused-classes.json", stable(unused));
+      log(`project-gen: ${unused.length} classes of the packages compiled in never ran, the largest ${unused.slice(0, 3).map((c) => `${c.class} (${c.package}, ${Math.round(c.bytes / 1024)} KB of source)`).join(", ")}; one the program never needs can go under leaveOut in an intrinsics manifest (unused-classes.json has the entries)`);
+    } else rmSync(join(out, "unused-classes.json"), { force: true });
     const { dump: _d, errors, steps, ...exploration } = run;
     // What those errors say: a package run counts every one its calls threw; a page run's reach the console.
     const thrown = (run.called?.errors ?? errors.map((e): [string, number] => [e, 1])).filter(([e]) => /\[SC\d+/.test(e)).map(([error, times]) => ({ error, times }));

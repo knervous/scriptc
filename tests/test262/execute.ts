@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertThrowsSource, compileFailureStatus, completion, harnessSource, prepare } from "./support.mjs";
+import { assertThrowsSource, compileFailureStatus, completion, harnessSource, prepare, prepareNativeAny } from "./support.mjs";
 
 export interface Outcome {
   status: string;
@@ -69,6 +69,9 @@ export async function runSource(source: string, options: {
   compileTimeoutMs?: number;
   runtimeTimeoutMs?: number;
   keep?: boolean;
+  /** "native-any": untyped JavaScript on the native target over the upstream harness found under `harnessRoot`. */
+  profile?: "static" | "native-any";
+  harnessRoot?: string;
 } = {}): Promise<Outcome> {
   // Keep sources OUTSIDE node_modules: scriptc intentionally treats imports
   // under that directory as package code, with different compilation rules.
@@ -80,12 +83,14 @@ export async function runSource(source: string, options: {
   let phase = "compile";
   try {
     const marker = `${completion}:${randomBytes(16).toString("hex")}`;
-    writeFileSync(entry, prepare(source, options.asyncTest ?? false, marker, options.variant, options.includes));
+    writeFileSync(entry, options.profile === "native-any"
+      ? prepareNativeAny(source, options.asyncTest ?? false, marker, options.variant, options.includes ?? [], options.harnessRoot)
+      : prepare(source, options.asyncTest ?? false, marker, options.variant, options.includes));
     writeFileSync(join(workDir, "harness.ts"), harnessSource.replace(completion, marker));
     writeFileSync(join(workDir, "assert-throws.js"), assertThrowsSource);
     writeFileSync(requestFile, JSON.stringify({
       entry, binary, workDir, result: resultFile,
-      backend: options.backend ?? "default", sanitize: options.sanitize ?? false,
+      backend: options.backend ?? "default", sanitize: options.sanitize ?? false, profile: options.profile ?? "static",
     }));
     const compiled = await boundedRun(process.execPath, [
       // .mts: the compiler imports binaryen, whose top-level await a CommonJS transform cannot carry (the

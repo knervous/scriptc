@@ -285,6 +285,7 @@ async function main(args: string[], host: CliHost): Promise<number> {
       ...(ffiProfilePath !== undefined ? { ffiProfilePath } : {}),
       ...(printNativeLinkInfo ? { nativeLinkInfo: true } : {}),
     });
+    for (const note of result.notes ?? []) process.stderr.write(`scriptc: note: ${note}\n`);
     if (!result.ok) {
       const color = process.stderr.isTTY ?? false;
       process.stderr.write(renderDiagnostics(result.diagnostics, result.sourceTexts, { color }) + "\n");

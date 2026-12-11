@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 #include "partition.h"
+#include "jobserver.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -407,7 +408,14 @@ bool parseGlobal(StringRef Line, Symbol &S) {
   S.Kind = SymbolKind::Variable;
   if (Rest.consume_front("internal ") || Rest.consume_front("private "))
     S.Local = true;
-  else if (startsWithLinkage(Rest))
+  else if ((S.Name == "llvm.global_ctors" || S.Name == "llvm.global_dtors") &&
+           Rest.consume_front("appending ")) {
+    // The module's constructor or destructor list (a host program's
+    // initializer). Nothing names it, so as a root it is placed by its name
+    // in one partition, and the program runs each entry once. Refusing it
+    // sent the whole module to LLVM's splitter, whose partitions differ in
+    // their bytes after any edit, so no partition was ever reused.
+  } else if (startsWithLinkage(Rest))
     return false;
   StringRef Cursor = Rest;
   std::string Qualifiers;
@@ -1031,8 +1039,15 @@ std::optional<ProgramPartitions> partitionProgramText(StringRef Text,
     Strategy.Limit = true;
   }
   DefaultThreadPool Pool(Strategy);
+  LaneTrace Trace("assemble", Pool.getMaxConcurrency(), Count);
+  // Each partition's text is assembled in a job slot (jobserver.h).
   for (unsigned P = 0; P < Count; ++P)
-    Pool.async([&Assemble, P] { Assemble(P); });
+    Pool.async([&Assemble, &Trace, P] {
+      JobSlot Slot;
+      Trace.enter();
+      Assemble(P);
+      Trace.leave();
+    });
   Pool.wait();
   return Result;
 }

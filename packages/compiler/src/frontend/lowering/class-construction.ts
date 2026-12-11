@@ -7,7 +7,7 @@ import { dynUndefinedExpr, type Lowerer } from "./lowerer.js";
 import type { ParamShape } from "./lower-calls.js";
 import { classPrototypeData } from "./class-prototypes.js";
 import { classInstanceOf } from "./class-dynamic-dispatch.js";
-import { nativeDyn } from "../browser-target.js";
+import { llvmLaneTarget, nativeDyn } from "../browser-target.js";
 import { CLASS_CONSTRUCT_PACKED } from "../../ir/implicit-references.js";
 
 const PREFIX = "%class.construct:";
@@ -23,8 +23,10 @@ export function checkedClassInstanceOf(lowerer: Lowerer, value: IrExpr, callee: 
   return { kind: "call", callee: INSTANCEOF, args: [value, callee], type: BOOL, loc };
 }
 
-/** Checked construction dispatches to emitted native constructor thunks. */
+/** Checked construction dispatches to emitted native constructor thunks. A native program with native dyn has one list of its
+ * classes, the packed dispatch's: one per number of arguments was a megabyte in a program of two thousand classes. */
 export function checkedClassConstruction(lowerer: Lowerer, callee: IrExpr, args: IrExpr[], loc: SrcLoc): IrExpr {
+  if (nativeDyn() && llvmLaneTarget()) return checkedClassConstructionPacked(lowerer, callee, { kind: "dynArrLit", elems: args, type: DYN, loc }, loc);
   const name = `${PREFIX}${args.length}`;
   if (!lowerer.liftedFns.some((fn) => fn.name === name)) {
     const params = [callee, ...args].map((_, index) => ({ localId: `p.${index}`, name: `p${index}`, type: DYN }));

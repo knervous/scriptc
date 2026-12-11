@@ -106,7 +106,11 @@ export function setStableNameRoot(root: string): void {
 export function stableFileName(file: string): string {
   let key = withoutMirror(file);
   if (COMPILER_DIR) key = key.split(COMPILER_DIR).join("<scriptc>/");
-  key = key.replace(/(?:\/[^/|\s"'`:]+)*\/node_modules\//g, "node_modules/");
+  // The path up to its first node_modules, so a package reads the same wherever its project is. A package nested in
+  // another's node_modules keeps that package's name (npm's two copies of one package are two modules, whose names
+  // must differ), and pnpm's store folders (`.pnpm/<name>@<version>/node_modules/`) fold away.
+  key = key.replace(/(?<![^|\s"'`:])(?:\/[^/|\s"'`:]+)*?\/node_modules\//g, "node_modules/");
+  key = key.replace(/node_modules\/\.pnpm\/[^/|\s"'`:]+\/node_modules\//g, "node_modules/");
   if (checkoutPrefix) key = key.split(checkoutPrefix).join("");
   return key;
 }

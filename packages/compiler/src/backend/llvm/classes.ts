@@ -8,6 +8,7 @@ import {
   plainRefType,
 } from "./arenas.js";
 import { InternalCompilerError } from "../../errors.js";
+import type { ThreadBlock } from "./thread-block.js";
 /** Class layouts, reference counting, hierarchy intervals, virtual tables and
  * constructor values. Opaque LLVM pointers allow virtual slots to store method
  * implementations directly. Runtime EventEmitter and stream subclasses embed
@@ -2029,6 +2030,7 @@ export function emitClassObjDefs(
   fnByName: Map<string, IrFunction>,
   llType: (t: IrType) => string,
   threadLocal = false,
+  block: ThreadBlock | null = null,
 ): string[] {
   const out: string[] = [];
   for (const [className, { nameSym, baseNameSym }] of classObjs) {
@@ -2059,7 +2061,11 @@ export function emitClassObjDefs(
     const params = ctor.params.slice(valueCtor.firstArg);
     const paramDecls = params.map((p, i) => `${llType(p.type)} %a${i}`).join(", ");
     const ctorArgs = params.map((p, i) => `${llType(p.type)} %a${i}`);
-    const classObj =
+    block?.classObjects.set(mangleClassObj(className), {
+      ctor: `@${mangleCtorThunk(className)}`, name: nameSym, baseName: baseNameSym, pre: intervalMeta.pre, post: intervalMeta.post,
+      length: meta.def.jsLength ?? (meta.def.runtime ? 1 : 0), ownStatics: meta.def.ownStaticFields === true,
+    });
+    const classObj = block ? `` :
       `@${mangleClassObj(className)} = internal ${threadLocal ? "thread_local " : ""}global %ScrClassObj ` +
       `{ ${host.sizeType} -1, ${host.sizeType} ${intervalMeta.pre}, ${host.sizeType} ${intervalMeta.post}, ptr @${mangleCtorThunk(className)}, ptr ${nameSym}, ${host.sizeType} 0, ${host.sizeType} ${meta.def.jsLength ?? (meta.def.runtime ? 1 : 0)}, ptr null, ptr null, ptr ${baseNameSym ?? "null"}, ${host.sizeType} ${meta.def.ownStaticFields ? 1 : 0} } ; class ${className}`;
     if (meta.def.runtime) {

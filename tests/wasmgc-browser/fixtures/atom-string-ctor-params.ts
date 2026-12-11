@@ -1,4 +1,3 @@
-// @native-only: a class constructed through a class value (engine dyn has no class values)
 // Atom constructor parameters (on by default; SCRIPTC_WASMGC_ATOM_STRINGS=0 turns them off): a constructor whose every `new` and super call passes a
 // literal, an atom local or an atom result takes the atom (no interning per `new`); a class constructed through a class
 // value, or whose ancestor is one, keeps the string ABI and meets run-time strings.

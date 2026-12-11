@@ -677,6 +677,10 @@ void scr_throw_domex_str(const char *name, ScrStr *message) {
 
 
 void scr_throw_error_named(ScrStr *name, ScrStr *message) {
+  scr_throw_error_named_code(name, message, NULL);
+}
+
+void scr_throw_error_named_code(ScrStr *name, ScrStr *message, ScrStr *code) {
   int kind = SCR_ERR_ERROR;
   for (int i = 1; i < SCR_ERR_COUNT; i++) {
     if (i == SCR_ERR_DOMEX) continue;
@@ -691,6 +695,7 @@ void scr_throw_error_named(ScrStr *name, ScrStr *message) {
   e->message = message; /* ownership moves in */
   e->name_present = kind == SCR_ERR_ERROR && !(name->len == 5 && memcmp(name->data, "Error", 5) == 0);
   e->message_present = true;
+  if (code) scr_error_set_code_value(e, code);
   scr_error_made(e);
   scr_throw_obj(e, &scr_error_retain_v, &scr_error_release_v,
                  scr_error_traced ? &scr_error_trace : NULL);

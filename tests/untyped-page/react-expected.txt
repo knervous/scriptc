@@ -1,0 +1,49 @@
+# recorded with react 19.2.4, react-dom 19.2.4, scheduler 0.27.0
+# a MessageChannel message
+  seen: onmessage one, listener two
+# createRoot and a div
+  <div id="first" class="box" title="a title" style="color: red; margin-top: 4px;">hello <b>world</b>7</div>
+  <div id="first" class="box2" style="" data-n="2">again</div> same element: true
+  after unmount: ""
+# state and clicks
+  count: 0 renders 1
+  count: 1 renders 2
+  total: 3 renders 3
+  total: 4 renders 4
+# useEffect and useLayoutEffect
+  mount: render 1, layout 1, effect 1, mounted once, parent effect
+  update: render 2, layout cleanup 1, layout 2, effect cleanup 1, effect 2
+  unmount: layout cleanup 2, effect cleanup 2, unmounted once
+# controlled inputs and a form
+  ADA/false/b/x field: ADA
+  "ADA/true/c/two\nlines" checked: true selected: 2
+  submitted: ["ADA|true|c|two\nlines"]
+# a keyed list
+  dabc <ul><li id="li-d">d</li><li id="li-a">a</li><li id="li-b">b</li><li id="li-c">c</li></ul>
+  dac c kept: true
+  cad c kept: true first: true
+# context
+  plain dark dark dark+ memo renders 1
+  plain light light light+ memo renders 1
+# a portal
+  host: <div id="owner">clicks 0</div> away: <button id="inside-portal">press</button>
+  host: clicks 1 DOM clicks at the host: 0
+  away after unmount: ""
+# refs
+  box: box handle: field handle calls: attach SPAN
+  focused: field
+  calls: attach SPAN, detach
+  after unmount: null
+# StrictMode
+  mount: init, render, effect <i>1</i>
+  unmount: cleanup
+# the scheduler and transitions
+  order: microtask, user-blocking, normal timer: true
+  abc|abc
+  b
+# the JSX runtime and useReducer
+  <h2>2 to do</h2><ol><li class="done">write</li><li>test</li></ol>tail
+# Suspense, lazy and use
+  <b>loading</b>
+  <span id="data">the data</span><em id="late">lazy loaded</em>
+# done

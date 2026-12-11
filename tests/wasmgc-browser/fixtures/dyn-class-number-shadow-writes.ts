@@ -1,4 +1,3 @@
-// @native-only: engine dyn cannot marshal the class value its key dispatcher reads
 // JavaScript class fields that hold numbers most of the time and anything else some of the time (fields declared
 // without an initializer and assigned from constructor parameters). Numbers the compiler holds unboxed (a method's number parameter, Math results, literals) and
 // untyped values (strings, undefined, null, booleans, BigInt, objects with valueOf) are written in turn, and every

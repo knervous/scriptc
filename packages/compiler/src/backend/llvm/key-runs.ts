@@ -13,6 +13,7 @@ import { mangleFnClosure } from "../mangle.js";
 import { classFieldIndex, classStructSym } from "./classes.js";
 import type { LlvmEmitterContext } from "./expr-context.js";
 import { emitStringInputs } from "./string-lifetimes.js";
+import { blockAddress, blockSlot } from "./thread-block.js";
 
 /** Below this many names the compares stay. */
 const MIN_RUN = 3;
@@ -32,7 +33,7 @@ export interface KeyRunAccess {
   readonly emit: (object: string) => string;
 }
 
-const comparedName = (cond: IrExpr): { local: string; key: IrExpr; name: string } | null =>
+export const comparedName = (cond: IrExpr): { local: string; key: IrExpr; name: string } | null =>
   cond.kind === "strEq" && !cond.negated && cond.left.kind === "varRef" && cond.left.type.kind === "string" && cond.right.kind === "strLit"
     ? { local: cond.left.localId, key: cond.left, name: cond.right.value } : null;
 
@@ -52,6 +53,8 @@ function armOf(host: LlvmEmitterContext, statement: IrStmt): Arm | null {
       return { kind: "read", same: `read ${value.className} ${value.obj.localId}`, at: value };
     if (value.kind === "dynFrom" && value.value.kind === "closure" && value.value.type.kind === "func" && value.fnName === undefined && value.fnLength === undefined) {
       const { fnName, type } = value.value, target = host.fnByName.get(fnName);
+      // A thread-local closure has no address to put in an array; one in the thread's block has an offset.
+      if (host.threadBlock === null && host.closuresThreadLocal()) return null;
       if (target === undefined || target.captures !== undefined || target.jsLength !== undefined || value.value.length !== undefined || value.value.adapts === true) return null;
       if (host.closureNameOf(fnName) != null || host.dyn.unnamedFuncBoxHelper(type) !== null) return null;
       return { kind: "method", same: "method", at: value, closure: fnName, box: `@${host.dyn.dynFuncBoxHelper(type)}` };
@@ -79,7 +82,8 @@ function emitKeyIndex(host: LlvmEmitterContext, key: IrExpr, names: readonly str
   return at;
 }
 
-const usable = (host: LlvmEmitterContext): boolean => host.debug === null && host.heapCensus === null && host.publishedTypes === null;
+/** Whether a run can stand for its statements: not in a build that reports each of them. */
+export const usable = (host: LlvmEmitterContext): boolean => host.debug === null && host.heapCensus === null && host.publishedTypes === null;
 
 /** Emits the run that starts at `stmts[start]`; the number of statements it holds, 0 when there is none. */
 export function emitKeyRun(host: LlvmEmitterContext, stmts: readonly IrStmt[], start: number): number {
@@ -114,7 +118,9 @@ export function emitKeyRun(host: LlvmEmitterContext, stmts: readonly IrStmt[], s
     if (arm.kind === "method") {
       const methods = arms as Extract<Arm, { kind: "method" }>[];
       for (const { closure } of methods) host.fnValues.add(closure);
-      const closure = element("ptr", constant(host, "ptr", methods.map((m) => `@${mangleFnClosure(m.closure)}`)));
+      const closure = host.threadBlock
+        ? blockAddress(B, element("i32", constant(host, "i32", methods.map((m) => blockSlot(mangleFnClosure(m.closure))))))
+        : element("ptr", constant(host, "ptr", methods.map((m) => `@${mangleFnClosure(m.closure)}`)));
       const box = methods.every((m) => m.box === arm.box) ? arm.box : element("ptr", constant(host, "ptr", methods.map((m) => m.box)));
       B.line(`${out} = call ptr ${box}(ptr ${closure}, ptr null)`);
       return out;

@@ -228,6 +228,13 @@ pub trait Layer: Sync + 'static {
     fn shown(&self) {}
     /// The window closed.
     fn closed(&self) {}
+    /// A close the user or the page asked for (the window's close button, Command-W, the page's `window.close()`): true
+    /// lets the window close, false keeps it open (an Electron window's `close` listener called `preventDefault()`).
+    fn close_requested(&self) -> bool {
+        true
+    }
+    /// A click on the app's Dock icon; `visible` says whether a window showed (macOS: Electron's app `activate`).
+    fn reopen(&self, visible: bool) {}
     /// An exception nothing caught on the main thread (a throw, or a rejection nothing handled when `from_promise`),
     /// still pending in the program (abi::take_exception moves it out): true when the layer took it, else the host
     /// reports it as a browser does and goes on. A layer may end the process here.

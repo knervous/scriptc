@@ -321,6 +321,7 @@ static inline ScrRegexMatcherFn scr_regex_matcher(const ScrRegex *re) {
 void scr_regex_release(ScrRegex *re) {
   if (!re || re->rc == SIZE_MAX) return;
   if (--re->rc == 0) {
+    scr_weak_dispose_inline(re); /* a handle property table keyed by this RegExp */
     scr_str_release(re->source);
     scr_str_release(re->flags);
     if (re->bc && !re->literal) {

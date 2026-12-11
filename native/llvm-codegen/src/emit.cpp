@@ -4,6 +4,7 @@
 #include "cache.h"
 #include "cpu-copies.h"
 #include "diagnostics.h"
+#include "jobserver.h"
 #include "partition.h"
 #include "profile-blocks.h"
 #include "runtime-import.h"
@@ -982,7 +983,8 @@ void addPreLinkValuePropagation(PassBuilder &PB) {
 }
 
 // The threads one build compiles with: its caller's --jobs cap, else one per
-// hardware thread.
+// hardware thread. Under a jobserver each partition also waits for a job slot
+// (forEachPartition), so fewer may run at once.
 ThreadPoolStrategy laneStrategy(const EmitOptions &Options) {
   ThreadPoolStrategy Strategy = hardware_concurrency();
   if (Options.Jobs != 0) {
@@ -992,13 +994,20 @@ ThreadPoolStrategy laneStrategy(const EmitOptions &Options) {
   return Strategy;
 }
 
-// Runs Work(I) for every partition on a pool sized to the build. Outputs
-// never depend on the pool size or scheduling order.
+// Runs Work(I) for every partition on a pool sized to the build, each in a
+// job slot of the environment's jobserver (jobserver.h) when it names one.
+// Outputs never depend on the pool size or scheduling order.
 void forEachPartition(const EmitOptions &Options, size_t Count,
                       function_ref<void(size_t)> Work) {
   DefaultThreadPool Pool(laneStrategy(Options));
+  LaneTrace Trace("partitions", Pool.getMaxConcurrency(), Count);
   for (size_t I = 0; I < Count; ++I)
-    Pool.async([&Work, I] { Work(I); });
+    Pool.async([&Work, &Trace, I] {
+      JobSlot Slot;
+      Trace.enter();
+      Work(I);
+      Trace.leave();
+    });
   Pool.wait();
 }
 

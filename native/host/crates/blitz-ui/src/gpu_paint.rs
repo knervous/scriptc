@@ -358,6 +358,13 @@ impl<P: PaintScene> Filtered<'_, P> {
 }
 
 impl GpuUiPainter {
+    /// Drops Vello's pooled scratch buffers (about 165 MB at fixed sizes: vendor/vello/PROVENANCE.md), and nothing
+    /// else the painter or anyone else holds (textures, atlases, pipelines stay). The next paint allocates them again.
+    /// Answers the bytes dropped.
+    pub fn release_vello_pool(&mut self) -> u64 {
+        self.renderer.release_pool()
+    }
+
     /// Vello's pipelines on `device` (compiled once here: tens of ms).
     ///
     /// Bisecting a device that fails under Vello (on Mali GPUs): VELLO_CPU=1 runs Vello's

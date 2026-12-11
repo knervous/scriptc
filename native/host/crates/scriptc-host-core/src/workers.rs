@@ -111,6 +111,9 @@ struct Owner {
     shared: Arc<Shared>,
     message: Receiver,
     error: Receiver,
+    /// The program let go of the Worker object while it had a handler: the worker lives on until its own end
+    /// ([`worker_freed`]).
+    freed: bool,
 }
 
 /// The worker thread's own scope.
@@ -180,7 +183,7 @@ pub fn construct(name: Option<&str>, args: &[Value]) -> Result<Value, String> {
         .map_err(|e| format!("Failed to construct 'Worker': {e}"))?;
     // SAFETY: on the owner's thread, its own instance.
     unsafe { scr_remote_hold(1) };
-    OWNERS.with(|o| o.borrow_mut().insert(id, Owner { shared, message: Receiver::default(), error: Receiver::default() }));
+    OWNERS.with(|o| o.borrow_mut().insert(id, Owner { shared, message: Receiver::default(), error: Receiver::default(), freed: false }));
     Ok(objects::new_worker(id))
 }
 
@@ -245,6 +248,7 @@ unsafe extern "C" fn release_owner_task(arg: *mut c_void) {
     // SAFETY: the same Arc's count, handed on.
     unsafe { deliver_to_owner(Arc::into_raw(shared.clone()) as *mut c_void) };
     release_owner(&shared);
+    owner_ended(shared.owner_id);
 }
 
 fn post_to_owner(shared: &Arc<Shared>, what: ToOwner) {
@@ -440,11 +444,36 @@ fn terminate(shared: &Arc<Shared>) {
     }
 }
 
-/// The program let go of a Worker object: it is terminated (nothing can reach it any more) and its handlers go.
+/// The program let go of a Worker object. With a handler (`onmessage`, `onerror`, a listener) and not terminated, the
+/// worker lives on, as a port with a handler does (channels.rs `port_freed`) and as a browser keeps a worker whose owner
+/// still listens: its messages and errors reach the handlers until it ends on its own (its scope's close(); then
+/// [`owner_ended`] lets the handlers go). Without one nothing can observe it: it is terminated and its side goes.
 pub fn worker_freed(id: u32) {
+    let kept = OWNERS.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(w) = o.get_mut(&id) else { return false };
+        let listened = !w.message.handlers().is_empty() || !w.error.handlers().is_empty();
+        w.freed = listened && !w.shared.terminated.load(Ordering::Acquire);
+        w.freed
+    });
+    if kept {
+        return;
+    }
     let owner = OWNERS.with(|o| o.borrow_mut().remove(&id));
     if let Some(mut w) = owner {
         terminate(&w.shared);
+        w.message.close();
+        w.error.close();
+    }
+}
+
+/// A worker ended on its own: when the program had already let go of its Worker object, its side goes now.
+fn owner_ended(id: u32) {
+    let owner = OWNERS.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.get(&id).is_some_and(|w| w.freed) { o.remove(&id) } else { None }
+    });
+    if let Some(mut w) = owner {
         w.message.close();
         w.error.close();
     }

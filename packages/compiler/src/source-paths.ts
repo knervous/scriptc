@@ -35,7 +35,11 @@ export function sourceTextPaths(root: string, hasPackage: (folder: string) => bo
  * (compared with `/` separators, and case-insensitively when `from` starts with a drive letter) is replaced by `to`.
  * An unmatched path, or an empty map, gives the path unchanged. */
 export function remapSourcePath(file: string, map: SourcePathPrefixMap): string {
-  if (map.length === 0) return file;
+  return matchSourcePath(file, map) ?? file;
+}
+
+/** remapSourcePath's answer when an entry of `map` covers `file`, else null. */
+function matchSourcePath(file: string, map: SourcePathPrefixMap): string | null {
   const path = file.replaceAll("\\", "/");
   for (const [from, to] of map) {
     const prefix = from.replaceAll("\\", "/");
@@ -43,5 +47,22 @@ export function remapSourcePath(file: string, map: SourcePathPrefixMap): string 
     const head = path.slice(0, prefix.length);
     if (/^[A-Za-z]:/.test(prefix) ? head.toLowerCase() === prefix.toLowerCase() : head === prefix) return to + path.slice(prefix.length);
   }
-  return file;
+  return null;
+}
+
+/** Source paths as the program names its files by URL (`import.meta.url`, `import.meta.filename`, asset URLs) and the host
+ * finds them by: remapSourcePath's. With a text root (CompileBaseOptions.sourceTextRoot) that an entry of `map` covers, a
+ * file no entry covers is named as runtime text names it (sourceTextPaths: `external-<hash>/` and its path from the
+ * folder around its package) under the root's mapped path, so a source outside every mapped folder (a library beside
+ * the project) does not put the build machine's folders into the program either. */
+export function sourceSitePaths(map: SourcePathPrefixMap, root: string | null, hasPackage: (folder: string) => boolean): (file: string) => string {
+  const site = root === null ? null : matchSourcePath(root.replace(/[\\/]+$/, "") + "/", map);
+  if (site === null) return (file) => remapSourcePath(file, map);
+  const text = sourceTextPaths(root!, hasPackage);
+  return (file) => {
+    const mapped = matchSourcePath(file, map);
+    if (mapped !== null) return mapped;
+    const named = text(file);
+    return named === file ? file : site.replace(/\/+$/, "") + "/" + named;
+  };
 }

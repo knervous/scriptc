@@ -5,10 +5,11 @@ import type { IrExpr, IrStmt, IrType, SrcLoc } from "../../../ir/ir.js";
 import { transformExpr } from "../../../ir/traverse.js";
 import { isNodeEsmFile, locOf } from "../../program.js";
 import { dynUndefinedExpr, type Lowerer } from "../lowerer.js";
-import { browserTarget, nativeDyn } from "../../browser-target.js";
+import { browserTarget, nativeDyn, tsUntyped } from "../../browser-target.js";
 import { lowerAbsenceProbe, pageClassExit } from "../lower-exprs.js";
 import { completeFuncValueArgs, lowerCheckedCallableValue } from "../lower-calls.js";
 import { checkedDowncast } from "../shared-type-params.js";
+import { recordReceiver } from "../record-receivers.js";
 
 /** One optional-chain STEP: `a?.b`, `a?.m(...)`, `a?.[i]` (the token on
  * the member access) and `f?.()` (the token on the call). The receiver
@@ -114,7 +115,9 @@ export function isOptionalChainTail(lowerer: Lowerer, expr: ts.Expression): bool
       if (optional?.type.kind !== "union") return false;
       return lowerer.unions.get(optional.type.unionId)?.arms.some(isUnitType) ?? false;
     }
-    if (!ts.isElementAccessExpression(recv) || lowerer.chainRecvByNode.has(recv)) return false;
+    // (experimentalTsUntyped: `rows[i]?.cell?.text.length`: the receiver of the second `?.` is a chain that can stop.)
+    const chained = tsUntyped() && hasOptionalChainGuard(recv);
+    if (!ts.isElementAccessExpression(recv) && !chained || lowerer.chainRecvByNode.has(recv)) return false;
     const lowered = lowerer.lowerExpr(recv);
     if (lowered.type.kind !== "union") return false;
     const armed = lowerer.unions.get(lowered.type.unionId);
@@ -517,8 +520,14 @@ export function lowerOptionalChain(lowerer: Lowerer, expr: ts.CallExpression | t
     }
     const args = narrowed.restAbi === "typed" ? completeFuncValueArgs(lowerer, expr, narrowed, loc)
       : expr.arguments.map((a, i) => lowerer.lowerExprExpecting(a, params[i]));
-    const body: IrExpr = { kind: "callValue", callee: recvRef, args, type: narrowed.ret, loc };
-    return lowerer.finishOptionalChain(expr, id, receiver, body, loc);
+    // `a?.b?.(x)`: the call goes inside the guard of `a`, where its receiver is at hand.
+    const outer = receiver.kind === "optChain" && typeEquals(receiver.body.type, receiver.type) ? receiver : null;
+    const callee = outer?.body ?? receiver, member = recordReceiver(lowerer, callee);
+    const body: IrExpr = { kind: "callValue", callee: recvRef, ...(member ? { receiver: member.receiver } : {}), args, type: narrowed.ret, loc };
+    if (!member) return lowerer.finishOptionalChain(expr, id, receiver, body, loc);
+    const guarded: IrExpr = { kind: "seqExpr", stmts: [member.hold], result: member.callee, type: callee.type, loc };
+    const chain = lowerer.finishOptionalChain(expr, id, guarded, body, loc);
+    return outer ? { ...outer, body: chain, type: chain.type, loc } : chain;
   }
 
   // Member forms: re-dispatch the normal lowering with the receiver node

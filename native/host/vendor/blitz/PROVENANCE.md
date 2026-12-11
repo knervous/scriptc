@@ -36,6 +36,8 @@ This fork's changes are marked `[fork]`; each is meant to go upstream:
 - blitz-dom document.rs `get_cursor_images`: the hovered node's `cursor` images (a url(), or an
   image-set()'s selected candidate with its resolution) and
   hotspots, for the host to make the cursor from (scriptc-host window_windows.rs).
+- blitz-dom document.rs `css_animating`: whether a CSS animation or transition runs, without `is_animating`'s
+  canvases (scriptc-host's macOS window repaints every frame while one runs, and not a static page with a canvas).
 - blitz-dom layout/damage.rs: `invalidate_everything` (a full restyle and
   relayout on the next resolve), the reference blitz-profile --verify compares
   an incremental render with.
@@ -270,3 +272,12 @@ This fork's changes are marked `[fork]`; each is meant to go upstream:
   drawable canvas on through. `:hover` then lands where the page drew an element by its geometry, as the embedder's
   clicks and `elementFromPoint` do. Was: hover stopped at the canvas, so a drawable element's `:hover` never applied
   (the generic-host pin `drawable-hover-nested`). Without a hook set, nothing changes.
+- blitz-dom node/element.rs `script_animation_style`, `set_script_animation_style`, document.rs
+  `set_script_animation_style`, `script_animating`, stylo.rs `animation_rule` and `has_animations`: an embedder's script
+  animations (Web Animations' `element.animate`) give an element declarations that Stylo's animation rule takes after
+  its CSS animations, so they are computed style at the animation origin, and the document renders every frame while
+  they run. An element with them shares no style.
+- blitz-dom document.rs `css_animations`, `cancel_css_animation`, `serialize_declaration` (and the `CssAnimationInfo`,
+  `CssAnimationState` re-exports in lib.rs): the CSS transitions and animations Stylo runs on an element (or a subtree),
+  with their timing, state and keyframes, canceling one, and a declaration's specified value serialized: an embedder's
+  `getAnimations()`, CSSTransition and CSSAnimation objects, and `getKeyframes()`.

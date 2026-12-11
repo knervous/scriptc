@@ -43,3 +43,11 @@ is freed once the GPU has finished with it. `VELLO_DESTROY=1` destroys them as u
 - `src/render.rs` `render_encoding_coarse` [fork]: a scene that resolves no images keeps the persistent image atlas.
   Upstream replaced it with a 1x1 atlas (freeing the texture) while the image cache kept its residents as clean, so the
   next scene's images drew from an empty atlas.
+
+## Releasing the buffer pool (src/wgpu_engine.rs `release_pool`, src/lib.rs `Renderer::release_pool`)
+
+Vello keeps the buffers each render allocates in a pool for the next one. Their sizes are fixed by `vello_encoding`'s
+`BufferSizes` whatever the target or scene (lines and segments 48 MB each, ptcl 32 MB, tiles and seg_counts 16 MB
+each, blend 4 MB, bin data 1 MB: about 165 MB), so a window that paints once holds them for as long as it lives. A
+host may drop the pool, for example when its window has been still for a while; the next render allocates the buffers
+again. `release_pool` answers the bytes the pool held.

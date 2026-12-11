@@ -15,6 +15,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkPreflight, getCatchSetting, loadProgram, projectCatchIsAny, setCatchSetting, setSourceRewrite, withSyntaxRewritten } from "../frontend/program-node.js";
 import { parseSourceFile } from "../frontend/ts7/source-parser-node.js";
+import { virtualSource } from "../frontend/input-tracker.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import type * as ts from "../frontend/ts7/adapter.js";
 import { RULES, type MigrationEdit } from "./rules.js";
@@ -47,6 +48,8 @@ export interface MigrationOptions {
   npmStatic?: Iterable<string>;
   /** More candidate edits, checked like the rules' own (project-gen's types from a run, migrate/profile-rules.ts). */
   extraEdits?: readonly MigrationEdit[];
+  /** Files the rules leave alone (project-gen's TypeScript copies, which carry their own edits). */
+  skipFiles?: ReadonlySet<string>;
 }
 
 /** How many kinds of the program's own diagnostics a report names. */
@@ -113,7 +116,7 @@ function programFiles(entry: string, npmStatic: Iterable<string> | undefined, ty
       const toDisk = (file: string): ((at: number) => number | null) => {
         const known = onDisk.get(file);
         if (known) return known;
-        const map = offsetsOnDisk(ctxFiles.find((f) => f.fileName === file)!.text, readFileSync(file, "utf8"));
+        const map = offsetsOnDisk(ctxFiles.find((f) => f.fileName === file)!.text, virtualSource(file) ?? readFileSync(file, "utf8"));
         onDisk.set(file, map);
         return map;
       };
@@ -131,6 +134,13 @@ function programFiles(entry: string, npmStatic: Iterable<string> | undefined, ty
     }
     return { files, typed, unplaced };
   } finally { load.dispose(); }
+}
+
+/** The program's type-check diagnostics, under the settings the migration plan checks with. */
+export function programDiagnostics(entry: string, npmStatic?: Iterable<string>): ScrDiagnostic[] {
+  const catches = getCatchSetting();
+  setCatchSetting("refused");
+  try { return diagnosticsWith(resolve(entry), [], npmStatic); } finally { setCatchSetting(catches); }
 }
 
 /** The type-check diagnostics with `edits` applied. */
@@ -175,6 +185,7 @@ function plan(entry: string, opts: MigrationOptions): MigrationPlan {
   const dropped: MigrationPlan["dropped"] = [];
   let candidates: MigrationEdit[] = [];
   const keep = (edit: MigrationEdit) => {
+    if (opts.skipFiles?.has(resolve(edit.file))) return;
     const chosen = edit.level === "assume" && level === "exact" ? edit.fallback : edit;
     if (chosen) candidates.push(chosen);
     else dropped.push({ edit, reason: `needs --level assume (${edit.assumption ?? "an assumption"})` });
@@ -183,16 +194,19 @@ function plan(entry: string, opts: MigrationOptions): MigrationPlan {
   const catchIsAny = projectCatchIsAny();
   for (const edit of loaded.typed) keep(edit);
   for (const edit of loaded.unplaced) dropped.push({ edit, reason: "its line is rewritten before the check, so it has no place in the file" });
-  for (const edit of opts.extraEdits ?? []) keep(edit);
+  for (const edit of opts.extraEdits ?? []) { const chosen = edit.level === "assume" && level === "exact" ? edit.fallback : edit; if (chosen) candidates.push(chosen); else dropped.push({ edit, reason: `needs --level assume (${edit.assumption ?? "an assumption"})` }); }
   for (const file of loaded.files) {
     if (!existsSync(file)) continue;
     const text = readFileSync(file, "utf8");
     const sf = parseSourceFile(file, text, kindOf(file));
     for (const rule of rules) if (!rule.catchIsAny || catchIsAny) for (const edit of rule.find(sf, text, file)) keep(edit);
   }
-  // Overlapping candidates: the first in the file keeps its place.
+  // Overlapping candidates: the first in the file keeps its place. Two that insert at one place overlap too.
   candidates.sort((a, b) => a.file.localeCompare(b.file) || a.start - b.start);
-  candidates = candidates.filter((e, k) => k === 0 || candidates[k - 1]!.file !== e.file || candidates[k - 1]!.end <= e.start);
+  candidates = candidates.filter((e, k) => {
+    const before = candidates[k - 1];
+    return k === 0 || before!.file !== e.file || before!.end < e.start || (before!.end === e.start && !(before!.start === before!.end && e.start === e.end));
+  });
 
   let checks = 0;
   const baselineDiags = diagnosticsWith(entry, [], opts.npmStatic); checks++;

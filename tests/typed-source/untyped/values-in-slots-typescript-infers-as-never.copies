@@ -1,0 +1,2 @@
+copy: array<record> became a separate array<record>: a typed value has one layout
+copy: record became a separate record: a typed value has one layout

@@ -2,7 +2,9 @@
 // handling (the exnref encoding by default; a module built with `--capabilities eh=legacy` uses the older one). The
 // JS String Builtins and imported string constants are soft: the loader supplies them from plain JavaScript when the
 // engine lacks them (Node 22 has the builtins but not the constants), and lists the fallback on the instance.
-import { detectCapabilities } from "../packages/compiler/dist/backend/wasmgc/capabilities.js";
+import { compilerDist } from "./compiler-dist.mjs";
+
+const { detectCapabilities } = await import(new URL("backend/wasmgc/capabilities.js", compilerDist));
 
 /** The hard requirements this engine lacks for a module built with the default capabilities, by name; empty when it
  * runs them. */

@@ -1,4 +1,3 @@
-// @native-only: class values need the native object model
 // Regression: a class field typed as a class value is required while
 // reachability runs, before the base type slots: $classval preceded its
 // supertype $fnbase in the rec group (TypeBuilder.buildAndDispose failed).

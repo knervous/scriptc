@@ -1,10 +1,14 @@
 import * as ts from "../ts7/adapter.js";
 import { constituentTypes } from "../ts7/checker.js";
-import type { IrType } from "../../ir/ir.js";
+import { BOOL, DYN, F64, STRING, type IrType } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import type { FileParts } from "./lower-modules.js";
-import { nativePageWithoutEngine } from "../browser-target.js";
+import { nativePageWithoutEngine, tsUntyped } from "../browser-target.js";
+import { isJsSourceFile } from "../program.js";
+import { forEachLiveChild } from "./switched-off.js";
 import { literalValues } from "../literal-values.js";
+import { interfacesBehindAnApi, interfacesGivenMappedValues, interfacesJavaScriptImplements, proxiedInterfaces } from "./proxied-interfaces.js";
+import { interfacesMadeEmpty } from "./untyped-slots.js";
 import { isolatedFromContext, mapType, ShapeRegistry, UnionRegistry, type TypeMapperCtx } from "../type-mapper.js";
 
 /* Structural types that accept classes and narrower records by reference
@@ -52,6 +56,10 @@ export interface InterfaceArmsTable {
   typesOf: Map<string, ts.Type[]>;
   /** The same without a limit: what `fitsTags` asks about. */
   allTypesOf: Map<string, Set<ts.Type>>;
+  /** Types that only mark a primitive (`type Length = { _brand: "Length" }`): what their values are (experimentalTsUntyped). */
+  brands: Map<ts.Symbol, IrType>;
+  /** The types seen that name a generic interface or alias and whose shape has an entry. */
+  typesNaming(symbol: ts.Symbol): readonly ts.Type[];
   /** Class arm name → its instance type and those of the classes below it. */
   classTypesOf(className: string): readonly ts.Type[];
   /** Scan shape id of a record that flows by value into wider record types →
@@ -62,8 +70,35 @@ export interface InterfaceArmsTable {
   classExtraFields: Map<string, Array<{ name: string; type: ts.Type }>>;
   /** The same for generic arms, keyed by the generic family's class name. */
   genericExtraFields: Map<string, Array<{ name: string; type: ts.Type }>>;
+  /** experimentalTsUntyped: generic interfaces into which generic code puts an instance of a program class (`filter:
+   * ITreeFilter<T> = new FindFilter<T>()` in a `Tree<T>`) → those classes, each with its ancestors. No flow says which instantiations that makes. */
+  openInterfaces: Map<ts.Symbol, Map<string, string[]>>;
+  /** experimentalTsUntyped: whether a generic class is one class whatever this type argument is: `new Box<any>()` makes an
+   * instance that goes where a `Box<string>` is expected. */
+  erasesParam(decl: ts.ClassLikeDeclaration, index: number): boolean;
+  /** experimentalTsUntyped: how many different type arguments the program's expressions give a generic class here. */
+  argumentCount(decl: ts.ClassLikeDeclaration, index: number): number;
+  /** Whether a type parameter bounded by an interface gets an argument that another of its arguments extends (`Rendered<Hover>`
+   * and `Rendered<Part>`): the one instantiation goes where the other is expected. */
+  mixesArguments(decl: ts.ClassLikeDeclaration, index: number): boolean;
   /** The scan's own mapper: arms-free, with its own registries and memo. */
   ctx: TypeMapperCtx;
+}
+
+/** In `openInterfaces`: a literal with getters or a built-in collection, rather than a class. */
+const ACCESSORS = "%accessors";
+
+/** Whether generic code may put a class into `type` that its arms lack. */
+export function isOpenInterface(table: InterfaceArmsTable, type: ts.Type, entry: InterfaceArmsEntry | undefined, nameOf: (decl: ts.ClassLikeDeclaration) => string, checker: ts.TypeChecker): boolean {
+  if (table.openInterfaces.size > 0 && type.isIntersectionType()) return ts.constituentTypes(type).some((part) => table.openInterfaces.get(part.getSymbol()!)?.has(ACCESSORS));
+  const symbol = table.openInterfaces.size > 0 ? type.getSymbol() : undefined, classes = symbol && table.openInterfaces.get(symbol);
+  if (!classes) return false;
+  const known = new Set(entry?.classArms.map((arm) => arm.className));
+  for (const arm of entry?.genericArms ?? []) {
+    const decl = checker.declarationsOf(arm.getSymbol()!).find((d) => ts.isClassDeclaration(d) || ts.isClassExpression(d));
+    if (decl) known.add(nameOf(decl as ts.ClassLikeDeclaration));
+  }
+  return [...classes.values()].some((names) => !names.some((name) => known.has(name)));
 }
 
 /** The scan's key for a checker type: its arms-free record shape id.
@@ -215,7 +250,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     // arena: Arena<Item>)`) still has a scan shape. The class never takes part
     // as an arm (programClassOf declines generic classes) and registers nothing.
     genericClassInstance: (decl, ref) => ({ kind: "object", className: `%scan.${lowerer.classNamer(decl)}.${(ref as { id?: number }).id ?? lowerer.checker.typeToString(ref)}` }),
-    localClassInstance: () => null,
+    // experimentalTsUntyped: a class declared inside a function takes part the same way.
+    localClassInstance: (decl) => tsUntyped() ? { kind: "object", className: `%scan.${lowerer.classNamer(decl)}` } : null,
     mixinClassInstance: () => null,
     mixinIntersectionInstance: () => null,
   };
@@ -227,7 +263,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   // Provider`, where Cam lacks Provider's members but its classes carry
   // them): the source shape's class arms that ARE the destination's flow
   // in, resolved after the scan once every shape's arms are known.
-  const asserted: Array<{ from: string; into: string; dst: ts.Type }> = [];
+  const asserted: Array<{ from: string; into: string; dst: ts.Type; guarded?: true }> = [];
   const typesOf = new Map<string, ts.Type[]>();
   const allTypesOf = new Map<string, Set<ts.Type>>();
   const built = new Set<string>();
@@ -274,10 +310,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (mapped?.kind !== "object") return null;
     // A generic class takes part as an INSTANTIATION arm: the scan's stand-in
     // name keys the flow, the lowering maps the checker type to the real class.
-    if (decl.typeParameters) {
-      if (!mapped.className.startsWith("%scan.")) return null;
-      genericInstanceOf.set(mapped.className, t);
-    }
+    if (decl.typeParameters && !mapped.className.startsWith("%scan.")) return null;
+    if (mapped.className.startsWith("%scan.")) genericInstanceOf.set(mapped.className, t);
     declOf.set(mapped.className, decl);
     instanceOf.set(mapped.className, t);
     return mapped;
@@ -312,6 +346,9 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   const present = (t: ts.Type): readonly ts.Type[] =>
     partsOf(t).filter((part) => (part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) === 0);
 
+  /** The arms of a union, the parts of an intersection (`NonNullable<T["value"]>`). */
+  const within = (t: ts.Type): readonly ts.Type[] => t.isIntersectionType() ? ts.constituentTypes(t) : present(t);
+
   // Flows through type parameters. `add<T extends IDisposable>(o: T)` takes a class that only fits IDisposable, with no
   // expression the checker types at the interface: the argument's contextual type is the class itself, and inside `add` the
   // value is a `T`. So an argument flows into its type parameter's constraint, a generic class's type arguments flow into
@@ -322,6 +359,11 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     const decl = symbol && (symbol.flags & ts.SymbolFlags.TypeParameter) !== 0 ? checker.declarationsOf(symbol).find(ts.isTypeParameterDeclaration) : undefined;
     return decl?.constraint ? checker.getTypeAtLocation(decl.constraint) : null;
   };
+  /** Whether a literal's type goes where `dst` is expected. (The checker refuses a fresh literal with members of its own.) */
+  const literalFits = (literal: ts.Type, dst: ts.Type): boolean => checker.getPropertiesOfType(dst).every((prop) => {
+    const own = checker.getPropertyOfType(literal, prop.name);
+    return own ? checker.isTypeAssignableTo(checker.getTypeOfSymbol(own), checker.getTypeOfSymbol(prop)) : (prop.flags & ts.SymbolFlags.Optional) !== 0;
+  });
   const valueFlow = (src: ts.Type, dst: ts.Type): void => {
     for (const d of present(dst)) {
       if (programClassOf(d)) continue;
@@ -330,12 +372,15 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       for (const s of present(src)) {
         const cls = programClassOf(s);
         const srcShape = cls ? null : recordShapeOf(s);
-        if ((!cls && !srcShape) || srcShape === dstShape || !checker.isTypeAssignableTo(s, d)) continue;
-        if (cls) addClassArm(dstShape, cls);
+        const literal = !cls && nativePageWithoutEngine() && ((s.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral) !== 0;
+        if ((!cls && !srcShape) || srcShape === dstShape || !(literal ? literalFits(s, d) : checker.isTypeAssignableTo(s, d))) continue;
+        if (cls) addClassArm(dstShape, outerClassOf(cls, d));
         // Records only on native pages: elsewhere every message type that a `View<T extends { type: string }>` is made for
         // would become a layout of each `{ type: "..." }` in the program. A literal's own type holds no class instance: it
-        // keeps the layout its instantiation gives it.
-        else if (nativePageWithoutEngine() && ((s.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral) === 0) recordSources.set(dstShape, (recordSources.get(dstShape) ?? new Set<string>()).add(srcShape!));
+        // keeps the layout its instantiation gives it, and goes on as a record of the constraint's.
+        else if (!nativePageWithoutEngine()) continue;
+        else if (literal) built.add(dstShape);
+        else recordSources.set(dstShape, (recordSources.get(dstShape) ?? new Set<string>()).add(srcShape!));
       }
     }
   };
@@ -442,7 +487,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         // skipped
       }
     }
-    ts.forEachChild(node, visit);
+    forEachLiveChild(checker, node, visit);
   };
   const isUntyped = (t: ts.Type): boolean => (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
   /** `null as any`, `undefined as unknown as T`: untyped, but never a record. */
@@ -458,6 +503,19 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     } catch {
       return null;
     }
+  };
+  /** The nearest class above a class declared inside a function that fits `dst` and is declared outside one: such a class
+   * is an arm by its name, whatever the function makes of the class below it. */
+  const outerClassOf = (cls: ObjectType, dst: ts.Type): ObjectType => {
+    if (!tsUntyped() || !cls.className.startsWith("%scan.")) return cls;
+    for (let decl = declOf.get(cls.className), depth = 0; decl && !decl.typeParameters && depth < 32; depth++) {
+      const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+      const type = base && checker.getTypeAtLocation(base), above = type && programClassOf(type);
+      if (!type || !above) break;
+      if (!above.className.startsWith("%scan.") && checker.isTypeAssignableTo(type, dst)) return above;
+      decl = declOf.get(above.className);
+    }
+    return cls;
   };
   const addClassArm = (dstShape: string, cls: ObjectType): void => {
     const arms = classArms.get(dstShape) ?? new Map<string, ObjectType>();
@@ -493,6 +551,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     return byName;
   };
   const followed = new Map<ts.Type, Map<ts.Type, number>>();
+  /** The expression whose flow deepFlow follows (what a nested flow it finds is reported against). */
+  let flowNode: ts.Expression | undefined;
   const followedTop = new Map<ts.Type, Set<ts.Type>>();
   const deepFlow = (src: ts.Type, dst: ts.Type, depth: number): void => {
     ica.deepFlowCalls++;
@@ -510,6 +570,36 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       into.set(dst, Math.min(into.get(dst) ?? Infinity, depth));
     }
   };
+  /** The members that some code assigns, through an interface's type. */
+  let assigned: Set<ts.Symbol> | undefined;
+  const isAssigned = (member: ts.Symbol): boolean => {
+    if (!assigned) {
+      assigned = new Set();
+      for (const { sf } of parts) ts.walkPreorder(sf, (node) => {
+        const target = ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind) ? node.left
+          : (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) ? node.operand : undefined;
+        const symbol = target && ts.isPropertyAccessExpression(target) && target.expression.kind !== ts.SyntaxKind.ThisKeyword ? checker.getSymbolAtLocation(target.name) : undefined;
+        if (symbol) assigned!.add(symbol);
+        return undefined;
+      });
+    }
+    return assigned.has(member);
+  };
+  /** `normalize(data.lines)` with `lines: Line[]` and `normalize(points: Point[])`, which writes to each point: the elements
+   * are the same records, so Line is a layout of Point, as it is where one record is passed. */
+  const writtenElements = (src: ts.Type, dst: ts.Type): void => {
+    for (const d of present(dst)) for (const s of present(src)) {
+      // Instances in a list (`setVisible(ranges)` with Range[] given for `{ start: number; end: number }[]`).
+      const cls = s === d || isUntyped(s) || isUntyped(d) || programClassOf(d) ? null : programClassOf(s), shape = cls && recordShapeOf(d);
+      if (cls && shape && checker.isTypeAssignableTo(s, d)) addClassArm(shape, outerClassOf(cls, d));
+      if (s === d || isUntyped(s) || isUntyped(d) || programClassOf(s) || programClassOf(d) || ((s.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral) !== 0) continue;
+      const into = recordShapeOf(d), from = recordShapeOf(s);
+      if (!into || !from || into === from || !checker.getPropertiesOfType(d).some(isAssigned) || !checker.isTypeAssignableTo(s, d)) continue;
+      recordSources.set(into, (recordSources.get(into) ?? new Set<string>()).add(from));
+      // (The narrower record itself can come from outside, through an API or untyped data.)
+      built.add(into);
+    }
+  };
   const deepFlowParts = (src: ts.Type, dst: ts.Type, depth: number): void => {
     for (const d of present(dst)) {
       for (const s of present(src)) {
@@ -517,11 +607,19 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         const se = elementOf(s);
         const de = elementOf(d);
         if (se && de) {
+          if (tsUntyped()) writtenElements(se, de);
           deepFlow(se, de, depth + 1);
           continue;
         }
         if (se || de) continue;
         const dstShape = programClassOf(d) ? null : recordShapeOf(d);
+        // experimentalTsUntyped: an instance that generic code puts in a list or a field of its generic interface (`renderers.map((r)
+        // => new Wrapping(r))` handed on as a `Renderer<Node<T>, unknown>[]`) opens the interface, as one assigned to it does (record).
+        if (tsUntyped() && depth > 0 && flowNode && !programClassOf(d)) {
+          const instance = programClassOf(s);
+          if (instance && (!dstShape || genericInstanceOf.has(instance.className)) && checker.isTypeAssignableTo(s, d)) noteOpenInterface(d, [instance], flowNode);
+          else if (!instance && !dstShape) noteRecordInto(s, d, flowNode);
+        }
         if (!dstShape) continue;
         const cls = programClassOf(s);
         const srcShape = cls ? null : recordShapeOf(s);
@@ -533,7 +631,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         // slot (their instantiations cannot be told apart by name). Plain
         // classes and records keep to the direct flows.
         if (cls) {
-          if (genericInstanceOf.has(cls.className)) addClassArm(dstShape, cls);
+          if (genericInstanceOf.has(cls.className)) addClassArm(dstShape, outerClassOf(cls, d));
           continue;
         }
         if (srcShape === null) continue;
@@ -559,10 +657,185 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (!outer || !ts.isAsExpression(outer)) return null;
     return checker.getTypeAtLocation(outer);
   };
+  const brands = new Map<ts.Symbol, IrType>();
+  /** `0 as any as Length` where `type Length = { _brand: "Length" }`: the type only marks a number (or a text, a boolean),
+   * so its values are that. */
+  const noteBrand = (own: readonly ts.Type[], target: ts.Type): void => {
+    const symbol = target.getSymbol();
+    if (!symbol || own.length === 0 || (target.flags & ts.TypeFlags.Object) === 0) return;
+    const all = (flags: ts.TypeFlags): boolean => own.every((part) => (part.flags & flags) !== 0);
+    const kind = all(ts.TypeFlags.NumberLike) ? F64 : all(ts.TypeFlags.StringLike) ? STRING : all(ts.TypeFlags.BooleanLike) ? BOOL : null;
+    const [mark, ...more] = kind ? checker.getPropertiesOfType(target) : [];
+    if (!kind || !mark || more.length > 0) return;
+    if ((checker.getTypeOfSymbol(mark).flags & (ts.TypeFlags.Literal | ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Never | ts.TypeFlags.UniqueESSymbol)) === 0) return;
+    const known = brands.get(symbol);
+    brands.set(symbol, known && known.kind !== kind.kind ? DYN : kind);
+  };
+  /** A class that has every member a type asks for, whatever the members' types. */
+  const hasMembersOf = (instance: ts.Type, dst: ts.Type): boolean => {
+    const own = ownProperties(instance);
+    return checker.getPropertiesOfType(dst).every((prop) => (prop.flags & ts.SymbolFlags.Optional) !== 0 || prop.name.startsWith("__@") || own.has(prop.name)) && fitsTags(instance, tagsOfType(dst, checker), checker);
+  };
+  /** `hasModel(): this is Active`, `isActive(x: Editor): x is Active`: an Editor that passes goes on as an Active, also when
+   * its class does not fit that type (its own `getModel` still answers `| null`). */
+  const guardedFlow = (node: ts.TypePredicateNode): void => {
+    if (!node.type) return;
+    const fn = node.parent as ts.FunctionLikeDeclaration, name = ts.isIdentifier(node.parameterName) ? node.parameterName.text : null;
+    const owner = name === null && (ts.isClassDeclaration(fn.parent) || ts.isInterfaceDeclaration(fn.parent)) && fn.parent.name ? checker.getSymbolAtLocation(fn.parent.name) : undefined;
+    const parameter = name === null ? undefined : fn.parameters?.find((p) => ts.isIdentifier(p.name) && p.name.text === name);
+    const src = owner ? checker.getDeclaredTypeOfSymbol(owner) : parameter?.type && checker.getTypeAtLocation(parameter.type);
+    for (const dst of src ? present(checker.getTypeAtLocation(node.type)) : []) {
+      const into = programClassOf(dst) ? null : recordShapeOf(dst);
+      for (const part of into ? present(src!) : []) {
+        const cls = programClassOf(part), from = cls ? null : recordShapeOf(part);
+        if (cls && hasMembersOf(part, dst)) addClassArm(into!, outerClassOf(cls, dst));
+        else if (from && from !== into) asserted.push({ from, into: into!, dst, guarded: true });
+      }
+    }
+  };
+  /** Generic classes that generic code makes with a type parameter of its own (`new Post<T>(value)` in a `Manager<T>`): the
+   * program's text does not name their instantiations, so the whole class is the arm of what one goes into. */
+  const madeInGenericCode = new Set<ts.ClassLikeDeclaration>();
+  const namesForeignParameter = (t: ts.Type, decl: ts.ClassLikeDeclaration, depth = 0): boolean =>
+    (t.flags & ts.TypeFlags.TypeParameter) !== 0 ? !checker.declarationsOf(t.getSymbol()!).some((d) => d.parent === decl || d === decl) : (t.flags & ts.TypeFlags.Instantiable) !== 0 ||
+      depth < 3 && (within(t).some((part) => part !== t && namesForeignParameter(part, decl, depth + 1)) ||
+        (t.flags & ts.TypeFlags.Object) !== 0 && checker.getTypeArguments(t as ts.TypeReference).some((arg) => namesForeignParameter(arg, decl, depth + 1)));
+  /** The type arguments that generic code made each class with, by position. */
+  const madeWith = new Map<ts.ClassLikeDeclaration, Set<ts.Type>[]>();
+  const noteMade = (type: ts.Type, extended = false): void => {
+    const cls = programClassOf(type), decl = cls && genericInstanceOf.has(cls.className) ? declOf.get(cls.className) : undefined;
+    const args = decl?.typeParameters ? checker.getTypeArguments(type as ts.TypeReference).slice(0, decl.typeParameters.length) : [];
+    if (!decl || !args.some((arg) => namesForeignParameter(arg, decl))) return;
+    const made = madeWith.get(decl) ?? args.map(() => new Set<ts.Type>());
+    args.forEach((arg, i) => { if (namesForeignParameter(arg, decl)) made[i]!.add(arg); });
+    madeWith.set(decl, made);
+    // A subclass that nothing makes only counts.
+    if (extended || madeInGenericCode.has(decl)) return;
+    if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-MADE ${lowerer.classNamer(decl)} ${checker.typeToString(type).slice(0, 80)}`);
+    madeInGenericCode.add(decl);
+    // What its base class passes on, the base's whole class does too.
+    const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    if (base?.typeArguments) noteMade(checker.getTypeAtLocation(base));
+  };
+  const counts = new Map<ts.ClassLikeDeclaration, number[]>();
+  let closedArguments: Map<ts.ClassLikeDeclaration, Set<ts.Type>[]> | undefined;
+  /** How many different type arguments a generic class gets, by position: those the program's expressions name, and for each
+   * way generic code makes it (`new List<Node<T>>` in a `Tree<T>`, a subclass) those of the class around it. A generic
+   * function's own parameter can be anything. */
+  const argumentCounts = (decl: ts.ClassLikeDeclaration): readonly number[] => {
+    const known = counts.get(decl);
+    if (known) return known;
+    if (!closedArguments) {
+      closedArguments = new Map();
+      for (const [name, type] of genericInstanceOf) {
+        const owner = declOf.get(name)!, seen = closedArguments.get(owner) ?? (owner.typeParameters ?? []).map(() => new Set<ts.Type>());
+        checker.getTypeArguments(type as ts.TypeReference).slice(0, seen.length).forEach((arg, i) => { if (!mentionsTypeParameter(arg)) seen[i]!.add(arg); });
+        closedArguments.set(owner, seen);
+      }
+    }
+    const result = (decl.typeParameters ?? []).map((_, i) => closedArguments!.get(decl)?.[i]?.size ?? 0);
+    // A cycle of classes that make each other counts what is known of it.
+    counts.set(decl, result);
+    const around = (t: ts.Type, depth = 0): number => {
+      if ((t.flags & ts.TypeFlags.TypeParameter) !== 0) {
+        const param = checker.declarationsOf(t.getSymbol()!).find(ts.isTypeParameterDeclaration), owner = param?.parent;
+        if (owner === decl) return 0;
+        return owner && ts.isClassDeclaration(owner) ? argumentCounts(owner)[owner.typeParameters!.indexOf(param!)] ?? 0 : Infinity;
+      }
+      if ((t.flags & ts.TypeFlags.Instantiable) !== 0) return Infinity;
+      const parts = depth < 3 ? [...within(t).filter((part) => part !== t), ...((t.flags & ts.TypeFlags.Object) !== 0 ? checker.getTypeArguments(t as ts.TypeReference) : [])] : [];
+      return Math.max(0, ...parts.map((part) => around(part, depth + 1)));
+    };
+    madeWith.get(decl)?.forEach((made, i) => { for (const arg of made) result[i]! += Math.max(1, around(arg)); });
+    if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-ARGUMENTS ${lowerer.classNamer(decl)} ${result.join(" ")}`);
+    return result;
+  };
+  const openInterfaces = new Map<ts.Symbol, Map<string, string[]>>();
+  const mentionsTypeParameter = (t: ts.Type, depth = 0): boolean => (t.flags & ts.TypeFlags.Instantiable) !== 0 ||
+    depth < 3 && (within(t).some((part) => part !== t && mentionsTypeParameter(part, depth + 1)) ||
+      (t.flags & ts.TypeFlags.Object) !== 0 && checker.getTypeArguments(t as ts.TypeReference).some((arg) => mentionsTypeParameter(arg, depth + 1)));
+  /** Whether the program's own sources declare this: a module the program runs, or a TypeScript module that only types import
+   * (`import type { ISpliceable } from "./sequence"`, whose module never runs). Declaration files describe an API. */
+  const ownSource = (d: ts.Node): boolean => {
+    const sf = d.getSourceFile();
+    return (lowerer.typeCtx.isProgramFile?.(sf) ?? false) || !sf.isDeclarationFile && !isJsSourceFile(sf) && !lowerer.typeCtx.isStdlibFile(sf);
+  };
+  const noteOpenInterface = (dst: ts.Type, classes: readonly ObjectType[], node: ts.Node): void => {
+    const symbol = dst.getSymbol();
+    if (!symbol || (symbol.flags & ts.SymbolFlags.Interface) === 0 || !mentionsTypeParameter(dst)) return;
+    if (!checker.declarationsOf(symbol).some((d) => ts.isInterfaceDeclaration(d) && d.typeParameters && ownSource(d))) return;
+    const into = openInterfaces.get(symbol) ?? new Map<string, string[]>();
+    for (const { className } of classes) {
+      const decl = declOf.get(className)!, name = lowerer.classNamer(decl);
+      if (process.env.SCRIPTC_DEBUG_ICA && !into.has(name)) console.error(`ICA-OPEN ${symbol.name} ${name} ${node.getSourceFile().fileName.split("/").slice(-2).join("/")}: ${node.getText().slice(0, 60).replace(/\s+/g, " ")}`);
+      if (!into.has(name)) into.set(name, [name, ...ancestorsOf(decl)]);
+    }
+    openInterfaces.set(symbol, into);
+  };
+  /** A literal with getters in generic code (`return { get value() { ... } }` as an `Inspect<V>`) where the interface has data,
+   * or a Set or Map where the program's own interface is expected (`history: IHistory<string> = new Set()`): no record can
+   * hold it, so the interface is untyped. */
+  const noteForeignInto = (dst: ts.Type, value: ts.Expression): void => {
+    for (const symbol of (dst.isIntersectionType() ? ts.constituentTypes(dst) : [dst]).flatMap((part) => part.getSymbol() ?? [])) {
+      if ((symbol.flags & ts.SymbolFlags.Interface) === 0 || !checker.declarationsOf(symbol).some((d) => ts.isInterfaceDeclaration(d) && (d.typeParameters || !ts.isObjectLiteralExpression(value)) && ownSource(d))) continue;
+      if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-FOREIGN ${symbol.name} ${value.getSourceFile().fileName.split("/").slice(-2).join("/")}`);
+      openInterfaces.set(symbol, (openInterfaces.get(symbol) ?? new Map<string, string[]>()).set(ACCESSORS, []));
+    }
+  };
+  /** experimentalTsUntyped: a value of one generic interface of the program that generic code hands on where another is expected
+   * (`super(..., options)` in VS Code's TreeNodeList, its `ITreeNodeListOptions<T, F, R>` given for List's `IListOptions<ITreeNode<T,
+   * F>>`). Neither type has a shape there, so no flow says which records reach the destination, and a record of the destination would
+   * be a copy without the value's other fields (`options.tree`, which TreeNodeList's override of a List method reads back) and with
+   * an identity of its own. The destination is untyped, as where generic code puts an instance of a class in it. */
+  const noteRecordInto = (src: ts.Type, dst: ts.Type, node: ts.Node): void => {
+    const from = src.getSymbol(), into = dst.getSymbol();
+    if (!from || !into || from === into || (from.flags & ts.SymbolFlags.Interface) === 0 || (into.flags & ts.SymbolFlags.Interface) === 0) return;
+    if (!mentionsTypeParameter(src) || !mentionsTypeParameter(dst) || recordShapeOf(src) || recordShapeOf(dst)) return;
+    if (!checker.declarationsOf(into).some((d) => ts.isInterfaceDeclaration(d) && d.typeParameters && ownSource(d))) return;
+    if (!checker.declarationsOf(from).some((d) => ts.isInterfaceDeclaration(d) && ownSource(d)) || !checker.isTypeAssignableTo(src, dst)) return;
+    if (process.env.SCRIPTC_DEBUG_ICA && !openInterfaces.get(into)?.has(ACCESSORS)) console.error(`ICA-OPEN-RECORD ${into.name} ${from.name} ${node.getSourceFile().fileName.split("/").slice(-2).join("/")}: ${node.getText().slice(0, 60).replace(/\s+/g, " ")}`);
+    openInterfaces.set(into, (openInterfaces.get(into) ?? new Map<string, string[]>()).set(ACCESSORS, []));
+  };
+  const isCollection = (type: ts.Type): boolean => {
+    const symbol = (type.flags & ts.TypeFlags.Object) !== 0 ? type.getSymbol() : undefined;
+    return symbol !== undefined && (symbol.name === "Set" || symbol.name === "Map") && checker.declarationsOf(symbol).some((d) => lowerer.typeCtx.isStdlibFile(d.getSourceFile()));
+  };
+  /** Values of a generic interface that name a type parameter (`option: IOption<V>` in a generic function) where a closed
+   * type is expected (`IOption<unknown>`): what any `IOption<...>` of the program holds can be there. */
+  const openSources: Array<{ symbol: ts.Symbol; dst: ts.Type; into: string }> = [];
+  const noteOpenSource = (src: ts.Type, target: ts.Type): void => {
+    const symbol = src.getSymbol();
+    if (!symbol || (symbol.flags & ts.SymbolFlags.Interface) === 0 || !mentionsTypeParameter(src)) return;
+    // `list[option.id] = option` expects `IOption<unknown>[][K]`.
+    for (const dst of present(target).flatMap((t) => present((t.isIndexedAccessType() ? t.getObjectType() && elementOf(t.getObjectType()!) : constraintOf(t)) ?? t))) {
+      const into = programClassOf(dst) || !checker.isTypeAssignableTo(src, dst) ? null : recordShapeOf(dst);
+      if (into && !openSources.some((known) => known.symbol === symbol && known.dst === dst)) openSources.push({ symbol, dst, into });
+    }
+  };
+  const openlyMade = new Map<ts.ClassLikeDeclaration, Set<number>>(), openlyTaken = new Map<ts.ClassLikeDeclaration, Set<number>>();
+  const isOpen = (t: ts.Type): boolean => (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !== 0;
+  /** The type parameters for which an instance of a generic class has `any`, `unknown` or `never`: those `new` makes, and
+   * those that go where another argument is expected (`const all: Box<string> = Box.empty`). */
+  const noteOpenInstance = (src: ts.Type, dst: ts.Type | null, node: ts.Node): void => {
+    const cls = programClassOf(src), decl = cls && declOf.get(cls.className);
+    if (!decl?.typeParameters || dst && dst.getSymbol() !== src.getSymbol()) return;
+    const args = checker.getTypeArguments(src as ts.TypeReference), wanted = dst && checker.getTypeArguments(dst as ts.TypeReference), into = dst ? openlyTaken : openlyMade;
+    decl.typeParameters.forEach((_, i) => {
+      if (!args[i] || !isOpen(args[i]!) || wanted && (!wanted[i] || (wanted[i]!.flags & ts.TypeFlags.Any) !== 0 || wanted[i] === args[i])) return;
+      into.set(decl, (into.get(decl) ?? new Set()).add(i));
+      if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-ERASED ${dst ? "taken" : "made"} ${lowerer.classNamer(decl)} ${i} ${checker.typeToString(src).slice(0, 80)} as ${dst ? checker.typeToString(dst).slice(0, 80) : ""} ${node.getSourceFile().fileName.split("/").slice(-2).join("/")}: ${node.getText().slice(0, 60).replace(/\s+/g, " ")}`);
+    });
+  };
   const record = (node: ts.Expression): void => {
     ica.records++;
     const ownType = checker.getTypeAtLocation(node);
     const own = present(ownType);
+    if (tsUntyped() && ts.isNewExpression(node)) noteOpenInstance(ownType, null, node);
+    if (tsUntyped() && (ts.isNewExpression(node) || ts.isCallExpression(node) && node.arguments.some((arg) => arg.kind === ts.SyntaxKind.ExpressionWithTypeArguments))) for (const part of own) noteMade(part);
+    if (tsUntyped() && own.length > 0 && (own[0]!.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike)) !== 0) {
+      const marked = castThroughTopTarget(node);
+      if (marked) noteBrand(own, marked);
+    }
     // Record origins: an object literal builds its own shape; untyped data
     // asserted or passed into a shape may be a record of it.
     if (ts.isObjectLiteralExpression(node)) {
@@ -598,6 +871,11 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       const cls = programClassOf(part);
       const shape = cls ? null : recordShapeOf(part);
       if (cls || shape) sources.push({ type: part, cls, shape });
+      else if (tsUntyped()) {
+        const closed = checker.getContextualType(node);
+        if (closed) noteOpenSource(part, closed);
+        if (closed) for (const dst of present(closed)) noteRecordInto(part, dst, node);
+      }
     }
     // An EMPTY literal (`options = {}`, `{} as Opts`) has no record shape of
     // its own to flow in, but it builds the record of the shape it fills.
@@ -618,8 +896,13 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     // wider field's shape.
     {
       const nestedTarget = checker.getContextualType(node);
+      flowNode = node;
       if (nestedTarget) deepFlow(ownType, nestedTarget, 0);
     }
+    if (tsUntyped() && ts.isObjectLiteralExpression(node) && node.properties.some((p) => ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p))) {
+      for (const dst of present(checker.getContextualType(node) ?? ownType)) if (!programClassOf(dst) && mentionsTypeParameter(dst) && !recordShapeOf(dst)) noteForeignInto(dst, node);
+    }
+    if (tsUntyped() && isCollection(ownType)) for (const dst of present(checker.getContextualType(node) ?? ownType)) if (dst !== ownType && !isCollection(dst)) noteForeignInto(dst, node);
     if (sources.length === 0) return;
     const target = castThroughTopTarget(node) ?? checker.getContextualType(node);
     if (!target) return;
@@ -629,9 +912,20 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     while (ts.isAsExpression(bare) || ts.isSatisfiesExpression(bare) || ts.isParenthesizedExpression(bare)) bare = bare.expression;
     const literal = ts.isObjectLiteralExpression(bare);
     for (const dst of present(target)) {
-      if (programClassOf(dst)) continue;
+      if (programClassOf(dst)) {
+        if (tsUntyped()) for (const src of sources) if (src.cls) noteOpenInstance(src.type, dst, node);
+        continue;
+      }
       const dstShape = recordShapeOf(dst);
-      if (!dstShape) continue;
+      if (!dstShape) {
+        const classes = tsUntyped() ? sources.flatMap((src) => src.cls && checker.isTypeAssignableTo(src.type, dst) ? [src.cls] : []) : [];
+        if (classes.length > 0) noteOpenInterface(dst, classes, node);
+        continue;
+      }
+      if (tsUntyped()) {
+        const classes = sources.flatMap((src) => src.cls && genericInstanceOf.has(src.cls.className) && checker.isTypeAssignableTo(src.type, dst) ? [src.cls] : []);
+        if (classes.length > 0) noteOpenInterface(dst, classes, node);
+      }
       for (const src of sources) {
         if (src.shape === dstShape) continue;
         if (!checker.isTypeAssignableTo(src.type, dst)) {
@@ -641,11 +935,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
           }
           continue;
         }
-        if (src.cls) {
-          const arms = classArms.get(dstShape) ?? new Map<string, ObjectType>();
-          arms.set(src.cls.className, src.cls);
-          classArms.set(dstShape, arms);
-        } else if (src.shape) {
+        if (src.cls) addClassArm(dstShape, outerClassOf(src.cls, dst));
+        else if (src.shape) {
           // A literal whose get/set accessors stand for the destination's DATA
           // fields cannot be built as that shape (the slot would freeze one
           // answer): it stays its own record and flows in by reference, an arm.
@@ -666,6 +957,19 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       }
     }
   };
+  // experimentalTsUntyped: `setMarkers: <any>setMarkers` in a literal of an API's type. The callers give the function records
+  // of the API's own types, so its data types (`markers: MarkerData[]`) are records too, whatever else the program gives for them.
+  if (tsUntyped()) for (const { sf } of parts) if (/<any>\s*\w|\bas any\b/.test(sf.text)) ts.walkPreorder(sf, (node) => {
+    if (!ts.isAsExpression(node) && !ts.isTypeAssertion(node) || node.type.kind !== ts.SyntaxKind.AnyKeyword || !ts.isIdentifier(node.expression) || !ts.isPropertyAssignment(node.parent)) return undefined;
+    for (const signature of checker.getCallSignatures(checker.getTypeAtLocation(node.expression))) for (const parameter of signature.getParameters()) {
+      const type = checker.getTypeOfSymbol(parameter);
+      for (const part of present(type).flatMap((t) => present(elementOf(t) ?? t))) {
+        const shape = programClassOf(part) ? null : recordShapeOf(part);
+        if (shape && checker.getPropertiesOfType(part).every((member) => (member.flags & ts.SymbolFlags.Method) === 0 && checker.getCallSignatures(checker.getTypeOfSymbol(member)).length === 0)) markBuilt(shape, node, "api");
+      }
+    }
+    return undefined;
+  });
   // The visit asks the checker for the type of every expression below: one batched request per chunk instead of one IPC
   // round trip per node (the per-node path was ~10 s of the scan on a large program).
   {
@@ -695,6 +999,13 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   ica.phases["prefetch"] = Math.round(performance.now() - icaStart);
   const visitStart = performance.now();
   for (const fp of parts) visit(fp.sf);
+  if (tsUntyped()) {
+    const visitGuards = (node: ts.Node): void => {
+      if (ts.isTypePredicateNode(node)) try { guardedFlow(node); } catch { /* a type the checker API cannot answer for is no flow */ }
+      ts.forEachChild(node, visitGuards);
+    };
+    for (const fp of parts) visitGuards(fp.sf);
+  }
   ica.phases["visit"] = Math.round(performance.now() - visitStart);
   const implementsStart = performance.now();
 
@@ -710,7 +1021,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     const classDecls: ts.ClassLikeDeclaration[] = [];
     const collect = (node: ts.Node): void => {
       if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) classDecls.push(node);
-      ts.forEachChild(node, collect);
+      forEachLiveChild(checker, node, collect);
     };
     for (const fp of parts) collect(fp.sf);
     // A class the program extends is not seeded: an ancestor arm would fold
@@ -719,12 +1030,30 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     // Its subclasses take part on their own flows.
     const extended = new Set<string>();
     for (const decl of classDecls) for (const name of ancestorsOf(decl)) extended.add(name);
+    // experimentalTsUntyped seeds it all the same: an instance made through untyped code (a service container) shows no
+    // flow, and a conversion to the subclass's own interface tests the instance. Unless a class below it has a member the
+    // interface only may have: that one would not be seen.
+    const below = new Map<string, ts.ClassLikeDeclaration[]>();
+    if (tsUntyped()) for (const decl of classDecls) for (const name of ancestorsOf(decl)) below.set(name, [...(below.get(name) ?? []), decl]);
+    const standsForSubclasses = (decl: ts.ClassLikeDeclaration, instance: ts.Type, dst: ts.Type): boolean => {
+      const own = ownProperties(instance), open = checker.getPropertiesOfType(dst).filter((prop) => (prop.flags & ts.SymbolFlags.Optional) !== 0 && !own.has(prop.name)).map((prop) => prop.name);
+      return open.length === 0 || !below.get(lowerer.classNamer(decl))!.some((sub) => sub.members.some((member) => member.name && ts.isIdentifier(member.name) && open.includes(member.name.text)));
+    };
+    const isSeeded = (decl: ts.ClassLikeDeclaration, instance: ts.Type, dst: ts.Type): boolean =>
+      !extended.has(lowerer.classNamer(decl)) || tsUntyped() && standsForSubclasses(decl, instance, dst);
     const pending: Array<{ shape: string; dst: ts.Type; cls: ObjectType }> = [];
-    const addMemberArm = (dstShape: string, dst: ts.Type, cls: ObjectType): void => {
-      if (extended.has(cls.className) || classArms.get(dstShape)?.has(cls.className)) return;
+    const addMemberArm = (dstShape: string, dst: ts.Type, cls: ObjectType, seeded = false): void => {
+      if (!seeded && extended.has(cls.className) || classArms.get(dstShape)?.has(cls.className)) return;
       addClassArm(dstShape, cls);
       pending.push({ shape: dstShape, dst, cls });
     };
+    // experimentalTsUntyped: `class MarkdownParts implements Parts<Markdown>` also goes where a `Parts<Part>` is expected, through
+    // a `Participant<Markdown>` given for a `Participant<Part>`.
+    const instantiations = new Map<ts.Symbol, Array<{ shape: string; type: ts.Type }>>();
+    if (tsUntyped()) for (const [shape, types] of allTypesOf) for (const type of types) {
+      const symbol = (type.flags & ts.TypeFlags.Object) !== 0 && ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0 ? type.getSymbol() : undefined;
+      if (symbol && (symbol.flags & ts.SymbolFlags.Interface) !== 0 && !mentionsTypeParameter(type)) instantiations.set(symbol, [...(instantiations.get(symbol) ?? []), { shape, type }]);
+    }
     for (const decl of classDecls) {
       const clauses = decl.heritageClauses?.filter((c) => c.token === ts.SyntaxKind.ImplementsKeyword) ?? [];
       if (clauses.length === 0) continue;
@@ -747,7 +1076,41 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
           }
           if (programClassOf(dst)) continue;
           const dstShape = recordShapeOf(dst);
-          if (dstShape) addMemberArm(dstShape, dst, cls);
+          for (const { shape, type } of ref.typeArguments && dst.getSymbol() && instantiations.get(dst.getSymbol()!) || []) {
+            const instance = instanceOf.get(cls.className)!;
+            if (shape === dstShape || !checker.isTypeAssignableTo(instance, type) || !isSeeded(decl, instance, type)) continue;
+            addMemberArm(shape, type, cls, true);
+            // (And so do the records of the interface's other instantiations.)
+            for (const other of instantiations.get(dst.getSymbol()!)!) if (other.shape !== shape && built.has(other.shape) && checker.isTypeAssignableTo(other.type, type)) recordSources.set(shape, (recordSources.get(shape) ?? new Set<string>()).add(other.shape));
+          }
+          if (dstShape && isSeeded(decl, instanceOf.get(cls.className)!, dst)) addMemberArm(dstShape, dst, cls, true);
+          else if (dstShape && tsUntyped()) for (const sub of below.get(lowerer.classNamer(decl)) ?? []) {
+            const name = !extended.has(lowerer.classNamer(sub)) && !sub.typeParameters && sub.name && checker.getSymbolAtLocation(sub.name);
+            const leaf = name ? programClassOf(checker.getDeclaredTypeOfSymbol(name)) : null;
+            if (leaf && !genericInstanceOf.has(leaf.className)) addMemberArm(dstShape, dst, leaf);
+          }
+          // experimentalTsUntyped: `class Mirror implements Model` where `interface Model extends Source` is a Source too,
+          // by its declaration; a Source that untyped code hands back (an `any` result converted to `Source[]`) shows no
+          // flow from the class.
+          if (tsUntyped() && !ref.typeArguments) {
+            const seen = new Set<ts.Type>();
+            const bases = (type: ts.Type): void => {
+              const target = type.isTypeReference() ? type.getTarget() : type;
+              if (!target?.isClassOrInterface() || seen.has(target)) return;
+              seen.add(target);
+              for (const base of checker.getBaseTypes(target)) {
+                if (programClassOf(base) || mentionsTypeParameter(base)) continue;
+                const baseShape = recordShapeOf(base);
+                if (baseShape && baseShape !== dstShape && isSeeded(decl, instanceOf.get(cls.className)!, base)) addMemberArm(baseShape, base, cls, true);
+                bases(base);
+              }
+            };
+            try {
+              bases(dst);
+            } catch {
+              // a base the checker API cannot answer for adds no arm
+            }
+          }
         }
       }
     }
@@ -756,7 +1119,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
       if (base?.typeArguments) {
         try {
-          programClassOf(checker.getTypeAtLocation(base));
+          if (tsUntyped()) noteMade(checker.getTypeAtLocation(base), true);
+          else programClassOf(checker.getTypeAtLocation(base));
         } catch {
           // a base the checker API cannot answer for names no instantiation
         }
@@ -769,27 +1133,93 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         if (symbol) typesNamed.set(symbol, [...(typesNamed.get(symbol) ?? []), t]);
       }
     }
+    /** experimentalTsUntyped: the interfaces an implemented interface extends, transitively (IDisposable and ISpliceable<T> below
+     * `IListView<T> extends ISpliceable<T>, IDisposable`). A generic class's instances go there too, through the interface, where no
+     * expression shows the class (`store.add(this.view)` with a `view: IListView<T>` that generic code made). */
+    const basesOf = (dst: ts.Type): ts.Type[] => {
+      const found: ts.Type[] = [], seen = new Set<ts.Type>();
+      const walk = (type: ts.Type): void => {
+        const target = type.isTypeReference() ? type.getTarget() : type;
+        if (!target?.isClassOrInterface() || seen.has(target)) return;
+        seen.add(target);
+        for (const base of checker.getBaseTypes(target)) {
+          if (programClassOf(base)) continue;
+          if (!found.includes(base)) found.push(base);
+          walk(base);
+        }
+      };
+      try {
+        walk(dst);
+      } catch {
+        // a base the checker API cannot answer for is no flow
+      }
+      return found;
+    };
     // (The map grows as type arguments name further instantiations; the iteration reaches those too.)
     for (const [className, instance] of genericInstanceOf) {
       const decl = declOf.get(className)!;
       try {
         const args = checker.getTypeArguments(instance as ts.TypeReference);
         if (args.some((arg) => (arg.flags & ts.TypeFlags.TypeParameter) !== 0)) continue;
-        decl.typeParameters!.forEach((parameter, i) => {
+        decl.typeParameters?.forEach((parameter, i) => {
           if (parameter.constraint && args[i]) valueFlow(args[i]!, checker.getTypeAtLocation(parameter.constraint));
         });
         for (const target of selfFlows.get(decl) ?? []) valueFlow(instance, target);
-        if (extended.has(lowerer.classNamer(decl))) continue;
+        if (extended.has(lowerer.classNamer(decl)) && !tsUntyped()) continue;
         for (const clause of decl.heritageClauses ?? []) {
           if (clause.token !== ts.SyntaxKind.ImplementsKeyword) continue;
           for (const ref of clause.types) {
             const dst = checker.getTypeAtLocation(ref);
             // `implements Source<T>`: the instantiations of Source the program uses that this one fits.
-            for (const d of ref.typeArguments ? typesNamed.get(dst.getSymbol()!) ?? [] : [dst]) valueFlow(instance, d);
+            for (const d of ref.typeArguments ? typesNamed.get(dst.getSymbol()!) ?? [] : [dst]) if (isSeeded(decl, instance, d)) valueFlow(instance, d);
+            if (tsUntyped()) for (const base of basesOf(dst)) if (!mentionsTypeParameter(base) && isSeeded(decl, instance, base)) valueFlow(instance, base);
           }
         }
       } catch {
         // an instantiation the checker API cannot answer for is no flow
+      }
+    }
+    for (const decl of madeInGenericCode) {
+      try {
+        const symbol = decl.name && checker.getSymbolAtLocation(decl.name), own = symbol && checker.getDeclaredTypeOfSymbol(symbol);
+        if (!own) continue;
+        for (const target of selfFlows.get(decl) ?? []) valueFlow(own, target);
+        for (const clause of decl.heritageClauses ?? []) {
+          if (clause.token !== ts.SyntaxKind.ImplementsKeyword) continue;
+          for (const dst of clause.types.map((ref) => checker.getTypeAtLocation(ref))) {
+            if (isSeeded(decl, own, dst)) valueFlow(own, dst);
+            if (!tsUntyped()) continue;
+            const bases = basesOf(dst), cls = programClassOf(own);
+            for (const base of bases) if (!mentionsTypeParameter(base) && isSeeded(decl, own, base)) valueFlow(own, base);
+            // The implemented interface, and each it extends that names a type parameter, has no shape in the generic code that
+            // holds the instance as one (ObjectTree's `protected declare model: IObjectTreeModel<T, TFilterData>`, filled through
+            // the base's `ITreeModel` by `new ObjectTreeModel(...)`), and no expression there shows the class going in: each is
+            // untyped, as where generic code assigns an instance to it.
+            if (cls) for (const open of [dst, ...bases]) if (!recordShapeOf(open) && isSeeded(decl, own, open)) noteOpenInterface(open, [cls], decl);
+          }
+        }
+      } catch {
+        // a class the checker API cannot answer for is no flow
+      }
+    }
+    // experimentalTsUntyped compiles a member that overrides one of another type (override-abi.ts): what it answers goes
+    // where the base's member is read.
+    for (const decl of tsUntyped() ? classDecls : []) {
+      const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+      if (!base || isJsSourceFile(decl.getSourceFile())) continue;
+      try {
+        const inherited = new Map(checker.getPropertiesOfType(checker.getTypeAtLocation(base)).map((prop) => [prop.name, prop]));
+        const own = decl.members.flatMap((m): readonly ts.Node[] => ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => p.modifiers !== undefined) : [m]);
+        for (const { name } of own as readonly { name?: ts.Node }[]) {
+          const over = name && ts.isIdentifier(name) ? inherited.get(name.text) : undefined, symbol = over && checker.getSymbolAtLocation(name!);
+          if (!symbol) continue;
+          const from = checker.getTypeOfSymbol(symbol), to = checker.getTypeOfSymbol(over!);
+          const answered = checker.getCallSignatures(from)[0], asked = checker.getCallSignatures(to)[0];
+          if (answered && asked) valueFlow(checker.getReturnTypeOfSignature(answered), checker.getReturnTypeOfSignature(asked));
+          else if (!answered && !asked) valueFlow(constraintOf(from) ?? from, to);
+        }
+      } catch {
+        // a base the checker API cannot answer for is no flow
       }
     }
     // Contextual flows found by the walk take part too.
@@ -822,8 +1252,15 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
             continue;
           }
           const cls = programClassOf(s);
-          if (!cls || genericInstanceOf.has(cls.className) || programClassOf(d)) continue;
-          const dstShape = recordShapeOf(d);
+          if (programClassOf(d)) continue;
+          // A member typed by another structural type (`get tokenization(): ITokenizationTextModelPart`, where the interface
+          // asks for `tokenization: { getLineTokens(...) }`): what reaches that type reaches the interface's member, as where
+          // an expression of the one type is given for the other.
+          const srcShape = cls ? null : recordShapeOf(s), dstShape = recordShapeOf(d);
+          if (srcShape && dstShape && srcShape !== dstShape && checker.isTypeAssignableTo(s, d)) {
+            recordSources.set(dstShape, (recordSources.get(dstShape) ?? new Set<string>()).add(srcShape));
+          }
+          if (!cls || genericInstanceOf.has(cls.className)) continue;
           if (dstShape && checker.isTypeAssignableTo(s, d)) addMemberArm(dstShape, d, cls);
         }
       }
@@ -949,6 +1386,13 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     }
   }
 
+  for (const { symbol, dst, into } of openSources) {
+    for (const [shape, types] of allTypesOf) {
+      if (shape === into || ![...types].some((t) => t.getSymbol() === symbol && !mentionsTypeParameter(t) && checker.isTypeAssignableTo(t, dst))) continue;
+      recordSources.set(into, (recordSources.get(into) ?? new Set<string>()).add(shape));
+      if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-OPEN-SOURCE ${symbol.name} ${shape} into ${checker.typeToString(dst).slice(0, 80)}`);
+    }
+  }
   // The shapes reaching a destination through value flows, transitively.
   const reaching = (dst: string): string[] => {
     const seen = new Set<string>([dst]);
@@ -965,15 +1409,25 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     }
     return found.sort();
   };
-  for (const { from, into, dst } of asserted) {
+  for (const { from, into, dst, guarded } of asserted) {
     const fromArms = new Map<string, ObjectType>(classArms.get(from) ?? []);
     for (const up of reaching(from)) for (const [name, arm] of classArms.get(up) ?? []) fromArms.set(name, arm);
     for (const arm of fromArms.values()) {
       const instance = instanceOf.get(arm.className);
-      if (!instance || !checker.isTypeAssignableTo(instance, dst)) continue;
+      if (!instance || !(guarded ? hasMembersOf(instance, dst) : checker.isTypeAssignableTo(instance, dst))) continue;
       const arms = classArms.get(into) ?? new Map<string, ObjectType>();
       arms.set(arm.className, arm);
       classArms.set(into, arms);
+    }
+  }
+  if (madeInGenericCode.size > 0) {
+    for (const arms of classArms.values()) for (const [name] of [...arms]) {
+      const decl = genericInstanceOf.has(name) ? declOf.get(name)! : undefined;
+      if (!decl || !madeInGenericCode.has(decl)) continue;
+      const className = lowerer.classNamer(decl);
+      arms.delete(name);
+      arms.set(className, { kind: "object", className });
+      if (!declOf.has(className)) { declOf.set(className, decl); instanceOf.set(className, genericInstanceOf.get(name)!); }
     }
   }
   // The scan maps types for its own questions only; nothing it noted is a
@@ -1034,6 +1488,16 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     }
     if (extras.length > 0) extraFields.set(from, extras);
   }
+  let classTypes: Map<string, ts.Type[]> | null = null;
+  const classTypesOf = (className: string): readonly ts.Type[] => {
+    if (!classTypes) {
+      classTypes = new Map();
+      for (const [name, decl] of declOf) {
+        for (const at of [name, ...ancestorsOf(decl)]) classTypes.set(at, [...(classTypes.get(at) ?? []), instanceOf.get(name)!]);
+      }
+    }
+    return classTypes.get(className) ?? [];
+  };
   // A class arm likewise gets slots for the optional fields of the shapes it
   // stands in for: a write through the interface lands in the instance, and a
   // read across mixed arms finds the field on every arm.
@@ -1053,6 +1517,12 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       for (const prop of checker.getPropertiesOfType(wide)) {
         if ((prop.flags & ts.SymbolFlags.Optional) === 0 || prop.name.startsWith("__@")) continue;
         if (checker.getPropertyOfType(instance, prop.name) || extras.some((e) => e.name === prop.name)) continue;
+        // `suggest?()`, which the class lacks and a class below it has as a method: no slot can be both.
+        if (tsUntyped() && classTypesOf(arm.className).some((below) => ((checker.getPropertyOfType(below, prop.name)?.flags ?? 0) & (ts.SymbolFlags.Method | ts.SymbolFlags.Accessor)) !== 0)) {
+          const symbol = wide.getSymbol();
+          if (symbol) openInterfaces.set(symbol, (openInterfaces.get(symbol) ?? new Map<string, string[]>()).set(ACCESSORS, []));
+          continue;
+        }
         extras.push({ name: prop.name, type: checker.getTypeOfSymbol(prop) });
       }
       if (extras.length > 0) into.set(key, extras);
@@ -1063,15 +1533,32 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     ica.phases["total"] = Math.round(performance.now() - icaStart);
     console.error(`scriptc ica-counts ${JSON.stringify({ ...ica, checker: counting.report() })}`);
   }
-  let classTypes: Map<string, ts.Type[]> | null = null;
-  const classTypesOf = (className: string): readonly ts.Type[] => {
-    if (!classTypes) {
-      classTypes = new Map();
-      for (const [name, decl] of declOf) {
-        for (const at of [name, ...ancestorsOf(decl)]) classTypes.set(at, [...(classTypes.get(at) ?? []), instanceOf.get(name)!]);
+  const sources = parts.map((part) => part.sf);
+  if (tsUntyped()) for (const symbol of [...proxiedInterfaces(sources, checker), ...interfacesMadeEmpty(sources, checker), ...interfacesBehindAnApi(sources, checker), ...interfacesJavaScriptImplements(sources, checker), ...interfacesGivenMappedValues(sources, checker)]) {
+    if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-PROXIED ${symbol.name}`);
+    openInterfaces.set(symbol, (openInterfaces.get(symbol) ?? new Map<string, string[]>()).set(ACCESSORS, []));
+  }
+  let named: Map<ts.Symbol, ts.Type[]> | null = null;
+  const typesNaming = (symbol: ts.Symbol): readonly ts.Type[] => {
+    if (!named) {
+      named = new Map();
+      for (const [shape, types] of allTypesOf) if (entries.has(shape)) for (const type of types) {
+        const alias = type.getAliasSymbol(), of = alias ?? type.getSymbol();
+        if (!of || (alias ? type.getAliasTypeArguments().length === 0 : ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) === 0)) continue;
+        const list = named.get(of);
+        if (list) list.push(type); else named.set(of, [type]);
       }
     }
-    return classTypes.get(className) ?? [];
+    return named.get(symbol) ?? [];
   };
-  return { entries, typesOf, allTypesOf, classTypesOf, extraFields, classExtraFields, genericExtraFields, ctx };
+  return { entries, typesOf, allTypesOf, brands, typesNaming, classTypesOf, extraFields, classExtraFields, genericExtraFields, openInterfaces, ctx,
+    erasesParam: (decl, index) => (openlyMade.get(decl)?.has(index) && openlyTaken.get(decl)?.has(index)) ?? false,
+    argumentCount: (decl, index) => argumentCounts(decl)[index] ?? 0,
+    mixesArguments: (decl, index) => {
+      const bound = decl.typeParameters?.[index]?.constraint, symbol = bound && checker.getTypeFromTypeNode(bound).getSymbol();
+      if (!symbol || (symbol.flags & ts.SymbolFlags.Interface) === 0) return false;
+      argumentCounts(decl);
+      const args = [...(closedArguments?.get(decl)?.[index] ?? [])].filter((arg) => (arg.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) === 0);
+      return args.some((a) => args.some((b) => a !== b && checker.isTypeAssignableTo(a, b)));
+    } };
 }

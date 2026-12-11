@@ -18,7 +18,7 @@
 //! when that many frames have been presented (a probe's synthetic click through the real input path); `key:<c>@<frame>`
 //! and `resize:<w>x<h>@<frame>` likewise; `clicktext:<text>@<frame>` clicks the element showing that text (case-insensitive); `ldown:<x>,<y>`,
 //! `move:<x>,<y>` (a drag while the button is down) and `lup:<x>,<y>`; `rdown:<x>,<y>` and `rup:<x>,<y>` (the right button); `wheel:<x>,<y>,<notches>` (positive: toward the user);
-//! `chord:<mods>+<key>` (`chord:Cmd+z`, `chord:Shift+ArrowRight`); `key:` and `chord:` take named keys (`Backspace`, `F12`); `@<n>ms` instead of `@<frame>` fires after n milliseconds (a page that presents only when it changes never advances its frame count); `down:<c>@<frame>` and `up:<c>@<frame>` hold and release a key (a letter, a digit, or Escape/Tab/Space/Enter); `capture@<frame>` writes SCRIPTC_HOST_CAPTURE then, the window left open; `front@<frame>` and `back@<frame>` order the window before or behind every other app's, the focus left alone (what a covered window does). SCRIPTC_HOST_BACKGROUND=1 opens the window behind every other, without a Dock icon (a test beside someone's work). SCRIPTC_HOST_FRAMES=timer draws sixty frames a second from a timer, also in a covered window; SCRIPTC_HOST_GPU_TIMES=1 prints the GPU time of the page's WebGPU passes per frame (web_gpu/times.rs). SCRIPTC_HOST_CANVAS_LAYER=0 has the document paint every WebGPU canvas (for comparing). SCRIPTC_HOST_TRACE=1 prints each frame's callback, paint and acquire times, and whether it presented.
+//! `chord:<mods>+<key>` (`chord:Cmd+z`, `chord:Shift+ArrowRight`); `key:` and `chord:` take named keys (`Backspace`, `F12`); `@<n>ms` instead of `@<frame>` fires after n milliseconds (a page that presents only when it changes never advances its frame count), counted from the window's opening or, with SCRIPTC_HOST_INJECT_FROM=<selector>, from the first frame in which an element matches the selector (a page's ready marker); `down:<c>@<frame>` and `up:<c>@<frame>` hold and release a key (a letter, a digit, or Escape/Tab/Space/Enter); `capture@<frame>` writes SCRIPTC_HOST_CAPTURE then, the window left open; `front@<frame>` and `back@<frame>` order the window before or behind every other app's, the focus left alone (what a covered window does). `reopen@<frame>` is a click on the app's Dock icon (Electron's app `activate`), `closebutton@<frame>` one on the window's close button. SCRIPTC_HOST_BACKGROUND=1 opens the window behind every other, without a Dock icon (a test beside someone's work), takes its frames from a 60 Hz host clock rather than the display's (SCRIPTC_HOST_FRAMES=display keeps the display's), and hands its injected input straight to the page rather than to AppKit's queue (`deliver`: whatever app is in front, the window gets it, and nothing is activated). SCRIPTC_HOST_FRAMES=timer draws sixty frames a second from that clock in any window, also a covered one; SCRIPTC_HOST_GPU_TIMES=1 prints the GPU time of the page's WebGPU passes per frame (web_gpu/times.rs). SCRIPTC_HOST_CANVAS_LAYER=0 has the document paint every WebGPU canvas (for comparing). SCRIPTC_HOST_TRACE=1 prints each frame's callback, paint and acquire times, and whether it presented. SCRIPTC_HOST_TRACE_PAINT=1|<selectors> prints, on the wall clock, the window's opening, each frame, each input and injection, and how many elements match each selector per frame (paint_trace.rs: startup and input latency against another runtime).
 
 /// The window's composite, on every platform with a window: the program's scene opaque, the document over it
 /// (premultiplied alpha), each a full-target triangle sampling its texture; and the PNG a capture writes.
@@ -198,6 +198,45 @@ mod compose {
 #[cfg(all(feature = "window", target_os = "macos"))]
 pub use mac::*;
 
+/// Whether the window may drop the document painter's Vello pool after a long still stretch (macOS: `mac` "The
+/// document painter's Vello pool"). Off: SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE=0, the process argument
+/// `--scriptw-gpu-pool-idle-release=0`, or an Electron app's `app.commandLine.appendSwitch("scriptw-gpu-pool-idle-release",
+/// "0")` (electron-host).
+static GPU_POOL_RELEASE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The app's own setting (electron-host's `app.commandLine.appendSwitch`): false turns the release off for good.
+pub fn set_gpu_pool_idle_release(on: bool) {
+    GPU_POOL_RELEASE_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The process made content that lives on the GPU: a GPU device shared with the page or the program (WebGPU, a GPU
+/// stream, a render thread's), a program scene or canvas layer, or an animation that ran for seconds without a
+/// break. Once set it stays: such a page keeps every GPU resource, the document painter's pool too (a game paused in
+/// a menu must not pay for it on resume).
+static GPU_RESIDENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marks the process GPU-resident (`why` for SCRIPTC_HOST_TRACE_PAINT's `gpu-resident` line, once).
+pub fn mark_gpu_resident(why: &str) {
+    if !GPU_RESIDENT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        crate::paint_trace::gpu_resident(why);
+    }
+}
+
+/// Whether the process made content that lives on the GPU ([`mark_gpu_resident`]).
+pub fn gpu_resident() -> bool {
+    GPU_RESIDENT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The loop's wait while the window idles (macOS: `mac::idle_wait`); elsewhere there is no idle state.
+#[cfg(not(all(feature = "window", target_os = "macos")))]
+pub fn idle_wait(_wait_ms: f64) -> bool {
+    false
+}
+
+/// A completion was posted to a loop's pool (modules.rs): the main thread's idle wait, if it is in one, ends.
+#[cfg(not(all(feature = "window", target_os = "macos")))]
+pub fn wake_if_idle() {}
+
 // Android: libmatoya's window (window_android.rs).
 #[cfg(all(feature = "window", target_os = "android"))]
 #[path = "window_android.rs"]
@@ -216,6 +255,22 @@ pub use win32::*;
 /// their own modules), and a host built without the window has no display to hold.
 #[cfg(not(all(feature = "window", any(target_os = "android", windows))))]
 pub fn stay_awake(_on: bool) {}
+
+/// Elsewhere a close is not asked about, and a window is not hidden: [`request_close`] closes, and `hide`/`show` change
+/// nothing (macOS's are in `mac`).
+#[cfg(not(all(feature = "window", target_os = "macos")))]
+mod close_and_hide {
+    pub fn close_now() {
+        super::request_close();
+    }
+    pub fn hide() {}
+    pub fn show() {}
+    pub fn is_hidden() -> bool {
+        false
+    }
+}
+#[cfg(not(all(feature = "window", target_os = "macos")))]
+pub use close_and_hide::*;
 
 #[cfg(not(all(feature = "window", any(target_os = "macos", target_os = "android", windows))))]
 mod none {
@@ -307,8 +362,15 @@ mod mac {
     /// The application-defined event's subtype a wake() posts (another thread asks the main loop to turn).
     const WAKE_SUBTYPE: i16 = 0x5c5d;
 
-    /// The left button is down by injection (`ldown:`).
+    /// The left button is down by injection (`ldown:`), as posted: what an injected move is (a drag or a move).
     static INJECTED_DOWN: AtomicUsize = AtomicUsize::new(0);
+
+    /// The buttons the window's own event stream holds (the DOM's bits: 1 left, 2 right, 4 middle): each press and
+    /// release it dispatched, in order. A pointer event's `buttons` reads this, not `NSEvent.pressedMouseButtons`, the
+    /// real mouse's state now (a press of the real mouse in another app, while a background run's injected input plays,
+    /// showed in the run's events), and not INJECTED_DOWN, which runs ahead of the dispatch (a release posted while a busy
+    /// page had not yet taken the drags posted before it made them moves with no button).
+    static DISPATCHED_DOWN: AtomicUsize = AtomicUsize::new(0);
 
     /// The display link's last refresh, and whether its wake-up event is still in the queue.
     static VSYNC: Mutex<Option<Instant>> = Mutex::new(None);
@@ -345,7 +407,7 @@ mod mac {
     static VSYNC_INTERVALS: Mutex<(Option<Instant>, Vec<f64>)> = Mutex::new((None, Vec::new()));
     static APP: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
 
-    #[derive(Clone)]
+    #[derive(Clone, Debug)]
     enum Injected {
         Click(f64, f64),
         /// The same with Control held, which asks for the context menu.
@@ -372,6 +434,10 @@ mod mac {
         Dump,
         /// The window ordered before every other app's (true) or behind them, the focus left where it is.
         Order(bool),
+        /// A click on the app's Dock icon (`reopen`), as AppKit reports one: Electron's app `activate`.
+        Reopen,
+        /// A click on the window's close button (`closebutton`): AppKit's performClose:, which asks the window's delegate.
+        CloseButton,
     }
 
     struct Win {
@@ -422,12 +488,18 @@ mod mac {
         last_due: Instant,
         ticking: bool,
         close_requested: bool,
+        /// The close asked for is the program's own (its layer already agreed, or nothing may stop it): no asking.
+        close_forced: bool,
+        /// The program hid the window ([`hide`]): out of sight, not closed.
+        put_away: bool,
         /// Synthetic input to post at a frame count (SCRIPTC_HOST_INJECT).
         inject: Vec<(Injected, u64)>,
-        /// Synthetic input at a time (`@<n>ms`: milliseconds after the window opened), for a page that presents only
+        /// Synthetic input at a time (`@<n>ms`: milliseconds after `inject_origin`), for a page that presents only
         /// when it changes (a threaded program's front page), whose frame count would not advance.
         timed: Vec<(Injected, u64)>,
-        opened: Instant,
+        /// Where `@<n>ms` counts from: the window's opening, or with SCRIPTC_HOST_INJECT_FROM=<selector> the first frame
+        /// in which an element matches it (None until then).
+        inject_origin: Option<Instant>,
         /// The pressed mouse button's target (a click is a down and an up on the same element).
         paint_ms: Vec<f64>,
     }
@@ -493,21 +565,111 @@ mod mac {
     /// The window's device and the scene size (physical pixels), for the GPU (a layer opens its GPU stream on it).
     pub fn shared_device() -> Option<(wgpu::Device, wgpu::Queue, u32, u32)> {
         ensure();
+        // Whoever asks puts content of its own on the GPU (WebGPU, a GPU stream).
+        super::mark_gpu_resident("a GPU device shared with the page or the program");
         WIN.with(|w| w.borrow().as_ref().map(|w| (w.device.clone(), w.queue.clone(), w.config.width, w.config.height)))
     }
 
     /// Input to dispatch or a refresh to run: the loop turns now.
     pub fn work_ready() -> bool {
-        WIN.with(|w| w.borrow().as_ref().is_some_and(|w| !w.input.is_empty() || w.frame_due.is_some() || w.close_requested))
+        TIMER_TICK.load(Ordering::Acquire) || WIN.with(|w| w.borrow().as_ref().is_some_and(|w| !w.input.is_empty() || w.frame_due.is_some() || w.close_requested))
     }
 
-    /// `window.close()`: the next turn writes the capture (when asked) and closes.
+    /// A close the user or the page asked for (the window's close button, Command-W, the page's `window.close()`): at
+    /// the next turn the layer is asked ([`crate::layer::Layer::close_requested`]; an Electron window's `close` listener
+    /// may keep it open), then the capture is written (when asked) and the window closes.
     pub fn request_close() {
         WIN.with(|w| {
             if let Some(w) = w.borrow_mut().as_mut() {
                 w.close_requested = true;
             }
         })
+    }
+
+    /// A close nothing asks about (the program's own `win.close()`, already agreed, or `destroy()`): the next turn closes.
+    pub fn close_now() {
+        WIN.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut() {
+                w.close_requested = true;
+                w.close_forced = true;
+            }
+        })
+    }
+
+    /// The program hides the window (Electron's `win.hide()`): out of sight, still open, until [`show`].
+    pub fn hide() {
+        WIN.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut() {
+                w.put_away = true;
+                unsafe {
+                    let _: () = msg_send![w.window, orderOut: std::ptr::null_mut::<AnyObject>()];
+                }
+            }
+        })
+    }
+
+    /// The program shows a window it hid (or one minimized): in front, as a shown app's window is; behind every other
+    /// in a background run (SCRIPTC_HOST_BACKGROUND=1).
+    pub fn show() {
+        WIN.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut() {
+                w.put_away = false;
+                unsafe {
+                    let minimized: bool = msg_send![w.window, isMiniaturized];
+                    if minimized {
+                        let _: () = msg_send![w.window, deminiaturize: std::ptr::null_mut::<AnyObject>()];
+                    }
+                    if std::env::var("SCRIPTC_HOST_BACKGROUND").is_ok_and(|v| v == "1") {
+                        let _: () = msg_send![w.window, orderBack: std::ptr::null_mut::<AnyObject>()];
+                    } else {
+                        let _: () = msg_send![w.window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+                    }
+                }
+            }
+        })
+    }
+
+    /// Whether the program hid the window ([`hide`]).
+    pub fn is_hidden() -> bool {
+        WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.put_away))
+    }
+
+    /// The window's close button: the window stays, and the next turn asks the layer whether it closes
+    /// ([`request_close`]).
+    /// The window came on screen or went off it (covered, minimized, the display asleep): an idle loop wakes to look
+    /// (`need`: a frame owed while it was off screen is presented now).
+    extern "C-unwind" fn did_change_occlusion(_this: &AnyObject, _cmd: objc2::runtime::Sel, _notification: Id) {
+        wake();
+    }
+
+    extern "C-unwind" fn window_should_close(_this: &AnyObject, _cmd: objc2::runtime::Sel, _window: Id) -> objc2::runtime::Bool {
+        request_close();
+        objc2::runtime::Bool::NO
+    }
+
+    /// A click on the app's Dock icon (applicationShouldHandleReopen:hasVisibleWindows:): the next turn tells the layer
+    /// (Electron's app `activate`).
+    extern "C-unwind" fn should_handle_reopen(_this: &AnyObject, _cmd: objc2::runtime::Sel, _app: Id, visible: objc2::runtime::Bool) -> objc2::runtime::Bool {
+        REOPEN.with(|r| r.set(Some(visible.as_bool())));
+        objc2::runtime::Bool::YES
+    }
+
+    thread_local! {
+        /// A Dock click not yet told to the layer, and whether a window showed then.
+        static REOPEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The window's and the app's delegate: the close button's question and the Dock click.
+    fn delegate() -> Id {
+        static DELEGATE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *DELEGATE.get_or_init(|| unsafe {
+            let mut class = objc2::runtime::ClassBuilder::new(c"ScriptcWindowDelegate", class!(NSObject)).expect("the window's delegate class");
+            class.add_method(objc2::sel!(windowShouldClose:), window_should_close as extern "C-unwind" fn(_, _, _) -> _);
+            class.add_method(objc2::sel!(windowDidChangeOcclusionState:), did_change_occlusion as extern "C-unwind" fn(_, _, _));
+            class.add_method(objc2::sel!(applicationShouldHandleReopen:hasVisibleWindows:), should_handle_reopen as extern "C-unwind" fn(_, _, _, _) -> _);
+            let d: Id = msg_send![class.register(), new];
+            d as usize
+        }) as Id
     }
 
     /// A reload (page.rs `location`): nothing here yet (Windows starts the program again: window_windows.rs).
@@ -523,6 +685,7 @@ mod mac {
             // Regular: a Dock icon and a key window (keyboard input), as an app. SCRIPTC_HOST_BACKGROUND=1, a test run beside
             // someone's work: no Dock icon, and the window opens behind every other.
             let background = std::env::var("SCRIPTC_HOST_BACKGROUND").is_ok_and(|v| v == "1");
+            BACKGROUND_RUN.store(background, Ordering::Relaxed);
             let _: bool = msg_send![app, setActivationPolicy: isize::from(background)];
             let _: () = msg_send![app, finishLaunching];
             APP.store(app, Ordering::Release);
@@ -536,6 +699,11 @@ mod mac {
             }
             let _: () = msg_send![window, setReleasedWhenClosed: false];
             let _: () = msg_send![window, setAcceptsMouseMovedEvents: true];
+            // The close button asks the program first (an Electron window's `close` listener may keep it), and a Dock click
+            // reaches it (app `activate`).
+            let d = delegate();
+            let _: () = msg_send![window, setDelegate: d];
+            let _: () = msg_send![app, setDelegate: d];
             let title = ns_string(crate::config::get().window_title);
             let _: () = msg_send![window, setTitle: &*title];
             let _: () = msg_send![window, center];
@@ -599,7 +767,25 @@ mod mac {
 
             let mut display_link: *mut c_void = std::ptr::null_mut();
             let mut refresh_ms = 1000.0 / 60.0;
-            if std::env::var("SCRIPTC_HOST_FRAMES").as_deref() == Ok("timer") {
+            // A window behind every other (SCRIPTC_HOST_BACKGROUND=1: a test's or the sentinel's) takes its frames from
+            // the host's own 60 Hz clock, as Electron's offscreen rendering does, unless SCRIPTC_HOST_FRAMES=display:
+            // covered, its display link was throttled by the system to about 5 Hz (frame intervals p50 188 ms measured
+            // with the window under others), and its frame-timed output with it. A shown window keeps the display's.
+            let frames = std::env::var("SCRIPTC_HOST_FRAMES").ok();
+            let timer = frames.as_deref() == Some("timer") || (background && frames.as_deref() != Some("display"));
+            if timer {
+                TIMER_FRAMES.store(true, Ordering::Release);
+                // The loop's own thread asks for the user-interactive QoS it would have as a shown app's: with its
+                // window covered the system put the app in the background role (sched pri 4, background QoS, about 80%
+                // of its instructions on efficiency cores), which ran a hidden test's page and its timers seconds late.
+                // A thread's own QoS request is honoured there (the clock's thread keeps 60 Hz with it).
+                if background {
+                    unsafe extern "C" {
+                        fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+                    }
+                    const USER_INTERACTIVE: u32 = 0x21;
+                    pthread_set_qos_class_self_np(USER_INTERACTIVE, 0);
+                }
                 crate::timers::REFRESH_US.store((refresh_ms * 1000.0) as u64, std::sync::atomic::Ordering::Relaxed);
                 std::thread::spawn(frames_by_timer);
             } else if CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link) == 0 && !display_link.is_null() {
@@ -644,6 +830,12 @@ mod mac {
                     }
                     if what.trim() == "dump" {
                         return Some((Injected::Dump, frame));
+                    }
+                    if what.trim() == "reopen" {
+                        return Some((Injected::Reopen, frame));
+                    }
+                    if what.trim() == "closebutton" {
+                        return Some((Injected::CloseButton, frame));
                     }
                     if matches!(what.trim(), "front" | "back") {
                         return Some((Injected::Order(what.trim() == "front"), frame));
@@ -716,6 +908,7 @@ mod mac {
             let main_scale: f64 = if main.is_null() { 0.0 } else { msg_send![main, backingScaleFactor] };
             eprintln!("scriptc-host window: screen scale {screen_scale}, main screen scale {main_scale}");
             eprintln!("scriptc-host window: {w}x{h} pt at scale {scale}, {}x{} px {format:?}, refresh {refresh_ms:.2} ms, window number {number}", config.width, config.height);
+            crate::paint_trace::window_opened();
             Ok(Win {
                 window,
                 view,
@@ -746,9 +939,11 @@ mod mac {
                 last_due: Instant::now(),
                 ticking: false,
                 close_requested: false,
+                close_forced: false,
+                put_away: false,
                 inject,
                 timed,
-                opened: Instant::now(),
+                inject_origin: inject_from().is_none().then(Instant::now),
                 paint_ms: Vec::new(),
             })
         }
@@ -761,12 +956,68 @@ mod mac {
             fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
         }
         const USER_INTERACTIVE: u32 = 0x21;
-        let (start, mut n) = (Instant::now(), 0u32);
+        let _ = TIMER_THREAD.set(std::thread::current());
+        let (mut start, mut n) = (Instant::now(), 0u32);
         unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
         while !APP.load(Ordering::Acquire).is_null() {
+            // Idle (the window's display link would be stopped): parked until `set_idle(false)` unparks it, then the
+            // ticks start over from then (no burst to catch up).
+            if IDLE.load(Ordering::Acquire) {
+                // The loop's alarm (`set_alarm`): woken at its deadline, or by a new one.
+                let due = ALARM.lock().unwrap_or_else(|e| e.into_inner()).filter(|_| IDLE.load(Ordering::Acquire));
+                match due {
+                    Some(at) if at <= Instant::now() => {
+                        *ALARM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        wake();
+                    }
+                    Some(at) => std::thread::park_timeout(at.saturating_duration_since(Instant::now()).min(std::time::Duration::from_secs(1))),
+                    None => std::thread::park_timeout(std::time::Duration::from_secs(1)),
+                }
+                (start, n) = (Instant::now(), 0);
+                continue;
+            }
             n += 1;
             std::thread::sleep((start + std::time::Duration::from_secs(1) * n / 60).saturating_duration_since(Instant::now()));
-            unsafe { on_vsync(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+            if IDLE.load(Ordering::Acquire) {
+                continue;
+            }
+            // The tick reaches the loop through its pool's channel (`turn` reads TIMER_TICK), not as an AppKit event: a
+            // window behind every other in an app the system has put in the background role had its application events
+            // delivered about every 100 ms.
+            *VSYNC.lock().unwrap() = Some(Instant::now());
+            if !TIMER_TICK.swap(true, Ordering::AcqRel) {
+                // The loop's wait on its pool, and its sleep in AppKit's queue, both end.
+                wake();
+            }
+        }
+    }
+
+    /// SCRIPTC_HOST_INJECT_FROM=<selector>: `@<n>ms` injections count from the first frame in which an element matches
+    /// it (a page's ready marker), not from the window's opening, so a test's input timeline follows the page however
+    /// long it takes to start (a hidden run on a machine that throttles it took 3 s instead of 0.13).
+    fn inject_from() -> Option<&'static str> {
+        static FROM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        FROM.get_or_init(|| std::env::var("SCRIPTC_HOST_INJECT_FROM").ok().filter(|s| !s.trim().is_empty())).as_deref()
+    }
+
+    /// SCRIPTC_HOST_BACKGROUND=1: the window was opened behind every other, for a test beside someone's work.
+    static BACKGROUND_RUN: AtomicBool = AtomicBool::new(false);
+
+    /// The window's frames come from `frames_by_timer`, not a display link.
+    static TIMER_FRAMES: AtomicBool = AtomicBool::new(false);
+    /// `frames_by_timer` ticked since the loop last looked (`turn`).
+    static TIMER_TICK: AtomicBool = AtomicBool::new(false);
+    /// `frames_by_timer`'s thread, to unpark when the window stops idling.
+    static TIMER_THREAD: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+    /// When the idle loop's wait is to end (its next timer, a deadline of the window's): the clock's thread wakes it.
+    static ALARM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+    /// The idle loop waits `ms` at most (infinite: no deadline): the clock's thread wakes it then.
+    fn set_alarm(ms: f64) {
+        let at = (ms.is_finite() && ms >= 0.0).then(|| Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0));
+        *ALARM.lock().unwrap_or_else(|e| e.into_inner()) = at;
+        if at.is_some() && let Some(t) = TIMER_THREAD.get() {
+            t.unpark();
         }
     }
 
@@ -827,6 +1078,332 @@ mod mac {
         }
     }
 
+    // ---- Idle: the display link stopped while nothing is due ----
+    //
+    // A window showing a still page (no input, no change, no CSS or script animation, no frame callback, no canvas
+    // context or program scene) stops its display link after a few refreshes, as a browser stops its begin-frames,
+    // and the loop sleeps in AppKit's queue: input wakes it there, and so do a timer's deadline, a completion another
+    // thread posts to the loop's pool (modules.rs calls `wake_if_idle`), and the window's own deadlines (the caret's
+    // next blink, a timed injection). A change while idle is painted in the turn that made it, without waiting for a
+    // refresh; continuous frames (an animation starts, a frame callback is requested) start the display link again.
+    // Before, the display link woke the loop at every refresh to pump AppKit, about 1% of a core with nothing to do.
+    // SCRIPTC_HOST_IDLE=0 keeps the display link running.
+
+    /// The display link is stopped: the window idles.
+    static IDLE: AtomicBool = AtomicBool::new(false);
+    /// The main thread's loop waits in AppKit's queue, idle: a completion posted to a pool wakes it there.
+    static IDLE_WAITING: AtomicBool = AtomicBool::new(false);
+    /// Refreshes with nothing due before the window idles.
+    const IDLE_AFTER_REFRESHES: f64 = 4.0;
+
+    thread_local! {
+        /// Since when nothing has been due (None: something is).
+        static QUIET_SINCE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn idle_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("SCRIPTC_HOST_IDLE").as_deref() != Ok("0"))
+    }
+
+    /// What the window needs from the loop.
+    enum Need {
+        /// Frames at every refresh: the display link runs.
+        Continuous,
+        /// One frame, now.
+        Once,
+        /// Nothing until the deadline (ms from now), if any.
+        Later(Option<f64>),
+    }
+
+    fn need() -> Need {
+        let state = WIN.with(|w| {
+            let w = w.borrow();
+            let w = w.as_ref()?;
+            let elapsed = w.inject_origin.map(|o| o.elapsed().as_secs_f64() * 1000.0);
+            // Injections counted in frames need the frames; those timed in ms are deadlines. A frame that could not be
+            // presented is retried at each refresh while the window is on screen; off screen (covered, the display
+            // asleep) the loop may idle, and the window's occlusion change wakes it (`did_change_occlusion`).
+            const VISIBLE: usize = 1 << 1; // NSWindowOcclusionStateVisible
+            let on_screen = || {
+                let state: usize = unsafe { msg_send![w.window, occlusionState] };
+                state & VISIBLE != 0
+            };
+            let no_frames = w.display_link.is_null() && !TIMER_FRAMES.load(Ordering::Acquire);
+            let continuous = no_frames || (w.unpresented.is_some() && on_screen()) || w.inject.iter().any(|(_, at)| *at > w.frames);
+            let once = !w.input.is_empty() || w.dirty || w.frame_due.is_some() || w.close_requested;
+            // Before the timeline's origin (SCRIPTC_HOST_INJECT_FROM) nothing is due: the marker's change makes a frame.
+            let timed = elapsed.and_then(|elapsed| w.timed.iter().map(|(_, at)| *at as f64 - elapsed).reduce(f64::min));
+            Some((continuous, once, timed))
+        });
+        let Some((continuous, once, timed)) = state else { return Need::Continuous };
+        if continuous || timers::frames_waiting() {
+            return Need::Continuous;
+        }
+        if crate::web_gpu::canvas::any() {
+            super::mark_gpu_resident("a WebGPU canvas context");
+            return Need::Continuous;
+        }
+        let layer = crate::layer::get();
+        if layer.scene().is_some() || layer.canvas_frame().is_some() {
+            super::mark_gpu_resident("a program scene");
+            return Need::Continuous;
+        }
+        if dom::with_document_quiet(|doc| doc.is_animating()) {
+            return Need::Continuous;
+        }
+        if once || dom::changes_pending() {
+            return Need::Once;
+        }
+        Need::Later([timed, dom::caret_next_toggle_ms()].into_iter().flatten().reduce(f64::min))
+    }
+
+    /// A frame due now (the turn paints it), unless one already is.
+    fn make_due() {
+        WIN.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut()
+                && w.frame_due.is_none()
+            {
+                w.frame_due = Some(timers::now_ms());
+                w.last_due = Instant::now();
+            }
+        });
+    }
+
+    /// Stops the display link (idle) or starts it again with a frame due now.
+    fn set_idle(on: bool) {
+        if IDLE.load(Ordering::Relaxed) == on {
+            return;
+        }
+        let link = WIN.with(|w| w.borrow().as_ref().map_or(std::ptr::null_mut(), |w| w.display_link));
+        let timer = TIMER_FRAMES.load(Ordering::Acquire);
+        if link.is_null() && !timer {
+            return;
+        }
+        IDLE.store(on, Ordering::Release);
+        crate::paint_trace::idle(on);
+        if timer {
+            if !on && let Some(t) = TIMER_THREAD.get() {
+                t.unpark();
+            }
+        } else {
+            unsafe {
+                if on {
+                    CVDisplayLinkStop(link);
+                } else {
+                    CVDisplayLinkStart(link);
+                }
+            }
+        }
+        if !on {
+            QUIET_SINCE.with(|q| q.set(None));
+            make_due();
+        }
+    }
+
+    /// The loop's wait (abi.rs `op_io_poll`, `wait_ms` at most) when the window idles or may: false when the window
+    /// is busy, and the loop waits as it would without a window idle (the display link paces it).
+    pub fn idle_wait(wait_ms: f64) -> bool {
+        if !idle_enabled() || !is_open() {
+            return false;
+        }
+        let next = match need() {
+            Need::Continuous => {
+                QUIET_SINCE.with(|q| q.set(None));
+                set_idle(false);
+                return false;
+            }
+            Need::Once => {
+                QUIET_SINCE.with(|q| q.set(None));
+                if !IDLE.load(Ordering::Relaxed) {
+                    return false;
+                }
+                make_due();
+                return true;
+            }
+            Need::Later(next) => next,
+        };
+        if !IDLE.load(Ordering::Relaxed) {
+            let refresh = WIN.with(|w| w.borrow().as_ref().map_or(1000.0 / 60.0, |w| w.refresh_ms));
+            let since = QUIET_SINCE.with(|q| *q.get().get_or_insert_with(Instant::now));
+            QUIET_SINCE.with(|q| q.set(Some(since)));
+            if since.elapsed().as_secs_f64() * 1000.0 < refresh * IDLE_AFTER_REFRESHES {
+                return false;
+            }
+            set_idle(true);
+        }
+        // The document painter's Vello pool goes after a long still stretch (`pool_release_in`).
+        if pool_release_in().is_some_and(|r| r <= 0.0) {
+            release_pool();
+        }
+        if next.is_some_and(|n| n <= 0.0) {
+            make_due();
+            return true;
+        }
+        let ms = next.map_or(wait_ms, |n| n.min(wait_ms));
+        let ms = pool_release_in().map_or(ms, |r| ms.min(r.max(0.0)));
+        // The window's own deadline (a blink, a timed injection), which makes a frame due when it comes.
+        let own = next.filter(|n| n.is_finite() && *n <= wait_ms).map(|n| Instant::now() + std::time::Duration::from_secs_f64(n.max(0.0) / 1000.0));
+        IDLE_WAITING.store(true, Ordering::Release);
+        // A completion posted before the flag was set did not wake AppKit's queue: settled here, without a wait.
+        if crate::modules::pending() && crate::modules::wait(0.0) {
+            IDLE_WAITING.store(false, Ordering::Release);
+            return true;
+        }
+        if TIMER_FRAMES.load(Ordering::Acquire) {
+            // On the host clock (a hidden run): the wait is on the loop's pool, and the clock's thread ends it at the
+            // deadline (`set_alarm`). A timed wait of the loop's own came back up to seconds late once the system had
+            // put the app in the background role (a page's setTimeout(1800) ran at 3.8 s); the clock's thread keeps
+            // its own QoS and wakes on time. Input in such a run is the injections', which this thread posts itself.
+            // What this thread posted itself (an injection's events) is already in AppKit's queue: handled first.
+            if pump_one(Some(0.0)) {
+                IDLE_WAITING.store(false, Ordering::Release);
+                return true;
+            }
+            set_alarm(ms);
+            crate::modules::sleep(ms);
+            set_alarm(f64::INFINITY);
+        } else {
+            sleep(ms);
+        }
+        IDLE_WAITING.store(false, Ordering::Release);
+        if crate::modules::pending() {
+            crate::modules::wait(0.0);
+        }
+        if own.is_some_and(|u| Instant::now() >= u) {
+            make_due();
+        }
+        if pool_release_in().is_some_and(|r| r <= 0.0) && !WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.frame_due.is_some() || !w.input.is_empty())) {
+            release_pool();
+        }
+        true
+    }
+
+    // ---- The document painter's Vello pool, released after a long still stretch ----
+    //
+    // Vello keeps the buffers each render allocates for the next one, at sizes fixed whatever the window or the page
+    // (about 165 MB: vendor/vello/PROVENANCE.md), so a window that painted once held them for good: todometer standing
+    // still had a 237 MB footprint, 70 of it everything else. The window drops that pool, and nothing else (blitz-ui
+    // `release_vello_pool`: no texture, atlas, pipeline or resource of the page's, the program's or the compositor's),
+    // when all of these hold:
+    // - the process never put content of its own on the GPU (`gpu_resident`: a WebGPU device or canvas context, a GPU
+    //   stream, a program scene, an animation that ran for ANIMATION_RESIDENT_MS without a break). "Ever", not "now": a
+    //   game paused in a menu keeps everything;
+    // - the window idles (its display link stopped) and has not painted for POOL_RELEASE_AFTER_MS;
+    // - it is not both visible and focused (someone looking at it is about to use it; a test's window behind every
+    //   other, SCRIPTC_HOST_BACKGROUND=1, is nobody's: `watched`);
+    // - the release is not turned off (SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE=0, `--scriptw-gpu-pool-idle-release=0`, or
+    //   an Electron app's `app.commandLine.appendSwitch("scriptw-gpu-pool-idle-release", "0")`).
+    // The next paint allocates the pool again. todometer standing still: 228 MB, 63 MB after the release; the first
+    // paint after it took no measurable longer (5 runs each way), and the peak is unchanged. SCRIPTC_HOST_TRACE_PAINT
+    // prints `released <ms> <bytes>` and `gpu-resident <ms> <why>`.
+
+    /// Thirty seconds with no paint: far beyond any pause in use (an animation's frames, a caret's blinks, a typist's
+    /// keys, a reader's scroll all paint within seconds), so a page in use never drops and reallocates its pool; what
+    /// is left is a window someone has walked away from, whose next paint pays the allocation once.
+    const POOL_RELEASE_AFTER_MS: f64 = 30_000.0;
+    /// An animation (frame callbacks or a CSS or script animation) running this long without a break marks the process
+    /// GPU-resident: a game's loop or a looping animation, not a UI transition (todometer's longest runs one second).
+    const ANIMATION_RESIDENT_MS: f64 = 5_000.0;
+
+    /// The stretch after which the pool goes: POOL_RELEASE_AFTER_MS, None when the release is off. A number other than
+    /// 0 or 1 in SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE is the stretch in ms instead (a test's, which cannot wait 30 s).
+    fn pool_release_after_ms() -> Option<f64> {
+        static MS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        let after = *MS.get_or_init(|| {
+            let arg = std::env::args().any(|a| a == "--scriptw-gpu-pool-idle-release=0");
+            match std::env::var("SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE").ok().and_then(|v| v.parse::<f64>().ok()) {
+                _ if arg => None,
+                Some(v) if v <= 0.0 => None,
+                Some(v) if v > 1.0 => Some(v),
+                _ => Some(POOL_RELEASE_AFTER_MS),
+            }
+        });
+        after.filter(|_| !super::GPU_POOL_RELEASE_OFF.load(Ordering::Relaxed))
+    }
+
+    thread_local! {
+        /// When the document last painted (None: not since the pool was released, or never).
+        static LAST_PAINT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+        /// Since when frames have run an animation without a break (ANIMATION_RESIDENT_MS), and the last such frame.
+        static ANIMATING: std::cell::Cell<Option<(Instant, Instant)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A frame ran (`animating`: frame callbacks were due or an animation runs): a long unbroken run marks the
+    /// process GPU-resident.
+    fn note_frame(animating: bool) {
+        let now = Instant::now();
+        let since = ANIMATING.with(|a| {
+            // A break: a frame without the animation, or none for a quarter second.
+            let run = if animating { Some(a.get().filter(|(_, last)| last.elapsed().as_millis() < 250).map_or((now, now), |(start, _)| (start, now))) } else { None };
+            a.set(run);
+            run.map(|(start, _)| start)
+        });
+        if since.is_some_and(|s| s.elapsed().as_secs_f64() * 1000.0 >= ANIMATION_RESIDENT_MS) {
+            super::mark_gpu_resident("an animation that ran for seconds without a break");
+        }
+    }
+
+    /// Whether someone is looking at the window: it is the key window and on screen. A window opened behind every other
+    /// for a test (SCRIPTC_HOST_BACKGROUND=1) is nobody's: with nothing in front of it and no other app active it was
+    /// the key window of an active app, on screen, and untyped-page's release check passed or failed with the desk.
+    fn watched() -> bool {
+        const VISIBLE: usize = 1 << 1; // NSWindowOcclusionStateVisible
+        if BACKGROUND_RUN.load(Ordering::Relaxed) {
+            return false;
+        }
+        WIN.with(|w| {
+            w.borrow().as_ref().is_some_and(|w| unsafe {
+                let key: bool = msg_send![w.window, isKeyWindow];
+                let state: usize = msg_send![w.window, occlusionState];
+                key && state & VISIBLE != 0
+            })
+        })
+    }
+
+    /// Milliseconds until the pool is due to go (0 or less: now); None when it is not to go (nothing to drop, the
+    /// release off, a GPU-resident process, a watched window).
+    fn pool_release_in() -> Option<f64> {
+        let after = pool_release_after_ms()?;
+        let at = LAST_PAINT.with(|l| l.get())?;
+        if super::gpu_resident() || watched() {
+            return None;
+        }
+        Some(after - at.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    fn release_pool() {
+        LAST_PAINT.with(|l| l.set(None));
+        let bytes = WIN.with(|w| {
+            let mut w = w.borrow_mut();
+            let w = w.as_mut()?;
+            let bytes = w.ui_gpu.as_mut()?.release_vello_pool();
+            // The buffers' memory goes back once wgpu sees the GPU is done with them (it is: the window is still).
+            let _ = w.device.poll(wgpu::PollType::Poll);
+            Some(bytes)
+        });
+        if let Some(bytes) = bytes {
+            crate::paint_trace::released(bytes);
+        }
+    }
+
+    /// A completion was posted to a loop's pool (modules.rs): if the main thread's loop waits in AppKit's queue
+    /// (idle), an application event ends that wait.
+    pub fn wake_if_idle() {
+        if IDLE_WAITING.swap(false, Ordering::AcqRel) {
+            WOKEN.store(true, Ordering::Release);
+            let app = APP.load(Ordering::Acquire);
+            if !app.is_null() {
+                objc2::rc::autoreleasepool(|_| unsafe {
+                    let event: Id = msg_send![class!(NSEvent), otherEventWithType: APP_DEFINED, location: NSPoint::new(0.0, 0.0), modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: 0isize, context: std::ptr::null_mut::<AnyObject>(), subtype: WAKE_SUBTYPE, data1: 0isize, data2: 0isize];
+                    if !event.is_null() {
+                        let _: () = msg_send![app, postEvent: event, atStart: false];
+                    }
+                });
+            }
+        }
+    }
+
     /// The self-paced frame when it is due (no refresh for a refresh and a half): true when one was made due.
     fn tick_if_silent() -> bool {
         if !silent_tick().is_some_and(|t| Instant::now() >= t) {
@@ -844,6 +1421,10 @@ mod mac {
 
     /// The window's next self-paced frame: a refresh and a half after the display link's last, a refresh after its own.
     fn silent_tick() -> Option<Instant> {
+        // An idle window's display link is stopped on purpose: no self-paced frames either.
+        if IDLE.load(Ordering::Relaxed) {
+            return None;
+        }
         WIN.with(|w| {
             let w = w.borrow();
             let w = w.as_ref()?;
@@ -912,22 +1493,41 @@ mod mac {
                 return;
             };
             let event_window: Id = msg_send![event, window];
+            if event_window == window && take_input(app, event, view, height) {
+                return;
+            }
+            let _: () = msg_send![app, sendEvent: event];
+        }
+    }
+
+    /// The page's input from an event of the window (`view` its content view, `height` its height in points): pushed
+    /// for the next turn's dispatch. True when the event is the page's alone and AppKit is not to see it (a key: no
+    /// responder takes it, and AppKit would beep; a menu shortcut the menu took; a modifier key the page has no name
+    /// for).
+    unsafe fn take_input(app: Id, event: Id, view: Id, height: f64) -> bool {
+        unsafe {
+            let kind: usize = msg_send![event, type];
             let flags: usize = msg_send![event, modifierFlags];
             match kind {
                 // A modifier key alone: its press or release is a change of the flags.
-                FLAGS_CHANGED if event_window == window => {
+                FLAGS_CHANGED => {
                     let key_code: u16 = msg_send![event, keyCode];
                     let bit = match key_code {
                         56 | 60 => 17,
                         59 | 62 => 18,
                         58 | 61 => 19,
                         55 | 54 => 20,
-                        _ => return,
+                        _ => return true,
                     };
                     let (key, code) = key_names(key_code, "");
                     push(Input::Key { down: flags & (1 << bit) != 0, key, code, mods: mods(flags), repeat: false });
+                    false
                 }
-                KEY_DOWN | KEY_UP if event_window == window => {
+                KEY_DOWN | KEY_UP => {
+                    // The menu bar's shortcuts first (Command or Control held).
+                    if kind == KEY_DOWN && flags & ((1 << 20) | (1 << 18)) != 0 && menu_takes(app, event) {
+                        return true;
+                    }
                     let key_code: u16 = msg_send![event, keyCode];
                     let m = mods(flags);
                     let chars: Id = if m.ctrl || m.meta { msg_send![event, charactersIgnoringModifiers] } else { msg_send![event, characters] };
@@ -936,9 +1536,9 @@ mod mac {
                     let (key, code) = key_names(key_code, &chars);
                     push(Input::Key { down: kind == KEY_DOWN, key, code, mods: m, repeat });
                     // Not sent on: no responder takes it (AppKit would beep).
-                    return;
+                    true
                 }
-                LEFT_DOWN | LEFT_UP | RIGHT_DOWN | RIGHT_UP | MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DOWN | OTHER_UP | OTHER_DRAGGED | SCROLL if event_window == window => {
+                LEFT_DOWN | LEFT_UP | RIGHT_DOWN | RIGHT_UP | MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DOWN | OTHER_UP | OTHER_DRAGGED | SCROLL => {
                     let at: NSPoint = msg_send![event, locationInWindow];
                     let p: NSPoint = msg_send![view, convertPoint: at, fromView: std::ptr::null_mut::<AnyObject>()];
                     let (x, y) = (p.x, height - p.y);
@@ -952,18 +1552,22 @@ mod mac {
                         2 => 1,
                         n => n as i16,
                     };
-                    let pressed: usize = msg_send![class!(NSEvent), pressedMouseButtons];
-                    // An injected press holds no button of the real mouse.
-                    let pressed = pressed | INJECTED_DOWN.load(Ordering::Relaxed);
-                    // Its own button as the event says, which an injected click has nowhere else.
-                    let pressed = match kind {
-                        LEFT_DOWN => pressed | 1,
-                        LEFT_UP => pressed & !1,
-                        RIGHT_DOWN => pressed | 2,
-                        RIGHT_UP => pressed & !2,
-                        _ => pressed,
+                    // The buttons held after this event, as the window's events say (DISPATCHED_DOWN); a drag holds its own.
+                    let bit = match button {
+                        0 => 1,
+                        2 => 2,
+                        1 => 4,
+                        _ => 0,
                     };
-                    let buttons = ((pressed & 1) | ((pressed & 2) << 0) | (pressed & 4)) as u16;
+                    let pressed = match kind {
+                        LEFT_DOWN | RIGHT_DOWN | OTHER_DOWN => DISPATCHED_DOWN.fetch_or(bit, Ordering::Relaxed) | bit,
+                        LEFT_UP | RIGHT_UP | OTHER_UP => DISPATCHED_DOWN.fetch_and(!bit, Ordering::Relaxed) & !bit,
+                        LEFT_DRAGGED => DISPATCHED_DOWN.load(Ordering::Relaxed) | 1,
+                        RIGHT_DRAGGED => DISPATCHED_DOWN.load(Ordering::Relaxed) | 2,
+                        OTHER_DRAGGED => DISPATCHED_DOWN.load(Ordering::Relaxed) | 4,
+                        _ => DISPATCHED_DOWN.load(Ordering::Relaxed),
+                    };
+                    let buttons = (pressed & 7) as u16;
                     let m = mods(flags);
                     let kind = match kind {
                         LEFT_DOWN | RIGHT_DOWN | OTHER_DOWN => Some(PointerKind::Down),
@@ -980,10 +1584,10 @@ mod mac {
                     if let Some(kind) = kind.filter(|k| inside || matches!(k, PointerKind::Up)) {
                         push(Input::Pointer { kind, x, y, button, buttons, mods: m, touch: None });
                     }
+                    false
                 }
-                _ => {}
+                _ => false,
             }
-            let _: () = msg_send![app, sendEvent: event];
         }
     }
 
@@ -1065,12 +1669,34 @@ mod mac {
             return false;
         }
         while pump_one(Some(0.0)) {}
+        // The host clock's tick (frames_by_timer): a frame due at its time.
+        if TIMER_TICK.swap(false, Ordering::AcqRel) {
+            let at = VSYNC.lock().unwrap().take();
+            if let Some(at) = at {
+                let ts = timers::now_ms() - at.elapsed().as_secs_f64() * 1000.0;
+                WIN.with(|w| {
+                    if let Some(w) = w.borrow_mut().as_mut() {
+                        w.frame_due = Some(ts);
+                        w.last_due = Instant::now();
+                        w.ticking = false;
+                    }
+                });
+            }
+        }
         // A busy loop never sleeps: a silent display link's frames are made due here too.
         tick_if_silent();
         // The window closed (its close button) or was resized.
         if !watch() {
             return false;
         }
+        // Input in order, each event with its own microtask checkpoint (the dispatch's). Rendering gets its turn between
+        // input tasks, as a browser's event loop gives it one: after three refreshes' worth of dispatch with more input
+        // waiting, a frame comes first and the rest waits for the next turn. Before, a burst of queued input (a
+        // hundred items typed and entered at once) ran to its end with no frame between, the window frozen meanwhile.
+        // Three refreshes, not one: a frame here (the page's observers, style, layout and paint of a growing list, the
+        // collector's turn) cost about 10-16 ms in todometer's burst, so yielding every refresh made the burst half
+        // again as long (1.2 s to 1.8 s); every three it is within a few percent and still paints about 20 frames.
+        let (started, budget) = (Instant::now(), 3.0 * WIN.with(|w| w.borrow().as_ref().map_or(1000.0 / 60.0, |w| w.refresh_ms)));
         loop {
             let next = WIN.with(|w| w.borrow_mut().as_mut().and_then(|w| w.input.pop_front()));
             let Some(input) = next else { break };
@@ -1079,29 +1705,68 @@ mod mac {
                     w.dirty = true;
                 }
             });
+            crate::paint_trace::input(&input);
             // Listeners that throw are reported by the dispatch; an Err here is the host's own.
             if let Err(e) = dom::input(&input) {
                 eprintln!("scriptc-host window: input dispatch: {e}");
             }
+            crate::paint_trace::handled();
+            if started.elapsed().as_secs_f64() * 1000.0 >= budget && WIN.with(|w| w.borrow().as_ref().is_some_and(|w| !w.input.is_empty())) {
+                make_due();
+                break;
+            }
         }
-        if WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.close_requested)) {
-            close(true);
-            return false;
+        if let Some(visible) = REOPEN.with(|r| r.take()) {
+            crate::layer::get().reopen(visible);
+        }
+        if let Some(forced) = WIN.with(|w| w.borrow().as_ref().filter(|w| w.close_requested).map(|w| w.close_forced)) {
+            // A close the user or the page asked for: the layer may keep the window (it stays, as it was).
+            if forced || crate::layer::get().close_requested() {
+                close(true);
+                return false;
+            }
+            WIN.with(|w| {
+                if let Some(w) = w.borrow_mut().as_mut() {
+                    w.close_requested = false;
+                }
+            });
+        }
+        // Idle (the display link stopped): what this turn changed is painted now, and continuous frames start the
+        // display link again.
+        if IDLE.load(Ordering::Relaxed) {
+            match need() {
+                Need::Continuous => set_idle(false),
+                Need::Once => make_due(),
+                Need::Later(_) => {}
+            }
         }
         let due = WIN.with(|w| w.borrow_mut().as_mut().and_then(|w| w.frame_due.take()));
         if let Some(ts) = due {
             let ran = timers::frames_waiting();
+            note_frame(ran || dom::with_document_quiet(|doc| doc.css_animating() || doc.script_animating));
             let t0 = Instant::now();
             timers::run_frames(ts);
             // Resize and mutation observers, after the frame's callbacks and a layout pass.
             crate::observers::deliver();
             let t1 = Instant::now();
             render(ran);
+            // SCRIPTC_HOST_INJECT_FROM: the timeline starts at the first frame showing the page's marker.
+            if let Some(selector) = inject_from()
+                && WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.inject_origin.is_none()))
+                && dom::with_document_quiet(|doc| doc.query_selector(selector).ok().flatten().is_some())
+            {
+                WIN.with(|w| {
+                    if let Some(w) = w.borrow_mut().as_mut() {
+                        w.inject_origin = Some(Instant::now());
+                    }
+                });
+                crate::paint_trace::inject_from();
+            }
             // Injections timed in milliseconds (`@<n>ms`), for a page that presents only when it changes.
             let timed = WIN.with(|w| {
                 let mut w = w.borrow_mut();
                 let w = w.as_mut()?;
-                let elapsed = w.opened.elapsed().as_millis() as u64;
+                let elapsed = w.inject_origin?.elapsed().as_millis() as u64;
                 let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut w.timed).into_iter().partition(|(_, at)| *at <= elapsed);
                 w.timed = rest;
                 (!due.is_empty()).then(|| (w.window, w.view, w.points.1, due.into_iter().map(|(i, _)| i).collect::<Vec<_>>()))
@@ -1128,13 +1793,21 @@ mod mac {
         false
     }
 
-    /// Notices a close (the window is no longer visible) and a resize. False once closed.
+    /// Notices a close (the window is no longer visible) and a resize. False once closed. A window minimized to the Dock
+    /// (Window > Minimize, Command-M) or hidden with its app (Command-H) is not visible either, and is not closed: it
+    /// comes back as it was.
     fn watch() -> bool {
         let state = WIN.with(|w| w.borrow().as_ref().map(|w| (w.window, w.view, w.points)));
         let Some((window, view, points)) = state else { return false };
         unsafe {
             let visible: bool = msg_send![window, isVisible];
             if !visible {
+                let minimized: bool = msg_send![window, isMiniaturized];
+                let app: Id = msg_send![class!(NSApplication), sharedApplication];
+                let hidden: bool = msg_send![app, isHidden];
+                if minimized || hidden || is_hidden() {
+                    return true;
+                }
                 close(false);
                 return false;
             }
@@ -1295,11 +1968,14 @@ mod mac {
         crate::modules::deliver_loads();
         let canvases = crate::web_gpu::canvas::present();
         let document_changed = dom::take_dirty() || canvases.document;
+        // A CSS animation or transition runs: every frame repaints until it ends (as Android's window does). Was: a
+        // transition started by a click painted its first frame, then its end only when something else changed.
+        let animating = dom::with_document_quiet(|doc| doc.css_animating());
         let go = WIN.with(|w| {
             let mut w = w.borrow_mut();
             let Some(w) = w.as_mut() else { return false };
             let scene_new = scene.as_ref().is_some_and(|s| s.presented != w.scene_presented);
-            w.dirty || document_changed || canvases.layer || scene_new || callbacks_ran || capture.is_some() || owed(w)
+            w.dirty || document_changed || animating || canvases.layer || scene_new || callbacks_ran || capture.is_some() || owed(w)
         });
         if !go {
             return;
@@ -1309,7 +1985,10 @@ mod mac {
             let Some(w) = w.as_ref() else { return (1, 1, 1.0, true) };
             let (pw, ph) = (w.config.width, w.config.height);
             let fits = w.overlay.as_ref().is_some_and(|(_, ow, oh)| *ow == pw && *oh == ph);
-            (pw, ph, w.scale, w.dirty || document_changed || capture.is_some() || !fits)
+            // The document paints at the window's scale times the page's zoom (webContents' zoom level), as it lays out
+            // in CSS pixels that many points wide: painted at the window's scale alone, a zoomed page drew at its old
+            // size into its new, narrower layout.
+            (pw, ph, w.scale * f64::from(crate::dom::page_zoom()), w.dirty || document_changed || capture.is_some() || !fits)
         });
         let t = Instant::now();
         // On the GPU the document paints straight into the overlay (only what changed); on the CPU it comes back as
@@ -1359,6 +2038,9 @@ mod mac {
             let w = w.as_mut()?;
             if rgba.is_some() || gpu_painted == Some(true) {
                 w.paint_ms.push(paint_ms);
+            }
+            if gpu_painted == Some(true) {
+                LAST_PAINT.with(|l| l.set(Some(Instant::now())));
             }
             w.dirty = false;
             if let Some(s) = &scene {
@@ -1527,22 +2209,31 @@ mod mac {
                     }
                 }
             }
+            let presented = frame.is_some();
             if let Some(frame) = frame {
                 w.queue.present(frame);
             }
             w.frames += 1;
             let frames = w.frames;
             let due: Vec<Injected> = w.inject.iter().filter(|(_, at)| frames == *at).map(|(i, _)| i.clone()).collect();
-            Some((w.window, w.view, w.points.1, due))
+            Some((w.window, w.view, w.points.1, due, (frames, rgba.is_some() || gpu_painted == Some(true), presented)))
         });
-        if let Some((window, view, height, due)) = inject {
+        if let Some((window, view, height, due, (frames, painted, presented))) = inject {
+            // SCRIPTC_HOST_TRACE_PAINT: the frame on the wall clock, with the document's matches for its selectors.
+            crate::paint_trace::frame(frames, painted, paint_ms, presented, |selector| {
+                crate::dom::with_document_quiet(|doc| doc.query_selector_all(selector).map_or(0, |found| found.len()))
+            });
             run_due(window, view, height, due);
         }
     }
 
-    /// Posts what an injection is due to do (`SCRIPTC_HOST_INJECT`): input through the real event queue, captures, dumps.
+    /// Does what an injection is due to do (`SCRIPTC_HOST_INJECT`): input through the real event queue (a background
+    /// run's straight to the page: [`deliver`]), captures, dumps.
     fn run_due(window: Id, view: Id, height: f64, due: Vec<Injected>) {
         for i in due {
+            if crate::paint_trace::on() {
+                crate::paint_trace::posted(&format!("{i:?}"));
+            }
             match i {
                 Injected::Click(x, y) => unsafe { post_click(window, view, height, 0, x, y) },
                 Injected::ControlClick(x, y) => unsafe { post_click(window, view, height, 1 << 18, x, y) },
@@ -1566,9 +2257,9 @@ mod mac {
                     push(Input::Pointer { kind: PointerKind::Wheel { dx: 0.0, dy: notches * 100.0 }, x, y, button: 0, buttons: 0, mods: mods(0), touch: None });
                     eprintln!("scriptc-host window: a wheel of {notches} notches at ({x}, {y})");
                 }
-                Injected::Chord(chars, code, flags) => unsafe { post_key(window, &chars, code, flags) },
-                Injected::Key(chars, code) => unsafe { post_key(window, &chars, code, 0) },
-                Injected::KeyHeld(chars, code, down) => unsafe { post_key_edge(window, &chars, code, down) },
+                Injected::Chord(chars, code, flags) => unsafe { post_key(window, view, height, &chars, code, flags) },
+                Injected::Key(chars, code) => unsafe { post_key(window, view, height, &chars, code, 0) },
+                Injected::KeyHeld(chars, code, down) => unsafe { post_key_edge(window, view, height, &chars, code, down) },
                 Injected::Resize(w, h) => unsafe {
                     let _: () = msg_send![window, setContentSize: NSSize::new(w, h)];
                     eprintln!("scriptc-host window: resized the content to {w}x{h}");
@@ -1578,6 +2269,13 @@ mod mac {
                         render_into(true, Some(path));
                     }
                 }
+                Injected::Reopen => {
+                    let visible = !is_hidden();
+                    REOPEN.with(|r| r.set(Some(visible)));
+                }
+                Injected::CloseButton => unsafe {
+                    let _: () = msg_send![window, performClose: std::ptr::null_mut::<AnyObject>()];
+                },
                 Injected::Order(front) => unsafe {
                     if front {
                         let _: () = msg_send![window, orderFrontRegardless];
@@ -1645,6 +2343,204 @@ mod mac {
         })
     }
 
+    // ---- the application's menu bar (app_menu.rs) ------------------------------------------------------------------
+
+    thread_local! {
+        /// The menu bar's actions, by item tag, and its items with an id (for their check marks).
+        static MENU_ACTIONS: RefCell<Vec<crate::app_menu::Action>> = const { RefCell::new(Vec::new()) };
+        static MENU_ITEMS: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+    /// The app set a menu bar; a shortcut is being matched against it; an edit item matched it (the page takes the key).
+    static MENU_SET: AtomicBool = AtomicBool::new(false);
+    static MENU_BY_KEY: AtomicBool = AtomicBool::new(false);
+    static MENU_PASS: AtomicBool = AtomicBool::new(false);
+
+    extern "C-unwind" fn menu_item(_this: &AnyObject, _cmd: objc2::runtime::Sel, item: Id) {
+        use crate::app_menu::Action;
+        let tag: isize = unsafe { msg_send![item, tag] };
+        let Some(action) = MENU_ACTIONS.with(|a| usize::try_from(tag).ok().and_then(|t| a.borrow().get(t).cloned())) else { return };
+        let by_key = MENU_BY_KEY.load(Ordering::Relaxed);
+        match action {
+            Action::None => {}
+            Action::Handler(id) => {
+                crate::app_menu::chosen(id, by_key);
+                wake();
+            }
+            // A shortcut goes on to the page as pressed; a choice in the menu presses it.
+            Action::Keys { key, mods } => {
+                if by_key {
+                    MENU_PASS.store(true, Ordering::Relaxed);
+                } else {
+                    press(&key, mods);
+                }
+            }
+            Action::App(selector) => unsafe {
+                let app: Id = msg_send![class!(NSApplication), sharedApplication];
+                perform(app, selector);
+            },
+            Action::Window(selector) => {
+                if let Some(window) = WIN.with(|w| w.borrow().as_ref().map(|w| w.window)) {
+                    unsafe { perform(window, selector) };
+                }
+            }
+        }
+    }
+
+    unsafe fn perform(target: Id, selector: &str) {
+        let Ok(name) = std::ffi::CString::new(selector) else { return };
+        let sel = objc2::runtime::Sel::register(&name);
+        let _: Id = unsafe { msg_send![target, performSelector: sel, withObject: std::ptr::null_mut::<AnyObject>()] };
+    }
+
+    /// A key press for the page (down, then up): a character or a named key, with modifiers held.
+    fn press(key: &str, mods: Mods) {
+        let (chars, code) = match named_key(key) {
+            Some(k) => k,
+            None => {
+                let Some(c) = key.chars().next() else { return };
+                let Some(code) = key_code_of(c) else { return };
+                (if mods.shift { c.to_ascii_uppercase() } else { c }.to_string(), code)
+            }
+        };
+        let (key, code) = key_names(code, &chars);
+        for down in [true, false] {
+            push(Input::Key { down, key: key.clone(), code: code.clone(), mods, repeat: false });
+        }
+    }
+
+    /// A shortcut's key equivalent: the character AppKit matches (a named key's function-key character).
+    fn key_equivalent(key: &str) -> String {
+        let f = |n: u32| char::from_u32(n).map(String::from).unwrap_or_default();
+        match key {
+            "Up" | "ArrowUp" => f(0xF700),
+            "Down" | "ArrowDown" => f(0xF701),
+            "Left" | "ArrowLeft" => f(0xF702),
+            "Right" | "ArrowRight" => f(0xF703),
+            "Home" => f(0xF729),
+            "End" => f(0xF72B),
+            "PageUp" => f(0xF72C),
+            "PageDown" => f(0xF72D),
+            "Delete" => f(0xF728),
+            "Backspace" => "\u{8}".into(),
+            "Enter" | "Return" => "\r".into(),
+            "Escape" | "Esc" => "\u{1b}".into(),
+            "Tab" => "\t".into(),
+            "Space" => " ".into(),
+            k if k.len() > 1 && k.starts_with('F') && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) => f(0xF703 + k[1..].parse::<u32>().unwrap_or(1)),
+            k => k.to_lowercase(),
+        }
+    }
+
+    unsafe fn build_menu(title: &str, items: &[crate::app_menu::Item], target: Id, app: Id, actions: &mut Vec<crate::app_menu::Action>, ids: &mut Vec<(u64, usize)>) -> Id {
+        use crate::app_menu::{Kind, Special};
+        unsafe {
+            let menu: Id = msg_send![class!(NSMenu), alloc];
+            let menu: Id = msg_send![menu, initWithTitle: &*ns_string(title)];
+            let _: () = msg_send![menu, setAutoenablesItems: false];
+            for item in items {
+                let entry: Id = match &item.kind {
+                    Kind::Separator => {
+                        let s: Id = msg_send![class!(NSMenuItem), separatorItem];
+                        let _: () = msg_send![menu, addItem: s];
+                        continue;
+                    }
+                    Kind::Submenu(children, special) => {
+                        let sub = build_menu(&item.label, children, target, app, actions, ids);
+                        let entry: Id = msg_send![class!(NSMenuItem), alloc];
+                        let entry: Id = msg_send![entry, initWithTitle: &*ns_string(&item.label), action: None::<objc2::runtime::Sel>, keyEquivalent: &*ns_string("")];
+                        let _: () = msg_send![entry, setSubmenu: sub];
+                        match special {
+                            Special::Window => { let _: () = msg_send![app, setWindowsMenu: sub]; }
+                            Special::Services => { let _: () = msg_send![app, setServicesMenu: sub]; }
+                            Special::Help => { let _: () = msg_send![app, setHelpMenu: sub]; }
+                            Special::None => {}
+                        }
+                        let _: () = msg_send![sub, release];
+                        entry
+                    }
+                    Kind::Normal | Kind::Checkbox | Kind::Radio => {
+                        let entry: Id = msg_send![class!(NSMenuItem), alloc];
+                        let entry: Id = msg_send![entry, initWithTitle: &*ns_string(&item.label), action: objc2::sel!(menuItem:), keyEquivalent: &*ns_string(&key_equivalent(&item.key))];
+                        let m = item.mods;
+                        let mask = (usize::from(m.shift) << 17) | (usize::from(m.ctrl) << 18) | (usize::from(m.alt) << 19) | (usize::from(m.meta) << 20);
+                        let _: () = msg_send![entry, setKeyEquivalentModifierMask: mask];
+                        let _: () = msg_send![entry, setTarget: target];
+                        let _: () = msg_send![entry, setTag: actions.len() as isize];
+                        actions.push(item.action.clone());
+                        if item.checked {
+                            let _: () = msg_send![entry, setState: 1isize];
+                        }
+                        entry
+                    }
+                };
+                let _: () = msg_send![entry, setEnabled: item.enabled];
+                if !item.visible {
+                    let _: () = msg_send![entry, setHidden: true];
+                }
+                if item.id != 0 {
+                    ids.push((item.id, entry as usize));
+                }
+                let _: () = msg_send![menu, addItem: entry];
+                let _: () = msg_send![entry, release];
+            }
+            menu
+        }
+    }
+
+    /// The menu bar (app_menu.rs): `items`, or none.
+    pub fn set_app_menu(items: Option<&[crate::app_menu::Item]>) {
+        objc2::rc::autoreleasepool(|_| unsafe {
+            static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let target = *TARGET.get_or_init(|| {
+                let mut class = objc2::runtime::ClassBuilder::new(c"ScriptcAppMenuTarget", class!(NSObject)).expect("the menu bar's target class");
+                class.add_method(objc2::sel!(menuItem:), menu_item as extern "C-unwind" fn(_, _, _));
+                let target: Id = msg_send![class.register(), new];
+                target as usize
+            }) as Id;
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let Some(items) = items else {
+                let _: () = msg_send![app, setMainMenu: std::ptr::null_mut::<AnyObject>()];
+                MENU_SET.store(false, Ordering::Relaxed);
+                MENU_ACTIONS.with(|a| a.borrow_mut().clear());
+                MENU_ITEMS.with(|i| i.borrow_mut().clear());
+                return;
+            };
+            let (mut actions, mut ids) = (Vec::new(), Vec::new());
+            let menu = build_menu("", items, target, app, &mut actions, &mut ids);
+            let _: () = msg_send![app, setMainMenu: menu];
+            let _: () = msg_send![menu, release];
+            MENU_ACTIONS.with(|a| *a.borrow_mut() = actions);
+            MENU_ITEMS.with(|i| *i.borrow_mut() = ids);
+            MENU_SET.store(true, Ordering::Relaxed);
+        });
+    }
+
+    pub fn set_app_menu_checked(id: u64, checked: bool) {
+        let entries: Vec<usize> = MENU_ITEMS.with(|i| i.borrow().iter().filter(|(i, _)| *i == id).map(|(_, e)| *e).collect());
+        for entry in entries {
+            let _: () = unsafe { msg_send![entry as Id, setState: isize::from(checked)] };
+        }
+    }
+
+    /// A key press with Command or Control held, matched against the menu bar first: true when an item took it (an
+    /// edit item's shortcut goes on to the page).
+    unsafe fn menu_takes(app: Id, event: Id) -> bool {
+        if !MENU_SET.load(Ordering::Relaxed) {
+            return false;
+        }
+        unsafe {
+            let menu: Id = msg_send![app, mainMenu];
+            if menu.is_null() {
+                return false;
+            }
+            MENU_BY_KEY.store(true, Ordering::Relaxed);
+            MENU_PASS.store(false, Ordering::Relaxed);
+            let taken: bool = msg_send![menu, performKeyEquivalent: event];
+            MENU_BY_KEY.store(false, Ordering::Relaxed);
+            taken && !MENU_PASS.swap(false, Ordering::Relaxed)
+        }
+    }
+
     /// The virtual key code of a letter or digit (a US layout), the reverse of [`key_names`]' table.
     fn key_code_of(c: char) -> Option<u16> {
         const KEYS: &str = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.";
@@ -1678,38 +2574,53 @@ mod mac {
         Some((chars.to_string(), code))
     }
 
-    /// One edge of a held key (`down:` or `up:`), posted to the window's event queue.
-    unsafe fn post_key_edge(window: Id, chars: &str, code: u16, down: bool) {
+    /// An injected event's way to the page. A shown window's goes through AppKit's queue, as real input does. A
+    /// background run's (SCRIPTC_HOST_BACKGROUND=1) goes straight to the page's input, through the queue's own handling
+    /// ([`take_input`]): its window is opened behind every other, and while another app is in front (a remote desktop
+    /// session, a call) it is not the key window of an active app, so AppKit hands the page none of the events posted to
+    /// it (12-11: the todometer scenarios that click or type got nothing). Nothing is activated or ordered forward
+    /// either way. Real input is not injected and keeps its way.
+    unsafe fn deliver(view: Id, height: f64, event: Id) {
         unsafe {
+            if event.is_null() {
+                return;
+            }
             let app = APP.load(Ordering::Acquire);
+            if BACKGROUND_RUN.load(Ordering::Relaxed) {
+                take_input(app, event, view, height);
+            } else {
+                let _: () = msg_send![app, postEvent: event, atStart: false];
+            }
+        }
+    }
+
+    /// One edge of a held key (`down:` or `up:`), delivered to the window ([`deliver`]).
+    unsafe fn post_key_edge(window: Id, view: Id, height: f64, chars: &str, code: u16, down: bool) {
+        unsafe {
             let number: isize = msg_send![window, windowNumber];
             let s = ns_string(chars);
             let kind = if down { KEY_DOWN } else { KEY_UP };
             let event: Id = msg_send![class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0), modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code];
-            if !event.is_null() {
-                let _: () = msg_send![app, postEvent: event, atStart: false];
-            }
+            deliver(view, height, event);
             eprintln!("scriptc-host window: key {chars:?} (key code {code}) {}", if down { "down" } else { "up" });
         }
     }
 
-    /// A key press posted to the window's event queue (down, then up).
-    unsafe fn post_key(window: Id, chars: &str, code: u16, flags: usize) {
+    /// A key press delivered to the window (down, then up; [`deliver`]).
+    unsafe fn post_key(window: Id, view: Id, height: f64, chars: &str, code: u16, flags: usize) {
         unsafe {
-            let app = APP.load(Ordering::Acquire);
             let number: isize = msg_send![window, windowNumber];
             let s = ns_string(chars);
             for kind in [KEY_DOWN, KEY_UP] {
                 let event: Id = msg_send![class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0), modifierFlags: flags, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code];
-                if !event.is_null() {
-                    let _: () = msg_send![app, postEvent: event, atStart: false];
-                }
+                deliver(view, height, event);
             }
             eprintln!("scriptc-host window: posted key {chars:?} (key code {code})");
         }
     }
 
-    /// A left click at CSS px (x, y): a mouse down and up posted to the window's event queue (the real input path).
+    /// A left click at CSS px (x, y): a mouse down and up delivered to the window ([`deliver`]: the real input path in a
+    /// shown window).
     unsafe fn post_click(window: Id, view: Id, height: f64, flags: usize, x: f64, y: f64) {
         unsafe {
             post_mouse(window, view, height, LEFT_DOWN, flags, x, y);
@@ -1717,17 +2628,14 @@ mod mac {
         }
     }
 
-    /// One mouse event at CSS px (x, y), posted to the window's event queue.
+    /// One mouse event at CSS px (x, y), delivered to the window ([`deliver`]).
     unsafe fn post_mouse(window: Id, view: Id, height: f64, kind: usize, flags: usize, x: f64, y: f64) {
         unsafe {
-            let app = APP.load(Ordering::Acquire);
             let in_view = NSPoint::new(x, height - y);
             let at: NSPoint = msg_send![view, convertPoint: in_view, toView: std::ptr::null_mut::<AnyObject>()];
             let number: isize = msg_send![window, windowNumber];
             let event: Id = msg_send![class!(NSEvent), mouseEventWithType: kind, location: at, modifierFlags: flags, timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(), eventNumber: 0isize, clickCount: 1isize, pressure: 1.0f32];
-            if !event.is_null() {
-                let _: () = msg_send![app, postEvent: event, atStart: false];
-            }
+            deliver(view, height, event);
             let what = match kind {
                 LEFT_DOWN => "press",
                 LEFT_UP => "release",

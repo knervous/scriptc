@@ -37,6 +37,7 @@
  *
  * project-gen --electron (electron-gen.ts) is unchanged by this: the two share only the layer detection. The mapping,
  * what an app gives up and the measured numbers are in docs/electron-native.md. */
+import { typedPortsFor, type PortSkip, type PortUse } from "../frontend/typed-ports.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -44,19 +45,21 @@ import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { remapSourcePath, type SourcePathPrefixMap } from "../source-paths.js";
+import { sourceSitePaths, type SourcePathPrefixMap } from "../source-paths.js";
 import { repositoryAround } from "../source-root.js";
 import { resolveTypeDirective } from "../frontend/resolve.js";
 import { ELECTRON_REPORT, electronVersion, pageScripts, planElectronApp, scriptOutput, type ElectronGenConfig, type ElectronLayer } from "./electron-gen.js";
 import { givesPagesNode, pageProgramConfig, pageWorkerPieces, programModule } from "../frontend/page-worker-pieces.js";
-import { configPathsMap } from "../frontend/program.js";
+import { configPathsMap, nodeRunsAsEsm } from "../frontend/program.js";
 import { readFunctionCounts, writeFunctionProfile } from "../profile/functions.js";
 import { packageWorkers, pageModules, pageStyles, sheetReferences } from "./page-styles.js";
 import { stripJsonc } from "../frontend/jsonc.js";
 import { hostPackPackage, parseHostPackManifest, type HostPackElectron } from "../backend/host-island.js";
-import { writeMacBundle } from "./bundle.js";
+import { copyExtraResources, extraResourcesOf, writeMacBundle } from "./bundle.js";
+import { hostArchiveBuild } from "./host-archive.js";
 import { appBuildPaths, hostBuildPaths } from "./host-build-paths.js";
 import { embeddedWasmModules } from "./embedded-wasm.js";
+import { claimBuildFolder } from "./build-folder.js";
 import type { PartialFence } from "../partial/partial.js";
 
 const REPORT_SCHEMA = "scriptw-electron-native/1";
@@ -129,6 +132,11 @@ export interface ElectronNativeConfig extends ElectronGenConfig {
    * `<PREFIX>SHELL=echo` prints the shell's calls), for a run with no one at the screen. Off by default: a shipped build
    * ignores them, so its environment cannot answer its dialogs or silence its shell. */
   testHooks?: boolean;
+  /** The migration rules the build runs first (docs/migration.md): "exact" (the default) keeps only the edits that
+   * leave behavior unchanged, "assume" adds the ones that rely on a stated assumption, false builds the source as
+   * written. The edits apply to the build's copy only: the app's files are not changed. Their list is written to
+   * <out>/migrate.json and counted in the log. */
+  migrate?: "exact" | "assume" | false;
 }
 
 export interface ElectronNativeResult {
@@ -153,10 +161,32 @@ export interface ElectronNativeResult {
   ms: number;
 }
 
+/** A refusal the compile put off until run time (compile()'s onDeferred): it throws where it runs. */
+export interface DeferredRefusal { code: string; message: string; file?: string; start?: number }
+
 export type CompileExe = (entry: string, outPath: string, options: Record<string, unknown>) =>
-  Promise<{ ok: boolean; message?: string; binaryPath?: string; assets?: readonly string[]; fences?: PartialFence[] }>;
+  Promise<{ ok: boolean; message?: string; binaryPath?: string; assets?: readonly string[]; fences?: PartialFence[]; deferred?: readonly DeferredRefusal[]; notes?: readonly string[] }>;
 
 const toPosix = (p: string) => p.split(sep).join("/");
+
+/** project-gen's line for each refusal a build put off until run time, once each, with its file (relative to the app)
+ * and line: such a refusal is no fence, so without these lines the build's log never names it. */
+export function deferredRefusalLines(app: string, deferred: readonly DeferredRefusal[],
+  read: (file: string) => string | null = (file) => existsSync(file) ? readFileSync(file, "utf8") : null): string[] {
+  const texts = new Map<string, string | null>(), lines: string[] = [];
+  for (const d of deferred) {
+    let where = "";
+    if (d.file !== undefined) {
+      if (!texts.has(d.file)) texts.set(d.file, read(d.file));
+      const text = texts.get(d.file);
+      const line = text != null && d.start !== undefined ? text.slice(0, d.start).split("\n").length : undefined;
+      where = ` (${toPosix(relative(app, d.file))}${line === undefined ? "" : `:${line}`})`;
+    }
+    const entry = `project-gen --electron --native: deferred to run time${where}: ${d.code} ${d.message}`;
+    if (!lines.includes(entry)) lines.push(entry);
+  }
+  return lines;
+}
 /** An import specifier for `to` from a module in `fromDir`. */
 const importOf = (fromDir: string, to: string) => { const r = toPosix(relative(fromDir, to)); return r.startsWith(".") ? r : `./${r}`; };
 const str = JSON.stringify;
@@ -199,6 +229,9 @@ function packArchive(pack: ElectronPack | undefined, key: keyof HostPackElectron
   }
   return path;
 }
+
+/** What a release host costs an app compiled for size: one program's objects linked with each host on macOS arm64. */
+const RELEASE_HOST_COST = "about 6.5 MB more than the small one (a 78.0 MB editor app, stripped, is 84.4 MB with it)";
 
 /** A checkout's build of a host archive: for an app compiled for size the small one (build-electron-host.mjs --small)
  * where it is built, else the release one. */
@@ -454,8 +487,9 @@ const LAYER_OPTIONS = ["jsx", "jsxImportSource", "jsxFactory", "jsxFragmentFacto
  * that config's sources need: its `paths` (absolute; a name the app's config maps keeps the app's target, with a note),
  * `types` (as a declaration file in `include` when the name resolves only from that config's folder), `lib`, `customConditions`, `include`, the JSX and decorator options the app's config leaves unset, and
  * `noImplicitAny: false`. When the layer's config resolves modules as a bundler and the app's as Node (node16/nodenext),
- * the program resolves as a bundler, which also takes the imports Node's resolution does. */
-export function scaffoldConfig(app: string, gen: string, layerSources: readonly string[], notes: string[]): object {
+ * the program resolves as a bundler, which also takes the imports Node's resolution does. An app with no tsconfig whose
+ * layers are JavaScript is checked with `noImplicitAny` off. */
+export function scaffoldConfig(app: string, gen: string, layerSources: readonly string[], notes: string[], ports: PortUse[] = []): object {
   const root = join(app, "tsconfig.json");
   const include = new Set<string>(["."]);
   const types = new Set<string>(["node"]);
@@ -522,15 +556,79 @@ export function scaffoldConfig(app: string, gen: string, layerSources: readonly 
     const res = String(options["moduleResolution"] ?? "").toLowerCase(), rootRes = String(rootOptions["moduleResolution"] ?? "").toLowerCase();
     if (res === "bundler" && (rootRes === "node16" || rootRes === "nodenext")) { merged["moduleResolution"] = "bundler"; merged["module"] = "esnext"; }
   }
+  // Typed ports of the packages the app installed (typed-ports.ts), unless the app maps the package itself.
+  const skipped: PortSkip[] = [];
+  const found = typedPortsFor(app, new Set(Object.keys(paths ?? (rootOptions["paths"] as Record<string, string[]> | undefined) ?? {})), skipped);
+  for (const skip of skipped) notes.push(`${skip.port.name} ${skip.installed} keeps its npm build: ${skip.why}`);
+  if (found.length > 0) {
+    paths ??= { ...(rootOptions["paths"] as Record<string, string[]> | undefined) };
+    for (const use of found) for (const [key, targets] of Object.entries(use.paths)) paths[key] ??= targets;
+    ports.push(...found);
+  }
   if (paths) merged["paths"] = paths;
   if (own.size > 0 && lib.size > 0) merged["lib"] = [...lib];
   if (conditions.size > 0 && own.size > 0) merged["customConditions"] = [...conditions];
   Object.assign(forced, merged, { types: [...types] });
   if (!rootConfig) {
     include.add(toPosix(relative(gen, app)));
-    return { compilerOptions: { target: "ES2024", module: "ESNext", moduleResolution: "Bundler", strict: true, skipLibCheck: true, ...forced }, include: [...include] };
+    // An app written in JavaScript, with no tsconfig: checked as its bundler reads it, untyped imports and JSX allowed
+    // (`noImplicitAny: false`; its stylesheets' side-effect imports have styles.d.ts).
+    const loose = javaScriptApp(app, layerSources) ? { noImplicitAny: false } : {};
+    return { compilerOptions: { target: "ES2024", module: "ESNext", moduleResolution: "Bundler", strict: true, skipLibCheck: true, ...loose, ...forced }, include: [...include] };
   }
   return { extends: importOf(gen, root), compilerOptions: forced, include: [...include] };
+}
+
+/** An app written in JavaScript with no tsconfig: its bundler's types are not in the program (a Vite app's
+ * vite/client), so the scaffold declares what they would (styles.d.ts: stylesheets' side-effect imports, assets' URLs). */
+function javaScriptApp(app: string, layerSources: readonly string[]): boolean {
+  return !existsSync(join(app, "tsconfig.json")) && layerSources.some((s) => /\.[cm]?jsx?$/.test(s));
+}
+
+const VITE_CONFIGS = ["vite.config.ts", "vite.config.mts", "vite.config.cts", "vite.config.js", "vite.config.mjs", "vite.config.cjs"];
+const ELECTRON_VITE_CONFIGS = VITE_CONFIGS.map((name) => `electron.${name}`);
+
+/** The automatic JSX runtimes the app's bundler applies, as compile()'s `jsxRuntimes`: for each layer, the Vite config
+ * nearest its source (up to the app) that uses @vitejs/plugin-react (or -swc), whose default runtime is React's
+ * (`jsxImportSource` names another; `jsxRuntime: "classic"` has none), over that config's folder; else an
+ * electron-vite config at the app's root that uses it, over the app. */
+export function bundlerJsxRuntimes(app: string, layerSources: readonly string[], read: (file: string) => string | null =
+  (file) => existsSync(file) ? readFileSync(file, "utf8") : null): { root: string; importSource: string; config: string }[] {
+  const runtimeIn = (text: string): string | null => {
+    if (!/["']@vitejs\/plugin-react(?:-swc)?["']/.test(text) || /jsxRuntime\s*:\s*["'`]classic["'`]/.test(text)) return null;
+    return /jsxImportSource\s*:\s*["'`]([^"'`]+)["'`]/.exec(text)?.[1] ?? "react";
+  };
+  const found = new Map<string, { root: string; importSource: string; config: string }>();
+  for (const source of layerSources) {
+    for (let dir = dirname(source); dir === app || dir.startsWith(app + sep); dir = dirname(dir)) {
+      const names = dir === app ? [...VITE_CONFIGS, ...ELECTRON_VITE_CONFIGS] : VITE_CONFIGS;
+      const config = names.map((name) => join(dir, name)).find((file) => read(file) !== null);
+      if (config === undefined) {
+        if (dir === app) break;
+        continue;
+      }
+      const importSource = runtimeIn(read(config) ?? "");
+      if (importSource !== null && !found.has(dir)) found.set(dir, { root: dir, importSource, config });
+      break;
+    }
+  }
+  return [...found.values()];
+}
+
+/** The conditions the main process's packages resolve with (compile()'s `nodeResolutionConditions`), as the app's bundler
+ * for it resolves them: electron-vite (its config at the app's root), or a Vite config nearest the main source that
+ * builds for the server (`ssr`), resolve with Vite's server-side defaults, `module` then `node` (in a package's key
+ * order); without one, the main process runs as Node resolves, `node`. `config`: the config that decided it. */
+export function mainProcessConditions(app: string, mainSource: string, read: (file: string) => string | null =
+  (file) => existsSync(file) ? readFileSync(file, "utf8") : null): { conditions: string[]; config: string | null } {
+  for (let dir = dirname(mainSource); dir === app || dir.startsWith(app + sep); dir = dirname(dir)) {
+    const electronVite = dir === app ? ELECTRON_VITE_CONFIGS.map((name) => join(dir, name)).find((file) => read(file) !== null) : undefined;
+    if (electronVite !== undefined) return { conditions: ["module", "node"], config: electronVite };
+    const vite = VITE_CONFIGS.map((name) => join(dir, name)).find((file) => read(file) !== null);
+    if (vite !== undefined && /\bssr\s*:\s*(?:true\b|["'`])/.test(read(vite) ?? "")) return { conditions: ["module", "node"], config: vite };
+    if (dir === app) break;
+  }
+  return { conditions: ["node"], config: null };
 }
 
 /** A file name from package.json's productName or name. */
@@ -550,7 +648,9 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
   for (const l of layers) log(`project-gen --electron --native: ${l.kind} ${l.source} -> ${l.output}`);
   const pack = electronPack();
   const hostLib = hostLibrary(config, pack);
-  if (config.compile?.["smallCode"] === true && /[\\/]native[\\/]host[\\/]target[\\/]release[\\/]/.test(hostLib)) notes.push("the host is a release build, about 7 MB larger than the one for shipped apps (node native/host/scripts/build-electron-host.mjs --small)");
+  // The archive says how it was built; one from before that mark, by the folder it lies in.
+  const hostBuild = hostArchiveBuild(hostLib) ?? (/[\\/]native[\\/]host[\\/]target[\\/]release[\\/]/.test(hostLib) ? "release" : null);
+  if (config.compile?.["smallCode"] === true && hostBuild === "release") notes.push(`the host ${hostLib} is a release build: ${RELEASE_HOST_COST} (node native/host/scripts/build-electron-host.mjs --small, or a host pack built with --small)`);
   const hostLibWasm = hostLibraryWasm(config, pack);
   const hostLibNet = hostLibraryNet(config, pack, hostLibWasm);
   if (hostLibNet === undefined) notes.push("no host archive with the network (build it with node native/host/scripts/build-electron-host.mjs, or name it with hostLibNet or SCRIPTW_ELECTRON_HOST_LIB_NET): fetch of an http(s) URL fails unless the app's own host archive has it");
@@ -570,7 +670,12 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
   // The executable names sources as the build's source path map does (import.meta.url, module ids, stack frames), so
   // the registry does too: the host matches the two, and neither carries the build machine's paths.
   const pathMap = (config.compile?.["sourcePathPrefixMap"] as SourcePathPrefixMap | undefined) ?? sourcePathMap(app);
-  const site = (path: string) => remapSourcePath(path, pathMap);
+  // Text names no build folder, whatever map the app's URLs take; a map of the app's own with entries is its text's too.
+  // With the text root, a source outside the mapped folders takes its text name under the root's URL (sourceSitePaths).
+  const ownTextRoot = config.compile?.["sourceTextRoot"] as string | false | undefined;
+  const textRoot = ownTextRoot === false ? null : ownTextRoot !== undefined ? resolve(ownTextRoot)
+    : config.compile?.["sourcePathPrefixMap"] !== undefined && pathMap.length > 0 ? null : repositoryAround(join(app, "package.json"));
+  const site = sourceSitePaths(pathMap, textRoot, (folder) => existsSync(join(folder, "package.json")));
   const main = layers.find((l) => l.kind === "main")!;
   // The stylesheets of each renderer's lazy chunks load with its script: one list per page.
   const lazyStyles = new Map<string, { href: string; file: string }[]>();
@@ -589,13 +694,19 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
     "",
     `configure({ name: ${str(String(pkg.name ?? exeName(config, pkg)))}, version: ${str(String(pkg.version ?? "0.0.0"))}, electron: ${str(electron)}, main: ${str(main.output)}, mainSource: ${str(site(source(main)))}${config.testHooks === true ? ", testHooks: true" : ""} });`,
   ];
+  // A preload or page script Node runs as CommonJS (`.cjs`, or a `.js` file with no ES module syntax outside a
+  // "type": "module" package: Electron's documented `const { contextBridge } = require("electron")` preload) loads
+  // through a require, as Electron loads it: a program's CommonJS module has no namespace an import() could answer.
+  const commonJs = new Set(layers.filter((l) => (l.kind === "preload" || l.kind === "renderer") && !nodeRunsAsEsm(source(l))));
+  if (commonJs.size > 0) lines.push(`import { createRequire } from "node:module";`, `const requireLayer = createRequire(import.meta.url);`);
   for (const [k, l] of layers.entries()) {
     if (l.kind === "main") continue;
     const src = source(l);
     if (l.kind === "preload" || l.kind === "renderer") {
       const styles = stylesOf(l).map((c) => c.href);
       const load = styles.length === 0 ? "" : `for (const href of ${JSON.stringify(styles)}) { const link = document.createElement("link"); link.rel = "stylesheet"; link.href = href; document.head.append(link); } `;
-      lines.push(`registerPage(${str(l.kind)}, ${str(l.output)}, ${str(site(src))}, ${str(l.url ?? l.page ?? "")}, async () => { ${load}await import(${str(importOf(gen, src))}); });`);
+      const run = commonJs.has(l) ? `requireLayer(${str(importOf(gen, src))});` : `await import(${str(importOf(gen, src))});`;
+      lines.push(`registerPage(${str(l.kind)}, ${str(l.output)}, ${str(site(src))}, ${str(l.url ?? l.page ?? "")}, async () => { ${load}${run} });`);
       continue;
     }
     // A child layer is a worker piece; its wrapper's file stem names the piece, so each is its own.
@@ -645,7 +756,19 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
   export const abi: number;
 }
 `);
-  writeFileSync(join(gen, "tsconfig.json"), JSON.stringify(scaffoldConfig(app, gen, layers.map(source), notes), null, 2) + "\n");
+  const stylesDts = join(gen, "styles.d.ts");
+  if (javaScriptApp(app, layers.map(source))) {
+    const assets = ["svg", "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "mp3", "wav", "ogg", "flac", "aac", "m4a", "mp4", "webm", "woff", "woff2", "ttf", "otf"];
+    writeFileSync(stylesDts, `${HEADER}// What the bundler's types would declare: a stylesheet's side-effect import (\`import "./index.css"\`), and an
+// asset's URL (\`import logo from "./logo.svg"\`).
+declare module "*.css";
+${assets.map((e) => `declare module "*.${e}" {\n  const url: string;\n  export default url;\n}`).join("\n")}
+`);
+  }
+  else rmSync(stylesDts, { force: true });
+  const ports: PortUse[] = [];
+  writeFileSync(join(gen, "tsconfig.json"), JSON.stringify(scaffoldConfig(app, gen, layers.map(source), notes, ports), null, 2) + "\n");
+  for (const use of ports) log(`project-gen --electron --native: ${use.port.name} ${use.installed} builds from its typed port: ${use.port.what}`);
 
   // A previous run's output is replaced; any other non-empty directory is refused.
   if (existsSync(out) && readdirSync(out).length > 0) {
@@ -655,36 +778,79 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
   mkdirSync(out, { recursive: true });
   const written: string[] = [];
   const name = exeName(config, pkg);
-  const tmp = mkdtempSync(join(tmpdir(), "scriptw-electron-native-"));
+  // The same folder for every build of this app (build-folder.ts), so an unchanged app's build is restored from the
+  // compiler's executable cache rather than compiled again.
+  const folder = claimBuildFolder(app, name);
+  const tmp = folder.dir;
   let executable: string;
   let programAssets: readonly string[] = [];
   let fences: PartialFence[] = [];
   try {
     const tc = Date.now();
-    const r = await compileExe(join(gen, "entry.ts"), join(tmp, name), {
+    // An app written in JavaScript is untyped code through and through (its packages too): `any` compiles as a dynamic
+    // value (native any, the LLVM lane's SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY), as the generator's own tests build.
+    const untyped = javaScriptApp(app, layers.map(source));
+    const jsxRuntimes = bundlerJsxRuntimes(app, layers.map(source));
+    // The main process's packages resolve as its bundler resolves them, else as Node does.
+    const mainConditions = mainProcessConditions(app, source(main));
+    log(`project-gen --electron --native: the main process resolves packages ${mainConditions.config === null ? "as Node does" : `as Vite's server-side build does (${toPosix(relative(app, mainConditions.config))})`}: ${mainConditions.conditions.join(", ")}`);
+    for (const r of jsxRuntimes) log(`project-gen --electron --native: JSX under ${toPosix(relative(app, r.root)) || "."} compiles with ${r.importSource}'s automatic runtime (${toPosix(relative(app, r.config))})`);
+    const llvmAny = process.env["SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY"];
+    if (untyped) process.env["SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY"] = "1";
+    const r = await Promise.resolve(compileExe(join(gen, "entry.ts"), join(tmp, name), {
       outputKind: "exe", backend: "llvm", browser: true, dynModel: "native", nodeHost: true,
+      ...(untyped ? { experimentalTsNativeAny: true } : {}),
       // Node's builtins compile against scriptw's own Node library; the layer serves `electron`, and worker_threads,
       // whose Worker starts a registered layer's thread.
       nodeBuiltins: "native",
-      hostModules: ["electron", "node:worker_threads", ...(config.hostModules ?? [])],
+      // node:sqlite is the host's, over the system's SQLite library, which it opens when the app opens a database.
+      hostModules: ["electron", "node:worker_threads", "node:sqlite", ...(config.hostModules ?? [])],
       // executeJavaScript runs no source on the host (no JavaScript engine): a call it cannot serve fails the build.
       hostCallChecks: [EXECUTE_JAVASCRIPT_CHECK],
       hostLib, ...(hostLibWasm ? { hostLibWasm } : {}), ...(hostLibNet ? { hostLibNet } : {}), explainHost: true, ...(linkArgs ? { hostLinkArgs: linkArgs } : {}),
       sourcePathPrefixMap: pathMap,
-      // Text names no build folder, whatever map the app's URLs take; a map of the app's own with entries is its text's too.
-      ...(config.compile?.["sourcePathPrefixMap"] !== undefined && pathMap.length > 0 ? {} : { sourceTextRoot: repositoryAround(join(app, "package.json")) }),
+      ...(textRoot === null ? {} : { sourceTextRoot: textRoot }),
       // The executable has no JavaScript engine to run a package's shipped JavaScript in: every npm package the layers
       // import compiles as program modules (--npm-static auto). A package that fails its bar falls back to the engine,
       // which the host does not link (undefined scr_island_* symbols).
       npmStatic: "auto",
       // A page has no `process` unless the main process gives it Node, so a package that looks for it takes its browser path.
       ...(givesPagesNode(source(main)) ? {} : { processModules: layers.filter((l) => l.kind !== "renderer").map(source) }),
+      // A layer the app's bundler writes as CommonJS (electron-vite's `index.cjs`, or `.js` in a package that is not
+      // "type": "module") defines __dirname and __filename in its ES module sources, as the bundle does.
+      ...(() => {
+        const cjs = layers.filter((l) => l.kind !== "renderer" && (extname(l.output) === ".cjs" || (extname(l.output) === ".js" && (pkg as { type?: string }).type !== "module")));
+        return cjs.length > 0 ? { bundledCjsModules: cjs.map(source) } : {};
+      })(),
       ...(config.record ? { profileRecord: true, profileRoot: app } : config.profile !== undefined ? { profile: resolve(app, config.profile) } : {}),
+      // project-gen and migrate come first on every codebase: the build runs the migration rules unless the config says
+      // not to (a recording or profile build reads its own overlay instead).
+      ...(config.migrate === false || config.record || config.profile !== undefined ? {} : { migrate: config.migrate ?? "exact" }),
+      // The main process and the child layers are Node: a package's exports answer their modules with Node's conditions
+      // (`node`; `module` too where Vite builds them), as Node and the app's bundler for them do; a page's and its
+      // preload's modules keep the page bundler's (`browser`, `module`), as electron-vite builds a preload.
+      nodeResolutionModules: layers.filter((l) => l.kind !== "renderer" && l.kind !== "preload").map(source),
+      nodeResolutionConditions: mainConditions.conditions,
       // The main process and the child layers call Node's fetch; a page's, and its preload's, is held to CORS.
       nodeFetchModules: { from: layers.filter((l) => l.kind !== "renderer" && l.kind !== "preload").map(source), except: layers.filter((l) => l.kind === "renderer" || l.kind === "preload").map(source) },
+      // JSX the app's bundler compiles with an automatic runtime (its Vite config's React plugin) compiles with that runtime.
+      ...(jsxRuntimes.length > 0 ? { jsxRuntimes: jsxRuntimes.map(({ root, importSource }) => ({ root, importSource })) } : {}),
       ...config.compile,
+      // A production build, as the app's bundler makes one: packages keep their production branch (React's entry
+      // picks its build by process.env.NODE_ENV, which a page with no Node has no other way to read). The config's own
+      // define adds to it.
+      define: { "process.env.NODE_ENV": JSON.stringify("production"), ...(config.compile?.["define"] as Record<string, string> | undefined) },
+    })).finally(() => {
+      if (untyped && llvmAny === undefined) delete process.env["SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY"];
+      else if (untyped) process.env["SCRIPTC_EXPERIMENT_LLVM_NATIVE_ANY"] = llvmAny;
     });
-    if (!r.ok) throw new Error(`project-gen --electron --native: the app did not compile${r.message ? `: ${r.message}` : ""}`);
+    // What the build decided on its own (page workers compiled one piece each, and why): kept with the run's notes, and
+    // said at once when the build fails, since the run's notes are said at its end.
+    for (const n of r.notes ?? []) if (!notes.includes(n)) notes.push(n);
+    if (!r.ok) {
+      for (const n of r.notes ?? []) log(`project-gen --electron --native: note: ${n}`);
+      throw new Error(`project-gen --electron --native: the app did not compile${r.message ? `: ${r.message}` : ""}`);
+    }
     programAssets = r.assets ?? [];
     // A build that says which workers it has (compile: { workerPieces }) leaves the others out: said here, with the code
     // that asks for each, since the app otherwise learns it when that code runs ("Worker is not a constructor").
@@ -695,15 +861,25 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
     }
     // A partial build (compile: { partial: true }) went on past refusals: each fenced function throws its refusal where
     // it runs. Said here and kept in the report, since the build's own list is written beside a temporary output.
+    // The migration's list, written beside the temporary output: kept in the output folder and counted here.
+    const manifest = `${join(tmp, name)}.migrate.json`;
+    if (existsSync(manifest)) {
+      const m = JSON.parse(readFileSync(manifest, "utf8")) as { level: string; applied: { rule: string }[]; notApplied: unknown[] };
+      copyFileSync(manifest, join(out, "migrate.json"));
+      written.push(join(out, "migrate.json"));
+      const rules = [...new Set(m.applied.map((e) => e.rule))];
+      log(`project-gen --electron --native: migrate ${m.level}: ${m.applied.length} edit${m.applied.length === 1 ? "" : "s"} applied${rules.length ? ` (${rules.join(", ")})` : ""}, ${m.notApplied.length} not applied (migrate.json)`);
+    }
     fences = r.fences ?? [];
     for (const f of fences) log(`project-gen --electron --native: fenced ${f.kind} ${f.name} (${f.module ?? relative(app, f.file)}:${f.line}): ${f.code} ${f.message}`);
+    for (const line of deferredRefusalLines(app, r.deferred ?? [])) log(line);
     const built = r.binaryPath ?? join(tmp, name);
     executable = join(out, name + extname(built));
     copyFileSync(built, executable);
     chmodSync(executable, 0o755);
     written.push(executable);
     log(`project-gen --electron --native: compiled ${layers.length} layers into ${relative(process.cwd(), executable)} (${statSync(executable).size} B, ${Date.now() - tc} ms)`);
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  } finally { folder.release(); }
 
   // Pages: the compiled scripts are part of the executable; the page keeps its markup, styles and other local files.
   const pages: string[] = [];
@@ -818,6 +994,12 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
     }
   }
 
+  // The app's extra resources (electron-builder's extraResources, Forge's extraResource), where process.resourcesPath
+  // finds them: beside the executable, and in Contents/Resources once bundled (todometer's MCP server script).
+  const extraResources = copyExtraResources(app, out, extraResourcesOf(pkg as Record<string, unknown>, notes), notes);
+  for (const name of extraResources) written.push(join(out, name));
+  if (extraResources.length > 0) log(`project-gen --electron --native: shipped the app's extra resources: ${extraResources.join(", ")}`);
+
   let executableBytes = statSync(executable).size;
   if (config.record) {
     const dir = mkdtempSync(join(tmpdir(), "scriptw-electron-record-"));
@@ -868,7 +1050,7 @@ export async function electronNativeGen(config: ElectronNativeConfig, compileExe
   if (config.bundle === true) {
     if (process.platform !== "darwin") notes.push(`bundle: an .app is a macOS bundle; on ${process.platform} the output stays a bare executable`);
     else {
-      const b = writeMacBundle({ app, out, executable, pkg, icon: config.icon, signIdentity: config.signIdentity, entitlements: config.entitlements, strip: config.strip, notes });
+      const b = writeMacBundle({ app, out, executable, pkg, icon: config.icon, signIdentity: config.signIdentity, entitlements: config.entitlements, strip: config.strip, resources: extraResources, notes });
       bundle = b.bundle;
       for (let i = 0; i < written.length; i++) written[i] = b.moved(written[i]!);
       executable = b.executable;

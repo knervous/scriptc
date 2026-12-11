@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, JSON_SCHEMA } from "js-yaml";
@@ -185,6 +185,52 @@ export function exclusion(source, meta, variant) {
   return reason;
 }
 
+// The native-any profile (untyped JavaScript on the native target, as tests/untyped-js compiles it): the test runs as
+// Test262 writes it, after the upstream harness files themselves (assert.js, sta.js and its includes), as one script.
+// Only what the adapted script cannot express stays out: other phases' negatives, modules and raw tests, agents, the
+// host's $262 and print, and a global `this` (a CommonJS entry's `this` is its exports).
+export function nativeAnyExclusion(source, meta, variant, harnessRoot) {
+  if (meta.negative) {
+    if (meta.negative.phase !== "parse" || meta.negative.type !== "SyntaxError" || (variant !== "strict" && variant !== "sloppy")) {
+      return `negative-phase:${meta.negative.phase}`;
+    }
+    return undefined;
+  }
+  if (variant !== "strict" && variant !== "sloppy") return `execution:${variant}`;
+  if (meta.flags.some((flag) => flag.startsWith("CanBlock"))) return "host:agents";
+  const missing = meta.includes.filter((name) => !existsSync(join(harnessRoot, "harness", name)));
+  if (missing.length) return `harness-includes:${missing.join(",")}`;
+  const sf = ts.createSourceFile("test.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let reason;
+  const visit = (node) => {
+    if (reason) return;
+    if (node.kind === ts.SyntaxKind.ThisKeyword && !hasOwnThisBinding(node)) reason = "host:script-environment";
+    else if (node.kind === ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) reason = "host:script-environment";
+    else if (ts.isIdentifier(node) && (node.text === "$262" || node.text === "print")) reason = `host:${node.text}`;
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return reason;
+}
+
+/** The native-any profile's entry: the upstream harness files, then the test, then the completion marker (an async test's
+ * $DONE prints it, or the failure). */
+export function prepareNativeAny(source, asyncTest, marker, variant, includes, harnessRoot) {
+  const harness = ["assert.js", "sta.js", ...includes.filter((name) => name !== "assert.js" && name !== "sta.js")]
+    .map((name) => readFileSync(join(harnessRoot, "harness", name), "utf8")).join("\n");
+  const done = asyncTest
+    ? `function $DONE(error) { if (error) console.log("Test262:AsyncTestFailure:" + (error && error.stack ? error.stack : error)); else console.log(${JSON.stringify(marker)}); }\n`
+    : "";
+  const end = asyncTest ? "" : `;console.log(${JSON.stringify(marker)});\n`;
+  return `${variant === "sloppy" ? "" : '"use strict";\n'}${harness}\n${done}${source}\n${end}`;
+}
+
+/** The native-any entry's offset from prepare()'s for the same test (matchesParseNegative's `shift`). */
+export function nativeAnyShift(source, asyncTest, variant, includes, harnessRoot) {
+  return prepareNativeAny(source, asyncTest, completion, variant, includes, harnessRoot).indexOf(source) -
+    prepare(source, asyncTest, completion, variant, includes).indexOf(source);
+}
+
 export function prepare(source, asyncTest = false, marker = completion, variant = "strict", includes = []) {
   const names = asyncTest ? "assert, Test262Error, $DONE" : "assert, Test262Error";
   const end = asyncTest ? "" : `;console.log(${JSON.stringify(marker)});\n`;
@@ -247,12 +293,14 @@ function earlyErrorDiagnostics(source, variant) {
     !(variant === "sloppy" && (diagnostic.code === 1214 || diagnostic.code === 1215)));
 }
 
-export function matchesParseNegative(outcome, source, variant = "strict") {
+/** `shift`: where the test's source starts in the entry the build compiled, less where it starts in prepare()'s (the
+ * native-any profile puts the upstream harness first). */
+export function matchesParseNegative(outcome, source, variant = "strict", shift = 0) {
   if (outcome.status !== "compile-refusal") return false;
   const matches = (parsed) => outcome.diagnostics?.some((reported) =>
     reported.code === "SC0001" &&
     reported.loc?.file?.endsWith(variant === "sloppy" ? "/main.cjs" : "/main.js") &&
-    reported.loc.start === parsed.start &&
+    reported.loc.start === parsed.start + shift &&
     reported.message === ts.flattenDiagnosticMessageText(parsed.messageText, "\n"));
   return parseDiagnostics(source, variant).some(matches) || earlyErrorDiagnostics(source, variant).some(matches);
 }

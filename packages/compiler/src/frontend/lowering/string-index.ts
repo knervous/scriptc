@@ -1,7 +1,48 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { BOOL, F64, STRING, type IrExpr, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { numLit, varRef } from "../../ir/build.js";
+import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
+import { llvmLaneTarget } from "../browser-target.js";
+
+/** Whether a direct use of `s[i]` gives another answer for `undefined`, which JavaScript reads past the end, than for the
+ * "" charAt reads there. A truth test doesn't, and neither does a comparison with a text that is not empty, except `<` and
+ * `<=`: undefined is below nothing. */
+export function tellsMissingUnit(expr: ts.Expression): boolean {
+  let node = expr;
+  while (ts.isParenthesizedExpression(node.parent!) || ts.isNonNullExpression(node.parent!) || ts.isAsExpression(node.parent!)) node = node.parent as ts.Expression;
+  const use = node.parent!;
+  if (ts.isTypeOfExpression(use) || ts.isTemplateSpan(use)) return true;
+  if ((ts.isPropertyAccessExpression(use) || ts.isElementAccessExpression(use)) && use.expression === node) return true;
+  if (!ts.isBinaryExpression(use)) return false;
+  const left = use.left === node, other = left ? use.right : use.left, text = ts.isStringLiteral(other) && other.text !== "";
+  switch (use.operatorToken.kind) {
+    case ts.SyntaxKind.PlusToken: return true;
+    case ts.SyntaxKind.QuestionQuestionToken: return left;
+    case ts.SyntaxKind.EqualsEqualsToken: case ts.SyntaxKind.EqualsEqualsEqualsToken:
+    case ts.SyntaxKind.ExclamationEqualsToken: case ts.SyntaxKind.ExclamationEqualsEqualsToken: return !text;
+    case ts.SyntaxKind.LessThanToken: case ts.SyntaxKind.LessThanEqualsToken: return left || !text;
+    case ts.SyntaxKind.GreaterThanToken: case ts.SyntaxKind.GreaterThanEqualsToken: return !left || !text;
+    default: return false;
+  }
+}
+
+/** Whether `s[i]` reads its undefined past the end in its direct uses. SCRIPTC_EXACT_STRING_INDEX=1, native code only, until it is measured. */
+export const exactStringIndex = (): boolean => process.env["SCRIPTC_EXACT_STRING_INDEX"] === "1" && llvmLaneTarget();
+
+/** `s[i] <= "9"`: the code units compared as numbers, where a missing one is NaN and below nothing, as undefined is. Null for
+ * any other comparison. */
+export function lowerUnitRelation(lowerer: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc): IrExpr | null {
+  const op = ({ [ts.SyntaxKind.LessThanToken]: "<", [ts.SyntaxKind.LessThanEqualsToken]: "<=", [ts.SyntaxKind.GreaterThanToken]: ">", [ts.SyntaxKind.GreaterThanEqualsToken]: ">=" } as const)[expr.operatorToken.kind as number];
+  if (!op || !exactStringIndex()) return null;
+  const left = ts.isElementAccessExpression(expr.left), read = left ? expr.left : expr.right, text = left ? expr.right : expr.left;
+  if (!ts.isElementAccessExpression(read) || read.questionDotToken || !ts.isStringLiteral(text) || text.text.length !== 1 ||
+      lowerer.mapTypeOf(lowerer.typeOf(read.expression))?.kind !== "string" || lowerer.mapTypeOf(lowerer.typeOf(read.argumentExpression))?.kind !== "f64") return null;
+  const receiver = lowerer.maybeNarrow(lowerer.lowerExpr(read.expression), read.expression), index = lowerer.lowerExpr(read.argumentExpression);
+  if (receiver.type.kind !== "string" || index.type.kind !== "f64") return null;
+  const unit: IrExpr = { kind: "strIntrinsic", method: "charCodeAt", receiver, args: [index], type: F64, loc }, code = numLit(text.text.charCodeAt(0), loc);
+  return { kind: "bin", op, left: left ? unit : code, right: left ? code : unit, type: BOOL, loc };
+}
 
 /** A number-keyed string property read whose declared result includes
  * undefined. Unlike charAt, property lookup does not truncate fractions or

@@ -59,8 +59,8 @@ ScrDyn *scr_dyn_native_namespace_value(ScrDyn *members, const char *id, size_t i
 }
 
 ScrDyn *scr_dyn_native_symbol_ctor_value(ScrDyn *call, ScrDyn *for_fn, ScrDyn *key_for) {
-  static const char *const well_known[] = { "asyncIterator", "hasInstance", "isConcatSpreadable", "iterator", "match",
-    "matchAll", "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables" };
+  static const char *const well_known[] = { "asyncDispose", "asyncIterator", "dispose", "hasInstance", "isConcatSpreadable",
+    "iterator", "match", "matchAll", "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables" };
   scr_native_define(call, scr_native_string_key("for"), scr_dyn_retain(for_fn), false);
   scr_native_define(call, scr_native_string_key("keyFor"), scr_dyn_retain(key_for), false);
   ScrDyn *prototype = scr_dyn_new_obj();

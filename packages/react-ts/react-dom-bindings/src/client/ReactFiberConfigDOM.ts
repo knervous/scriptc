@@ -109,7 +109,8 @@ export type HostContextDev = {
 type HostContextProd = HostContextNamespace;
 export type HostContext = HostContextProd;
 export type ChildSet = undefined; // Unused
-export type TimeoutHandle = number;
+// What setTimeout answers in the program's types: a number with the DOM's, a Timeout where @types/node is in the program too.
+export type TimeoutHandle = ReturnType<typeof setTimeout>;
 export type NoTimeout = -1;
 export type RendererInspectionConfig = Readonly<Record<any, any>>;
 export type TransitionStatus = FormStatus;

@@ -81,6 +81,10 @@ export const dynSignatures = defineLibFnSignatures({
    * that is not a compiled class selects a slot only by coincidence, and
    * that slot's exact key guards are false for it. */
   "dyn.classValueHash": { argTypes: [DYN, F64], result: F64 },
+  /** Whether the program's table of constructors has the class value, and `new` of it with an array of arguments
+   * (backend/llvm/constructor-table.ts, which writes both). */
+  "dyn.constructorTabled": { argTypes: [DYN], result: BOOL },
+  "dyn.constructTabled": { argTypes: [DYN, DYN], result: DYN },
   /** Destructuring pack over a dyn source — `const [a, b] = d`, a
    * destructured dyn callback param (args: the source and the STATIC
    * TypeError spelling, "" when the source has none — both borrowed;
@@ -158,6 +162,9 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.nativeRegexIs": { argTypes: [DYN], result: BOOL },
   /** Whether a dyn value is a compiled typed array of the element kind named (backend/wgsl/loop-twins.ts's guard). */
   "dyn.rawTypedIs": { argTypes: [DYN, STRING], result: BOOL },
+  /** A compiled class instance (its dynFrom) as the dyn value the class helpers read: on the engine model its own ref,
+   * not its page facade, which their class arms would not match; the value itself on every other model. */
+  "dyn.classSelf": { argTypes: [DYN], result: DYN },
   /** toString() on a checked-dynamic receiver: runtime kind dispatch
    * (bytes decode per the literal encoding — utf8 default; strings,
    * numbers, booleans, arrays, objects answer JS-exactly; undefined and
@@ -217,6 +224,13 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.typeof": { argTypes: [DYN], result: STRING },
   /** A page subclass of a page constructor over a compiled constructor body (page-class-base.ts): (base, init, name). */
   "js.pageSubclass": { argTypes: [DYN, DYN, STRING], result: DYN },
+  // `super.name(...args)` in a method of such a class: the base's member, called on `this` (base, this, name, args).
+  "js.pageSuper": { argTypes: [DYN, DYN, DYN, DYN], result: DYN },
+  /** The same over a base that can be the language's Map or Set (page-class-base.ts): a real collection with the class's
+   * prototype in front (scr_page_subclass.c), as js.pageSubclass otherwise. */
+  "js.builtinSubclass": { argTypes: [DYN, DYN, STRING], result: DYN },
+  // `super.name(...args)` in such a class: over Map or Set, the collection's own method, else as js.pageSuper.
+  "js.builtinSuper": { argTypes: [DYN, DYN, DYN, DYN], result: DYN },
   /** Object.prototype.toString.call on a checked-dynamic value. */
   "dyn.objectTag": { argTypes: [DYN], result: STRING },
   // Builtin functions read as values: validateString under Node's argument
@@ -265,6 +279,8 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.compare": { argTypes: [DYN, DYN, STRING], result: BOOL },
   "dyn.bitwise": { argTypes: [DYN, DYN, STRING], result: DYN },
   "dyn.proxyNew": { argTypes: [DYN, DYN], result: DYN },
+  // What a Proxy of a Proxy … stands for, up to one whose handler has the named trap ("": all of them); any other value itself.
+  "dyn.unproxied": { argTypes: [DYN, STRING], result: DYN },
   /** `key in globalThis`: the host-global check, then the global object's
    * presence answer: the program's own global properties, then the names
    * Node's global object has (lower-global-value.ts
@@ -424,6 +440,13 @@ export const dynSignatures = defineLibFnSignatures({
    * string key as a default data property when absent, answering false
    * (nothing changed) when the bag needs the general defineProperty path. */
   "dyn.bagCreateField": { argTypes: [DYN, STRING], result: BOOL },
+  /** A class instance's declared field by its name, through the class's field table (backend/llvm/field-tables.ts; the LLVM
+   * lane, instances boxed under their own class), which answers for the untyped fields. Get: the value in the field's slot,
+   * undefined for any other name. Has: whether the name is such a field. Set: 0 when it is none, 1 stored, 2 stored and the
+   * instance's bag does not know the field yet. */
+  "dyn.classFieldGet": { argTypes: [DYN, STRING], result: DYN },
+  "dyn.classFieldHas": { argTypes: [DYN, STRING], result: BOOL },
+  "dyn.classFieldSet": { argTypes: [DYN, STRING, DYN], result: F64 },
   /** A new property bag, marked as a class instance's: a delete from it sets dyn.bagDeleted's flag (the LLVM lane). */
   "dyn.classBag": { argTypes: [DYN], result: DYN },
   "dyn.bagSet": { argTypes: [DYN, STRING, DYN, DYN], result: VOID },
@@ -529,6 +552,12 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.isTypedRecord": { argTypes: [DYN], result: BOOL },
 // Whether a delete has removed a property of a compiled object (WasmGC: class field presence then consults the bag).
 "dyn.bagDeleted": { argTypes: [], result: BOOL },
+// LLVM lane, the redefined-members guard (frontend/lowering/redefined-members.ts): the epoch the runtime advances whenever a
+// member of a marked prototype view changes, the mark (the view, once built and its members' first functions read), and the
+// count of a member's questions (SCRIPTC_GUARD_STATS=1 prints it at exit).
+"dyn.prototypeEpoch": { argTypes: [], result: F64 },
+"dyn.guardPrototype": { argTypes: [DYN], result: VOID },
+"dyn.guardAsked": { argTypes: [], result: VOID },
 // Whether a configurable defined property of the name (a string literal) has been redefined or deleted on any object
 // (WasmGC, SCRIPTC_WASMGC_DEFINED_CONFIGURABLE: its slot copies are then stale and reads consult the bag).
 "dyn.definedChanged": { argTypes: [STRING], result: BOOL },

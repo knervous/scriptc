@@ -16,7 +16,7 @@ import { remapUnionDiscriminant } from "./union-discriminants.js";
 
 import { isJsSourceFile, isNodeTypesPath } from "./program.js";
 import { fallbackDtsPath } from "./dts-paths.js";
-import { functionCanReturnUndefined } from "./function-completion.js";
+import { asyncReturnsEmpty, functionCanReturnUndefined } from "./function-completion.js";
 import { accessorSlotProp, recordTextCodecClass } from "../ir/ir.js";
 // typeKey moved to ir/ir.ts (the backend needs it too, for per-type
 // helper interning); re-exported here so frontend call sites keep their
@@ -1152,11 +1152,20 @@ export interface TypeMapperCtx {
   shapes: ShapeRegistry;
   unions: UnionRegistry;
   classNamer: ClassNamer;
+  /** Whether a class expression is a class over a page constructor or a built-in collection (page-class-base.ts): no
+   * program class, so its instances and its value are untyped. */
+  pageClass?: (decl: ts.ClassExpression) => boolean;
   resolveTypeParam?: TypeParamResolver;
   /** The ts-level twin of resolveTypeParam (bound CHECKER types), consulted
    * only where literal identity matters — indexed accesses (`T[K]`) inside
    * generic bodies whose K is bound to a literal key. */
   resolveTypeParamTs?: TypeParamTsResolver;
+  /** Whether a class can have no instances, so that its type only describes objects (twin-classes.ts). */
+  hasNoInstances?: (decl: ts.ClassLikeDeclaration) => boolean;
+  /** Whether a class's type also stands for plain objects with its fields, so that it is untyped (twin-classes.ts). */
+  takesPlainObjects?: (decl: ts.ClassLikeDeclaration) => boolean;
+  /** The class whose instances a class's type stands for (twin-classes.ts). */
+  instancesOf?: (decl: ts.ClassLikeDeclaration) => ts.ClassLikeDeclaration;
   /** A record member's type with the null or undefined the program stores in it past its declared type (null-slots.ts). */
   heldMember?: (member: ts.Symbol, type: IrType) => IrType;
   /** GENERIC program classes (monomorphization by flow): the mapping of a
@@ -1291,15 +1300,20 @@ function genChannels(
   return { yieldT, retT, nextT };
 }
 
-/** The type of a generator declared to return `Iterable<T>` or `Iterator<T>`: it yields T, and returns a value only when its body does. */
-export function declaredIterableGenerator(t: ts.Type, returnsValue: boolean, ctx: TypeMapperCtx): IrType | null {
-  const symbol = t.getSymbol();
-  if (!symbol || !["Iterable", "Iterator", "IteratorObject"].includes(symbol.name) ||
+const ITERABLES = ["Iterable", "Iterator", "IteratorObject", "ArrayIterator", "MapIterator", "SetIterator", "StringIterator"];
+const ASYNC_ITERABLES = ["AsyncIterable", "AsyncIterator", "AsyncIterableIterator", "AsyncIteratorObject"];
+
+/** The type of a generator declared to return `Iterable<T>` or `Iterator<T>` (an async one: `AsyncIterable<T>` and so on):
+ * it yields T, and returns a value only when its body does. */
+export function declaredIterableGenerator(t: ts.Type, returnsValue: boolean, ctx: TypeMapperCtx, isAsync = false): IrType | null {
+  const symbol = t.getSymbol(), kind = { kind: "generator" as const, ...(isAsync ? { async: true as const } : {}) };
+  if (!symbol || !(isAsync ? ASYNC_ITERABLES : ITERABLES).includes(symbol.name) ||
       !ctx.checker.declarationsOf(symbol).some((d) => ts.isInterfaceDeclaration(d) && ctx.isStdlibFile(d.getSourceFile()))) return null;
   const channels = genChannels(ctx.checker.getTypeArguments(t as ts.TypeReference)[0], undefined, undefined, ctx);
   if (!channels) return null;
-  const value = returnsValue ? { yieldT: DYN, retT: DYN, nextT: channels.nextT } : channels;
-  return genResultRecord(value.yieldT, value.retT, ctx.shapes, ctx.unions) ? { kind: "generator", ...value } : null;
+  const untyped = { yieldT: DYN, retT: DYN, nextT: channels.nextT }, value = returnsValue ? untyped : channels;
+  // (A page value has no result record of its own.)
+  return genResultRecord(value.yieldT, value.retT, ctx.shapes, ctx.unions) ? { ...kind, ...value } : tsUntyped() ? { ...kind, ...untyped } : null;
 }
 
 /** SELF-REFERENTIAL types recurse through mapType with no structural floor:
@@ -1353,8 +1367,13 @@ function closeFrame(frame: OpenFrame, registry: ShapeRegistry | UnionRegistry, t
  * memoizable wherever it was asked. */
 export function contextResolutionCount(): number { return contextResolutions; }
 
-export function noteContextResolution(): void {
+/** How often a type parameter bound to ERASED was resolved. */
+export function erasedParamCount(): number { return erasedParams; }
+
+/** A remembered answer that resolved a type parameter when it was made (`erased`: one bound to ERASED). */
+export function noteContextResolution(erased = false): void {
   contextResolutions++;
+  if (erased) erasedParams++;
 }
 
 /** Runs `fn` without its context-sensitive resolutions counting against the
@@ -1362,11 +1381,13 @@ export function noteContextResolution(): void {
  * arms (on the scan's own mapper, and the arms' own types) in the middle of
  * whatever frame maps that type, and those mappings are not the frame's. */
 export function isolatedFromContext<T>(fn: () => T): T {
-  const saved = contextResolutions;
+  const saved = contextResolutions, unbound = unboundParams, deep = tooDeep;
   try {
     return fn();
   } finally {
     contextResolutions = saved;
+    unboundParams = unbound;
+    tooDeep = deep;
   }
 }
 
@@ -1422,12 +1443,60 @@ function declaresOnlyTypes(sf: ts.SourceFile): boolean {
   return only;
 }
 
+/** A declaration in a project's own `declare namespace api { ... }` (a `.d.ts` that describes what the program hands out, or
+ * a page global): its values may be either's. */
+function inProjectNamespace(declaration: ts.Node): boolean {
+  if (/[\\/]node_modules[\\/]/.test(declaration.getSourceFile().fileName)) return false;
+  for (let node: ts.Node | undefined = declaration; node; node = node.parent) if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) && node.name.text !== "global") return true;
+  return false;
+}
+
+/** `get store(): Store` in an interface or a type (experimentalTsUntyped): a readonly property, which plain data, a literal's
+ * getter (an arm of its own) and a class's all satisfy. */
+function isDeclaredGetter(member: ts.Symbol, checker: ts.TypeChecker): boolean {
+  const declarations = checker.declarationsOf(member);
+  return declarations.some((d) => ts.isGetAccessorDeclaration(d)) && declarations.every((d) => d.parent !== undefined && (ts.isInterfaceDeclaration(d.parent) || ts.isTypeLiteralNode(d.parent)));
+}
+
+/** `{ toString(): string }`: only members that every value has, so a string, a number or any instance is one. Also the type of
+ * a literal `{}`: the checker gives it to a function that returns `5`, `[]` or `{}`. */
+function describesAnything(type: ts.Type, ctx: TypeMapperCtx): boolean {
+  if (!type.isObjectType() || ((type.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class) !== 0) return false;
+  const members = ctx.checker.getPropertiesOfType(type);
+  return (members.length > 0 || ((type.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral) !== 0) && members.every((member) => /^(toString|toLocaleString|valueOf)$/.test(member.name)) &&
+    ctx.checker.getConstructSignatures(type).length === 0 && ctx.checker.getIndexInfosOfType(type).length === 0;
+}
+
+/** A callback's `map: Map<K, V>` in a class that implements Map: the class passes itself, which is no built-in map. */
+function standsForCollection(param: ts.Symbol, ctx: TypeMapperCtx): boolean {
+  const decl = ctx.checker.declarationsOf(param).find(ts.isParameter), named = decl?.type;
+  if (!named || !ts.isTypeReferenceNode(named) || !ts.isIdentifier(named.typeName)) return false;
+  const { text } = named.typeName;
+  if (!/^(Readonly)?(Map|Set)$|^Weak(Map|Set)$/.test(text) || !ctx.isStdlibFile?.(ctx.checker.declarationsOf(ctx.checker.getSymbolAtLocation(named.typeName)!)[0]!.getSourceFile())) return false;
+  for (let node: ts.Node | undefined = decl!.parent; node; node = node.parent) {
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) return node.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ImplementsKeyword &&
+      clause.types.some((t) => ts.isIdentifier(t.expression) && t.expression.text.replace("Readonly", "") === text.replace("Readonly", ""))) ?? false;
+  }
+  return false;
+}
+
 /** What holds page values together with the program's own (`(string | Node)[]`, `Record<string, HTMLElement>`): the page,
  * or where the page has no engine to hold the program's values, an untyped value. */
 const pageMix = (): IrType => tsUntyped() ? DYN : JSVAL;
 
 function unionWithPage(union: ts.UnionType, ctx: TypeMapperCtx): IrType {
   return tsUntyped() && ts.constituentTypes(union).some((part) => (part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null)) === 0 && mapType(part, ctx)?.kind !== "jsval") ? DYN : JSVAL;
+}
+
+/** Functions with different numbers of parameters in one union (`((r: R) => boolean) | ((r: R, level: number) => boolean)`):
+ * the program tells them apart by `length`, and calls each with its own number of arguments. */
+function callablesDiffer(union: ts.UnionType, ctx: TypeMapperCtx): boolean {
+  const counts = new Set<number>();
+  for (const part of ts.constituentTypes(union)) {
+    const signatures = part.flags & ts.TypeFlags.Object ? ctx.checker.getCallSignatures(part) : [];
+    if (signatures.length === 1) counts.add(signatures[0]!.getParameters().length);
+  }
+  return counts.size > 1;
 }
 
 /** The type of a slot whose declared type has no layout (experimentalTsUntyped): untyped, or null while a type parameter
@@ -1472,8 +1541,9 @@ export function mapType(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   try {
     if (DEBUG_MAPCOUNT) debugMapCount(type, ctx, memoKey !== null, topLevel);
     let mapped = mapTypeInner(type, ctx);
-    if (mapped?.kind === "record" && ctx.armsFor) mapped = ctx.armsFor(type, mapped);
+    // (Also an interface with one class: its arms are not known yet while classes are collected.)
     if (erasedParams !== erasedAtEntry && mapped?.kind !== "object") mapped = DYN;
+    if (mapped?.kind === "record" && ctx.armsFor) mapped = ctx.armsFor(type, mapped);
     if (!mapped && process.env.SCRIPTC_DEBUG_NULLSTACK && ctx.checker.typeToString(type) === process.env.SCRIPTC_DEBUG_NULLSTACK && !nullStackShown) {
       nullStackShown = true;
       console.error(`NULLSTACK ${process.env.SCRIPTC_DEBUG_NULLSTACK}`);
@@ -1505,6 +1575,14 @@ export function mapType(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   }
 }
 
+/** `interface Edit { range: Range }` beside `abstract class Edit { static ... }`: the class only holds functions about the
+ * interface, so no value of the type is an instance of it. */
+function namesAnInterface(decl: ts.ClassLikeDeclaration, symbol: ts.Symbol, checker: TypeMapperCtx["checker"]): boolean {
+  const has = (node: ts.Node, kind: ts.SyntaxKind): boolean => (node as ts.ClassLikeDeclaration).modifiers?.some((m) => m.kind === kind) === true;
+  return has(decl, ts.SyntaxKind.AbstractKeyword) && !decl.heritageClauses && decl.members.every((m) => has(m, ts.SyntaxKind.StaticKeyword)) &&
+    checker.declarationsOf(symbol).some(ts.isInterfaceDeclaration);
+}
+
 /** Local class types need the enclosing specialization's registered layout.
  * Static-block classes are sent through the same hook for an explicit fence. */
 function classExprNeedsContext(decl: ts.ClassLikeDeclaration): boolean {
@@ -1512,6 +1590,17 @@ function classExprNeedsContext(decl: ts.ClassLikeDeclaration): boolean {
     if (ts.isFunctionLike(p) || ts.isClassStaticBlockDeclaration(p)) return true;
   }
   return false;
+}
+
+function requiredClass(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const alias = type.getAliasSymbol();
+  let source = alias?.name === "Required" ? type.getAliasTypeArguments()[0] : undefined;
+  for (const declaration of alias && !source ? ctx.checker.declarationsOf(alias) : []) {
+    const node = ts.isTypeAliasDeclaration(declaration) && !declaration.typeParameters ? declaration.type : undefined;
+    if (node && ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && node.typeName.text === "Required" && node.typeArguments?.length === 1) source = ctx.checker.getTypeFromTypeNode(node.typeArguments[0]!);
+  }
+  const mapped = source && ((source.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class) !== 0 ? mapType(source, ctx) : null;
+  return mapped?.kind === "object" ? mapped : null;
 }
 
 /** Type aliases that only add readonly (recursively): runtime-identical to their argument. */
@@ -1624,12 +1713,20 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // keeps symbolic inside the body. Two resolvers, tried in order: the
     // structural read against the record binding, then the bound-checker
     // route for a K naming one concrete key (mapBoundIndexedAccess).
-    const viaIndexed = mapGenericIndexedAccess(type, ctx) ?? mapBoundIndexedAccess(type, ctx);
+    const viaIndexed = mapGenericIndexedAccess(type, ctx) ?? mapBoundIndexedAccess(type, ctx) ?? mapMemberByText(type, ctx);
     if (viaIndexed !== null) {
       contextResolutions++;
       return viaIndexed;
     }
   }
+  if (tsUntyped() && type.isConditionalType()) return mapBothBranches(type, ctx);
+  if (tsUntyped() && isMappedShape(type)) {
+    const untyped = untypedMappedType(type, ctx);
+    if (untyped !== undefined) return untyped;
+  }
+  // (`NonNullable<T extends Option<infer R> ? R : never>`)
+  if (tsUntyped() && type.isIntersectionType() && ts.constituentTypes(type).some((part) => part.isConditionalType() && mapBothBranches(part, ctx)?.kind === "dyn")) return DYN;
+  if (tsUntyped() && type.isIntersectionType() && ts.constituentTypes(type).some((part) => isMappedShape(part) && untypedMappedType(part, ctx)?.kind === "dyn")) return DYN;
   const widened = checker.getBaseTypeOfLiteralType(type);
   const flags = widened.flags;
 
@@ -1754,7 +1851,12 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // cheapest slot. Return positions never reach here (declaredReturnType
   // and the signature branches map never returns to VOID first), and
   // construction sites cannot exist (nothing has type never to feed them).
-  if (flags & ts.TypeFlags.Never) return F64;
+  // experimentalTsUntyped: they can. A non-null assertion on undefined is a
+  // `never` that TypeScript infers type arguments from (VS Code's AsyncDataTree
+  // builds its root with `createAsyncDataTreeNode({ element: undefined!, ... })`,
+  // a `createAsyncDataTreeNode<never, never>`), and the node it makes holds the
+  // tree's input and children later: such a slot holds any value.
+  if (flags & ts.TypeFlags.Never) return tsUntyped() ? DYN : F64;
   // `unknown` is a VALUE with a runtime representation (the dyn JSON dyn —
   // JSON.parse results and unknown-typed locals/params/returns).
   if (flags & ts.TypeFlags.Unknown) return DYN;
@@ -1852,6 +1954,11 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         checker.declarationsOf(alias).some((d) => ts.isTypeAliasDeclaration(d) && ctx.isStdlibFile(d.getSourceFile())) &&
         mapTypeInner(args[0]!, ctx)?.kind === "jsval") return JSVAL;
   }
+  // experimentalTsUntyped: `type StrictItem = Required<Item>` of a program class: the same instance, after its optional fields are set.
+  if (tsUntyped()) {
+    const instance = requiredClass(widened, ctx);
+    if (instance) return instance;
+  }
   const npmSym = widened.getAliasSymbol() ?? widened.getSymbol();
   const npmDecls = npmSym ? checker.declarationsOf(npmSym) : undefined;
   // Browser target: a type the DOM library declares is the page's own (an
@@ -1881,7 +1988,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       return sf.isDeclarationFile && !ctx.isStdlibFile(sf) && !ctx.isExternalTypeFile(sf) && !(tsUntyped() && declaresOnlyTypes(sf));
     })
   ) {
-    return ctx.dynamic ? JSVAL : null;
+    return !ctx.dynamic ? null : tsUntyped() && npmDecls.every(inProjectNamespace) ? DYN : JSVAL;
   }
   // Module NAMESPACE types (`typeof import("./x.mjs")`) were claimed at
   // the top by moduleNamespaceId when they name a compiled source module
@@ -2033,6 +2140,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   if (widened.isIntersectionType()) {
     const brandedPrimitive = mapBrandedPrimitiveIntersection(widened, ctx);
     if (brandedPrimitive) return brandedPrimitive;
+    // `T & object`, after `typeof value === "object"`: a `T`. `C & {}`, the NonNullable of a conditional type: a `C`.
+    const parts = tsUntyped() ? ts.constituentTypes(widened) : [], open = parts.some((part) => part.isConditionalType());
+    const named = parts.filter((part) => (part.flags & ts.TypeFlags.NonPrimitive) === 0 && !(open && (part.flags & ts.TypeFlags.Object) !== 0 && checker.typeToString(part) === "{}"));
+    if (named.length === 1 && parts.length > 1) return mapType(named[0]!, ctx);
   }
   // REFINED handle intersections — @types/node's idioms: `ServerResponse<
   // IncomingMessage> & { req: IncomingMessage }` (RequestListener's
@@ -2092,6 +2203,11 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // signatures names its static side, mapped to classval below.
   const widenedSym = widened.getSymbol();
   const classDecl = widenedSym ? checker.valueDeclarationOf(widenedSym) : undefined;
+  if (tsUntyped() && classDecl && (ts.isClassDeclaration(classDecl) || ts.isClassExpression(classDecl)) && checker.getConstructSignatures(widened).length === 0 &&
+      ctx.takesPlainObjects?.(classDecl)) return DYN;
+  // A class over a page constructor or a built-in collection: its instances are the page's (or the runtime's) own
+  // objects, and its value a page subclass, both untyped.
+  if (classDecl && ts.isClassExpression(classDecl) && ctx.pageClass?.(classDecl)) return DYN;
   if (
     classDecl &&
     (ts.isClassDeclaration(classDecl) || ts.isClassExpression(classDecl)) &&
@@ -2099,7 +2215,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // {}` — classNamer spells them "%anon" (unique per file), the same
     // name their collection registered.
     !classDecl.getSourceFile().isDeclarationFile &&
-    checker.getConstructSignatures(widened).length === 0
+    checker.getConstructSignatures(widened).length === 0 &&
+    !(tsUntyped() && (namesAnInterface(classDecl, widenedSym!, checker) || ctx.hasNoInstances?.(classDecl)))
   ) {
     // Declared OUTSIDE the lowered program (reached through the type world
     // alone — jsdoc `typeof import()` over a never-required module): the
@@ -2136,7 +2253,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       if (instance !== null && !tsUntyped()) contextResolutions++;
       return instance;
     }
-    return { kind: "object", className: classNamer(classDecl) };
+    return { kind: "object", className: classNamer(ctx.instancesOf?.(classDecl) ?? classDecl) };
   }
   // The class STATIC side (`typeof C` — the class name as a value): the
   // same symbol WITH its construct signatures. Program classes only; lib
@@ -2194,13 +2311,16 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   {
     const ctorSigs = checker.getConstructSignatures(widened);
     if (ctorSigs.length === 1 && checker.getCallSignatures(widened).length === 0) {
-      const inst = mapType(checker.getReturnTypeOfSignature(ctorSigs[0]!), ctx);
+      const made = checker.getReturnTypeOfSignature(ctorSigs[0]!), inst = mapType(made, ctx);
       if (
         inst?.kind === "object" &&
         !RUNTIME_ERROR_CLASSES.has(inst.className) &&
         inst.className !== RUNTIME_EMITTER_CLASS &&
         !RUNTIME_STREAM_CLASSES.has(inst.className)
       ) {
+        // A class below T may take other arguments than T's own constructor: `new ctor()` runs as untyped code does. (An
+        // instantiation stays typed: untyped code would make the untyped one.)
+        if (tsUntyped() && !(made.isTypeReference() && checker.getTypeArguments(made).length > 0)) return DYN;
         return { kind: "classval", className: inst.className };
       }
     }
@@ -3093,6 +3213,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // checked iterator protocol and checks each element to the loop
   // variable's type T. The call site boxes its concrete argument.
   if (isStdlibInterface("Iterable")) return DYN;
+  // (And what `for await` walks: an async generator, a class, or an object with the method.)
+  if (tsUntyped() && ASYNC_ITERABLES.some(isStdlibInterface)) return DYN;
+  // (And `keys(): IterableIterator<K> { return this.map.keys(); }`: the iterator of a Map, a Set or a list is no generator.)
+  if (tsUntyped() && isStdlibInterface("IterableIterator")) return DYN;
   // Generator<T, TReturn, TNext>, AsyncGenerator<T, TReturn, TNext> (and
   // the lib's IterableIterator<T, ...>, the older sync annotation spelling):
   // the generator kind. Channel normalization keeps the runtime honest:
@@ -3516,14 +3640,19 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (!ctx.dynamic && checker.getCallSignatures(widened).length > 0 &&
         checker.getPropertiesOfType(widened).length > 0) return DYN;
   }
+  if (tsUntyped() && widened.isUnionType() && callablesDiffer(widened, ctx)) return DYN;
   const callSigs = checker.getCallSignatures(widened);
+  if (tsUntyped() && callSigs.length === 0 && describesAnything(widened, ctx)) return DYN;
   if (callSigs.length > 1) {
     const merged = mergedOverloadMethod(callSigs, ctx);
     if (merged) return merged;
+    // Any other overloaded function as a value is an untyped one under the untyped fallback.
+    if (tsUntyped() && checker.getConstructSignatures(widened).length === 0 && checker.getPropertiesOfType(widened).length === 0) return DYN;
   }
   if (callSigs.length === 1) {
     const sig = callSigs[0]!;
-    if (sig.getTypeParameters().length) return null;
+    // A function value that keeps its type parameters is an untyped function under the untyped fallback.
+    if (sig.getTypeParameters().length) return tsUntyped() ? DYN : null;
     // A SYNTHESIZED rest param (tsc's JS inference for a function body
     // reading `arguments` — `(...args: any[]) => any` whose args symbol
     // has no declaration): the dotDotDot check below can't see it, and a
@@ -3559,7 +3688,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         decl !== undefined &&
         ts.isParameter(decl) &&
         (decl.questionToken !== undefined || decl.initializer !== undefined);
-      let pt = mapPiece(checker.getTypeOfSymbol(p), ctx);
+      let pt = tsUntyped() && standsForCollection(p, ctx) ? DYN : mapPiece(checker.getTypeOfSymbol(p), ctx);
       if (decl && ts.isParameter(decl) && ts.isSetAccessorDeclaration(decl.parent) && isJsSourceFile(decl.getSourceFile())) pt = DYN;
       // An inferred JavaScript binding pattern consumes an iterable; it
       // does not require the caller's array to have exactly this length.
@@ -3585,6 +3714,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         if (!armed) return null;
         pt = armed;
       }
+      const positions = rest && tsUntyped() ? tuplePositions(checker.getTypeOfSymbol(p), ctx) : null;
+      if (positions) { params.push(...positions); continue; }
       if (!pt) return null;
       if (rest) {
         // `...args: any` (a TypeScript rest annotated any): the legacy variadic dyn form, like an unannotated JS rest.
@@ -3627,6 +3758,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (sigDecl && ts.isFunctionLike(sigDecl) && isJsSourceFile(sigDecl.getSourceFile()) && !sigDecl.type &&
         !jsDocTagged(/@returns?\b/, sigDecl.getSourceFile().text.slice(sigDecl.pos, sigDecl.getStart())) &&
         (ret?.kind === "date" || ret?.kind === "union" && ctx.unions.get(ret.unionId)?.arms.some((arm) => arm.kind === "func"))) ret = DYN;
+    if (ret?.kind === "promise" && sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && asyncReturnsEmpty(sigDecl)) ret = { ...ret, inner: withUndefinedArm(ret.inner, ctx.unions) ?? DYN };
     if (ret && sigDecl && isJsSourceFile(sigDecl.getSourceFile()) && functionCanReturnUndefined(sigDecl)) ret = withUndefinedArm(ret, ctx.unions) ?? ret;
     // SCRIPTC_JS_SPECULATIVE_TYPES=1: declaredReturnType's rule, so a callable value and its body agree.
     if (ret && sigDecl && ts.isFunctionLike(sigDecl)) ret = jsSpeculativeReturn(surelyKindsFor(checker), sigDecl, ret, (id) => ctx.unions.get(id)?.arms) ?? ret;
@@ -3763,6 +3895,9 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         // TypeScript's client can retain impossible intersections in a
         // distributed union. They have no inhabitants and no runtime tag.
         if (checker.isNeverType(part)) continue;
+        // `(string | Title) & Title` is `(string & Title) | Title` to the checker, where Title alone says as much.
+        if (tsUntyped() && part.isIntersectionType() && ts.constituentTypes(part).some((own) => ts.constituentTypes(widened).includes(own)) &&
+            ts.constituentTypes(part).some((own) => (own.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) !== 0)) continue;
         // A `void` PART is inhabited only by undefined (`Promise<void> |
         // void` return types, `string | void`): it becomes the undefinedT
         // unit arm, exactly like an undefined part — the value either
@@ -4314,6 +4449,95 @@ function mapBoundIndexedAccess(type: ts.Type, ctx: TypeMapperCtx): IrType | null
   const prop = checker.getPropertyOfType(objT, key);
   if (!prop) return null;
   return mapType(checker.getTypeOfSymbol(prop), ctx);
+}
+
+const memberTypes = new WeakMap<ts.Type, IrType>();
+/** `M[K]` in a generic class whose K is known only as text (the class has one instance for every key), under
+ * experimentalTsUntyped: the type all members of M share, or an untyped value. */
+function mapMemberByText(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  if (!tsUntyped() || !type.isIndexedAccessType()) return null;
+  const bound = (t: ts.Type | undefined): boolean => t !== undefined && ((t.flags & ts.TypeFlags.Instantiable) === 0 ||
+    ((t.flags & ts.TypeFlags.TypeParameter) !== 0 ? ctx.resolveTypeParam?.(t) != null : t.isIndexType() && bound(t.getTarget())));
+  const obj = type.getObjectType();
+  if (obj === undefined || !bound(obj) || !bound(type.getIndexType())) return null;
+  if ((obj.flags & ts.TypeFlags.Instantiable) !== 0) return DYN;
+  const known = memberTypes.get(obj);
+  if (known) return known;
+  const before = contextResolutions, references = backReferences;
+  let shared: IrType | null = null;
+  for (const member of ctx.checker.getPropertiesOfType(obj)) {
+    const mapped = mapType(ctx.checker.getTypeOfSymbol(member), ctx);
+    if (!mapped || (shared && !typeEquals(shared, mapped))) { shared = DYN; break; }
+    shared = mapped;
+  }
+  const answer = shared ?? DYN;
+  if (contextResolutions === before && backReferences === references) memberTypes.set(obj, answer);
+  return answer;
+}
+
+/** `(...args: [a: A, b?: B]) => R` takes its arguments as `(a: A, b?: B) => R` does. Null when a position has no type here. */
+function tuplePositions(type: ts.Type, ctx: TypeMapperCtx): IrType[] | null {
+  if (!ctx.checker.isTupleType(type)) return null;
+  const ref = type as ts.TupleTypeReference, args = ctx.checker.getTypeArguments(ref);
+  const flags = (ref.elementFlags as ts.ElementFlags[] | undefined) ?? (ref.getTarget() as ts.TupleType | undefined)?.elementFlags as ts.ElementFlags[] | undefined;
+  if (args.length === 0) return [];
+  if (!flags || flags.some((f) => (f & (ts.ElementFlags.Required | ts.ElementFlags.Optional)) === 0)) return null;
+  const types = args.map((arg, i) => {
+    const mapped = mapPiece(arg, ctx);
+    return mapped?.kind === "void" ? DYN : mapped && (flags[i]! & ts.ElementFlags.Optional) !== 0 && mapped.kind !== "dyn" && mapped.kind !== "jsval" ? withUndefinedArm(mapped, ctx.unions) : mapped;
+  });
+  return types.every((t): t is IrType => t !== null) ? types : null;
+}
+
+/** Whether a type still depends on a type parameter, and if that has a binding here: `T["requests"]`, `keyof T`. */
+function openIn(type: ts.Type | undefined, ctx: TypeMapperCtx, depth = 0): "bound" | "unbound" | null {
+  if (!type || depth > 5) return null;
+  if (type.isTypeParameter()) return ctx.resolveTypeParam?.(type) ? "bound" : "unbound";
+  if (type.isIndexType()) return openIn(type.getTarget(), ctx, depth + 1);
+  if (type.isIndexedAccessType()) return openIn(type.getObjectType(), ctx, depth + 1) ?? openIn(type.getIndexType(), ctx, depth + 1);
+  if (type.isConditionalType()) return openIn(type.getCheckType(), ctx, depth + 1);
+  const parts = type.isUnionType() || type.isIntersectionType() ? ts.constituentTypes(type)
+    : type.getAliasSymbol() ? type.getAliasTypeArguments() : type.isTypeReference() ? ctx.checker.getTypeArguments(type as ts.TypeReference) : [];
+  const open = parts.map((part) => openIn(part, ctx, depth + 1));
+  return open.find((part) => part === "unbound") ?? open.find((part) => part !== null) ?? null;
+}
+
+/** A mapped type of the program's own (experimentalTsUntyped) that a generic body leaves open (`{ [K in keyof T]: ReturnType<T[K]> }`),
+ * or that describes a class by its members (`Proxied<Worker>`: the instance itself or a Proxy stands for it): an untyped value.
+ * Undefined for any other. */
+function untypedMappedType(type: ts.Type, ctx: TypeMapperCtx): IrType | null | undefined {
+  const { checker } = ctx, alias = type.getAliasSymbol(), symbol = type.getSymbol();
+  const node = symbol && checker.declarationsOf(symbol).find(ts.isMappedTypeNode);
+  if (!node || !ctx.isProgramFile(node.getSourceFile())) return undefined;
+  const keys = node.typeParameter.constraint, over = keys && ts.isTypeOperatorNode(keys) && keys.operator === ts.SyntaxKind.KeyOfKeyword ? keys.type : undefined;
+  const from = alias ? type.getAliasTypeArguments() : over ? [checker.getTypeFromTypeNode(over)] : [];
+  // Written out in a generic function's signature: its body fills such an object untyped, often bit by bit.
+  if (!alias && from[0]?.isTypeParameter() && checker.declarationsOf(from[0].getSymbol()!).some((d) => d.parent !== undefined && ts.isFunctionLike(d.parent))) return DYN;
+  const open = from.map((part) => openIn(part, ctx));
+  if (open.includes("unbound")) { unboundParams++; return alias ? null : undefined; }
+  if (open.includes("bound")) { contextResolutions++; return DYN; }
+  return alias && over && from.some((part) => mapType(part, ctx)?.kind === "object") ? DYN : undefined;
+}
+
+/** `T extends A ? B : C`, which stays open inside a generic body (experimentalTsUntyped): the type B and C share, or the one
+ * that isn't never; an untyped value when they differ, or when a branch is more than plain: a conditional type that builds
+ * records of itself (`Serialized<T>`) unrolls without end. */
+function mapBothBranches(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const branches = [type.getTrueType(), type.getFalseType()].filter((branch) => (branch.flags & ts.TypeFlags.Never) === 0);
+  const plain = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.TypeParameter;
+  if (branches.some((branch) => (branch.flags & plain) === 0)) {
+    // `keyof T extends never`, `T["a"] extends B`: decided by a type parameter that is bound here.
+    if (openIn(type, ctx) !== "bound") return null;
+    contextResolutions++;
+    return DYN;
+  }
+  // `T extends Option<infer R> ? R : never`: part of an argument nobody has resolved.
+  if (branches.some((branch) => branch.isTypeParameter() && ctx.checker.declarationsOf(branch.getSymbol()!).some((d) => d.parent !== undefined && d.parent.kind === ts.SyntaxKind.InferType))) {
+    contextResolutions++;
+    return DYN;
+  }
+  const [first, second] = branches.map((branch) => mapType(branch, ctx));
+  return second === undefined ? first ?? null : first && second ? (typeEquals(first, second) ? first : DYN) : null;
 }
 
 /** `Partial<T>` / `Readonly<T>` where T is a STILL-GENERIC type parameter —
@@ -5440,7 +5664,7 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
     checker.prefetchTypesOfSymbols(props);
     checker.prefetchShapeQueries(props.flatMap((p) => { const t = checker.memoizedTypeOfSymbol(p); return t ? [t] : []; }));
     for (const p of props) {
-      if (p.flags & (ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)) {
+      if ((p.flags & (ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)) !== 0 && !(tsUntyped() && isDeclaredGetter(p, checker))) {
         // OBJECT-LITERAL get/set accessors (TS sources): the property has
         // no data slot — the shape carries reserved closure fields instead
         // (`%get:x` invoked per read, `%set:x` per write; see
@@ -5878,6 +6102,9 @@ function mergedOverloadMethod(sigs: readonly ts.Signature[], ctx: TypeMapperCtx)
     const list = sortArms([...arms.values()]);
     if (list.length === 1) { params.push(list[0]!); continue; }
     const data = list.filter((a) => !isUnitType(a));
+    // A page value holds its own undefined and null.
+    if (data.length === 1 && data[0]!.kind === "jsval") { params.push(JSVAL); continue; }
+    if (tsUntyped() && data.some((a) => a.kind === "jsval")) { params.push(DYN); continue; }
     if (data.some((a) => !armHasUnionHome(a, data.length - 1)) || !unionContainerArmsOk(list)) return null;
     params.push({ kind: "union", unionId: ctx.unions.intern(list) });
   }

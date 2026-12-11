@@ -97,7 +97,7 @@ fn first_thread_id() -> u32 {
 pub fn hides(name: &str) -> bool {
     matches!(name, "window" | "document" | "localStorage" | "sessionStorage" | "getComputedStyle" | "matchMedia"
         | "requestIdleCallback" | "cancelIdleCallback"
-        | "ResizeObserver" | "MutationObserver" | "history" | "screen" | "Node" | "Element" | "Document" | "Text" | "Comment"
+        | "ResizeObserver" | "MutationObserver" | "IntersectionObserver" | "history" | "screen" | "Node" | "Element" | "Document" | "Text" | "Comment"
         | "DocumentFragment" | "Window" | "SVGElement")
         || (name.starts_with("HTML") && name.ends_with("Element"))
 }

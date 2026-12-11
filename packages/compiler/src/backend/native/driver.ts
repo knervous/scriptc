@@ -157,9 +157,10 @@ export function isZigDriver(driver: Pick<CcDriver, "argv">): boolean {
  * API-26+ bionic stubs. */
 /** The Apple SDK root for one mobile platform, discovered through xcrun the
  * way Xcode's own build system selects it. Memoized per SDK name and
- * selection environment: production rediscovers per process, and the two
- * selection variables (DEVELOPER_DIR/SDKROOT) are already mutable-input
- * keys that disable persistent caching. */
+ * selection environment: production rediscovers per process. The two
+ * selection variables (DEVELOPER_DIR/SDKROOT) join every cache key through
+ * what they select (toolchain-environment.ts, appleSelectionIdentity), and the
+ * SDK's headers through each compile's dependency list. */
 const appleSdkMemos = new Map<string, string>();
 function appleSdkRoot(sdk: "iphoneos" | "iphonesimulator", env: NodeJS.ProcessEnv): string {
   const key = [sdk, env["PATH"] ?? "", env["DEVELOPER_DIR"] ?? "", env["SDKROOT"] ?? ""].join("\0");

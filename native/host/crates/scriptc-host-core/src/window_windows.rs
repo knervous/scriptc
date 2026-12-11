@@ -2444,12 +2444,14 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
     };
     #[cfg(not(feature = "gpu"))]
     let page_new = false;
+    // A CSS animation or transition runs: every frame repaints until it ends (as on macOS and Android).
+    let animating = dom::with_document_quiet(|doc| doc.css_animating());
     let go = WIN.with(|w| {
         let mut w = w.borrow_mut();
         let Some(w) = w.as_mut() else { return false };
         let scene_new = scene.as_ref().is_some_and(|s| s.presented != w.scene_presented);
         // A compositor layer whose transform held a frame paints its texture at it (compositor_layers.rs).
-        w.dirty || document_changed || scene_new || callbacks_ran || capture.is_some() || views_new || page_new || crate::compositor_layers::wants_frame()
+        w.dirty || document_changed || animating || scene_new || callbacks_ran || capture.is_some() || views_new || page_new || crate::compositor_layers::wants_frame()
     });
     if !go {
         // A test that injects input counts refreshes: with nothing to present (a static page; the real cursor's moves,
@@ -2474,7 +2476,8 @@ fn render_into(callbacks_ran: bool, capture: Option<String>) {
         let Some(w) = w.as_ref() else { return (1, 1, 1.0, true) };
         let (pw, ph) = (w.config.width, w.config.height);
         let fits = w.overlay.as_ref().is_some_and(|(_, ow, oh)| *ow == pw && *oh == ph);
-        (pw, ph, w.scale, w.dirty || document_changed || capture.is_some() || !fits)
+        // The page's zoom scales its paint as it scales its layout (window.rs).
+        (pw, ph, w.scale * f64::from(crate::dom::page_zoom()), w.dirty || document_changed || capture.is_some() || !fits)
     });
     let t = Instant::now();
     let c_paint = crate::frame_cpu::mark();
@@ -3390,7 +3393,9 @@ fn render_for_executor(callbacks_ran: bool, capture: Option<String>) {
         crate::layer::get().shown();
         handover::shown();
     }
-    let go = WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.dirty || document_changed || callbacks_ran || capture.is_some() || w.published_place != place || crate::compositor_layers::wants_frame()));
+    // A CSS animation or transition runs: every frame repaints until it ends.
+    let animating = dom::with_document_quiet(|doc| doc.css_animating());
+    let go = WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.dirty || document_changed || animating || callbacks_ran || capture.is_some() || w.published_place != place || crate::compositor_layers::wants_frame()));
     if !go {
         if INJECTING.load(Ordering::Relaxed) {
             let inject = WIN.with(|w| {

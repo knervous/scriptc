@@ -160,6 +160,7 @@ export function executableLinkFeatures(
     utilPromisify: features.utilPromisify,
     dynBuiltinClass: features.dynBuiltinClass,
     dynBuiltinStream: features.dynBuiltinStream,
+    ...(features.pageSubclass ? { pageSubclass: true } : {}),
     parseArgs: features.parseArgs,
     stream: features.stream,
     net: features.net,

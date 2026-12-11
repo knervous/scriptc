@@ -1,0 +1,10 @@
+import { pass } from "doctypes";
+pass((...a: unknown[]): void => console.log(a.map(String).join(" ")));
+import { labels, viaTable } from "doctypes";
+console.log(String(viaTable("toVar", { id: 1 }, null)), String(viaTable("toVar", { id: 2 })), String(viaTable("toVar", { id: 3 }, "x", 9)), labels());
+import { draw } from "doctypes";
+draw((...a: unknown[]): void => console.log(a.map(String).join(" ")));
+import { hashes } from "doctypes";
+hashes((...a: unknown[]): void => console.log(a.map(String).join(" ")));
+import { ands } from "doctypes";
+ands((...a: unknown[]): void => console.log(a.map(String).join(" ")));

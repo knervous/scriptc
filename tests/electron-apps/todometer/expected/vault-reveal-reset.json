@@ -1,0 +1,12 @@
+{
+ "items": [],
+ "events": [
+  "shell showItemInFolder <dir>/vault/todometer.db",
+  "shell showItemInFolder <dir>/vault/todometer.db"
+ ],
+ "db": [],
+ "db vault": [],
+ "config": {
+  "vaultPath": "<dir>/vault"
+ }
+}

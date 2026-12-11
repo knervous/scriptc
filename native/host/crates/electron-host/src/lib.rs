@@ -20,7 +20,10 @@
 //!   `testHooks`) `<PREFIX>DIALOG_PATHS` and `<PREFIX>DIALOG_BUTTON` answer them ahead (dialogs.rs). `shell` hands
 //!   URLs and paths to the platform's opener; in a test build `<PREFIX>SHELL=echo` prints them instead.
 
+mod desktop;
 mod dialogs;
+mod menu;
+mod sqlite;
 mod single;
 
 use std::cell::{Cell, RefCell};
@@ -72,6 +75,20 @@ enum Kind {
     WindowCtor,
     /// node:worker_threads' `Worker`.
     NodeWorkerCtor,
+    /// `Menu` (its statics and constructor), a Menu, and `MenuItem` (menu.rs).
+    MenuCtor,
+    Menu(u32),
+    MenuItemCtor,
+    /// `clipboard`, `powerMonitor`, `Notification` and a Notification (desktop.rs).
+    Clipboard,
+    PowerMonitor,
+    NotificationCtor,
+    Notification(u32),
+    /// node:sqlite's `DatabaseSync` and `StatementSync`, and their objects (sqlite.rs).
+    SqliteDatabaseCtor,
+    SqliteDatabase(u32),
+    SqliteStatementCtor,
+    SqliteStatement(u32),
     Window(u32),
     WebContents(u32),
     /// A utility process or a worker thread, on the main side.
@@ -121,6 +138,170 @@ fn make(kind: Kind, keep: bool) -> Value {
 
 fn func(f: impl Fn(Option<u64>, &[Value]) -> Result<Value, String> + 'static) -> Value {
     make(Kind::Func(Rc::new(f)), false)
+}
+
+/// The names each object's calls answer (`<x>_call` answers `<X>_METHODS`; EventEmitter's, emitter_call, for the
+/// objects that are emitters): a read of one is that method as a function, as in Electron (`typeof win.isDestroyed`,
+/// `typeof contextBridge.exposeInMainWorld` are "function"; untyped code reads a method before it calls it).
+/// tests/electron-gen/host-methods.mjs checks every dispatcher `object_call_method` names against its list, and that
+/// `methods_of` reads each list, so a dispatcher without one fails the gate.
+const EMITTER_METHODS: &[&str] = &[
+    "addListener", "emit", "eventNames", "getMaxListeners", "listenerCount", "listeners", "off", "on", "once",
+    "prependListener", "prependOnceListener", "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners",
+];
+const WINDOW_METHODS: &[&str] = &[
+    "blur", "center", "close", "destroy", "focus", "getBounds", "getContentBounds", "getContentSize", "getSize", "getTitle",
+    "hide", "isDestroyed", "isFocused", "isFullScreen", "isMaximized", "isMinimized", "isVisible", "loadFile", "loadURL",
+    "maximize", "minimize", "reload", "reloadIgnoringCache", "removeMenu", "restore", "setAlwaysOnTop",
+    "setAutoHideMenuBar", "setBounds", "setFullScreen", "setIcon", "setMenu", "setMenuBarVisibility", "setPosition",
+    "setProgressBar", "setResizable", "setSize", "setTitle", "show", "showInactive", "unmaximize",
+];
+const CONTENTS_METHODS: &[&str] = &[
+    "capturePage", "closeDevTools", "executeJavaScript", "executeJavaScriptInIsolatedWorld", "getTitle", "getURL",
+    "getUserAgent", "getZoomFactor", "getZoomLevel", "insertCSS", "isDestroyed", "isDevToolsOpened", "isLoading",
+    "openDevTools", "print", "reload", "reloadIgnoringCache", "send", "setAudioMuted", "setUserAgent",
+    "setWindowOpenHandler", "setZoomFactor", "setZoomLevel", "toggleDevTools",
+];
+const PROCESS_METHODS: &[&str] = &["cwd", "exit", "getSystemVersion", "hrtime", "memoryUsage", "nextTick", "uptime"];
+const IPC_MAIN_METHODS: &[&str] = &["handle", "handleOnce", "removeHandler"];
+const IPC_RENDERER_METHODS: &[&str] = &["invoke", "postMessage", "send", "sendSync", "sendToHost"];
+const CHILD_METHODS: &[&str] = &["kill", "postMessage", "ref", "terminate", "unref"];
+const PORT_METHODS: &[&str] = &["close", "postMessage", "ref", "start", "unref"];
+const PROTOCOL_METHODS: &[&str] = &["handle", "isProtocolHandled", "isProtocolIntercepted", "isProtocolRegistered", "registerSchemesAsPrivileged", "unhandle"];
+const SHELL_METHODS: &[&str] = &["beep", "openExternal", "openPath", "readShortcutLink", "showItemInFolder", "trashItem", "writeShortcutLink"];
+const DIALOG_METHODS: &[&str] = &[
+    "showCertificateTrustDialog", "showErrorBox", "showMessageBox", "showMessageBoxSync", "showOpenDialog", "showOpenDialogSync",
+    "showSaveDialog", "showSaveDialogSync",
+];
+const CONTEXT_BRIDGE_METHODS: &[&str] = &["exposeInIsolatedWorld", "exposeInMainWorld"];
+const UTILITY_PROCESS_METHODS: &[&str] = &["fork"];
+const COMMAND_LINE_METHODS: &[&str] = &["appendArgument", "appendSwitch", "getSwitchValue", "hasSwitch", "removeSwitch"];
+const STREAM_METHODS: &[&str] = &["end", "write"];
+const APP_METHODS: &[&str] = &[
+    "addRecentDocument", "clearRecentDocuments", "disableHardwareAcceleration", "exit", "focus", "getAppPath", "getLocale",
+    "getName", "getPath", "getSystemLocale", "getVersion", "hasSingleInstanceLock", "hide", "isDefaultProtocolClient",
+    "isReady", "quit", "relaunch", "releaseSingleInstanceLock", "removeAsDefaultProtocolClient",
+    "requestSingleInstanceLock", "setAboutPanelOptions", "setAppUserModelId", "setAsDefaultProtocolClient", "setBadgeCount",
+    "setLoginItemSettings", "setName", "setPath", "show", "whenReady",
+];
+
+/// Object `id`'s method `name` as a function: a call of it is the object's method call, whatever `this` it gets.
+fn method_value(id: u64, name: &str) -> Value {
+    let name = name.to_string();
+    func(move |_, args| ElectronHost.object_call_method(id, &name, args).unwrap_or_else(|| Err(format!("{name} is not a function"))))
+}
+
+/// A read of a name `methods` lists (or EventEmitter's, on an emitter), on object `id`: the method; anything else is
+/// undefined.
+fn method_read(id: u64, name: &str, methods: &[&str], emitter: bool) -> Value {
+    if methods.contains(&name) || (emitter && EMITTER_METHODS.contains(&name)) { method_value(id, name) } else { Value::Undefined }
+}
+
+/// `process.resourcesPath`: the folder of the app's resources (its packager's extra resources). In a macOS bundle that
+/// is Contents/Resources, which holds the app's folder (Resources/app) beside them, as a packaged Electron app's does;
+/// beside a bare executable, the executable's folder, where project-gen copies them.
+fn resources_path() -> String {
+    let r = root();
+    match r.strip_suffix("/Contents/Resources/app") {
+        Some(bundle) if bundle.ends_with(".app") => format!("{bundle}/Contents/Resources"),
+        _ => r,
+    }
+}
+
+/// `contextBridge`'s calls: what the preload exposes is set on the window (the page and the preload share one world).
+fn context_bridge_call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    Some(match name {
+        "exposeInMainWorld" | "exposeInIsolatedWorld" => {
+            let (key, api) = if name == "exposeInMainWorld" { (text(args, 0), arg(args, 1)) } else { (text(args, 1), arg(args, 2)) };
+            match objects::global("window") {
+                Ok(Value::Object(w)) => objects::set(w, &key, api).map(|_| Value::Undefined),
+                _ => Ok(Value::Undefined),
+            }
+        }
+        _ => Err(format!("{name} is not a function")),
+    })
+}
+
+/// `utilityProcess`'s calls.
+fn utility_process_call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    Some(match name {
+        "fork" => start_child("utility", &to_path(&arg(args, 0)), true),
+        _ => Err(format!("{name} is not a function")),
+    })
+}
+
+/// `app.commandLine`'s calls: the switches are the process's own arguments.
+fn command_line_call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    Some(match name {
+        // The host's own switch: whether the window may drop its document painter's Vello pool after a long still
+        // stretch (scriptc-host-core window.rs). An app whose window must keep every GPU resource turns it off.
+        "appendSwitch" if text(args, 0) == "scriptw-gpu-pool-idle-release" => {
+            scriptc_host::core::window::set_gpu_pool_idle_release(text(args, 1) != "0");
+            Ok(Value::Undefined)
+        }
+        "appendSwitch" | "appendArgument" | "removeSwitch" => Ok(Value::Undefined),
+        "hasSwitch" => {
+            let s = format!("--{}", text(args, 0));
+            Ok(Value::Bool(std::env::args().any(|a| a == s || a.starts_with(&format!("{s}=")))))
+        }
+        "getSwitchValue" => {
+            let s = format!("--{}=", text(args, 0));
+            Ok(str_value(std::env::args().find_map(|a| a.strip_prefix(&s).map(str::to_string)).unwrap_or_default()))
+        }
+        _ => Err(format!("{name} is not a function")),
+    })
+}
+
+/// `process.stdout`'s and `process.stderr`'s calls (with EventEmitter's).
+fn stream_call(o: &Obj, fd: i32, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    Some(match name {
+        "write" => {
+            let chunk = text(args, 0);
+            let ok = if fd == 2 {
+                let mut e = std::io::stderr();
+                e.write_all(chunk.as_bytes()).and_then(|_| e.flush()).is_ok()
+            } else {
+                let mut out = std::io::stdout();
+                out.write_all(chunk.as_bytes()).and_then(|_| out.flush()).is_ok()
+            };
+            // A callback (the last argument) runs once written.
+            if let Some(cb) = args.iter().skip(1).find(|a| matches!(a, Value::Closure(_))) {
+                queue(Task::Call { f: kept(std::slice::from_ref(cb)).pop().unwrap_or(Value::Undefined), args: Vec::new() });
+            }
+            Ok(Value::Bool(ok))
+        }
+        "end" => Ok(Value::Undefined),
+        _ => return emitter_call(o, name, args),
+    })
+}
+
+/// The methods an object of `kind` answers (`object_call_method`'s dispatcher's list), and whether it is an emitter (its
+/// dispatcher falls back to emitter_call).
+fn methods_of(kind: &Kind) -> Option<(&'static [&'static str], bool)> {
+    Some(match kind {
+        Kind::App => (APP_METHODS, true),
+        Kind::Process => (PROCESS_METHODS, true),
+        Kind::IpcMain => (IPC_MAIN_METHODS, true),
+        Kind::IpcRenderer => (IPC_RENDERER_METHODS, true),
+        Kind::Window(_) => (WINDOW_METHODS, true),
+        Kind::WebContents(_) => (CONTENTS_METHODS, true),
+        Kind::Child(_) => (CHILD_METHODS, true),
+        Kind::Port => (PORT_METHODS, true),
+        Kind::ContextBridge => (CONTEXT_BRIDGE_METHODS, false),
+        Kind::UtilityProcess => (UTILITY_PROCESS_METHODS, false),
+        Kind::Protocol => (PROTOCOL_METHODS, false),
+        Kind::Shell => (SHELL_METHODS, false),
+        Kind::Dialog => (DIALOG_METHODS, false),
+        Kind::Menu(_) => (menu::MENU_METHODS, true),
+        Kind::Clipboard => (desktop::CLIPBOARD_METHODS, false),
+        Kind::PowerMonitor => (desktop::POWER_METHODS, true),
+        Kind::Notification(_) => (desktop::NOTIFICATION_METHODS, true),
+        Kind::SqliteDatabase(_) => (sqlite::DATABASE_METHODS, true),
+        Kind::SqliteStatement(_) => (sqlite::STATEMENT_METHODS, true),
+        Kind::CommandLine => (COMMAND_LINE_METHODS, false),
+        Kind::Stream(_) => (STREAM_METHODS, true),
+        _ => return None,
+    })
 }
 
 fn named(name: &str, kind: impl FnOnce() -> Kind) -> Value {
@@ -300,8 +481,13 @@ fn listener_count(o: &Obj, event: &str) -> usize {
 }
 
 /// Calls `event`'s listeners in order (a `once` listener taken off first). One that throws is reported and the rest
-/// still run. Whether any listened.
+/// still run. Whether any listened. The listeners run as one callback, as Node's `emit` calls them from one native
+/// callback: the microtasks they queue run after the last (abi.rs callback_scope).
 fn emit(o: &Obj, event: &str, args: &[Value]) -> bool {
+    abi::callback_scope(|| emit_each(o, event, args))
+}
+
+fn emit_each(o: &Obj, event: &str, args: &[Value]) -> bool {
     let due: Vec<(Value, bool)> = {
         let mut l = o.listeners.borrow_mut();
         let due = l.iter().filter(|(e, _, _)| e == event).map(|(_, f, once)| (f.clone(), *once)).collect();
@@ -396,6 +582,10 @@ struct WinState {
     web_security: bool,
     url: String,
     destroyed: bool,
+    /// Its `close` was emitted and not prevented: the close that follows emits only `closed`.
+    close_emitted: bool,
+    /// The program hid it (`win.hide()`).
+    hidden: bool,
     /// A load in progress: its promise and the layers still to run.
     loading: Option<(u64, VecDeque<usize>)>,
     /// `webContents.setWindowOpenHandler`'s handler (held).
@@ -744,6 +934,7 @@ fn module_export(spec: &str, name: &str) -> Option<Value> {
         "path" | "path/posix" => Some(path_export(name)),
         "url" => Some(url_export(name)),
         "worker_threads" => Some(worker_threads_export(name)),
+        "sqlite" => Some(sqlite::module_export(name)),
         "process" => Some(match name {
             "default" | "*" => process(),
             other => member(&process(), other),
@@ -764,6 +955,11 @@ fn electron_export(name: &str) -> Value {
         "protocol" => named("protocol", || Kind::Protocol),
         "shell" => named("shell", || Kind::Shell),
         "dialog" => named("dialog", || Kind::Dialog),
+        "Menu" => menu::menu_ctor(),
+        "MenuItem" => menu::menu_item_ctor(),
+        "clipboard" => named("clipboard", || Kind::Clipboard),
+        "powerMonitor" => desktop::power_monitor(),
+        "Notification" => desktop::notification_ctor(),
         "default" | "*" => named("electron", || Kind::Namespace("electron")),
         other => {
             note(&format!("electron.{other}"));
@@ -991,7 +1187,7 @@ fn process_get(name: &str) -> Value {
             o
         }
         "type" => str_value(if workers::in_worker() { "utility" } else { "browser" }),
-        "resourcesPath" => str_value(root()),
+        "resourcesPath" => str_value(resources_path()),
         "stdout" => named("stdout", || Kind::Stream(1)),
         "stderr" => named("stderr", || Kind::Stream(2)),
         "parentPort" if workers::in_worker() => named("parentPort:electron", || Kind::Port),
@@ -1160,10 +1356,18 @@ fn app_call(o: &Obj, name: &str, args: &[Value]) -> Option<Result<Value, String>
             single::release();
             Ok(Value::Undefined)
         }
-        "setAppUserModelId" | "disableHardwareAcceleration" | "focus" | "setAboutPanelOptions" | "setAsDefaultProtocolClient" => Ok(Value::Undefined),
-        "hide" | "show" | "relaunch" | "setBadgeCount" | "addRecentDocument" | "clearRecentDocuments" | "setLoginItemSettings" => {
+        "setAppUserModelId" | "disableHardwareAcceleration" | "focus" | "setAboutPanelOptions" => Ok(Value::Undefined),
+        // Electron answers whether the call succeeded: an executable registers no URL scheme with the system (a bundle's
+        // Info.plist names the schemes it opens), so the answer is false.
+        "setAsDefaultProtocolClient" | "removeAsDefaultProtocolClient" | "isDefaultProtocolClient" => Ok(Value::Bool(false)),
+        "hide" | "show" | "relaunch" | "addRecentDocument" | "clearRecentDocuments" | "setLoginItemSettings" => {
             note(&format!("app.{name}()"));
             Ok(Value::Undefined)
+        }
+        // Electron answers whether the badge was set; this host sets none.
+        "setBadgeCount" => {
+            note(&format!("app.{name}()"));
+            Ok(Value::Bool(false))
         }
         _ => return emitter_call(o, name, args),
     })
@@ -1222,6 +1426,8 @@ fn ready() {
     for p in waiting {
         resolve(p, &Value::Undefined);
     }
+    // Electron's menu bar, unless the app set its own (or none).
+    menu::default_menu();
 }
 
 fn quit(code: i32) -> ! {
@@ -1282,6 +1488,8 @@ fn new_window(args: &[Value]) -> Result<Value, String> {
             web_security: !matches!(member(&prefs, "webSecurity"), Value::Bool(false)),
             url: String::new(),
             destroyed: false,
+            close_emitted: false,
+            hidden: false,
             loading: None,
             open_handler: None,
         })
@@ -1333,6 +1541,8 @@ fn load_file(win: u32, file: &str) -> Result<Value, String> {
     if let Ok(u) = scriptc_host::core::url::Url::from_file_path(&abs) {
         scriptc_host::core::modules::set_page(u);
     }
+    // A document the main process made before this (its code reached for `window` at start) takes this page's tree.
+    scriptc_host::core::dom::page_named();
     let preload = with_app(|a| a.windows.iter().find(|w| w.id == win).and_then(|w| w.preload.clone()));
     hold_to_web_security(win);
     let mut steps = VecDeque::new();
@@ -1437,6 +1647,8 @@ fn page_arrived(win: u32, url: &str, html: String) {
     // The page's own path (a handler serving the app's files at their paths): a page registered by its output path.
     let path = scriptc_host::core::url::Url::parse(url).ok().map(|u| scriptc_host::core::modules::percent_decode(u.path()).unwrap_or_else(|| u.path().to_string()).trim_start_matches('/').to_string()).unwrap_or_default();
     scriptc_host::core::dom::set_page_source(html);
+    // A document the main process made before this (its code reached for `window` at start) takes this page's tree.
+    scriptc_host::core::dom::page_named();
     let preload = with_app(|a| a.windows.iter().find(|w| w.id == win).and_then(|w| w.preload.clone()));
     hold_to_web_security(win);
     let mut steps = VecDeque::new();
@@ -1486,18 +1698,35 @@ fn page_failed(win: u32, url: &str, code: i32, name: &str, why: &str) {
     }
 }
 
-/// Runs the load's next layer (the preload, then the page's scripts), or ends the load.
+/// Runs the load's next layer (the preload, then the page's scripts), or ends the load. The page's scripts and its
+/// `load` wait for the stylesheets its head links, as a browser's module scripts wait for its parser-inserted ones (the
+/// preload does not).
 fn next_layer(win: u32) {
+    let waits = with_app(|a| {
+        let steps = &a.windows.iter().find(|w| w.id == win)?.loading.as_ref()?.1;
+        Some(steps.front().is_none_or(|&i| a.layers[i].kind != "preload"))
+    });
+    if waits == Some(true) && dom::stylesheets_loading() {
+        modules::after_stylesheets(Box::new(move || queue(Task::NextLayer(win))));
+        return;
+    }
     let step = with_app(|a| a.windows.iter_mut().find(|w| w.id == win).and_then(|w| w.loading.as_mut()).map(|(_, steps)| steps.pop_front()));
     match step {
         None => {}
         Some(None) => page_loaded(win),
         Some(Some(i)) => {
-            let load = with_app(|a| {
+            let (load, preload) = with_app(|a| {
                 a.page_started = true;
-                a.layers[i].load.clone()
+                (a.layers[i].load.clone(), a.layers[i].kind == "preload")
             });
-            match call_reported(&load, None, &[], "a page script") {
+            let ran = call_reported(&load, None, &[], "a page script");
+            // The preload has run and the page's own scripts are next: Electron's `process` emits `loaded` here, which
+            // a preload may wait for to expose its API (todometer's `process.once("loaded", () =>
+            // contextBridge.exposeInMainWorld(...))`; without it the page found no API and kept nothing).
+            if preload {
+                emit(&named_obj("process", || Kind::Process), "loaded", &[]);
+            }
+            match ran {
                 Some(v @ Value::Object(_)) => follow(&v, Pending::Layer(win)),
                 _ => queue(Task::NextLayer(win)),
             }
@@ -1532,12 +1761,56 @@ fn window_closed(win: u32) {
     if !was_open {
         return;
     }
+    let emitted = with_app(|a| a.windows.iter().find(|w| w.id == win).is_some_and(|w| w.close_emitted));
     if let Some((w, _)) = window_of(win)
         && let Some(o) = objects::layer_object_id(w).and_then(obj)
     {
-        emit(&o, "close", &[plain(&[])]);
+        // Closing for good (the app quits, or the close was agreed): a listener's preventDefault() changes nothing now.
+        if !emitted {
+            emit(&o, "close", &[close_event().0]);
+        }
         emit(&o, "closed", &[]);
     }
+}
+
+/// Electron's `close` event: `preventDefault()` keeps the window open; the flag says whether a listener called it.
+fn close_event() -> (Value, Rc<Cell<bool>>) {
+    let prevented = Rc::new(Cell::new(false));
+    let event = plain(&[("defaultPrevented", Value::Bool(false))]);
+    let flag = prevented.clone();
+    // The event is the call's receiver (`event.preventDefault()`): it says so on itself (`defaultPrevented`).
+    let prevent = func(move |this, _| {
+        flag.set(true);
+        if let Some(r) = this {
+            let _ = objects::set(r, "defaultPrevented", Value::Bool(true));
+        }
+        Ok(Value::Undefined)
+    });
+    if let Value::Object(r) = &event {
+        let _ = objects::set(*r, "preventDefault", prevent);
+    }
+    (event, prevented)
+}
+
+/// A close of window `win` asked for (its close button, Command-W, `win.close()`, the page's `window.close()`): its
+/// `close` listeners hear it first, and one that calls `preventDefault()` keeps it open, as in Electron (todometer hides
+/// its window instead). True when it closes.
+fn close_asked(win: u32) -> bool {
+    let Some(o) = window_of(win).and_then(|(w, _)| objects::layer_object_id(w)).and_then(obj) else { return true };
+    if with_app(|a| a.windows.iter().find(|w| w.id == win).is_none_or(|w| w.destroyed || w.close_emitted)) {
+        return true;
+    }
+    let (event, prevented) = close_event();
+    emit(&o, "close", &[event]);
+    let closes = !prevented.get();
+    if closes {
+        with_app(|a| {
+            if let Some(w) = a.windows.iter_mut().find(|w| w.id == win) {
+                w.close_emitted = true;
+            }
+        });
+    }
+    closes
 }
 
 fn after_last_window() {
@@ -1568,12 +1841,37 @@ fn window_call(o: &Obj, win: u32, name: &str, args: &[Value]) -> Option<Result<V
             if let Some((width, height)) = size {
                 open_window(width, height);
             }
+            // A window the program hid comes back.
+            let was_hidden = with_app(|a| a.windows.iter_mut().find(|w| w.id == win).is_some_and(|w| std::mem::replace(&mut w.hidden, false)));
+            if was_hidden {
+                scriptc_host::core::window::show();
+            }
             emit(o, "show", &[]);
             Ok(Value::Undefined)
         }
+        // hide(): out of sight, still open (a Dock click, app `activate`, is how todometer brings it back).
+        "hide" => {
+            let shown = with_app(|a| a.windows.iter_mut().find(|w| w.id == win).is_some_and(|w| w.show && !std::mem::replace(&mut w.hidden, true)));
+            if shown {
+                scriptc_host::core::window::hide();
+                emit(o, "hide", &[]);
+            }
+            Ok(Value::Undefined)
+        }
+        // close(): its `close` listeners first (one may keep it); destroy(): no `close`, only `closed`.
         "close" | "destroy" => {
+            if name == "close" && !close_asked(win) {
+                return Some(Ok(Value::Undefined));
+            }
+            if name == "destroy" {
+                with_app(|a| {
+                    if let Some(w) = a.windows.iter_mut().find(|w| w.id == win) {
+                        w.close_emitted = true;
+                    }
+                });
+            }
             if scriptc_host::core::window::is_open() {
-                scriptc_host::core::window::request_close();
+                scriptc_host::core::window::close_now();
             } else {
                 window_closed(win);
                 after_last_window();
@@ -1581,7 +1879,15 @@ fn window_call(o: &Obj, win: u32, name: &str, args: &[Value]) -> Option<Result<V
             Ok(Value::Undefined)
         }
         "isDestroyed" => Ok(Value::Bool(with_app(|a| a.windows.iter().any(|w| w.id == win && w.destroyed)))),
-        "isVisible" | "isFocused" => Ok(Value::Bool(scriptc_host::core::window::is_open())),
+        "isVisible" | "isFocused" => Ok(Value::Bool(
+            scriptc_host::core::window::is_open() && !with_app(|a| a.windows.iter().any(|w| w.id == win && w.hidden)),
+        )),
+        // minimize, maximize and setFullScreen change nothing here (below), so the window is never in those states.
+        "isMinimized" | "isMaximized" | "isFullScreen" => Ok(Value::Bool(false)),
+        // The window's page, as its web contents reloads it.
+        "reload" | "reloadIgnoringCache" => {
+            return window_of(win).and_then(|(_, c)| obj(c)).and_then(|contents| contents_call(&contents, win, name, args));
+        }
         "getTitle" => Ok(str_value(with_app(|a| a.windows.iter().find(|w| w.id == win).map(|w| w.title.clone())).filter(|t| !t.is_empty()).or_else(dom::page_title).unwrap_or_default())),
         "setTitle" => {
             let t = text(args, 0);
@@ -1602,7 +1908,7 @@ fn window_call(o: &Obj, win: u32, name: &str, args: &[Value]) -> Option<Result<V
             Ok(plain(&[("x", Value::Number(0.0)), ("y", Value::Number(0.0)), ("width", Value::Number(w)), ("height", Value::Number(h))]))
         }
         "focus" | "blur" | "center" | "setMenu" | "removeMenu" | "setMenuBarVisibility" | "setAutoHideMenuBar" => Ok(Value::Undefined),
-        "hide" | "minimize" | "maximize" | "unmaximize" | "restore" | "setSize" | "setBounds" | "setPosition" | "setFullScreen" | "setAlwaysOnTop" | "setResizable" | "setIcon" | "setProgressBar" => {
+        "minimize" | "maximize" | "unmaximize" | "restore" | "setSize" | "setBounds" | "setPosition" | "setFullScreen" | "setAlwaysOnTop" | "setResizable" | "setIcon" | "setProgressBar" => {
             note(&format!("BrowserWindow.{name}()"));
             Ok(Value::Undefined)
         }
@@ -1626,7 +1932,24 @@ fn contents_call(o: &Obj, win: u32, name: &str, args: &[Value]) -> Option<Result
         "isLoading" => Ok(Value::Bool(with_app(|a| a.windows.iter().any(|w| w.id == win && w.loading.is_some())))),
         "isDestroyed" => Ok(Value::Bool(with_app(|a| a.windows.iter().any(|w| w.id == win && w.destroyed)))),
         "isDevToolsOpened" => Ok(Value::Bool(false)),
-        "openDevTools" | "closeDevTools" | "toggleDevTools" | "reload" | "reloadIgnoringCache" | "insertCSS" | "setZoomFactor" | "print" | "capturePage" | "executeJavaScriptInIsolatedWorld" => {
+        "setZoomLevel" => {
+            menu::set_zoom_level(number_or(&arg(args, 0), 0.0));
+            Ok(Value::Undefined)
+        }
+        "getZoomLevel" => Ok(Value::Number(menu::zoom_level())),
+        "setZoomFactor" => {
+            let f = number_or(&arg(args, 0), 1.0);
+            if f > 0.0 {
+                menu::set_zoom_level(f.ln() / 1.2f64.ln());
+            }
+            Ok(Value::Undefined)
+        }
+        "getZoomFactor" => Ok(Value::Number(1.2f64.powf(menu::zoom_level()))),
+        // A reload does nothing, and says nothing: a compiled page cannot run its modules a second time, so the page
+        // keeps its state (a known gap, docs/electron-native.md). An app reloads on its own (todometer after the Mac
+        // wakes), where a note would only be noise.
+        "reload" | "reloadIgnoringCache" => Ok(Value::Undefined),
+        "openDevTools" | "closeDevTools" | "toggleDevTools" | "insertCSS" | "print" | "capturePage" | "executeJavaScriptInIsolatedWorld" => {
             note(&format!("webContents.{name}()"));
             Ok(Value::Undefined)
         }
@@ -1927,22 +2250,26 @@ fn protocol_call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
 
 // ---- window.open ----------------------------------------------------------------------------------------------------
 
-/// The page's `window.open(url, target, features)`: the window's open handler (`setWindowOpenHandler`) hears of it
-/// with Electron's details. The host shows one page, so no window opens either way (null, as a denied open returns).
+/// The page's `window.open(url, target, features)`, and a click on a link whose target is a new window (the host's
+/// `<a target="_blank">`): the window's open handler (`setWindowOpenHandler`) hears of it with Electron's details. A
+/// window Electron would open (no handler, or the handler's `{ action: "allow" }`) at a web address opens in the
+/// default browser instead, as `shell.openExternal` opens one, since the host shows one page ([`open_outside`]). The
+/// page gets null either way, as from a blocked popup.
 fn window_open(args: &[Value]) -> Value {
     let page = with_app(|a| a.windows.iter().find(|w| !w.url.is_empty()).map(|w| (w.id, w.url.clone())));
     let (win, page_url) = page.unwrap_or((1, String::new()));
     let raw = text(args, 0);
     let url = scriptc_host::core::url::Url::parse(&page_url).ok().and_then(|base| base.join(&raw).ok()).map(|u| u.to_string()).unwrap_or(raw);
-    let frame_name = text(args, 1);
+    // A `_blank` window has no name: Electron's handler hears of `frameName: ""` (a named target keeps its name).
+    let frame_name = Some(text(args, 1)).filter(|t| !t.eq_ignore_ascii_case("_blank")).unwrap_or_default();
     let features = text(args, 2);
     let handler = with_app(|a| a.windows.iter().find(|w| w.id == win).and_then(|w| w.open_handler.clone()));
     let Some(handler) = handler else {
-        note("window.open() with no setWindowOpenHandler (a second window)");
+        open_outside(&url, "window.open() with no setWindowOpenHandler (a second window)");
         return Value::Null;
     };
     let details = plain(&[
-        ("url", str_value(url)),
+        ("url", str_value(url.clone())),
         ("frameName", str_value(frame_name)),
         ("features", str_value(features.clone())),
         ("disposition", str_value(if features.is_empty() { "foreground-tab" } else { "new-window" })),
@@ -1951,9 +2278,27 @@ fn window_open(args: &[Value]) -> Value {
     if let Some(answer) = call_reported(&handler, None, &[details], "the window open handler")
         && objects::to_display(&member(&answer, "action")) == "allow"
     {
-        note("a window open handler's { action: 'allow' } (one page per process: no window opens)");
+        open_outside(&url, "a window open handler's { action: 'allow' } (one page per process: no window opens)");
     }
     Value::Null
+}
+
+/// The second window Electron would open at `url`: a web address (http or https) opens in the default browser, as
+/// `shell.openExternal` opens it (a test build's `<PREFIX>SHELL=echo` prints it instead). Anything else (a file, the
+/// app's own scheme) would be a second page, which the host does not show: `what` is noted.
+fn open_outside(url: &str, what: &str) {
+    if !web_address(url) {
+        note(what);
+        return;
+    }
+    if !shell_echo("openExternal", url) {
+        open_later(url.to_string(), false, |_| {});
+    }
+}
+
+/// Whether `url` is an http or https URL.
+fn web_address(url: &str) -> bool {
+    scriptc_host::core::url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
 // ---- shell ----------------------------------------------------------------------------------------------------------
@@ -2251,6 +2596,9 @@ fn run(t: Task) {
             let_go(args);
         }
         Task::Call { f, args } => {
+            // A nextTick callback runs ahead of the promise reactions, as Node's tick queue does: none of its own
+            // checkpoint (abi.rs after_callback) moves them in between two of them.
+            let _tick = scriptc_host::core::abi::Draining::enter();
             call_reported(&f, None, &args, "process.nextTick callback");
             values::release_value(f);
             let_go(args);
@@ -2298,6 +2646,17 @@ fn kind_name(k: &Kind) -> String {
         Kind::CommandLine => "commandLine".into(),
         Kind::WindowCtor => "BrowserWindow".into(),
         Kind::NodeWorkerCtor => "Worker".into(),
+        Kind::MenuCtor => "Menu".into(),
+        Kind::Menu(n) => format!("menu {n}"),
+        Kind::MenuItemCtor => "MenuItem".into(),
+        Kind::Clipboard => "clipboard".into(),
+        Kind::PowerMonitor => "powerMonitor".into(),
+        Kind::NotificationCtor => "Notification".into(),
+        Kind::Notification(n) => format!("notification {n}"),
+        Kind::SqliteDatabaseCtor => "DatabaseSync".into(),
+        Kind::SqliteDatabase(n) => format!("database {n}"),
+        Kind::SqliteStatementCtor => "StatementSync".into(),
+        Kind::SqliteStatement(n) => format!("statement {n}"),
         Kind::Window(w) => format!("window {w}"),
         Kind::WebContents(w) => format!("webContents {w}"),
         Kind::Child(c) => format!("child {c}"),
@@ -2402,7 +2761,7 @@ impl Layer for ElectronHost {
         if let Some(v) = o.props.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()) {
             return Ok(v);
         }
-        Ok(match &o.kind {
+        let v = match &o.kind {
             Kind::Namespace(spec) => module_export(spec, name).unwrap_or(Value::Undefined),
             Kind::App => app_get(name),
             Kind::Process => process_get(name),
@@ -2426,6 +2785,13 @@ impl Layer for ElectronHost {
                 "isTTY" => Value::Bool(false),
                 _ => Value::Undefined,
             },
+            Kind::MenuCtor => menu::ctor_get(name),
+            Kind::Menu(n) => menu::menu_get(*n, name),
+            Kind::PowerMonitor => desktop::power_get(name),
+            Kind::NotificationCtor => desktop::notification_ctor_get(name),
+            Kind::Notification(n) => desktop::notification_get(*n, name),
+            Kind::SqliteDatabase(n) => sqlite::database_get(*n, name),
+            Kind::SqliteStatement(n) => sqlite::statement_get(*n, name),
             Kind::WindowCtor => match name {
                 "getAllWindows" => func(|_, _| {
                     let all: Vec<Value> = with_app(|a| a.windows.iter().filter(|w| !w.destroyed).map(|w| Value::Object(w.win)).collect());
@@ -2446,6 +2812,11 @@ impl Layer for ElectronHost {
                 _ => Value::Undefined,
             },
             _ => Value::Undefined,
+        };
+        // A method read as a value: the method, for every object a dispatcher serves.
+        Ok(match (v, methods_of(&o.kind)) {
+            (Value::Undefined, Some((methods, emitter))) => method_read(id, name, methods, emitter),
+            (v, _) => v,
         })
     }
 
@@ -2463,54 +2834,19 @@ impl Layer for ElectronHost {
             Kind::WebContents(win) => contents_call(&o, *win, name, args),
             Kind::Child(c) => child_call(&o, *c, name, args),
             Kind::Port => port_call(&o, name, args),
-            Kind::ContextBridge => Some(match name {
-                "exposeInMainWorld" | "exposeInIsolatedWorld" => {
-                    let (key, api) = if name == "exposeInMainWorld" { (text(args, 0), arg(args, 1)) } else { (text(args, 1), arg(args, 2)) };
-                    match objects::global("window") {
-                        Ok(Value::Object(w)) => objects::set(w, &key, api).map(|_| Value::Undefined),
-                        _ => Ok(Value::Undefined),
-                    }
-                }
-                _ => Err(format!("{name} is not a function")),
-            }),
-            Kind::UtilityProcess => Some(match name {
-                "fork" => start_child("utility", &to_path(&arg(args, 0)), true),
-                _ => Err(format!("{name} is not a function")),
-            }),
+            Kind::ContextBridge => context_bridge_call(name, args),
+            Kind::UtilityProcess => utility_process_call(name, args),
             Kind::Protocol => protocol_call(name, args),
             Kind::Shell => shell_call(name, args),
             Kind::Dialog => dialog_call(name, args),
-            Kind::CommandLine => Some(match name {
-                "appendSwitch" | "appendArgument" | "removeSwitch" => Ok(Value::Undefined),
-                "hasSwitch" => {
-                    let s = format!("--{}", text(args, 0));
-                    Ok(Value::Bool(std::env::args().any(|a| a == s || a.starts_with(&format!("{s}=")))))
-                }
-                "getSwitchValue" => {
-                    let s = format!("--{}=", text(args, 0));
-                    Ok(str_value(std::env::args().find_map(|a| a.strip_prefix(&s).map(str::to_string)).unwrap_or_default()))
-                }
-                _ => Err(format!("{name} is not a function")),
-            }),
-            Kind::Stream(fd) => Some(match name {
-                "write" => {
-                    let chunk = text(args, 0);
-                    let ok = if *fd == 2 {
-                        let mut e = std::io::stderr();
-                        e.write_all(chunk.as_bytes()).and_then(|_| e.flush()).is_ok()
-                    } else {
-                        let mut out = std::io::stdout();
-                        out.write_all(chunk.as_bytes()).and_then(|_| out.flush()).is_ok()
-                    };
-                    // A callback (the last argument) runs once written.
-                    if let Some(cb) = args.iter().skip(1).find(|a| matches!(a, Value::Closure(_))) {
-                        queue(Task::Call { f: kept(std::slice::from_ref(cb)).pop().unwrap_or(Value::Undefined), args: Vec::new() });
-                    }
-                    Ok(Value::Bool(ok))
-                }
-                "end" => Ok(Value::Undefined),
-                _ => return emitter_call(&o, name, args),
-            }),
+            Kind::Menu(n) => menu::menu_call(&o, *n, name, args),
+            Kind::Clipboard => desktop::clipboard_call(name, args),
+            Kind::PowerMonitor => desktop::power_call(&o, name, args),
+            Kind::Notification(n) => desktop::notification_call(&o, *n, name, args),
+            Kind::SqliteDatabase(n) => sqlite::database_call(&o, *n, name, args),
+            Kind::SqliteStatement(n) => sqlite::statement_call(&o, *n, name, args),
+            Kind::CommandLine => command_line_call(name, args),
+            Kind::Stream(fd) => stream_call(&o, *fd, name, args),
             _ => None,
         }
     }
@@ -2561,13 +2897,18 @@ impl Layer for ElectronHost {
     }
 
     fn object_callable(&self, id: u64) -> bool {
-        matches!(obj(id).map(|o| o.kind.clone()), Some(Kind::Func(_) | Kind::WindowCtor | Kind::NodeWorkerCtor))
+        matches!(obj(id).map(|o| o.kind.clone()), Some(Kind::Func(_) | Kind::WindowCtor | Kind::NodeWorkerCtor | Kind::MenuCtor | Kind::MenuItemCtor | Kind::NotificationCtor | Kind::SqliteDatabaseCtor | Kind::SqliteStatementCtor))
     }
 
     fn object_construct(&self, id: u64, args: &[Value]) -> Result<Value, String> {
         match obj(id).map(|o| o.kind.clone()) {
             Some(Kind::WindowCtor) => new_window(args),
             Some(Kind::NodeWorkerCtor) => start_child("worker", &to_path(&arg(args, 0)), false),
+            Some(Kind::MenuCtor) => menu::construct_menu(),
+            Some(Kind::MenuItemCtor) => menu::construct_item(args),
+            Some(Kind::NotificationCtor) => desktop::new_notification(args),
+            Some(Kind::SqliteDatabaseCtor) => sqlite::construct_database(args),
+            Some(Kind::SqliteStatementCtor) => sqlite::new_statement_refused(),
             _ => Err("not a constructor".into()),
         }
     }
@@ -2601,6 +2942,24 @@ impl Layer for ElectronHost {
             let Some(t) = with_app(|a| a.tasks.pop_front()) else { break };
             run(t);
         }
+    }
+
+    fn close_requested(&self) -> bool {
+        if workers::in_worker() {
+            return true;
+        }
+        let _op = objects::Op::enter();
+        let open: Vec<u32> = with_app(|a| a.windows.iter().filter(|w| !w.destroyed).map(|w| w.id).collect());
+        open.into_iter().all(close_asked)
+    }
+
+    fn reopen(&self, visible: bool) {
+        if workers::in_worker() {
+            return;
+        }
+        let _op = objects::Op::enter();
+        // A Dock click: Electron's app `activate`, with whether a window shows.
+        emit(&app_obj(), "activate", &[plain(&[]), Value::Bool(visible)]);
     }
 
     fn closed(&self) {

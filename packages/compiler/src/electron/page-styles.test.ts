@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { packageWorkers, pageModules, pageStyles, sheetReferences } from "./page-styles.js";
+import { scopeCssModule } from "../frontend/css-modules.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -49,15 +50,32 @@ test("a sheet's @imports go in its place, and the files it names ship beside it"
 
 test("what it can't do is a note", () => {
   const root = project({
-    "main.ts": `import names from "./x.module.css";\nimport "./y.scss";\nimport "./gone.css";\nimport "./z.css";`,
-    "x.module.css": ".x {}", "y.scss": "", "z.css": ".z { src: url(icons.ttf) }",
+    "main.ts": `import names from "./x.css";\nimport "./y.scss";\nimport "./gone.css";\nimport "./z.css";`,
+    "x.css": ".x {}", "y.scss": "", "z.css": ".z { src: url(icons.ttf) }",
   });
   expect(stylesOf(root).notes).toEqual([
-    "main.ts imports names from ./x.module.css: class maps are not supported natively",
+    "main.ts imports names from ./x.css, which is not a CSS module (.module.css): class maps are not supported natively",
     "main.ts imports ./y.scss, which needs its preprocessor: import the CSS it makes",
     "main.ts imports ./gone.css, which is missing",
     "z.css names icons.ttf, which is missing (an asset the package's build copies in?)",
   ]);
+});
+
+test("a CSS module joins with its local names scoped as the compiler's class map names them", () => {
+  const root = project({
+    "main.ts": `import styles from "./panel.module.css";\nimport "./plain.css";`,
+    "panel.module.css": ".panel { animation: fade 1s; }\n.panel > .title:hover, :global(.app) .panel {}\n@keyframes fade { from { opacity: 0 } }",
+    "plain.css": ".plain {}",
+  });
+  const { css, notes } = stylesOf(root);
+  const { names } = scopeCssModule(join(root, "panel.module.css"), readFileSync(join(root, "panel.module.css"), "utf8"));
+  const [panel, title, fade] = [names.get("panel")!, names.get("title")!, names.get("fade")!];
+  expect(panel).toMatch(/^_panel_[0-9a-f]{6}$/);
+  expect(css).toContain(`.${panel} { animation: ${fade} 1s; }`);
+  expect(css).toContain(`.${panel} > .${title}:hover, .app .${panel} {}`);
+  expect(css).toContain(`@keyframes ${fade} {`);
+  expect(css).toContain(".plain {}");
+  expect(notes).toEqual([]);
 });
 
 test("the workers packages start themselves are found, and the ones made from a blob", () => {

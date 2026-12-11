@@ -210,6 +210,8 @@ void scr_loop_commonjs_entry(void);
  * island (engine promise jobs + in-flight fetch transfers). Static builds
  * never set it. */
 void scr_loop_set_io(bool (*pending)(void), void (*poll)(double max_wait_ms));
+/* The host's microtask checkpoint after a task callback it ran from `poll` (scr_async.c). */
+int scr_loop_host_checkpoint(void);
 bool scr_report_unhandled_rejections(void); /* true = exit 1 */
 void scr_discard_unhandled_rejections(void);
 /* The island's unhandled-rejection ledger joins the report above (one

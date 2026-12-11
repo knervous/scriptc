@@ -1,0 +1,6 @@
+request 7 $compute 3
+reply 7 $compute 6 true false
+event 7 {"done":"$compute"}
+not a message
+request 1 $own 0
+$own 0 true 4

@@ -57,7 +57,8 @@ function copyTree(from, to, keep = () => true) {
 
 // The compiler: its runtime JavaScript, ambient declarations and surface manifest. Tests, source maps and
 // declarations are left out.
-const runtimeFile = (f) => !/\.test\.(js|d\.ts)$/.test(f) && !f.endsWith(".map") && !f.endsWith(".d.ts");
+// The build's record of its sources (source-fingerprint.mjs) is the checkout's bookkeeping, not the package's.
+const runtimeFile = (f) => !/\.test\.(js|d\.ts)$/.test(f) && !f.endsWith(".map") && !f.endsWith(".d.ts") && !/(^|[\\/])\.?source-fingerprint(-start)?\.json$/.test(f);
 const stagedCompiler = path.join(stage, "packages/compiler");
 copyTree(path.join(compiler, "dist"), path.join(stagedCompiler, "dist"), runtimeFile);
 // The maps stay out, so their `//# sourceMappingURL=` comments would point at nothing: strip them.

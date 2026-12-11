@@ -1,8 +1,9 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's module-level output: module parts, helper definitions, library declarations and FFI callback definitions. */
+import { PAGE_WORKER_ROOT } from "./lib-process.js";
 import { shareAlikeFunctions } from "./alike-functions.js";
 import { coldHelpers, compileForSize } from "./cold-functions.js";
-import { numberedClassOfKey, numberedKeyConstant, renderClassCapsules } from "./class-capsules.js";
+import { keyNumber, numberedKeyConstant, renderClassCapsules } from "./class-capsules.js";
 import { deflateRawSync } from "node:zlib";
 import { LlvmUnsupportedError } from "./unsupported.js";
 import { moduleEmbedsBuiltin, moduleEmbedsCompressedNpm, moduleFetchesNatively, NPM_COMPRESS_MIN } from "../../ir/runtime-features.js";
@@ -15,10 +16,11 @@ import { DYN_ABSENT, type LlEmitter, ffiCallbackDummyLl, llStrBytes } from "./em
 import { type ChunkResult, EmitJournal } from "./emit-journal.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { JS_GROUP_WORDS } from "./js-groups.js";
 import { JS_IC_WORDS } from "./js-ic.js";
-import { addressThreadCaches, THREAD_CACHES, threadCachesInit } from "./thread-caches.js";
+import { classRowTable, tableClassArms } from "./class-arm-tables.js";
+import { addressBlock, BLOCK_DECLARATIONS, BLOCK_POINTER, BLOCK_RELEASE, blockEntry, layOutBlock } from "./thread-block.js";
 import {
   mangleAsyncSpawn,
   mangleClassObj,
@@ -559,16 +561,27 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     }
   }
   emitter.selectStacklessAsync(fnDefs);
-  // The untyped code's class helpers: an inline cache's address in the thread's block is then one of a form's arguments.
+  // The untyped code's class helpers: an address in the thread's block is then one of a form's arguments.
   const generated = emitter.mod.functions.map((fn) => /^%(?:dyn\.class|prototype|static)\./.test(fn.name));
-  if (emitter.threadCaches) fnDefs.forEach((def, i) => { if (generated[i]) fnDefs[i] = addressThreadCaches([def])[0]!; });
-  emitter.resolveThunkDefs.push(...shareAlikeFunctions(fnDefs, (i) => generated[i]!));
-  const cold = emitter.targetOptions.coldFunctions;
-  if (cold !== undefined) {
-    const used = new Set<string>();
-    emitter.mod.functions.forEach((fn, i) => { if (cold.has(fn.name)) fnDefs[i] = compileForSize(fnDefs[i]!, used); });
-    emitter.resolveThunkDefs.push(...coldHelpers(used, FN_ATTRS));
+  const block = emitter.threadBlock;
+  if (block) fnDefs.forEach((def, i) => { if (generated[i]) fnDefs[i] = addressBlock([def], block)[0]!; });
+  const cold = emitter.targetOptions.coldFunctions, used = new Set<string>();
+  const forSize = (some: (i: number) => boolean): void => {
+    if (cold !== undefined) emitter.mod.functions.forEach((fn, i) => { if (some(i) && cold.has(fn.name)) fnDefs[i] = compileForSize(fnDefs[i]!, used); });
+  };
+  forSize((i) => generated[i]!);
+  // A constant holds the distance between two symbols where the program is one 64-bit executable.
+  const distances = emitter.mod.lib === undefined && emitter.sizeType === "i64";
+  if (cold !== undefined && distances) {
+    const table = classRowTable(emitter);
+    emitter.mod.functions.forEach((fn, i) => {
+      if (generated[i] && cold.has(fn.name)) fnDefs[i] = fnDefs[i]!.split(/\n(?=define )/).map((def) => tableClassArms(def, table)).join("\n");
+    });
   }
+  // (One at a time: a large program has more of them than a call takes arguments.)
+  for (const def of shareAlikeFunctions(fnDefs, (i) => generated[i]!, distances)) emitter.resolveThunkDefs.push(def);
+  forSize((i) => !generated[i]);
+  for (const def of coldHelpers(used, FN_ATTRS)) emitter.resolveThunkDefs.push(def);
   const errorViews: string[] = [];
   for (const property of ["name", "message"]) {
     if (emitter.mod.functions.some((fn) => fn.name === `%error.${property}.read`)) {
@@ -608,6 +621,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     (t) => emitter.llType(t),
     emitter.nullableFields,
     emitter.int32Slots,
+    emitter.threadBlock,
   );
   const shapes = layouts.records;
   const classShapes = layouts.classes;
@@ -671,11 +685,16 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     const lines: string[] = [];
     globals.forEach((g, i) => {
       if (!isRefCounted(g.type)) return;
+      if (block?.holds(mangleGlobal(g.id))) {
+        block.releases.set(mangleGlobal(g.id), releaseSym(emitter.shapeHost, g.type));
+        return;
+      }
       lines.push(
         `  %${prefix}${i} = load ptr, ptr @${mangleGlobal(g.id)}`,
         `  call void ${releaseSym(emitter.shapeHost, g.type)}(ptr %${prefix}${i}) ; ${g.name}`,
       );
     });
+    if (block) return [...lines, BLOCK_RELEASE];
     fnValueProps.forEach((name, i) => {
       // props sits at %ScrClosure field 3; release is NULL-tolerant —
       // cleared so a second release path stays idempotent.
@@ -1129,7 +1148,11 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   }
 
   const out: string[] = [
-    `; Generated by scriptc (LLVM backend) from ${emitter.mod.sourceFile}. Do not edit.`,
+    // The entry's file name only: the comment is copied into every partition
+    // the helper compiles, so a directory here would key every partition's
+    // cached artifacts by where the project sits on disk, and two copies of
+    // one program would share none of them.
+    `; Generated by scriptc (LLVM backend) from ${basename(emitter.mod.sourceFile)}. Do not edit.`,
     ``,
     // Type shapes shared with the runtime's C ABI. ScrStr is the header
     // prefix only (the flexible-array tail is concrete per literal);
@@ -1296,11 +1319,7 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     emitter.declare(`declare ptr @scr_str_concat(ptr, ptr)`);
     emitter.declare(`declare ptr @scr_str_new(ptr, ${emitter.sizeType})`);
   }
-  const threadCaches = emitter.threadCaches && emitter.jsIcSiteCount + emitter.dynReadIcSites > 0;
-  if (threadCaches) {
-    emitter.declare(`declare void @scr_thread_caches(ptr, i64, i64)`);
-    emitter.declare(`declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)`);
-  }
+  if (block) for (const d of BLOCK_DECLARATIONS) emitter.declare(d);
   for (const d of emitter.decls) out.push(d);
   out.push(``);
   const flushedDecls = new Set(emitter.decls);
@@ -1310,12 +1329,12 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
         ? "thread_local "
         : "";
     out.push(...threadSlotsBlockDefinitions(emitter.threadSlotsBlocks, tl !== ""));
-    if (threadCaches) out.push(`${THREAD_CACHES} = internal thread_local global ptr null`);
-    for (let site = 0; site < emitter.dynReadIcSites && !emitter.threadCaches; site++)
+    if (block) out.push(BLOCK_POINTER);
+    for (let site = 0; site < emitter.dynReadIcSites && !block; site++)
       out.push(
         `@sc_dyn_read_ic_${site} = internal ${tl}global { ptr, ${emitter.sizeType}, ${emitter.sizeType}, ptr } zeroinitializer`,
       );
-    for (let site = 0; site < emitter.jsIcSiteCount && !emitter.threadCaches; site++)
+    for (let site = 0; site < emitter.jsIcSiteCount && !block; site++)
       out.push(`@sc_js_ic_${site} = internal ${tl}global [${JS_IC_WORDS} x i64] zeroinitializer`);
     for (let group = 0; group < emitter.jsGroupCount; group++)
       out.push(
@@ -1356,13 +1375,16 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     // 64-bit (little-endian) targets split the capacity word: the high
     // half carries the precomputed Map key hash (SCR_STR_HASH_CACHE).
     // Bit 31 marks all-ASCII literals (SCR_STR_ASCII_BIT) on every target.
+    // Aligned as a size_t, which is all its header reads need (its bytes are read
+    // a byte or an unaligned word at a time): left to itself, LLVM puts a global of
+    // 16 bytes or more on a 16-byte boundary, 4 more bytes of padding a literal.
     const capWord =
       emitter.sizeType === "i64"
         ? literalCapWord(wtf8Bytes(text))
         : literalCapWord32(wtf8Bytes(text));
     out.push(
       `@${lit.sym} = internal global { ${emitter.sizeType}, ${emitter.sizeType}, ${emitter.sizeType}, [${lit.len + 1} x i8] } ` +
-        `{ ${emitter.sizeType} -1, ${emitter.sizeType} ${lit.len}, ${emitter.sizeType} ${capWord}, [${lit.len + 1} x i8] c"${llStrBytes(text)}" }`,
+        `{ ${emitter.sizeType} -1, ${emitter.sizeType} ${lit.len}, ${emitter.sizeType} ${capWord}, [${lit.len + 1} x i8] c"${llStrBytes(text)}" }, align ${emitter.sizeType === "i64" ? 8 : 4}`,
     );
   }
   if (emitter.literals.size > 0) out.push(``);
@@ -1492,8 +1514,8 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   const islandEntryPath = usesIsland ? emitter.cstr(emitter.mod.sourceFile) : null;
   for (const [text, c] of emitter.cstrs) {
     // NUL-terminated byte-array constants for scr_jb_puts and indentation.
-    const numbered = numberedClassOfKey(emitter, text);
-    out.push(numbered ? numberedKeyConstant(c.sym, numbered, c.len, llStrBytes(text))
+    const numbered = keyNumber(emitter, text);
+    out.push(numbered !== null ? numberedKeyConstant(c.sym, numbered, c.len, llStrBytes(text))
       : `@${c.sym} = internal constant [${c.len + 1} x i8] c"${llStrBytes(text)}"`);
   }
   if (emitter.cstrs.size > 0) out.push(``);
@@ -1590,13 +1612,14 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
     const ty = emitter.llType(g.type);
     const zero = ty === "double" ? f64Lit(0) : ty === "ptr" ? "null" : ty === "i1" ? "false" : "zeroinitializer";
     const debug = emitter.debug?.global(g);
+    if (block?.holds(mangleGlobal(g.id))) continue;
     out.push(
       `@${mangleGlobal(g.id)} = internal ${tl}global ${ty} ${zero}${debug ? `, !dbg ${debug}` : ""} ; ${g.name}`,
     );
   }
   if (globals.length > 0) out.push(``);
   // Every boxing function has been asked for by now.
-  emitter.resolveThunkDefs.push(...renderClassCapsules(emitter));
+  for (const def of renderClassCapsules(emitter)) emitter.resolveThunkDefs.push(def);
   const startupSymbols = writeDefinitions(
     out,
     emitter.targetOptions.functionLayout,
@@ -1731,16 +1754,17 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
   }
   if (emitter.abortFrames) out.push(...abortFramesDefinition(FN_ATTRS));
   const entryStart = out.length;
+  const entrySymbol = emitter.nativeEntry?.symbol ?? (emitter.mod.workers ? "sc_context_entry" : emitter.wasi ? "__main_argc_argv" : "main");
   // Element by element: the program's stamps and global releases can outnumber a call's argument limit.
   for (const line of [
-    `define i32 @${emitter.nativeEntry?.symbol ?? (emitter.mod.workers ? "sc_context_entry" : emitter.wasi ? "__main_argc_argv" : "main")}(i32 %argc, ptr %argv) ${FN_ATTRS} {`,
+    ...(block ? blockEntry(entrySymbol, FN_ATTRS) : []),
+    `define ${block ? `internal i32 @sc_entry(i32 %argc, ptr %argv) noinline` : `i32 @${entrySymbol}(i32 %argc, ptr %argv)`} ${FN_ATTRS} {`,
     `entry:`,
     ...(emitter.runtimeAbiMarker ? [`  call void @${RUNTIME_ABI_MARKER}()`] : []),
     ...(emitter.cpuDispatch && !emitter.mod.workers ? [CPU_LEVEL_INIT_CALL] : []),
     ...(lanePlansEnabled(emitter) ? [LANE_INIT_CALL] : []),
     ...(emitter.mod.workers ? [`  call void @scr_runtime_workers_v8()`] : []),
     ...(pieceWorkers ? [`  call void @scr_worker_piece_enter(ptr @${pieceWorkerEntry})`] : []),
-    ...(threadCaches ? [threadCachesInit(emitter.jsIcSiteCount, emitter.dynReadIcSites)] : []),
     `  call void @scr_init()`,
     ...(emitter.abortFrames ? [ABORT_FRAMES_INSTALL] : []),
     // Compressed fields hold addresses in the program-lifetime region, which
@@ -1979,6 +2003,19 @@ export function emitModuleParts(emitter: LlEmitter): string[] {
       `  ret i32 %result`,
       `}`,
     );
+  }
+  if (emitter.pageWorkerEntries.length > 0) {
+    // A worker piece that holds several page workers: a thread enters by the symbol of the one it runs, which says so
+    // (process.pageWorkerRoot, read by %main) and then starts the program.
+    out.push(`@${PAGE_WORKER_ROOT} = internal thread_local global i32 0, align 4`);
+    emitter.pageWorkerEntries.forEach((symbol, root) => out.push(
+      `define i32 @${symbol}(i32 %argc, ptr %argv) ${FN_ATTRS} {`,
+      `entry:`,
+      `  store i32 ${root}, ptr @${PAGE_WORKER_ROOT}, align 4`,
+      `  %code = call i32 @${emitter.nativeEntry!.symbol}(i32 %argc, ptr %argv)`,
+      `  ret i32 %code`,
+      `}`,
+    ));
   }
   const constructors: string[] = [];
   if (emitter.workerPieces.length > 0) {
@@ -3500,8 +3537,9 @@ export function emitFfiCallbackDefs(emitter: LlEmitter): { globals: string[]; de
 
 export function emitParts(emitter: LlEmitter): string[] {
   const released = limitInlineReleases(emitter.emitModuleParts(), emitter.shapeHost.rcMode);
+  const block = emitter.threadBlock;
   const parts = [
-    ...(emitter.threadCaches ? addressThreadCaches(released) : released),
+    ...(block ? layOutBlock(emitter, block, addressBlock(released, block), emitter.jsIcSiteCount) : released),
     ...emitter.disposeObserverGates(),
   ];
   if (!emitter.executableTls) return parts;

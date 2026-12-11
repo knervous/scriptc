@@ -6,9 +6,14 @@
  * needs and runs the same operators as before, in the same order. The expression's reader takes the number as it is, or boxes
  * it once at the end.
  *
+ * A local whose every use is such an operand (`const dx = x - a[0]`) is kept as a pair too: its slot holds the box, null for a
+ * number, and a second slot the number.
+ *
+ * `const [x, z] = list[i]` whose names are such locals reads the numbers straight from a row of numbers (NumberRow).
+ *
  * Functions compiled for size keep the calls: the inline form is larger. */
 import { DYN, F64 } from "../../ir/ir.js";
-import type { IrExpr } from "../../ir/ir.js";
+import type { IrExpr, IrFunction, IrStmt } from "../../ir/ir.js";
 import { borrowableInputs, emitBorrowedInput } from "./borrowed-inputs.js";
 import type { LlValue, LlvmEmitterContext } from "./expr-context.js";
 
@@ -46,20 +51,179 @@ const isElement = (host: LlvmEmitterContext, e: IrExpr): e is ElementRead =>
 const plainNumber = (e: IrExpr): IrExpr | null => (e.kind === "dynFrom" && e.value.type.kind === "f64" ? e.value : null);
 const inlineHere = (host: LlvmEmitterContext): boolean =>
   host.sizeType === "i64" && !(host.targetOptions.coldFunctions?.has(host.currentFunctionName) ?? false);
+const numberLocal = (host: LlvmEmitterContext, e: IrExpr): string | undefined => (e.kind === "varRef" ? host.numberLocals.get(e.localId) : undefined);
+const relationOf = (e: IrExpr): string | undefined => {
+  const op = e.kind === "libCall" && e.fn === "dyn.compare" ? e.args[2] : undefined;
+  return op?.kind === "strLit" ? RELATIONS.get(op.value) : undefined;
+};
+
+/** `const [x, z] = list[i]` where each name is a number local. The frontend makes three kinds of statements of it: `first`
+ * holds the row, the next one takes `count` values from its iterator, and one more declares each name. */
+export interface NumberRow { first: IrStmt; list: IrExpr; index: IrExpr; count: number; names: { id: string; at: number }[]; rest: IrStmt[]; held: string[] }
+
+function numberRow(host: LlvmEmitterContext, list: readonly IrStmt[], start: number): NumberRow | null {
+  const first = list[start]!, taken = list[start + 1];
+  if (first.kind !== "varDecl" || !first.init || !isElement(host, first.init) || taken?.kind !== "varDecl" || taken.init?.kind !== "dynIterN") return null;
+  const [from, index] = first.init.args as [IrExpr, IrExpr], { value, count } = taken.init;
+  if (from.kind !== "varRef" || index.kind !== "varRef" && index.kind !== "numLit" || count === 0 || count > 4) return null;
+  const opened = value.kind === "seqExpr" && value.stmts.length === 1 ? value.stmts[0]! : null;
+  if (opened?.kind !== "varDecl" || opened.init?.kind !== "varRef" || opened.init.localId !== first.localId) return null;
+  const rest: IrStmt[] = [taken], names: NumberRow["names"] = [];
+  for (let i = start + 2; i < list.length; i++) {
+    const s = list[i]!, read = s.kind === "varDecl" ? s.init : null;
+    if (s.kind !== "varDecl" || read?.kind !== "libCall" || read.fn !== "dyn.arrAt") break;
+    const [pack, at] = read.args as [IrExpr, IrExpr];
+    if (pack.kind !== "varRef" || pack.localId !== taken.localId || at.kind !== "numLit" || at.value >= count) break;
+    rest.push(s);
+    names.push({ id: s.localId, at: at.value });
+  }
+  return names.length === 0 ? null : { first, list: from, index, count, names, rest, held: [first.localId, taken.localId] };
+}
+
+/** Such a pattern: the row's numbers in place, or the statements as they are for a row of anything else. */
+export function emitNumberRow(host: LlvmEmitterContext, row: NumberRow, emitPlain: () => void): void {
+  const B = host.B, list = host.emitReadReceiver(row.list), index = host.emitExpr(row.index);
+  const out = B.slot(), found = B.tmp(), plain = B.newLabel("row.p"), numbers = B.newLabel("row.n"), join = B.newLabel("row.j");
+  B.entryAllocas.push(`${out} = alloca [${row.count} x double]`);
+  host.declare(`declare zeroext i1 @scr_dyn_row_numbers(ptr, double, ${host.sizeType}, ptr)`);
+  B.line(`${found} = call zeroext i1 @scr_dyn_row_numbers(ptr ${list.name}, double ${index.name}, ${host.sizeType} ${row.count}, ptr ${out})`);
+  B.condBr(found, numbers, plain);
+  B.startBlock(numbers);
+  for (const id of row.held) B.line(`store ptr null, ptr ${host.binding(id).slot}`);
+  for (const { id, at } of row.names) {
+    const place = B.tmp(), value = B.tmp();
+    B.line(`${place} = getelementptr inbounds double, ptr ${out}, i64 ${at}`);
+    B.line(`${value} = load double, ptr ${place}`);
+    B.line(`store ptr null, ptr ${host.binding(id).slot}`);
+    B.line(`store double ${value}, ptr ${host.numberLocals.get(id)!}`);
+  }
+  B.br(join);
+  B.startBlock(plain);
+  emitPlain();
+  B.br(join);
+  B.startBlock(join);
+}
+
+/** The untyped locals of `fn` that become pairs: each is declared with a value, is written at least once from an expression
+ * that makes a number without a box, and is read only as an operand or where a number is checked. */
+export function findNumberLocals(host: LlvmEmitterContext, fn: IrFunction): { locals: string[]; rows: NumberRow[] } {
+  if (!inlineHere(host) || fn.async || fn.generator) return { locals: [], rows: [] };
+  const closed = new Set([...fn.params.map((p) => p.localId), ...(fn.captures ?? []).map((c) => c.localId)]);
+  const open = new Set(fn.locals.filter((l) => l.type.kind === "dyn" && !l.boxed && !l.tdz && !closed.has(l.id)).map((l) => l.id));
+  const numbers = new Set<string>(), held = new Set<string>();
+  let rows: NumberRow[] = [];
+  // Every place that names a local counts, so a node this doesn't know keeps the local as it is. So does a write inside an
+  // expression, which could free the box its other operand has just read.
+  let inside = 0;
+  const visit = (node: unknown): void => {
+    if (typeof node === "string") { open.delete(node); held.delete(node); }
+    if (typeof node !== "object" || node === null || open.size === 0) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const row = (node[i] as IrStmt | null)?.kind === "varDecl" ? numberRow(host, node as IrStmt[], i) : null;
+        if (row === null || !row.names.every((n) => open.has(n.id)) || !row.held.every((id) => open.has(id))) { visit(node[i]); continue; }
+        rows.push(row);
+        visit(row.list);
+        visit(row.index);
+        for (const { id } of row.names) numbers.add(id);
+        for (const id of row.held) held.add(id);
+        i += row.rest.length;
+      }
+      return;
+    }
+    const e = node as IrExpr | IrStmt;
+    const operand = (value: IrExpr): void => { if (value.kind !== "varRef") visit(value); };
+    if (e.kind === "libCall" && (isOperator(e) || relationOf(e) !== undefined)) { operand(e.args[0]!); operand(e.args[1]!); return; }
+    if (e.kind === "dynCheck" && e.type.kind === "f64" && e.inferredSite === undefined && e.pathIndex === undefined) return operand(e.value);
+    const value = e.kind === "varDecl" ? e.init : e.kind === "assign" ? e.value : null;
+    if (value !== null && (e.kind === "varDecl" || e.kind === "assign" && inside === 0) && open.has(e.localId)) {
+      if (isOperator(value) || isElement(host, value) || plainNumber(value) !== null) numbers.add(e.localId);
+      return visit(value);
+    }
+    const sequence = e.kind === "seqExpr" ? 1 : 0;
+    inside += sequence;
+    for (const key in e) if (key !== "loc" && key !== "type" && key !== "kind") visit((e as unknown as Record<string, unknown>)[key]);
+    inside -= sequence;
+  };
+  if (open.size > 0) visit(fn.body);
+  // (a row is read in place when nothing else names what holds it)
+  rows = rows.filter((row) => row.names.every((n) => open.has(n.id)) && row.held.every((id) => held.has(id)));
+  return { locals: [...open].filter((id) => numbers.has(id)), rows };
+}
+
+/** Declares or writes such a local; `slot` is its box's. */
+export function storeNumberLocal(host: LlvmEmitterContext, id: string, slot: string, value: IrExpr, declares: boolean): void {
+  const B = host.B;
+  let pair: Pair;
+  if (isOperator(value) || isElement(host, value) || plainNumber(value) !== null) pair = emitPair(host, value, false);
+  else {
+    const v = host.emitExpr(value);
+    host.toFrame(v);
+    const read = boxPair(host, v.name), drop = B.newLabel("num.u"), kept = B.newLabel("num.o"), from = B.currentLabel(), box = B.tmp();
+    B.condBr(read.isNumber, drop, kept);
+    B.startBlock(drop);
+    host.releaseFrame(v.name, DYN);
+    B.br(kept);
+    B.startBlock(kept);
+    B.line(`${box} = phi ptr [ null, %${drop} ], [ ${v.name}, %${from} ]`);
+    pair = { ...read, box };
+  }
+  if (!declares) {
+    const old = B.tmp(), held = B.tmp(), release = B.newLabel("num.r"), join = B.newLabel("num.w");
+    B.line(`${old} = load ptr, ptr ${slot}`);
+    B.line(`${held} = icmp ne ptr ${old}, null`);
+    B.condBr(held, release, join);
+    B.startBlock(release);
+    host.releaseFrame(old, DYN);
+    B.br(join);
+    B.startBlock(join);
+  }
+  B.line(`store ptr ${pair.box}, ptr ${slot}`);
+  B.line(`store double ${pair.number}, ptr ${host.numberLocals.get(id)!}`);
+}
+
+/** A read of such a local as an untyped value. */
+export function boxNumberLocal(host: LlvmEmitterContext, e: IrExpr & { kind: "varRef" }): LlValue {
+  const B = host.B, value = emitPair(host, e, false), make = B.newLabel("num.b"), keep = B.newLabel("num.h"), join = B.newLabel("num.k");
+  B.condBr(value.isNumber, make, keep);
+  B.startBlock(make);
+  const made = B.tmp(), t = B.tmp();
+  B.line(`${made} = call ptr @${host.dyn.toDynHelper(F64)}(double ${value.number})`);
+  const makeEnd = B.currentLabel();
+  B.br(join);
+  B.startBlock(keep);
+  const retained = host.retainFrame(value.box, DYN), keepEnd = B.currentLabel();
+  B.br(join);
+  B.startBlock(join);
+  B.line(`${t} = phi ptr [ ${made}, %${makeEnd} ], [ ${retained}, %${keepEnd} ]`);
+  return host.own({ name: t, type: DYN });
+}
 
 function emitPair(host: LlvmEmitterContext, e: IrExpr, borrowed: boolean): Pair {
   const B = host.B, number = plainNumber(e);
   if (number) return { isNumber: "true", number: host.emitExpr(number).name, box: "null", result: false };
   if (isOperator(e)) return emitOperator(host, e);
   if (isElement(host, e)) return emitElement(host, e);
-  const v = borrowed ? host.emitReadReceiver(e) : host.emitExpr(e);
-  const kindAt = B.tmp(), kind = B.tmp(), isNumber = B.tmp(), numberAt = B.tmp(), value = B.tmp();
-  B.line(`${kindAt} = getelementptr inbounds i8, ptr ${v.name}, i64 ${KIND_AT} ; ->kind`);
+  const local = numberLocal(host, e);
+  if (local !== undefined) {
+    const box = B.tmp(), held = B.tmp(), isNumber = B.tmp();
+    B.line(`${box} = load ptr, ptr ${host.binding((e as IrExpr & { kind: "varRef" }).localId).slot}`);
+    B.line(`${held} = load double, ptr ${local}`);
+    B.line(`${isNumber} = icmp eq ptr ${box}, null`);
+    return { isNumber, number: held, box, result: false };
+  }
+  return boxPair(host, (borrowed ? host.emitReadReceiver(e) : host.emitExpr(e)).name);
+}
+
+/** The value in `box`, read in place. */
+function boxPair(host: LlvmEmitterContext, box: string): Pair {
+  const B = host.B, kindAt = B.tmp(), kind = B.tmp(), isNumber = B.tmp(), numberAt = B.tmp(), value = B.tmp();
+  B.line(`${kindAt} = getelementptr inbounds i8, ptr ${box}, i64 ${KIND_AT} ; ->kind`);
   B.line(`${kind} = load i32, ptr ${kindAt}`);
   B.line(`${isNumber} = icmp eq i32 ${kind}, ${NUMBER_KIND}`);
-  B.line(`${numberAt} = getelementptr inbounds i8, ptr ${v.name}, i64 ${NUMBER_AT} ; ->v`);
+  B.line(`${numberAt} = getelementptr inbounds i8, ptr ${box}, i64 ${NUMBER_AT} ; ->v`);
   B.line(`${value} = load double, ptr ${numberAt}`);
-  return { isNumber, number: value, box: v.name, result: false };
+  return { isNumber, number: value, box, result: false };
 }
 
 /** Both operands, left first. The call that takes the boxes releases those of `owned`: 1 for the left, 2 for the right. */
@@ -126,7 +290,7 @@ export function emitDynNumberOperator(host: LlvmEmitterContext, e: Operator): Ll
   if (!inlineHere(host)) return null;
   const B = host.B;
   if (e.fn === "dyn.compare") {
-    const op = e.args[2], relation = op?.kind === "strLit" ? RELATIONS.get(op.value) : undefined;
+    const op = e.args[2], relation = relationOf(e);
     if (relation === undefined) return null;
     const { left, right, both, owned } = emitPairs(host, e);
     const fast = B.newLabel("rel.f"), slow = B.newLabel("rel.s"), join = B.newLabel("rel.j");
@@ -147,7 +311,7 @@ export function emitDynNumberOperator(host: LlvmEmitterContext, e: Operator): Ll
     B.line(`${t} = phi i1 [ ${compared}, %${fast} ], [ ${called}, %${slowEnd} ]`);
     return { name: t, type: e.type };
   }
-  if (!isOperator(e) || !e.args.slice(0, 2).some((a) => isOperator(a) || isElement(host, a) || plainNumber(a) !== null)) return null;
+  if (!isOperator(e) || !e.args.slice(0, 2).some((a) => isOperator(a) || isElement(host, a) || plainNumber(a) !== null || numberLocal(host, a) !== undefined)) return null;
   const value = emitOperator(host, e);
   const make = B.newLabel("num.b"), join = B.newLabel("num.k"), from = B.currentLabel();
   B.condBr(value.isNumber, make, join, RARE);
@@ -161,19 +325,21 @@ export function emitDynNumberOperator(host: LlvmEmitterContext, e: Operator): Ll
   return host.own({ name: t, type: DYN });
 }
 
-/** `value` read as a number: an operator's result or a list's element with no box, or null for any other expression. Where the value is no number,
+/** `value` read as a number: an operator's result, a list's element or such a local with no box, or null for any other expression. Where the value is no number,
  * `check` names the helper that throws. */
 export function emitDynNumberCheck(host: LlvmEmitterContext, value: IrExpr, check: () => string, note?: () => void): LlValue | null {
-  if (!inlineHere(host) || !isOperator(value) && !isElement(host, value)) return null;
+  if (!inlineHere(host) || !isOperator(value) && !isElement(host, value) && numberLocal(host, value) === undefined) return null;
   const B = host.B, pair = emitPair(host, value, false);
   const fail = B.newLabel("num.n"), done = B.newLabel("num.d"), from = B.currentLabel();
   B.condBr(pair.isNumber, done, fail, RARE);
   B.startBlock(fail);
-  const held = host.own({ name: pair.box, type: DYN }), checked = B.tmp();
+  const held = pair.result ? host.own({ name: pair.box, type: DYN }) : null, checked = B.tmp();
   B.line(`${checked} = call double @${check()}(ptr ${pair.box}, ptr null)`);
   host.emitPendingCheck(undefined, false, undefined, note);
-  host.toFrame(held);
-  host.releaseFrame(pair.box, DYN);
+  if (held) {
+    host.toFrame(held);
+    host.releaseFrame(pair.box, DYN);
+  }
   const failEnd = B.currentLabel();
   B.br(done);
   B.startBlock(done);

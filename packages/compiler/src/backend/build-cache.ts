@@ -1,5 +1,13 @@
-import { resolveBuildCacheRoot } from "./cache-root.js";
-export { resolveBuildCacheRoot, resolveCompilerStateRoot } from "./cache-root.js";
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { buildCacheCapSetting, buildCacheDirConfigured, resolveBuildCacheRoot } from "./cache-root.js";
+export {
+  buildCacheCapSetting,
+  buildCacheDirConfigured,
+  resolveBuildCacheRoot,
+  resolveCompilerStateRoot,
+  withBuildCacheSettings,
+  type BuildCacheSettings,
+} from "./cache-root.js";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -86,7 +94,7 @@ export function buildCacheRoot(): string | null {
 export async function prepareBuildCacheRoot(root: string | null): Promise<string | null> {
   if (root === null) return null;
   try {
-    await ensurePrivateCacheRoot(root, process.env["SCRIPTC_CACHE_DIR"] === undefined);
+    await ensurePrivateCacheRoot(root, !buildCacheDirConfigured());
     return root;
   } catch {
     return null;
@@ -226,7 +234,7 @@ export async function pruneCache(
   root: string,
   protectedPaths?: ReadonlySet<string>,
 ): Promise<void> {
-  const configuredCap = process.env["SCRIPTC_CACHE_MAX_MB"];
+  const configuredCap = buildCacheCapSetting();
   const writes = (rootWriteCounts.get(root) ?? 0) + 1;
   rootWriteCounts.set(root, writes);
   if (configuredCap === undefined && writes !== 1 && writes % 64 !== 0) return;

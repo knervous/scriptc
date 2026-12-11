@@ -22,6 +22,8 @@ export function checkedArmExtraction(
   const stored = from?.arms[tag];
   if (!from || from.arms.length < 2 || !stored || !typeEquals(stored, arm)) return null;
   const loc = value.loc;
+  const other = lowerer.takesOtherRecords(from, arm) ? lowerer.narrowedArmHelper(unionId, arm, loc) : null;
+  if (other) return { kind: "call", callee: other, args: [value], type: arm, loc };
   const isTag = (t: number): IrExpr => ({ kind: "unionIsTag", unionId, tag: t, negated: false, value, type: BOOL, loc });
   const groups = new Map<string, number[]>();
   const stranded = new Set<string>();

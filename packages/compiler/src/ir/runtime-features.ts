@@ -2026,6 +2026,8 @@ const RUNTIME_FEATURE_RULES = {
    * half (scr_dyn_builtin_stream.c): native stream state for constructor
    * functions, over the stream unit. */
   dynBuiltinStream: rule({ fns: ["dyn.builtinStreamClass"] }),
+  /** A JavaScript class over a page constructor on a native page (scr_page_subclass.c, beside the host island). */
+  pageSubclass: rule({ fns: ["js.pageSubclass", "js.pageSuper", "js.builtinSubclass", "js.builtinSuper"] }),
   /** A standard library prototype object read as a value in a JavaScript
    * source (scr_dyn_stdlib_prototype.c): `Date.prototype`. */
   stdlibPrototypeValue: rule({ fns: ["dyn.stdlibPrototype"] }),
@@ -3008,6 +3010,7 @@ function noRuntimeFeatures(): RuntimeFeatures {
     promiseGeneric: false,
     dynBuiltinClass: false,
     dynBuiltinStream: false,
+    pageSubclass: false,
     stdlibPrototypeValue: false,
     dataViewPrototypeValue: false,
     hostAbsentGlobals: false,

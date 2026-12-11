@@ -6,7 +6,7 @@
  * So when the typed lowering of a method call, a call, a member read or a member write refuses, the same operation is lowered over the
  * operands' untyped values. If that refuses too, the first refusal stands. */
 import * as ts from "../../ts7/adapter.js";
-import { BOOL, DYN, VOID, type IrExpr, type IrStmt } from "../../../ir/ir.js";
+import { BOOL, DYN, VOID, isUnitType, type IrExpr, type IrStmt } from "../../../ir/ir.js";
 import { strLit, varRef } from "../../../ir/build.js";
 import { llvmLaneTarget, nativeAnyEnabled, tsUntyped } from "../../browser-target.js";
 import { isJsSourceFile, locOf } from "../../program.js";
@@ -16,7 +16,11 @@ import { PoisonError, dynUndefinedExpr, type Lowerer } from "../lowerer.js";
 import { checkedIterableSpread } from "../checked-iterable-spread.js";
 import { checkedPromiseAll } from "../checked-promise-all.js";
 import { dynCallArgs, lowerSpreadArgsCall } from "../lower-calls.js";
-import { untypedVariablesOf } from "../untyped-slots.js";
+import { lowerDynObjectLiteral } from "./object-literals.js";
+import { isNarrowedCollection, isUntypedVariable, untypedVariablesOf } from "../untyped-slots.js";
+import { isTested } from "./tested.js";
+import { isAssertingCall } from "../generic-results.js";
+import { goesToHeldSlot } from "../null-slots.js";
 
 const isUpdate = (n: ts.Node | undefined): n is ts.PrefixUnaryExpression | ts.PostfixUnaryExpression =>
   n !== undefined && (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken);
@@ -34,7 +38,93 @@ const enabledFor = (node: ts.Node): boolean => llvmLaneTarget() && nativeAnyEnab
 const refused = new Map<ts.Node, ScrDiagnostic[]>();
 let depth = 0;
 
+/** `(x as Toggle).condition` where it is tested, over a value that need not be a Toggle: the member is read from the value
+ * as it is, and can be missing. Null for any other expression. */
+function probedMember(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
+  if (!ts.isPropertyAccessExpression(expr) || !ts.isIdentifier(expr.name) || expr.questionDotToken || !isTested(expr)) return null;
+  let value: ts.Expression = expr.expression, asserted = false;
+  while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isTypeAssertion(value)) { asserted ||= !ts.isParenthesizedExpression(value); value = value.expression; }
+  if (!asserted) return null;
+  const from = lowerer.typeOf(value), held = lowerer.mapTypeOf(from);
+  if (!held || !(held.kind === "dyn" || held.kind === "union" || held.kind === "object" || held.kind === "record") ||
+      (from.flags & ts.TypeFlags.Any) === 0 && lowerer.checker.isTypeAssignableTo(from, lowerer.typeOf(expr.expression))) return null;
+  const untyped = untypedValue(lowerer, value), loc = locOf(expr);
+  return untyped && { kind: "dynKeyGet", value: untyped, key: strLit(expr.name.text, loc), type: DYN, loc };
+}
+
+/** `allowed.indexOf(value as T)` with `value` unknown: a value of any kind is looked for, so the assertion checks nothing.
+ * Null for any other call. */
+function askedForAny(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
+  if (!ts.isCallExpression(expr) || expr.questionDotToken || !ts.isPropertyAccessExpression(expr.expression) || expr.expression.questionDotToken || expr.arguments.length !== 1) return null;
+  const { name, expression: list } = expr.expression;
+  if (!/^(indexOf|lastIndexOf|includes|has)$/.test(name.text)) return null;
+  let value: ts.Expression = expr.arguments[0]!, asserted = false;
+  while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isTypeAssertion(value)) { asserted ||= !ts.isParenthesizedExpression(value); value = value.expression; }
+  const kind = asserted && lowerer.mapTypeOf(lowerer.typeOf(value))?.kind === "dyn" ? lowerer.mapTypeOf(lowerer.typeOf(list))?.kind : undefined;
+  if (kind !== "array" && kind !== "set" && kind !== "map") return null;
+  const recv = untypedValue(lowerer, list), arg = untypedValue(lowerer, value), result = lowerer.mapTypeOf(lowerer.typeOf(expr)), loc = locOf(expr);
+  return recv && arg && result && lowerer.coerceToExpected({ kind: "dynInvoke", recv, method: name.text, calleeName: expr.expression.getText(), args: [arg], type: DYN, loc }, result);
+}
+
+/** `this.editor.getSelections().length` after `hasModel()`: the class's method can answer null, the interface the guard
+ * narrowed to says it doesn't. Where a member, a call, a spread or a loop needs the value, null throws as it does in JavaScript. */
+function receiver(lowerer: Lowerer, expr: ts.Expression, value: IrExpr): IrExpr {
+  if (value.type.kind !== "union" || !(ts.isCallExpression(expr) || ts.isPropertyAccessExpression(expr))) return value;
+  const arms = lowerer.unions.get(value.type.unionId)?.arms ?? [], rest = arms.filter((arm) => !isUnitType(arm));
+  if (rest.length !== 1 || !arms.some((arm) => arm.kind === "nullT")) return value;
+  let node: ts.Node = expr;
+  while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const { parent } = node;
+  if (!parent || !((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)) && parent.expression === node && !parent.questionDotToken ||
+      ts.isSpreadElement(parent) || ts.isForOfStatement(parent) && parent.expression === node)) return value;
+  const type = lowerer.typeOf(expr);
+  if ((type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 || [type, ...ts.constituentTypes(type)].some((part) => (part.flags & ts.TypeFlags.Null) !== 0)) return value;
+  const helper = lowerer.narrowedArmHelper(value.type.unionId, rest[0]!, value.loc);
+  return helper ? { kind: "call", callee: helper, args: [value], type: rest[0]!, loc: value.loc } : value;
+}
+
 export function lowerOrUntyped(lowerer: Lowerer, expr: ts.Expression, typed: () => IrExpr): IrExpr {
+  const value = eitherWay(lowerer, expr, typed);
+  return tsUntyped() && !isJsSourceFile(expr.getSourceFile()) ? receiver(lowerer, expr, assertedResult(lowerer, expr, value)) : value;
+}
+
+/** `settings.getValue<number>("delay")` (generic-results.ts) where undefined can go: the value before its check. */
+function assertedResult(lowerer: Lowerer, expr: ts.Expression, value: IrExpr): IrExpr {
+  // (An overload's result is extracted from the implementation's union.)
+  const raw = value.kind === "dynCheck" && value.value.type.kind === "dyn" ? value.value : value.kind === "call" && value.callee.startsWith("%union.narrow") && value.args.length === 1 ? value.args[0]! : null;
+  if (!raw || !isAssertingCall(lowerer, expr)) return value;
+  let outer: ts.Expression = expr;
+  while (outer.parent && (ts.isParenthesizedExpression(outer.parent) || ts.isConditionalExpression(outer.parent) && outer.parent.condition !== outer || ts.isBinaryExpression(outer.parent) && outer.parent.right === outer &&
+      (outer.parent.operatorToken.kind === ts.SyntaxKind.BarBarToken || outer.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken))) outer = outer.parent as ts.Expression;
+  const to = ts.isBinaryExpression(outer.parent) && outer.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && outer.parent.right === outer && ts.isIdentifier(outer.parent.left) ? lowerer.resolveValueSymbol(outer.parent.left) : null;
+  const variable = to && lowerer.checker.valueDeclarationOf(to);
+  if (variable && ts.isVariableDeclaration(variable) && isUntypedVariable(lowerer, variable.name)) return raw;
+  const context = lowerer.checker.getContextualType(outer), takes = ts.TypeFlags.Undefined | ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+  return isTested(expr) || ts.isVariableDeclaration(outer.parent) || goesToHeldSlot(lowerer, outer) ||
+    context && (context.isUnionType() ? ts.constituentTypes(context) : [context]).some((part) => (part.flags & takes) !== 0) ? raw : value;
+}
+
+/** `this.tags.add(tag)`, `container.children.get(id)`, `this.shapes.length`: a call or member read on a collection field that a
+ * subclass narrows (untyped-slots.ts). The collection may be the subclass's, of another element type. */
+function onNarrowedCollection(lowerer: Lowerer, expr: ts.Expression): boolean {
+  const target = ts.isCallExpression(expr) ? expr.expression : expr;
+  if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+  let receiver = target.expression;
+  while (ts.isParenthesizedExpression(receiver) || ts.isNonNullExpression(receiver)) receiver = receiver.expression;
+  if (!ts.isPropertyAccessExpression(receiver)) return false;
+  const symbol = lowerer.checker.getSymbolAtLocation(receiver.name), declaration = symbol && lowerer.checker.valueDeclarationOf(symbol);
+  return declaration !== undefined && isNarrowedCollection(lowerer, declaration);
+}
+
+function eitherWay(lowerer: Lowerer, expr: ts.Expression, typed: () => IrExpr): IrExpr {
+  if (tsUntyped() && !isJsSourceFile(expr.getSourceFile())) {
+    const probed = probedMember(lowerer, expr) ?? askedForAny(lowerer, expr);
+    if (probed) return probed;
+    if (llvmLaneTarget() && nativeAnyEnabled() && onNarrowedCollection(lowerer, expr)) {
+      const value = untyped(lowerer, expr);
+      if (value) return value;
+    }
+  }
   // An assertion between types without a conversion: the untyped value, checked as the asserted type.
   if (tsUntyped() && (ts.isAsExpression(expr) || ts.isTypeAssertion(expr)) && !isJsSourceFile(expr.getSourceFile()) && !isConstAssertionTypeNode(expr.type)) {
     return retrying(lowerer, expr, typed, () => {
@@ -42,6 +132,8 @@ export function lowerOrUntyped(lowerer: Lowerer, expr: ts.Expression, typed: () 
       return value && target && target.kind !== "void" ? lowerer.coerceInto(expr, value, target) : value;
     });
   }
+  // `{ ...(typeof o === "function" ? o() : o), target }`
+  if (tsUntyped() && ts.isObjectLiteralExpression(expr) && expr.properties.some(ts.isSpreadAssignment) && !isJsSourceFile(expr.getSourceFile())) return retrying(lowerer, expr, typed, () => lowerDynObjectLiteral(lowerer, expr));
   const operands = tsUntyped() ? untypedOperands(expr) : [];
   if (operands.length > 0) return retrying(lowerer, expr, typed, () => withUntyped(lowerer, operands, typed));
   if (!enabledFor(expr) || !(ts.isCallExpression(expr) || ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) || writtenMember(expr))) return typed();
@@ -63,12 +155,18 @@ function untypedOperands(expr: ts.Expression): ts.Expression[] {
     while (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target)) target = target.expression;
     return (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && !target.questionDotToken ? [target.expression] : [];
   }
+  if (ts.isAwaitExpression(expr)) return [expr.expression];
   if (!ts.isBinaryExpression(expr)) return [];
   switch (expr.operatorToken.kind) {
+    case ts.SyntaxKind.AmpersandAmpersandToken: case ts.SyntaxKind.BarBarToken: case ts.SyntaxKind.QuestionQuestionToken: return [expr.left, expr.right];
     case ts.SyntaxKind.InKeyword: return ts.isPrivateIdentifier(expr.left) ? [] : [expr.right];
     case ts.SyntaxKind.InstanceOfKeyword: return [expr.left];
     case ts.SyntaxKind.EqualsEqualsEqualsToken: case ts.SyntaxKind.ExclamationEqualsEqualsToken:
     case ts.SyntaxKind.EqualsEqualsToken: case ts.SyntaxKind.ExclamationEqualsToken: return [expr.left, expr.right];
+    // An operand can be more than its checked type says (a class's `getTop(): number | null` behind an interface that a
+    // guard narrowed to `getTop(): number`).
+    case ts.SyntaxKind.PlusToken: case ts.SyntaxKind.MinusToken: case ts.SyntaxKind.AsteriskToken: case ts.SyntaxKind.SlashToken: case ts.SyntaxKind.PercentToken:
+    case ts.SyntaxKind.LessThanToken: case ts.SyntaxKind.LessThanEqualsToken: case ts.SyntaxKind.GreaterThanToken: case ts.SyntaxKind.GreaterThanEqualsToken: return [expr.left, expr.right];
     default: return [];
   }
 }
@@ -85,7 +183,11 @@ function withUntyped<T>(lowerer: Lowerer, operands: readonly ts.Expression[], ty
 
 /** A statement that is an assignment to a member, whose statement form the lowering handles apart from its value form. */
 export function lowerStmtOrUntyped<S>(lowerer: Lowerer, stmt: ts.Statement, typed: () => S): S | IrStmt {
-  if (ts.isVariableStatement(stmt) && tsUntyped() && !isJsSourceFile(stmt.getSourceFile())) return retrying(lowerer, stmt, typed, () => untypedVariables(lowerer, stmt, typed));
+  if (ts.isVariableStatement(stmt) && tsUntyped() && !isJsSourceFile(stmt.getSourceFile())) {
+    const boxes = new Map(lowerer.ctx.tdzPredeclared);
+    return retrying<S | IrStmt>(lowerer, stmt, typed, () => untypedVariables(lowerer, stmt, typed, boxes));
+  }
+  if (ts.isForInStatement(stmt) && tsUntyped() && !isJsSourceFile(stmt.getSourceFile())) return retrying(lowerer, stmt, typed, () => withUntyped(lowerer, [stmt.expression], typed));
   if (!ts.isExpressionStatement(stmt) || !enabledFor(stmt)) return typed();
   let expr = stmt.expression;
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
@@ -102,7 +204,7 @@ export function retrying<T>(lowerer: Lowerer, node: ts.Node, typed: () => T, fal
   const sink = lowerer.diagSink ?? lowerer.diags;
   const known = refused.get(node);
   if (known) { sink.push(...known); throw new PoisonError(); }
-  const before = sink.length, flushed = lowerer.flushMark;
+  const before = sink.length, flushed = lowerer.flushMark, helpers = lowerer.helperMark();
   depth++;
   try {
     try {
@@ -110,6 +212,7 @@ export function retrying<T>(lowerer: Lowerer, node: ts.Node, typed: () => T, fal
     } catch (error) {
       if (!(error instanceof PoisonError) || sink.length < before) throw error;
       const first = sink.splice(before);
+      lowerer.forgetHelpersSince(helpers);
       // An internal compiler error is never worked around.
       if (!first.some((d) => d.code === "SC9001")) {
         try {
@@ -123,6 +226,7 @@ export function retrying<T>(lowerer: Lowerer, node: ts.Node, typed: () => T, fal
           if (!(again instanceof PoisonError)) throw again;
         }
       }
+      lowerer.forgetHelpersSince(helpers);
       sink.splice(before);
       sink.push(...first);
       refused.set(node, first);
@@ -133,13 +237,26 @@ export function retrying<T>(lowerer: Lowerer, node: ts.Node, typed: () => T, fal
   }
 }
 
-/** Local variables whose declaration was refused, declared again as untyped ones; null when there is none to change. */
-function untypedVariables<S>(lowerer: Lowerer, stmt: ts.VariableStatement, typed: () => S): S | null {
+/** Local variables whose declaration was refused, declared again as untyped ones (or a pattern's, read from the untyped
+ * value); null when there is none to change. `boxes`: the variables that functions above the statement captured. */
+function untypedVariables<S>(lowerer: Lowerer, stmt: ts.VariableStatement, typed: () => S, boxes: Lowerer["ctx"]["tdzPredeclared"]): S | IrStmt | null {
+  const taken = stmt.declarationList.declarations.filter((d) => !ts.isIdentifier(d.name) && d.initializer);
+  if (taken.length > 0) return withUntyped(lowerer, taken.map((d) => d.initializer!), typed);
   let changed = false;
   for (const { name } of stmt.declarationList.declarations) {
     if (!ts.isIdentifier(name) || lowerer.globalOf(name)) return null;
-    const symbol = lowerer.checker.getSymbolAtLocation(name);
-    if (symbol && !untypedVariablesOf(lowerer).has(symbol)) { untypedVariablesOf(lowerer).add(symbol); changed = true; }
+    const symbol = lowerer.checker.getSymbolAtLocation(name), box = symbol && boxes.get(symbol);
+    if (box) {
+      // Those functions read the variable by its type: its value is checked as that type.
+      const decl = stmt.declarationList.declarations[0]!, init = decl.initializer, value = init && stmt.declarationList.declarations.length === 1 ? untypedValue(lowerer, init) : null;
+      return value && { kind: "assign", localId: box.id, value: lowerer.coerceInto(init!, value, box.type), initializes: true, loc: locOf(decl) };
+    }
+    if (symbol && !untypedVariablesOf(lowerer).has(symbol)) {
+      untypedVariablesOf(lowerer).add(symbol); changed = true;
+      // A function in its own initializer captured the typed variable: it captures the untyped one now.
+      lowerer.ctx.tdzPredeclared.delete(symbol);
+      for (const scope of lowerer.ctx.scopes) if (scope.get(symbol)?.tdz) scope.delete(symbol);
+    }
   }
   return changed ? typed() : null;
 }
@@ -176,7 +293,12 @@ function untypedWrite<T>(lowerer: Lowerer, expr: ts.Expression, typed: () => T):
 /** An expression's untyped value, or null for one that has none. */
 export function untypedValue(lowerer: Lowerer, node: ts.Expression): IrExpr | null {
   if (node.kind === ts.SyntaxKind.SuperKeyword || node.kind === ts.SyntaxKind.ImportKeyword) return null;
-  const value = lowerer.lowerExpr(node);
+  let inner: ts.Expression = node;
+  while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+  const ownTypes = tsUntyped() && !isJsSourceFile(node.getSourceFile());
+  // Each branch of a conditional has an untyped value of its own, and a literal whose members don't fit its context is made untyped.
+  const value = ownTypes && ts.isConditionalExpression(inner) ? withUntyped(lowerer, [inner.whenTrue, inner.whenFalse], () => lowerer.lowerExprExpecting(inner, DYN)) ?? lowerer.lowerExpr(node)
+    : ownTypes && ts.isObjectLiteralExpression(inner) ? retrying(lowerer, inner, () => lowerer.lowerExpr(node), () => lowerDynObjectLiteral(lowerer, inner as ts.ObjectLiteralExpression)) : lowerer.lowerExpr(node);
   // A call that answers nothing answers undefined.
   if (value.type.kind === "void" && tsUntyped()) return { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: value, loc: value.loc }], result: dynUndefinedExpr(value.loc), type: DYN, loc: value.loc };
   return value.type.kind === "dyn" ? value : lowerer.dynConvertible(value.type) ? lowerer.coerceInto(node, value, DYN) : null;
@@ -215,7 +337,10 @@ function untyped(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
       const recv = dyn(callee.expression);
       return recv && { kind: "dynInvoke", recv, method: callee.name.text, calleeName: callee.getText(), args: dynCallArgs(lowerer, expr), type: DYN, loc };
     }
-    if (!ts.isIdentifier(callee)) return null;
+    // (`(filter as Filter)(value)`, `make()(value)`; a member behind parentheses still gets its `this` from the typed form.)
+    let inner: ts.Expression = callee;
+    while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isNonNullExpression(inner)) inner = inner.expression;
+    if (ts.isElementAccessExpression(inner) || ts.isPropertyAccessExpression(inner) || ts.isFunctionLike(inner)) return null;
     const fn = dyn(callee);
     return fn && { kind: "dynCall", callee: fn, calleeName: callee.getText(), args: dynCallArgs(lowerer, expr), type: DYN, loc };
   }

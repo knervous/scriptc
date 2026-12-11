@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { createHash } from "node:crypto";
 import { nativeFileIdentity } from "../native/file-identity.js";
 
@@ -34,13 +35,20 @@ export function useNativeCodegenServer(
 
 /** Whether builds send code generation to a shared server: by default, except
  * in CI (`CI` set to anything but `0` or `false`), where a job usually builds
- * once per directory and would only leave the server behind.
+ * once per directory and would only leave the server behind, and under a GNU
+ * make jobserver (CARGO_MAKEFLAGS, MAKEFLAGS or MFLAGS naming one), whose job
+ * slots the helper takes only when it runs as this build's own process: a
+ * resident server answers other builds and follows none of their jobservers.
  * `SCRIPTC_CODEGEN_SERVER=0` turns it off and `SCRIPTC_CODEGEN_SERVER=1` turns
- * it on in CI. */
+ * it on in CI and under a jobserver. */
 function codegenServerEnabled(env: NodeJS.ProcessEnv): boolean {
   const setting = env["SCRIPTC_CODEGEN_SERVER"];
   if (setting === "1") return true;
   if (setting === "0") return false;
+  for (const name of ["CARGO_MAKEFLAGS", "MAKEFLAGS", "MFLAGS"]) {
+    const flags = env[name];
+    if (flags !== undefined && (flags.includes("--jobserver-auth=") || flags.includes("--jobserver-fds="))) return false;
+  }
   const ci = env["CI"];
   return ci === undefined || ci === "" || ci === "0" || ci === "false";
 }

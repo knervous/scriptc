@@ -3025,17 +3025,41 @@ static ScrStr *scr_insp_generator(const ScrDyn *d) {
   return ib_take(&out);
 }
 
+#ifdef SCR_JS_OBJECT_MODEL
+/* A collection's head, `Map(2)` (`count` NULL: `Map`, past the depth). A collection that a JavaScript class over Map or
+ * Set made prints as Node prints it, `OrderedDict(2) [Map]` (scr_dyn_handle_props.c names the class). */
+static __attribute__((noinline)) void scr_insp_collection_head(InspBuf *b, ScrDyn *d, bool is_map, const char *count) {
+  const char *label = is_map ? "Map" : "Set";
+  ScrStr *klass = scr_dyn_handle_props_hooks && scr_dyn_handle_props_hooks->class_name ? scr_dyn_handle_props_hooks->class_name(d) : NULL;
+  ib_cstr(b, klass ? klass->data : label);
+  if (count) ib_cstr(b, count);
+  if (!klass) return;
+  ib_cstr(b, " [");
+  ib_cstr(b, label);
+  ib_char(b, ']');
+  scr_str_release(klass);
+}
+#endif
+
 static ScrStr *scr_insp_dyn_collection(ScrDyn *d, double recurse, double depth, bool is_map) {
   ScrMap *map = d->v.handle.ptr;
+#ifndef SCR_JS_OBJECT_MODEL
   const char *label = is_map ? "Map" : "Set";
+#endif
   size_t size = 0;
   for (double i = 0; i < scr_map_iter_count(map); i++)
     if (scr_map_iter_live(map, i)) size++;
   InspBuf head = {0};
+#ifdef SCR_JS_OBJECT_MODEL
+  char count[32];
+  snprintf(count, sizeof count, "(%zu)", size);
+  scr_insp_collection_head(&head, d, is_map, count);
+#else
   ib_cstr(&head, label);
   char count[32];
   snprintf(count, sizeof count, "(%zu)", size);
   ib_cstr(&head, count);
+#endif
   if (size == 0) {
     ib_cstr(&head, " {}");
     return ib_take(&head);
@@ -3044,7 +3068,11 @@ static ScrStr *scr_insp_dyn_collection(ScrDyn *d, double recurse, double depth, 
     scr_str_release(ib_take(&head));
     InspBuf out = {0};
     ib_char(&out, '[');
+#ifdef SCR_JS_OBJECT_MODEL
+    scr_insp_collection_head(&out, d, is_map, NULL);
+#else
     ib_cstr(&out, label);
+#endif
     ib_char(&out, ']');
     return insp_styled(ib_take(&out), INSP_SPECIAL);
   }
@@ -6276,6 +6304,20 @@ ScrStr *scr_insp_inspect(ScrDyn *value, ScrDyn *options, ScrDyn *depth, ScrDyn *
   }
   return insp_fmt_inspect(value, &o, o.depth, o.compact, o.colors);
 }
+
+/* The uncaught report renders a thrown checked-dynamic object as Node's report does (scr_json.c scr_dyn_uncaught_text):
+ * with this unit linked, through util.inspect's own defaults, five levels deep as that report shows it. A library has no
+ * uncaught report (its traps reach the embedder's sink), so its build registers nothing: the constructor would keep the
+ * whole inspect path alive in a library that links this unit for one function. */
+#ifndef SCR_LIB
+static ScrStr *scr_insp_uncaught(ScrDyn *value) {
+  ScrInspFormatOptions o;
+  scr_insp_format_defaults(&o, "util.inspect");
+  o.depth = 5;
+  return insp_fmt_inspect(value, &o, o.depth, o.compact, o.colors);
+}
+__attribute__((constructor)) static void scr_insp_uncaught_install(void) { scr_uncaught_inspect_hook = scr_insp_uncaught; }
+#endif
 
 /* console.dir(value[, options]): Node inspects with { customInspect:
  * false, ...options }, where the defaults answer every key the call does

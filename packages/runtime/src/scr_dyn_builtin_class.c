@@ -1576,8 +1576,9 @@ static bool bc_chain_has(ScrDyn *value, ScrDyn *prototype) {
   } else
 #endif
   {
+    /* (A page object: its prototype chain, which a program class over a page constructor gives it; scr_host_island.c.) */
     if (value->kind != SCR_DYN_OBJ && value->kind != SCR_DYN_ARR && value->kind != SCR_DYN_FUNC &&
-        value->kind != SCR_DYN_PROXY)
+        value->kind != SCR_DYN_PROXY && value->kind != SCR_DYN_JSVAL)
       return false;
     current = scr_dyn_get_prototype(value);
   }

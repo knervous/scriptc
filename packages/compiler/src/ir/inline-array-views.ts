@@ -96,6 +96,7 @@ const READS: ReadonlySet<IrLibFn> = new Set<IrLibFn>([
   "dyn.classTestPrototype",
   "dyn.hasKey",
   "dyn.hasOwn",
+  "dyn.classFieldHas",
   "dyn.in",
   "dyn.arrLen",
   "dyn.typeof",
@@ -143,7 +144,7 @@ const READS: ReadonlySet<IrLibFn> = new Set<IrLibFn>([
 
 /** Library calls that read a member of a dynamic value by the key in their
  * second argument: the member is followed as the value's. */
-const KEYED_READS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["dyn.bagGet", "dyn.arrAt"]);
+const KEYED_READS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["dyn.bagGet", "dyn.classFieldGet", "dyn.arrAt"]);
 
 /** Library calls that iterate their first argument: an array's elements, or
  * what an iterable class's own iterator gives. Their results are followed as

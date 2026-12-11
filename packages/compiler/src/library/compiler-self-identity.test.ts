@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { compilerImplementationDependenciesStillMatch, compilerImplementationIdentity } from "./compiler-self-identity.js";
+import { realpath } from "node:fs/promises";
+import { compilerIdentity, compilerImplementationDependenciesStillMatch, compilerImplementationIdentity } from "./compiler-self-identity.js";
 
 const scratch: string[] = [];
 
@@ -96,4 +97,68 @@ test.skipIf(process.platform === "win32")("symlinked dependencies remain outside
 test("missing compiler roots fail instead of producing a usable identity", async () => {
   const root = await fixture();
   await expect(compilerImplementationIdentity(true, join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("the compiler's identity names its type checker: another checker, or another file at its path, is another compiler", async () => {
+  const root = await fixture();
+  const checker = join(root, "checker");
+  const previous = process.env["SCRIPTC_TS7_EXECUTABLE"];
+  process.env["SCRIPTC_TS7_EXECUTABLE"] = checker;
+  try {
+    await writeFile(checker, "#!/bin/sh\n# one\n");
+    const one = await compilerIdentity();
+    // The checker file joins the proof the startup route replays.
+    expect(one.dependencies.map((d) => d.path)).toContain(await realpath(checker));
+    expect(await compilerImplementationDependenciesStillMatch(one.dependencies)).toBe(true);
+    expect((await compilerIdentity()).digest).toBe(one.digest);
+    await writeFile(checker, "#!/bin/sh\n# two\n");
+    await utimes(checker, new Date(2_000), new Date(2_000));
+    expect(await compilerImplementationDependenciesStillMatch(one.dependencies)).toBe(false);
+    const two = await compilerIdentity();
+    expect(two.digest).not.toBe(one.digest);
+    // The package's own fingerprint does not move with the checker.
+    expect((await compilerImplementationIdentity(false)).digest).toBe((await compilerImplementationIdentity(false)).digest);
+    const other = join(root, "other-checker");
+    await writeFile(other, "#!/bin/sh\n# two\n");
+    process.env["SCRIPTC_TS7_EXECUTABLE"] = other;
+    expect((await compilerIdentity()).digest).not.toBe(two.digest);
+  } finally {
+    if (previous === undefined) delete process.env["SCRIPTC_TS7_EXECUTABLE"];
+    else process.env["SCRIPTC_TS7_EXECUTABLE"] = previous;
+  }
+});
+
+test("two builds of one compiler package side by side are two compilers", async () => {
+  const root = await fixture();
+  for (const build of ["dist", "dist-b"]) {
+    await mkdir(join(root, build), { recursive: true });
+    await writeFile(join(root, build, "index.js"), `export const build = ${JSON.stringify(build)};\n`);
+  }
+  // Both builds' bytes are in the package's fingerprint either way; which one runs is not.
+  const a = await compilerIdentity(false, root, join(root, "dist"));
+  const b = await compilerIdentity(false, root, join(root, "dist-b"));
+  expect(a.digest).not.toBe(b.digest);
+  expect((await compilerIdentity(false, root, join(root, "dist"))).digest).toBe(a.digest);
+});
+
+test("the compiler's identity covers the LLVM helper's bytes, and its proof the helper's files", async () => {
+  const pack = await fixture();
+  await mkdir(join(pack, "bin"));
+  await writeFile(join(pack, "package.json"), JSON.stringify({ name: "@scriptc/llvm-test", version: "0.0.0" }));
+  const codegen = join(pack, "bin", "scriptc-llvm-codegen");
+  await writeFile(codegen, "helper one\n");
+  const previous = process.env["SCRIPTW_LLVM_PACK"];
+  process.env["SCRIPTW_LLVM_PACK"] = pack;
+  try {
+    const first = await compilerIdentity();
+    expect(first.dependencies.map((d) => d.path)).toContain(await realpath(codegen));
+    // A rebuilt helper (other code generation) at the same path: another compiler, and the proof no longer holds.
+    await writeFile(codegen, "helper two\n");
+    const second = await compilerIdentity();
+    expect(second.digest).not.toBe(first.digest);
+    expect(await compilerImplementationDependenciesStillMatch(first.dependencies)).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env["SCRIPTW_LLVM_PACK"];
+    else process.env["SCRIPTW_LLVM_PACK"] = previous;
+  }
 });

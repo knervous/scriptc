@@ -86,6 +86,38 @@ function read() { return dep.value; }
 `)).toEqual([]);
 });
 
+test("a class's methods and its publishing run nothing before the require below them (semver's range.js)", () => {
+  expect(requireOrderDiagnostics(`
+'use strict';
+const SPACE = /\\s+/g;
+class Range {
+  static kind = 'range';
+  constructor(raw) { this.raw = raw.replace(SPACE, ' '); this.ready = dep.value; }
+  test() { return dep.value; }
+}
+module.exports = Range;
+const cache = new Map();
+const dep = require('./dep.cjs');
+`)).toEqual([]);
+});
+
+test.for([
+  ["construction", "new Range();"],
+  ["construction through the export", "new module.exports();"],
+  ["a static initializer", "class Later { static made = new Range(); }"],
+  ["a static block", "class Later { static { Range.prototype.test(); } }"],
+  ["a computed member name", "class Later { [new Range().test()]() {} }"],
+])("a class before the require still refuses its binding when %s reaches the class", ([, early]) => {
+  const diagnostics = requireOrderDiagnostics(`
+class Range { constructor() { this.ready = dep.value; } test() { return dep.value; } }
+module.exports = Range;
+${early}
+const dep = require('./dep.cjs');
+`);
+  expect(diagnostics.some((diag) => diag.code === "SC1013" && diag.message.includes("binding 'dep'")))
+    .toBe(true);
+});
+
 test.for([
   ["direct call", "read();"],
   ["transitive call", "helper(); function helper() { return read(); }"],

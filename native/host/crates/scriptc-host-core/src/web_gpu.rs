@@ -394,17 +394,33 @@ pub fn constant(table: &str, name: &str) -> Option<Value> {
 #[derive(Clone, Copy)]
 struct Dict(Option<u64>);
 
+/// An instance of one of the program's classes where a dictionary is read (`new TextureDescriptor()`, also inside another
+/// descriptor): its own fields, as a plain object dropped once the call's result is out. Any other value is itself.
+fn plain(v: Value) -> Value {
+    match v {
+        Value::Program(id) if values::program_bytes(id).is_none() => crate::channels::program_fields(id).map_or(v, |fields| {
+            objects::release_value_after_return(Value::Object(fields));
+            Value::Object(fields)
+        }),
+        v => v,
+    }
+}
+
 impl Dict {
     fn of(v: Option<&Value>) -> Dict {
         Dict(match v {
             Some(Value::Object(r)) => Some(*r),
+            Some(Value::Program(id)) => match plain(Value::Program(*id)) {
+                Value::Object(r) => Some(r),
+                _ => None,
+            },
             _ => None,
         })
     }
     /// (A page object serves as a dictionary too: `size: canvas`.)
     fn get(self, name: &str) -> Value {
         let Some(r) = self.0 else { return Value::Undefined };
-        values::get(r, name).unwrap_or_else(|_| objects::get(r, name).ok()).unwrap_or(Value::Undefined)
+        plain(values::get(r, name).unwrap_or_else(|_| objects::get(r, name).ok()).unwrap_or(Value::Undefined))
     }
     fn has(self, name: &str) -> bool {
         !matches!(self.get(name), Value::Undefined)
@@ -445,7 +461,7 @@ impl Dict {
     }
     fn list(self, name: &str) -> Vec<Value> {
         match self.get(name) {
-            Value::Object(r) => values::items_of(r),
+            Value::Object(r) => values::items_of(r).into_iter().map(plain).collect(),
             _ => Vec::new(),
         }
     }
@@ -473,6 +489,7 @@ fn needs(name: &str, interface: &str) -> String {
 }
 
 fn extent(v: &Value) -> wgpu::Extent3d {
+    let v = &plain(v.clone());
     let Value::Object(r) = v else { return wgpu::Extent3d::default() };
     if values::is_array(*r) || values::bytes_view(*r).is_some() {
         let at = numbers(v);
@@ -484,6 +501,7 @@ fn extent(v: &Value) -> wgpu::Extent3d {
 }
 
 fn origin(v: &Value) -> wgpu::Origin3d {
+    let v = &plain(v.clone());
     let Value::Object(r) = v else { return wgpu::Origin3d::ZERO };
     if values::is_array(*r) {
         let at = numbers(v);
@@ -495,6 +513,7 @@ fn origin(v: &Value) -> wgpu::Origin3d {
 }
 
 fn color(v: &Value) -> wgpu::Color {
+    let v = &plain(v.clone());
     let Value::Object(r) = v else { return wgpu::Color::TRANSPARENT };
     if values::is_array(*r) || values::bytes_view(*r).is_some() {
         let at = numbers(v);

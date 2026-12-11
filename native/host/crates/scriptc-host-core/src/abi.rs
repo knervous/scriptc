@@ -204,6 +204,16 @@ unsafe extern "C" fn report_uncaught(from_promise: bool) -> i32 {
     1
 }
 
+/// A microtask's exception, pending in the program, reported as an uncaught one is (a worker's on its Worker object, the
+/// layer's policy, else printed); the checkpoint then runs the next microtask, as HTML reports one and goes on.
+fn report_microtask_exception() {
+    if crate::workers::in_worker() {
+        crate::workers::uncaught("a microtask");
+    } else if !crate::layer::get().uncaught(false) {
+        crate::dom::report_exception("a microtask");
+    }
+}
+
 /// A fault in the program (a SIGSEGV or SIGBUS) prints the faulting thread's stack, symbolized, before the process
 /// dies: the native program has no debugger attached and the platform writes no report for every run. (Android writes
 /// its own tombstone to logcat, and its libc has no backtrace().)
@@ -427,10 +437,13 @@ unsafe fn fault_registers(info: *const std::ffi::c_void, context: *const std::ff
 
 unsafe extern "C" {
     fn scr_host_closure_call(closure: u64, argc: i32, argv: *const HostVal, out: *mut HostVal) -> i32;
+    fn scr_host_closure_call_this(closure: u64, receiver: *const HostVal, argc: i32, argv: *const HostVal, out: *mut HostVal) -> i32;
     fn scr_host_closure_retain(closure: u64);
     fn scr_host_closure_release(closure: u64);
     fn scr_host_take_exception(out: *mut HostVal) -> i32;
     fn scr_host_object_disposed(obj: u64);
+    fn scr_host_queue_microtask(closure: u64);
+    fn scr_host_microtask_checkpoint() -> i32;
     fn scr_on_fiber() -> bool;
     /// Installs the runtime's uncaught handler (scr_exception.c; > 0 handled, 0 not, < 0 the handler failed) unless
     /// one is installed: the hook is a thread-local variable in a threaded runtime, which a plain extern cannot reach.
@@ -465,6 +478,97 @@ pub fn closure_release(id: u64) {
     unsafe { scr_host_closure_release(id) }
 }
 
+/// The page's `queueMicrotask`: the compiled function joins the program's microtask queue, behind the promise reactions
+/// and the program's own microtasks queued before it (the runtime takes its own reference).
+pub fn queue_microtask(id: u64) {
+    unsafe { scr_host_queue_microtask(id) }
+}
+
+/// The microtask checkpoint a browser performs when a task's callback returns to an empty stack, after each timer,
+/// frame callback and event listener the loop runs: the program's microtasks (its promise reactions, `await`
+/// resumptions, queueMicrotask callbacks), then the page's promise reactions ([`values::run_jobs`]), and again while
+/// either queued more. Where program code is still on the stack (a listener that a call into the host ran, as
+/// `element.click()` does) no checkpoint belongs, and this does nothing. `Err` when a microtask threw: its exception is
+/// pending in the program, as a callback's is. Before, a callback's microtasks waited until the host's whole turn had
+/// run: a second timer due in the same turn ran ahead of the first one's promise reactions.
+pub fn microtask_checkpoint() -> Result<(), ()> {
+    let _draining = Draining::enter();
+    loop {
+        match unsafe { scr_host_microtask_checkpoint() } {
+            status if status < 0 => return Err(()),
+            0 => return Ok(()),
+            _ => {}
+        }
+        if !values::run_jobs() {
+            return Ok(());
+        }
+    }
+}
+
+thread_local! {
+    /// The host's calls into the program in progress ([`call_closure`], [`call_closure_this`]).
+    static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A microtask checkpoint or the page's promise reactions are running ([`Draining`]).
+    static DRAINING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While a checkpoint or the page's promise reactions run, the callbacks they call are microtasks: one returning
+/// performs no checkpoint of its own (the running one goes on to the next microtask).
+pub struct Draining;
+
+impl Draining {
+    pub fn enter() -> Draining {
+        DRAINING.set(DRAINING.get() + 1);
+        Draining
+    }
+}
+
+impl Drop for Draining {
+    fn drop(&mut self) {
+        DRAINING.set(DRAINING.get() - 1);
+    }
+}
+
+/// A callback the host called returned: when it was the outermost call into the program, inside a host operation (the
+/// loop's turn), the microtasks it queued run now, before the host goes on, as a browser performs a checkpoint when a
+/// callback returns to an empty stack (HTML's "clean up after running script"). Every callback the host runs gets this,
+/// a timer's, a listener's, an observer's, an IPC handler's, without a checkpoint of its own at each site. The runtime
+/// does nothing where program code is still on the stack or the loop is not in its turn. A microtask that throws is
+/// reported and the next one runs. The result (borrowed until the next call into the program) is held across the
+/// checkpoint and let go once the current operation's result is out.
+fn after_callback(v: Value) -> Value {
+    if !checkpoint_due() {
+        return v;
+    }
+    values::retain_value(&v);
+    checkpoint_reporting();
+    objects::release_value_after_return(v.clone());
+    v
+}
+
+/// Whether a callback returning now returns to an empty stack inside a host operation.
+fn checkpoint_due() -> bool {
+    CALLS.get() == 0 && DRAINING.get() == 0 && objects::in_operation()
+}
+
+fn checkpoint_reporting() {
+    while microtask_checkpoint().is_err() {
+        report_microtask_exception();
+    }
+}
+
+/// Several callbacks the host runs as one, as Node's EventEmitter calls a native event's listeners inside one `emit`:
+/// the microtasks they queue run once, after the last ([`after_callback`]), not between them.
+pub fn callback_scope<R>(f: impl FnOnce() -> R) -> R {
+    CALLS.set(CALLS.get() + 1);
+    let r = f();
+    CALLS.set(CALLS.get() - 1);
+    if checkpoint_due() {
+        checkpoint_reporting();
+    }
+    r
+}
+
 /// Calls a compiled function the program handed over. `Err` when it threw: the exception stays pending in the
 /// program, and the loop reports it.
 pub fn call_closure(id: u64, args: &[Value]) -> Result<Value, ()> {
@@ -473,12 +577,32 @@ pub fn call_closure(id: u64, args: &[Value]) -> Result<Value, ()> {
     values::copy_all_bytes();
     let wire: Vec<HostVal> = args.iter().map(|a| to_wire_borrowed(a)).collect();
     let mut out = HostVal::UNDEFINED;
+    CALLS.set(CALLS.get() + 1);
     let status = unsafe { scr_host_closure_call(id, wire.len() as i32, wire.as_ptr(), &mut out) };
+    CALLS.set(CALLS.get() - 1);
     if status != OK {
         return Err(());
     }
     // The result is the program's; its string is copied, a reference retained, before the next call.
-    Ok(unsafe { from_wire(&out) })
+    Ok(after_callback(unsafe { from_wire(&out) }))
+}
+
+/// Calls a compiled function the program handed over with `this` the host object `receiver`: an accessor the program
+/// defined on a page object, called on that object; a function a plain value holds, called as its method. `Err` as
+/// [`call_closure`].
+pub fn call_closure_this(id: u64, receiver: u64, args: &[Value]) -> Result<Value, ()> {
+    let _trace = calls::closure_span();
+    values::copy_all_bytes();
+    let this = to_wire_borrowed(&Value::Object(receiver));
+    let wire: Vec<HostVal> = args.iter().map(|a| to_wire_borrowed(a)).collect();
+    let mut out = HostVal::UNDEFINED;
+    CALLS.set(CALLS.get() + 1);
+    let status = unsafe { scr_host_closure_call_this(id, &this, wire.len() as i32, wire.as_ptr(), &mut out) };
+    CALLS.set(CALLS.get() - 1);
+    if status != OK {
+        return Err(());
+    }
+    Ok(after_callback(unsafe { from_wire(&out) }))
 }
 
 /// Calls a compiled closure with wire arguments (borrowed): true with `out` its result (borrowed until the next call
@@ -884,7 +1008,11 @@ unsafe extern "C" fn op_io_poll(max_wait_ms: f64) {
     if tickets {
         wait = wait.min(TICKET_TURN_MS);
     }
-    if modules::pending() {
+    // A window that idles (window.rs `idle_wait`, macOS) waits in AppKit's queue, its display link stopped; one that does
+    // not waits below, paced by its refreshes.
+    let idled = wait > 0.0 && !tickets && !crate::render_thread::canvases_pending() && !crate::idb::pending() && crate::window::idle_wait(wait);
+    if idled {
+    } else if modules::pending() {
         // A worker's long wait (a layer's thread waits) is nearly always in flight: with a window open the wait
         // ends by the window's next frame, so the next turn takes the window's input and frames (it stalled up to the
         // loop's whole deadline, seconds, between frames).
@@ -1312,7 +1440,7 @@ unsafe extern "C" fn op_own_keys(obj: u64, out: *mut HostVal) -> i32 {
 
 unsafe extern "C" fn op_has_own(obj: u64, name: *const u8, len: usize) -> i32 {
     let _trace = calls::span(|| "has_own".to_string());
-    values::has_own(obj, unsafe { name_of(name, len) }) as i32
+    objects::has_own(obj, unsafe { name_of(name, len) }) as i32
 }
 
 unsafe extern "C" fn op_define_getter(obj: u64, name: *const u8, len: usize, getter: *const HostVal, out: *mut HostVal) -> i32 {

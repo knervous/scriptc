@@ -118,6 +118,8 @@ pub(crate) enum Kind {
     Page(crate::page::PageObj),
     /// A ResizeObserver (true) or MutationObserver (false): its index in observers.rs.
     Observer(u32, bool),
+    /// An IntersectionObserver: its index in intersections.rs.
+    Intersection(u32),
     /// A Blob, a byte ReadableStream, a CompressionStream or DecompressionStream (streams.rs).
     Blob(std::rc::Rc<crate::streams::Blob>),
     ByteStream(std::rc::Rc<crate::streams::ByteStream>),
@@ -538,8 +540,11 @@ pub fn url_href(v: &Value) -> Option<String> {
 enum Func {
     Global(&'static str),
     Method { receiver: u64, name: String },
-    /// A prototype's accessor (prototypes.rs): reads the member off its `this`.
+    /// A prototype's accessor (prototypes.rs): reads the member off its `this`, past an accessor the program defined
+    /// on that object (React's value tracker calls the interface's getter from its own).
     Getter(String),
+    /// The writable accessor's setter: writes the member on its `this`, past the program's own accessor.
+    Setter(String),
     /// `f.bind(thisArg, ...args)`: it holds the function, its receiver and the leading arguments.
     Bound { target: u64, this: Option<u64>, args: std::rc::Rc<Vec<Value>> },
 }
@@ -595,6 +600,10 @@ fn view_key(kind: &Kind) -> Option<(u8, NodeId)> {
         Kind::Aux(Aux::Sheet(n)) => (6, *n),
         Kind::Aux(Aux::Rules(n)) => (7, *n),
         Kind::Aux(Aux::Canvas2d(n)) => (8, *n),
+        // One object per Animation, per its effect, and the document's timeline (animations.rs).
+        Kind::Aux(Aux::Anim(dom::animations::Handle::Animation(id))) => (9, NodeId::from_u64(*id)),
+        Kind::Aux(Aux::Anim(dom::animations::Handle::Effect(id))) => (10, NodeId::from_u64(*id)),
+        Kind::Aux(Aux::Anim(dom::animations::Handle::Timeline)) => (11, NodeId::from_u64(0)),
         _ => return None,
     })
 }
@@ -788,6 +797,11 @@ pub fn getter(name: &str) -> Value {
     Value::Object(fresh(Kind::Function(Func::Getter(name.to_string()))))
 }
 
+/// A prototype accessor's setter as a function (prototypes.rs `own_descriptor`).
+pub fn setter(name: &str) -> Value {
+    Value::Object(fresh(Kind::Function(Func::Setter(name.to_string()))))
+}
+
 /// The one reference for a node (identity), made on first use. The table's own count is the node's.
 /// The node a host object is, if it is one.
 pub fn node_of(r: u64) -> Option<NodeId> {
@@ -895,6 +909,7 @@ pub fn global(name: &str) -> Result<Value, String> {
         "ArrayBuffer" => Value::Object(builtin("ArrayBuffer")),
         "ResizeObserver" => Value::Object(builtin("ResizeObserver")),
         "MutationObserver" => Value::Object(builtin("MutationObserver")),
+        "IntersectionObserver" => Value::Object(builtin("IntersectionObserver")),
         "URLSearchParams" => Value::Object(builtin("URLSearchParams")),
         "DOMParser" if !off_main => Value::Object(builtin("DOMParser")),
         // ECMA-402's formatters (intl.rs).
@@ -940,6 +955,9 @@ pub fn global(name: &str) -> Result<Value, String> {
         // HTMLAudioElement's constructor (`new Audio()`; audio.rs), on the same output.
         #[cfg(all(windows, feature = "audio"))]
         "Audio" if !off_main && crate::audio::available() => Value::Object(builtin("Audio")),
+        // Elsewhere `new Audio()` makes an <audio> element, which plays nothing here (its play() rejects, dom.rs).
+        #[cfg(not(all(windows, feature = "audio")))]
+        "Audio" if !off_main => Value::Object(builtin("Audio")),
         // Hidden unless the layer has it (an Electron page) or SCRIPTC_HOST_WORKER_GLOBAL=1, and this executable has
         // worker pieces to run (workers.rs), on every platform: with it defined, a page's decoder that checks `typeof Worker === 'undefined'` leaves its
         // main-thread path for a real worker that may not run it (a dynamic island limit: "an 'unknown' value holding
@@ -972,6 +990,11 @@ pub fn get(obj: u64, name: &str) -> Result<Value, String> {
     if let Some((getter, _)) = crate::prototypes::accessor(&kind, name) {
         return if matches!(getter, Value::Undefined) { Ok(Value::Undefined) } else { values::call_value(&getter, Some(obj), &[]) };
     }
+    platform_get(obj, kind, name)
+}
+
+/// The member as the platform answers it, past an accessor the program defined on the object.
+fn platform_get(obj: u64, kind: Kind, name: &str) -> Result<Value, String> {
     let property = match &kind {
         // A render thread's global object reads as a worker's (global's filter), the page's members not among them.
         Kind::Window if crate::workers::in_worker() && crate::workers::scope_get(name).is_some() => crate::workers::scope_get(name),
@@ -1062,6 +1085,7 @@ pub fn get(obj: u64, name: &str) -> Result<Value, String> {
         Kind::Audio(h) => crate::audio::get(*h, name)?,
         // An observer has methods only.
         Kind::Observer(..) => None,
+        Kind::Intersection(id) => crate::intersections::get(*id, name),
         Kind::SearchParams(p) => (name == "size").then(|| Value::Number(p.borrow().len() as f64)),
         Kind::UrlParams(url) => (name == "size").then(|| Value::Number(url_pairs(*url).len() as f64)),
         // A property read by name (`style.visibility`, `style.backgroundColor`): the resolved value of its kebab-case
@@ -1103,6 +1127,9 @@ pub fn get(obj: u64, name: &str) -> Result<Value, String> {
 fn constructor_name(obj: u64, kind: &Kind) -> Option<String> {
     match kind {
         Kind::Value => values::constructor_name(obj),
+        // A node's or another DOM object's interface (`input.constructor === HTMLInputElement`, whose prototype React's
+        // value tracker reads `value` from).
+        Kind::Node(_) | Kind::Aux(_) => crate::prototypes::interface_of(obj).filter(|i| dom::INTERFACES.contains(i)).map(str::to_string),
         #[cfg(feature = "gpu")]
         Kind::Gpu(_) => Some(kind_label(kind)),
         Kind::Url(_) | Kind::SearchParams(_) | Kind::UrlParams(_) | Kind::Response(_) | Kind::Request(_) | Kind::Headers(_) | Kind::Blob(_)
@@ -1166,6 +1193,7 @@ fn kind_label(kind: &Kind) -> String {
         Kind::Layer(id) => format!("layer object {id}"),
         Kind::Function(Func::Method { name, .. }) => format!("function {name}"),
         Kind::Function(Func::Getter(name)) => format!("getter {name}"),
+        Kind::Function(Func::Setter(name)) => format!("setter {name}"),
         Kind::Function(Func::Bound { .. }) => "function bound".to_string(),
         Kind::Aux(dom::Aux::ClassList(_)) => "DOMTokenList".to_string(),
         Kind::Aux(a) => dom::aux_display(a).trim_start_matches("[object ").trim_end_matches(']').to_string(),
@@ -1181,7 +1209,7 @@ fn kind_label(kind: &Kind) -> String {
         Kind::Codec(c) => if c.compress { "CompressionStream" } else { "DecompressionStream" }.to_string(),
         Kind::Headers(_) => "Headers".to_string(),
         Kind::Page(p) => format!("page {p:?}"),
-        Kind::Observer(..) => "observer".to_string(),
+        Kind::Observer(..) | Kind::Intersection(_) => "observer".to_string(),
         Kind::SearchParams(_) | Kind::UrlParams(_) => "URLSearchParams".to_string(),
         Kind::Computed(_) => "computed style".to_string(),
         Kind::Image(_) => "ImageBitmap".to_string(),
@@ -1210,6 +1238,42 @@ fn kind_label(kind: &Kind) -> String {
         #[cfg(feature = "gpu")]
         Kind::Gpu(o) => o.interface().to_string(),
     }
+}
+
+/// What Object.prototype.toString names a host object (`[object X]`'s X): the window's `Window`, a DOM object's
+/// interface, a page object's, a plain value's kind (`Object`, `Array`, `Promise`, an Error's `Error`, a typed array's
+/// element type), a function's `Function`, a namespace's own name. dnd-kit tells the window from a node by it
+/// (`Object.prototype.toString.call(el) === "[object Window]"`).
+pub fn object_tag(r: u64) -> String {
+    let Some(kind) = kind_of(r) else { return "Object".into() };
+    match kind {
+        Kind::Window => "Window".into(),
+        Kind::Console => "console".into(),
+        Kind::Performance => "Performance".into(),
+        Kind::Node(n) => dom::interface_name(n).to_string(),
+        Kind::Children(_) => "HTMLCollection".into(),
+        Kind::Page(p) => crate::page::interface(p).into(),
+        Kind::Computed(_) => "CSSStyleDeclaration".into(),
+        Kind::Observer(_, resize) => if resize { "ResizeObserver" } else { "MutationObserver" }.into(),
+        Kind::Intersection(_) => "IntersectionObserver".into(),
+        Kind::Prototype(i) => i.to_string(),
+        Kind::Value => match values::constructor_name(r) {
+            Some(n) if objects_error_name(&n) => "Error".into(),
+            Some(n) => n,
+            None => "Object".into(),
+        },
+        Kind::Builtin(b) if matches!(b, "JSON" | "Math" | "Reflect" | "Atomics" | "CSS" | "Intl" | "WebAssembly") => b.to_string(),
+        _ if is_callable(r) => "Function".into(),
+        Kind::Function(_) | Kind::Builtin(_) | Kind::WorkerCtor(_) => "Function".into(),
+        Kind::Intl(_) => "Object".into(),
+        Kind::Layer(_) => "Object".into(),
+        kind => kind_label(&kind),
+    }
+}
+
+/// An Error constructor's name (an Error's tag is `Error` whatever its name).
+fn objects_error_name(name: &str) -> bool {
+    name == "Error" || ERROR_CTORS.contains(&name)
 }
 
 pub fn tracing_unanswered() -> bool {
@@ -1281,6 +1345,11 @@ impl Drop for Op {
     }
 }
 
+/// Whether a host operation is running (a loop turn, a vtable call): counts handed over now are dropped when it ends.
+pub fn in_operation() -> bool {
+    DEPTH.get() > 0
+}
+
 /// Drops the counts the current operation (and any it ran) handed over.
 pub fn settle() {
     let depth = DEPTH.get();
@@ -1296,7 +1365,24 @@ pub fn settle() {
     }
 }
 
+/// A page object whose own members the host answers, which inherits Object.prototype's `hasOwnProperty`.
+fn inherits_object_members(kind: &Kind) -> bool {
+    matches!(kind, Kind::Node(_) | Kind::Aux(_) | Kind::Window)
+}
+
 fn has_method(kind: &Kind, name: &str) -> bool {
+    if name == "hasOwnProperty" && inherits_object_members(kind) {
+        return true;
+    }
+    // Object.prototype.toString, which every page object inherits where its own interface has none.
+    if name == "toString" && !matches!(kind, Kind::Value) {
+        return true;
+    }
+    own_method(kind, name)
+}
+
+/// The methods a host object's own interface has.
+fn own_method(kind: &Kind, name: &str) -> bool {
     match kind {
         Kind::Console => matches!(name, "log" | "info" | "warn" | "error" | "debug"),
         Kind::Performance => crate::user_timing::METHODS.contains(&name),
@@ -1309,12 +1395,13 @@ fn has_method(kind: &Kind, name: &str) -> bool {
         Kind::Window => GLOBAL_FUNCTIONS.contains(&name) || dom::window_has_method(name) || crate::page::is_window_method(name),
         Kind::Page(p) => crate::page::has_method(*p, name),
         Kind::Observer(_, resize) => crate::observers::has_method(*resize, name),
+        Kind::Intersection(_) => crate::intersections::has_method(name),
         Kind::Computed(_) => name == "getPropertyValue",
         Kind::SearchParams(_) | Kind::UrlParams(_) => matches!(name, "get" | "getAll" | "has" | "set" | "append" | "delete" | "sort" | "forEach" | "toString" | "keys" | "values" | "entries"),
         Kind::Prototype(interface) => crate::prototypes::inherited(interface, name) == Some(crate::prototypes::Member::Method),
         Kind::Builtin("JSON") => matches!(name, "stringify" | "parse"),
         Kind::Builtin("CSS") => matches!(name, "escape" | "supports"),
-        Kind::Builtin("Object") => matches!(name, "keys" | "values" | "entries" | "assign" | "freeze" | "seal" | "preventExtensions" | "hasOwn" | "getPrototypeOf" | "getOwnPropertyDescriptor" | "defineProperty"),
+        Kind::Builtin("Object") => matches!(name, "keys" | "values" | "entries" | "assign" | "freeze" | "seal" | "preventExtensions" | "hasOwn" | "getPrototypeOf" | "getOwnPropertyDescriptor" | "defineProperty" | "prototype.toString"),
         Kind::Builtin("Reflect") => name == "deleteProperty",
         Kind::Builtin("Array") => matches!(name, "isArray" | "of" | "from"),
         Kind::Builtin("Promise") => matches!(name, "all" | "allSettled" | "race" | "any" | "resolve" | "reject"),
@@ -1362,6 +1449,11 @@ pub fn set(obj: u64, name: &str, value: Value) -> Result<(), String> {
     if let Some((_, setter)) = kind_of(obj).and_then(|kind| crate::prototypes::accessor(&kind, name)) {
         return if matches!(setter, Value::Undefined) { Ok(()) } else { values::call_value(&setter, Some(obj), &[value]).map(|_| ()) };
     }
+    platform_set(obj, name, value)
+}
+
+/// The member written as the platform takes it, past an accessor the program defined on the object.
+pub(crate) fn platform_set(obj: u64, name: &str, value: Value) -> Result<(), String> {
     match kind_of(obj).ok_or_else(|| format!("a released host object (setting {name})"))? {
         Kind::Node(n) => dom::set(n, name, value),
         Kind::Aux(a) => dom::aux_set(&a, name, value),
@@ -1413,6 +1505,16 @@ pub fn set(obj: u64, name: &str, value: Value) -> Result<(), String> {
 
 /// `delete obj[name]`: whether the property is gone afterwards. What an interface gives its objects is not their own.
 pub fn remove(obj: u64, name: &str) -> bool {
+    // An accessor the program defined goes first, and the platform's member answers again (React's value tracker
+    // stops so: `delete node.value`).
+    if let Some(kind) = kind_of(obj)
+        && crate::prototypes::remove_accessor(&kind, name)
+    {
+        if let Kind::Node(n) = kind {
+            dom::remove_expando(n, name);
+        }
+        return true;
+    }
     match kind_of(obj) {
         Some(Kind::Value) => return values::remove(obj, name),
         Some(Kind::Node(n)) => dom::remove_expando(n, name),
@@ -1444,7 +1546,14 @@ pub fn call(f: u64, this: Option<u64>, args: &[Value]) -> Result<Value, String> 
             };
             call_method(target, &name, args)
         }
-        Kind::Function(Func::Getter(name)) => get(this.filter(|t| prototype_interface(*t).is_none()).ok_or("Illegal invocation")?, &name),
+        Kind::Function(Func::Getter(name)) => {
+            let this = this.filter(|t| prototype_interface(*t).is_none()).ok_or("Illegal invocation")?;
+            platform_get(this, kind_of(this).ok_or("a released host object")?, &name)
+        }
+        Kind::Function(Func::Setter(name)) => {
+            let this = this.filter(|t| prototype_interface(*t).is_none()).ok_or("Illegal invocation")?;
+            platform_set(this, &name, args.first().cloned().unwrap_or(Value::Undefined)).map(|()| Value::Undefined)
+        }
         Kind::Function(Func::Bound { target, this, args: leading }) => {
             let all: Vec<Value> = leading.iter().chain(args).cloned().collect();
             call(target, this, &all)
@@ -1527,7 +1636,9 @@ fn call_global(name: &str, args: &[Value]) -> Result<Value, String> {
         "setTimeout" => Value::Number(timers::add(callback()?, delay(1), false, args.get(2..).unwrap_or(&[]).to_vec()) as f64),
         "setInterval" => Value::Number(timers::add(callback()?, delay(1), true, args.get(2..).unwrap_or(&[]).to_vec()) as f64),
         "requestAnimationFrame" => Value::Number(timers::add_frame(callback()?) as f64),
-        "queueMicrotask" => { timers::add(callback()?, 0.0, false, Vec::new()); Value::Undefined }
+        // The program's microtask queue, with its promise reactions, in the order they were queued (a timer of 0 ms ran
+        // after every reaction).
+        "queueMicrotask" => { crate::abi::queue_microtask(callback()?); Value::Undefined }
         "clearTimeout" | "clearInterval" | "cancelAnimationFrame" => { timers::clear(id()); Value::Undefined }
         _ => return Err(format!("{name} is not a function")),
     })
@@ -1558,7 +1669,17 @@ pub fn call_method(obj: u64, name: &str, args: &[Value]) -> Result<Value, String
 }
 
 fn call_method_inner(obj: u64, name: &str, args: &[Value]) -> Result<Value, String> {
-    match kind_of(obj).ok_or_else(|| format!("a released host object (calling {name})"))? {
+    let kind = kind_of(obj).ok_or_else(|| format!("a released host object (calling {name})"))?;
+    // Object.prototype's own test, which a page object inherits (`node.hasOwnProperty("value")`, React's value tracker).
+    if name == "hasOwnProperty" && inherits_object_members(&kind) {
+        return Ok(Value::Bool(has_own(obj, &args.first().map(to_display).unwrap_or_default())));
+    }
+    // Object.prototype.toString where the object's interface has no toString of its own (`String(window)` is
+    // "[object Window]"); a function's is its source text.
+    if name == "toString" && !matches!(kind, Kind::Value) && !own_method(&kind, name) {
+        return Ok(Value::Str(if is_callable(obj) { to_display(&Value::Object(obj)) } else { format!("[object {}]", object_tag(obj)) }));
+    }
+    match kind {
         Kind::Console => {
             let line = args.iter().map(|a| values::inspect(a, 0).unwrap_or_else(|| to_display(a))).collect::<Vec<_>>().join(" ");
             if matches!(name, "warn" | "error") { eprintln!("{line}") } else { println!("{line}") }
@@ -1612,6 +1733,7 @@ fn call_method_inner(obj: u64, name: &str, args: &[Value]) -> Result<Value, Stri
         #[cfg(feature = "wasm")]
         Kind::Builtin(b) if b.starts_with("WebAssembly") => crate::wasm::static_call(b, name, args),
         Kind::Observer(id, _) => crate::observers::call(id, name, args),
+        Kind::Intersection(id) => crate::intersections::call(id, name, args),
         Kind::SearchParams(p) => search_params_call(&p, name, args),
         Kind::UrlParams(url) => url_params_call(url, name, args),
         Kind::Computed(n) if name == "getPropertyValue" => Ok(Value::Str(dom::resolved_style(n, &args.first().map(to_display).unwrap_or_default()))),
@@ -1910,6 +2032,19 @@ pub fn construct(ctor: u64, args: &[Value]) -> Result<Value, String> {
         Kind::Builtin("AudioContext") => crate::audio::construct(args),
         #[cfg(all(windows, feature = "audio"))]
         Kind::Builtin("Audio") => crate::audio::construct_media(args),
+        // `new Audio(src)` with no audio output: an <audio> element with that source and preload "auto", as the
+        // constructor makes one (todometer plays its notification sound so; it threw "Audio is not a constructor").
+        #[cfg(not(all(windows, feature = "audio")))]
+        Kind::Builtin("Audio") => {
+            let Value::Object(doc) = global("document")? else { return Err("Failed to construct 'Audio': there is no document".into()) };
+            let element = call_method(doc, "createElement", &[Value::Str("audio".into())])?;
+            let Value::Object(el) = element else { return Err("Failed to construct 'Audio'".into()) };
+            call_method(el, "setAttribute", &[Value::Str("preload".into()), Value::Str("auto".into())])?;
+            if let Some(src) = args.first().filter(|v| !matches!(v, Value::Undefined)) {
+                call_method(el, "setAttribute", &[Value::Str("src".into()), Value::Str(to_display(src))])?;
+            }
+            Ok(element)
+        }
         Kind::Builtin("DOMParser") => Ok(page_object(crate::page::PageObj::DomParser)),
         Kind::Builtin("AbortController") => {
             let state = crate::abort::new_signal();
@@ -1930,6 +2065,12 @@ pub fn construct(ctor: u64, args: &[Value]) -> Result<Value, String> {
         Kind::Builtin("URLSearchParams") => {
             let pairs = search_params_init(args.first().unwrap_or(&Value::Undefined))?;
             Ok(Value::Object(fresh(Kind::SearchParams(std::rc::Rc::new(RefCell::new(pairs))))))
+        }
+        Kind::Builtin("IntersectionObserver") => {
+            let id = crate::intersections::construct(args)?;
+            let r = fresh(Kind::Intersection(id));
+            crate::intersections::set_handle(id, r);
+            Ok(Value::Object(r))
         }
         Kind::Builtin(name @ ("ResizeObserver" | "MutationObserver")) => {
             let resize = name == "ResizeObserver";
@@ -2000,6 +2141,8 @@ pub fn instance_of(obj: u64, ctor: u64) -> bool {
         Some(Kind::Broadcast(_)) => iface == "BroadcastChannel",
         Some(Kind::Idb(o)) => crate::idb::interfaces(&o).contains(&iface),
         Some(Kind::Worker(_)) => iface == "Worker",
+        Some(Kind::Observer(_, resize)) => iface == if resize { "ResizeObserver" } else { "MutationObserver" },
+        Some(Kind::Intersection(_)) => iface == "IntersectionObserver",
         Some(Kind::AbortController(..)) => iface == "AbortController",
         Some(Kind::AbortSignal(_)) => iface == "AbortSignal",
         Some(Kind::Xhr(_)) => matches!(iface, "XMLHttpRequest" | "XMLHttpRequestEventTarget" | "EventTarget"),
@@ -2010,7 +2153,8 @@ pub fn instance_of(obj: u64, ctor: u64) -> bool {
         #[cfg(all(windows, feature = "audio"))]
         Some(Kind::Audio(h)) => crate::audio::instance_of(h, iface),
         Some(Kind::Codec(c)) => iface == if c.compress { "CompressionStream" } else { "DecompressionStream" },
-        Some(Kind::Value) => values::typed_array_elem(iface).is_some_and(|e| values::bytes_of(obj).is_some_and(|(elem, _)| elem == e)),
+        // The host's ArrayBuffers are the program's own (values::new_array_buffer): its bytes are typed arrays.
+        Some(Kind::Value) => iface != "ArrayBuffer" && values::typed_array_elem(iface).is_some_and(|e| values::bytes_of(obj).is_some_and(|(elem, _)| elem == e)),
         _ => false,
     }
 }
@@ -2059,7 +2203,17 @@ pub fn to_display(v: &Value) -> String {
         Value::Number(n) => number_to_string(*n),
         Value::Str(s) => s.clone(),
         Value::Closure(_) => "function () { [native code] }".into(),
-        Value::Program(p) => if values::program_bytes(*p).is_some() { "[object ArrayBuffer]" } else { "[object Object]" }.into(),
+        Value::Program(p) if values::program_bytes(*p).is_some() => "[object ArrayBuffer]".into(),
+        // A program's object or array written to a page member crosses by reference (the runtime's hi_dynjs_key_set):
+        // a member that takes text reads it as JavaScript's String() would, from a copy (`["a", "b"]` is "a,b").
+        Value::Program(p) => match crate::channels::program_fields(*p) {
+            Some(copy) => {
+                let text = to_display(&Value::Object(copy));
+                release(copy);
+                text
+            }
+            None => "[object Object]".into(),
+        },
         Value::BigInt(b) => b.to_decimal(),
         Value::Object(r) => match kind_of(*r) {
             Some(Kind::Node(n)) => format!("[object {}]", dom::interface_name(n)),
@@ -2071,6 +2225,7 @@ pub fn to_display(v: &Value) -> String {
             Some(Kind::Point(p)) => if p.borrow().read_only { "[object DOMPointReadOnly]" } else { "[object DOMPoint]" }.into(),
             Some(Kind::Aux(a)) => dom::aux_display(&a),
             Some(Kind::Value) => values::display(*r).unwrap_or_default(),
+            Some(Kind::Window) => "[object Window]".into(),
             Some(Kind::Builtin("JSON")) => "[object JSON]".into(),
             Some(Kind::Builtin("CSS")) => "[object CSS]".into(),
             Some(Kind::Prototype(interface)) => format!("[object {interface}]"),
@@ -2141,7 +2296,24 @@ pub fn own_keys(obj: u64) -> Vec<String> {
     match kind_of(obj) {
         Some(Kind::Value) => values::own_keys(obj),
         Some(Kind::Layer(id)) => crate::layer::get().object_keys(id),
+        // What the program put on a node, in the order it did: the properties it set and the enumerable accessors it
+        // defined.
+        Some(kind @ Kind::Node(n)) => {
+            let hidden: Vec<String> = crate::prototypes::accessor_names(&kind).into_iter().filter(|(_, enumerable)| !enumerable).map(|(k, _)| k).collect();
+            dom::expando_names(n).into_iter().filter(|k| !hidden.contains(k)).collect()
+        }
         _ => Vec::new(),
+    }
+}
+
+/// `o.hasOwnProperty(name)` on a host object: a plain value's own properties; on a node or the window, what the program
+/// put there (a property it set, an accessor it defined). The platform's members are its prototypes'.
+pub fn has_own(obj: u64, name: &str) -> bool {
+    match kind_of(obj) {
+        Some(Kind::Value) => values::has_own(obj, name),
+        Some(Kind::Node(n)) => dom::expando_names(n).iter().any(|k| k == name),
+        Some(kind @ Kind::Window) => crate::prototypes::accessor(&kind, name).is_some() || window_prop(name).is_some(),
+        _ => false,
     }
 }
 

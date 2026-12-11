@@ -424,6 +424,18 @@ An intrinsics manifest (`--intrinsics <file>`, or the `intrinsics` compile optio
 
 The check covers the shapes the manifest names. A call outside them (a string offset, a plain array where the entry checked typed arrays) gets the replacement's parameter conversions, so a manifest names every storage kind its callers use.
 
+### Classes left out
+
+A package can carry code a build never runs: a renderer's fallback for a graphics API the target does not have. A manifest's `leaveOut` entries name such classes, and the package on disk stays as it is.
+
+```json
+{ "leaveOut": [{ "package": "three", "version": "^0.187.0", "module": "build/three.webgpu.js", "class": "WebGLBackend" }] }
+```
+
+`scriptw project-gen` lists the candidates: the classes its run never used, largest first, in `unused-classes.json`.
+
+The class keeps its name and its base class. Its members are gone, `new` of it throws `WebGLBackend is left out of this build`, and whatever only its members used is not compiled. Line numbers stay. A version outside the range keeps the class with a warning, and a class the module does not declare at its top level refuses the build.
+
 ## Upload kernels
 
 Much of a renderer's per-frame CPU work ends in an upload: the CPU fills an array, and `queue.writeBuffer` copies it to a GPU buffer. An intrinsics manifest's `uploadKernels` entries ask the build to find such loops in a package compiled into the module, and to run them on the kernel lane, without editing the package (`packages/compiler/src/frontend/upload-kernels.ts`). Unlike a substitution, no replacement is written by hand: the compiler finds the site, proves it qualifies, and generates the kernel.

@@ -1,4 +1,4 @@
-/* White-box checks for the handle own-property table's two ownership rules
+/* White-box checks for the handle own-property table's ownership rules
  * (scr_dyn_handle_props.c):
  *
  * 1. A class whose native object adopts and traces the table (ScrDynHandleOps
@@ -8,6 +8,9 @@
  * 2. The serialization guard's visited set is an identity hash, so a wide
  *    JSON graph costs a lookup per object, not a scan over everything it has
  *    already visited.
+ * 3. The table holds its handles weakly: a Map or a Date that got an own
+ *    property is freed when nothing else holds it, and its slot goes with it,
+ *    while a handle that is still held keeps its properties.
  *
  * Built by scr_handle_props_cycle.test.ts with -DSCR_CYC_TESTING and the
  * core runtime plus scr_blob.c and scr_dyn_handle_props.c. */
@@ -33,10 +36,11 @@ ScrDyn *scr_dyn_inherited_read(const ScrDyn *d, const ScrStr *key, ScrDyn *read)
 
 #ifdef SCR_CYC_TESTING
 extern size_t scr_dyn_handle_props_seen_probes(void);
+extern size_t scr_dyn_handle_props_slots(void);
 #endif
 
 /* The checked-dynamic keyed write (`h.k = v`), borrowing its operands. */
-static void setkey(ScrDyn *recv, const char *key, size_t key_len, ScrDyn *value) {
+static void set_key(ScrDyn *recv, const char *key, size_t key_len, ScrDyn *value) {
   ScrStr *k = scr_str_new(key, key_len);
   scr_dyn_key_set(recv, k, value);
   scr_str_release(k);
@@ -108,8 +112,8 @@ static void check_backreference_is_collected(void) {
   ScrDyn *box = scr_dyn_new_handle(h, SCR_DYNH_FETCH_RESPONSE);
   fake_release(h); /* the constructor's reference becomes the box's */
   ScrDyn *value = scr_dyn_new_obj();
-  setkey(value, "owner", 5, box);
-  setkey(box, "context", 7, value);
+  set_key(value, "owner", 5, box);
+  set_key(box, "context", 7, value);
   scr_dyn_release(value);
   scr_dyn_release(box);
   assert(h->rc == 1); /* the table's value holds the handle box */
@@ -126,9 +130,9 @@ static void check_reachable_backreference_survives(void) {
   fake_release(h);
   ScrDyn *value = scr_dyn_new_obj();
   ScrDyn *root = scr_dyn_new_obj();
-  setkey(value, "owner", 5, box);
-  setkey(box, "context", 7, value);
-  setkey(root, "keep", 4, value);
+  set_key(value, "owner", 5, box);
+  set_key(box, "context", 7, value);
+  set_key(root, "keep", 4, value);
   scr_dyn_release(value);
   scr_dyn_release(box);
   fake_freed = 0;
@@ -147,7 +151,7 @@ static void check_wide_guard_is_linear(void) {
   ScrDyn *box = scr_dyn_new_handle(h, SCR_DYNH_FETCH_RESPONSE);
   fake_release(h);
   ScrDyn *one = scr_dyn_new_num(1);
-  setkey(box, "context", 7, one);
+  set_key(box, "context", 7, one);
   scr_dyn_release(one);
   scr_dyn_release(box);
 
@@ -175,6 +179,47 @@ static void check_wide_guard_is_linear(void) {
   scr_collect_cycles(); /* reclaims the handle and its table */
 }
 
+/* 3. Own properties do not keep their handle alive. The free is watched
+ * through the dispose observers, as any native free is reported. */
+static const void *watched;
+static int watched_frees;
+
+static void watch_disposed(void *object) {
+  if (object != watched) return;
+  watched_frees++;
+  watched = NULL;
+  scr_page_record_unobserve();
+}
+
+static void check_label_frees_with(ScrDyn *handle) {
+  size_t before = scr_dyn_handle_props_slots();
+  ScrStr *text = scr_str_new("kept", 4);
+  ScrDyn *label = scr_dyn_new_str(text);
+  scr_str_release(text);
+  set_key(handle, "label", 5, label);
+  scr_dyn_release(label);
+  assert(scr_dyn_handle_props_slots() == before + 1);
+  /* Held: the property reads back. */
+  ScrStr *key = scr_str_new("label", 5);
+  ScrDyn *read = scr_dyn_handle_key_get(handle, key);
+  scr_str_release(key);
+  assert(read && read->kind == SCR_DYN_STR && read->v.str->len == 4);
+  scr_dyn_release(read);
+  /* Released: the box held the only reference, so the object is freed and
+   * its slot goes. */
+  watched = handle->v.handle.ptr;
+  watched_frees = 0;
+  scr_page_record_observe(watched, watch_disposed);
+  scr_dyn_release(handle);
+  assert(watched_frees == 1);
+  assert(scr_dyn_handle_props_slots() == before);
+}
+
+static void check_own_properties_do_not_keep_handles(void) {
+  check_label_frees_with(scr_dyn_native_map_new(scr_dyn_undefined()));
+  check_label_frees_with(scr_dyn_native_date_from_ms(0));
+}
+
 int main(void) {
   scr_init();
   scr_dyn_handle_install(SCR_DYNH_FETCH_RESPONSE, &fake_ops);
@@ -182,6 +227,7 @@ int main(void) {
   check_backreference_is_collected();
   check_reachable_backreference_survives();
   check_wide_guard_is_linear();
+  check_own_properties_do_not_keep_handles();
   puts("handle property ownership and guard width ok");
   return 0;
 }

@@ -118,6 +118,14 @@ export const JS_RELAXED_TSC_CODES: ReadonlySet<number> = new Set([
 
 /* Arithmetic on an `any` operand (TS2362/2363/2365 fire when the other
  * side is bigint-ish): plain JS — relaxed only when 'any' participates. */
+/** The part of JS_RELAXED_TSC_CODES that is about what JavaScript leaves untyped: implicit any, and declarations
+ * nothing reads. A TypeScript copy of a JavaScript module (profile/ts-copy.ts) keeps this leniency where it adds no
+ * types; the errors its types cause still count. */
+export const JS_UNTYPED_TSC_CODES: ReadonlySet<number> = new Set([
+  2683, 7005, 7006, 7008, 7009, 7010, 7015, 7017, 7019, 7022, 7023, 7024, 7031, 7034, 7053,
+  6133, 6138, 6192, 6196, 6198, 6199, 6205,
+]);
+
 export const JS_ANY_OPERATOR_CODES: ReadonlySet<number> = new Set([2362, 2363, 2365]);
 
 /** True for JavaScript source file NAMES (.js/.mjs/.cjs/.jsx) — the files

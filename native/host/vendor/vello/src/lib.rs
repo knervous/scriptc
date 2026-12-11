@@ -476,6 +476,12 @@ impl Renderer {
     /// 2) Call `render_to_texture` directly on the [`SurfaceTexture`][wgpu::SurfaceTexture]'s texture, if
     ///    it has the right usages. This should generally be avoided, as some GPUs assume that you will not
     ///    be rendering to the surface using a compute pipeline, and optimise accordingly.
+    /// [fork] Drops the scratch buffers the renderer keeps between renders (vendor/vello/PROVENANCE.md), answering how
+    /// many bytes they held; the next render allocates them again.
+    pub fn release_pool(&mut self) -> u64 {
+        self.engine.release_pool()
+    }
+
     pub fn render_to_texture(
         &mut self,
         device: &Device,

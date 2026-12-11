@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 #include "scr_message.h"
 #include "scr_mailbox.h"
 
@@ -492,8 +493,8 @@ static size_t scr_message_value(ScrMessageEncoder *encoder, const ScrDyn *input)
      * included, before the next field's: getters run in Node's order. */
     size_t base = encoder->depth;
     for (size_t i = 0; i < record->count; i++) {
-      if (!record->fixed && !record->has(rec, i)) continue;
-      ScrDyn *child = record->get(rec, i);
+      if (!record->fixed && !scr_record_has(record, rec, i)) continue;
+      ScrDyn *child = scr_record_get(record, rec, i);
       if (!child || scr_exc_pending()) {
         scr_dyn_release(child);
         result = SIZE_MAX;
@@ -505,7 +506,7 @@ static size_t scr_message_value(ScrMessageEncoder *encoder, const ScrDyn *input)
         result = SIZE_MAX;
         break;
       }
-      scr_message_property(encoder, id, record->names[i], next, false);
+      scr_message_property(encoder, id, scr_record_name(record, i), next, false);
       if (encoder->depth > base && !scr_message_drain(encoder, base)) {
         result = SIZE_MAX;
         break;

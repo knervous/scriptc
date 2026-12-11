@@ -657,6 +657,35 @@ test("partitioned objects are emitted, cached and restored together", async () =
   expect(all[1]).not.toContain("--cache-dir");
 });
 
+test("the helper's pre-link level switch keys the module and partition caches", async () => {
+  const pkg = await fakePackage();
+  const build = (name: string) =>
+    emitNativeArtifact({ ...request(pkg.root, pkg.packageJson, join(pkg.root, name, "program.o")), partitions: 2 });
+  const previous = process.env["SCRIPTC_PRELINK_LEVEL"];
+  try {
+    delete process.env["SCRIPTC_PRELINK_LEVEL"];
+    await build("default");
+    // The helper reads the switch from its environment, and no argument
+    // changes with it: without it in the keys, this build would restore the
+    // default level's objects and its partitions would reuse their summaries.
+    process.env["SCRIPTC_PRELINK_LEVEL"] = "o1";
+    await build("o1");
+    await build("o1-again");
+    delete process.env["SCRIPTC_PRELINK_LEVEL"];
+    await build("default-again");
+  } finally {
+    if (previous === undefined) delete process.env["SCRIPTC_PRELINK_LEVEL"];
+    else process.env["SCRIPTC_PRELINK_LEVEL"] = previous;
+  }
+  const calls = (await readFile(pkg.log, "utf8")).trim().split("\n");
+  expect(calls).toHaveLength(2);
+  const cacheDir = (call: string) => {
+    const args = call.split(" ");
+    return args[args.indexOf("--cache-dir") + 1];
+  };
+  expect(cacheDir(calls[1]!)).not.toBe(cacheDir(calls[0]!));
+});
+
 test("an address-significance table is asked for by name and is another artifact", async () => {
   const pkg = await fakePackage({ features: ["address-significance"] });
   await emitNativeArtifact(request(pkg.root, pkg.packageJson, join(pkg.root, "plain.o")));

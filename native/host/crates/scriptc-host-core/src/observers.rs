@@ -258,6 +258,8 @@ pub fn deliver() {
     // SCRIPTC_HOST_TRACE_CALLS counts the window's frames here (once each, after its callbacks).
     abi::calls::frame();
     deliver_observers();
+    // IntersectionObservers after the layout the delivery above resolved (intersections.rs).
+    crate::intersections::update();
 }
 
 /// The same delivery before a frame's paint events (timers.rs `run_frames`), as a browser delivers mutation records and

@@ -10,6 +10,7 @@
  * spells the same algorithm over the vtable (iteration, spread, JSON, the destructuring guards), with V8's TypeError
  * texts. */
 #include "scr_runtime.h"
+#include "scr_fields.h"
 #include "scr_host_island.h"
 
 #include <math.h>
@@ -18,15 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct ScrJsval {
-  size_t rc;
-  uint32_t kind; /* SCR_HV_* */
-  bool b;
-  double num;
-  ScrStr *str;    /* SCR_HV_STRING, +1; SCR_HV_BIGINT: its decimal text once a view needed it, +1 */
-  ScrHostRef ref; /* SCR_HV_OBJECT (host-owned, one count held) / SCR_HV_CLOSURE (closure id, one count held) */
-  ScrBigInt *big; /* SCR_HV_BIGINT, +1 */
-};
+#include "scr_host_island_cell.h"
+
+/* The dyn-tree operations JSVAL values get: this unit's own, or scr_page_subclass.c's over them once a program's class
+ * over a page constructor first runs (its page objects take program prototypes). */
+const ScrDynJsvalOps *scr_hi_dynjs_ops;
+void (*scr_hi_adopted_forget)(ScrHostRef ref);
 
 static SCR_TL const ScrHostOps *hops;
 /* The live cell count (scr_jsval_live_count) and the released cells kept for reuse (hi_cell), in one thread-local so
@@ -257,7 +255,10 @@ void scr_jsval_release(ScrJsval *v) {
   if (!v || --v->rc) return;
   if (v->kind == SCR_HV_STRING) scr_str_release(v->str);
   else if (v->kind == SCR_HV_BIGINT) { scr_bigint_release(v->big); if (v->str) scr_str_release(v->str); }
-  else if (v->kind == SCR_HV_OBJECT) hops->release(v->ref);
+  else if (v->kind == SCR_HV_OBJECT) {
+    if (v->adopted) scr_hi_adopted_forget(v->ref);
+    hops->release(v->ref);
+  }
   else if (v->kind == SCR_HV_CLOSURE || v->kind == SCR_HV_PROGRAM) scr_host_closure_release(v->ref);
   hi_cells.live--;
 #ifndef HI_CELL_POOL_OFF
@@ -285,6 +286,7 @@ ScrJsval *scr_jsval_from_bool(bool b) {
 }
 
 ScrJsval *scr_jsval_from_f64(double x) {
+  if (scr_f64_is_undef(x)) return scr_jsval_undefined(); /* a missing number */
   hi_entry();
   ScrJsval *v = hi_cell(SCR_HV_NUMBER);
   v->num = x;
@@ -394,20 +396,24 @@ static void hi_type_error(const char *msg) { scr_throw_error_msg(SCR_ERR_TYPE, m
 
 static ScrJsval *hi_get(ScrJsval *o, const char *name);
 
-/* `throw v` for a host value (borrowed): an Error object crosses as the program's error of the same name and
- * message; anything else as its String() (scr_island.c's isl_throw_reason). */
+/* `throw v` for a host value (borrowed): an Error object crosses as the program's error of the same name, message
+ * and string `code` (a Node error's: node:sqlite's ERR_SQLITE_ERROR); anything else as its String() (scr_island.c's
+ * isl_throw_reason). */
 static void hi_throw_value(ScrJsval *v) {
   hi_entry();
   if (v->kind == SCR_HV_NUMBER) { scr_throw_f64(v->num); return; }
   if (v->kind == SCR_HV_BOOL) { scr_throw_bool(v->b); return; }
   if (v->kind == SCR_HV_OBJECT && hops->type_probe(v->ref, "isNativeError", 13)) {
-    ScrJsval *name = hi_get(v, "name"), *message = hi_get(v, "message");
+    ScrJsval *name = hi_get(v, "name"), *message = hi_get(v, "message"), *code = hi_get(v, "code");
     ScrStr *n = name && name->kind == SCR_HV_STRING ? scr_str_retain(name->str) : scr_str_new("Error", 5);
     ScrStr *m = message && message->kind == SCR_HV_STRING ? scr_str_retain(message->str) : scr_str_new("", 0);
+    ScrStr *c = code && code->kind == SCR_HV_STRING ? scr_str_retain(code->str) : NULL;
     scr_jsval_release(name);
     scr_jsval_release(message);
+    scr_jsval_release(code);
     if (scr_exc_pending()) scr_exc_clear(); /* a throwing getter: the fallbacks above stand */
-    scr_throw_error_named(n, m);
+    scr_throw_error_named_code(n, m, c);
+    if (c) scr_str_release(c);
     return;
   }
   ScrStr *s = scr_jsval_to_str(v);
@@ -473,7 +479,7 @@ static ScrJsval *hi_error_cell(const ScrError *err, const ScrDyn *view) {
       for (size_t k = 0; k < sizeof own / sizeof *own; k++)
         if (ent->key_len == strlen(own[k]) && memcmp(ent->key, own[k], ent->key_len) == 0) skip = true;
       if (skip) continue;
-      ScrJsval *val = hi_from_dyn(ent->value);
+      ScrJsval *val = scr_jsval_from_dyn_ref(ent->value);
       if (!val) { scr_jsval_release(v); return NULL; }
       ScrHostVal pv = hi_view(val), ignored = {0};
       hops->set_prop(v->ref, ent->key, ent->key_len, &pv, &ignored);
@@ -491,6 +497,22 @@ static ScrJsval *hi_from_error_dyn(const ScrDyn *d) {
   ScrJsval *v = hi_error_cell(err, d);
   scr_error_release(err);
   return v;
+}
+
+/* A thrown checked-dynamic value the host reports: a primitive as itself, any other value as the text Node's uncaught
+ * report prints for it (scr_json.c scr_dyn_uncaught_text: util.inspect), which the host prints after "Uncaught ".
+ * NULL when the program links no renderer. */
+static ScrJsval *hi_dyn_thrown(ScrDyn *d) {
+  switch (d->kind) {
+    case SCR_DYN_NUM: return scr_jsval_from_f64(d->v.num);
+    case SCR_DYN_BOOL: return scr_jsval_from_bool(d->v.b);
+    case SCR_DYN_STR: return scr_jsval_from_str(d->v.str);
+    case SCR_DYN_NULL: return scr_jsval_null();
+    case SCR_DYN_UNDEF: return scr_jsval_undefined();
+    default: break;
+  }
+  ScrStr *text = scr_uncaught_dyn_text ? scr_uncaught_dyn_text(d) : NULL;
+  return text ? hi_str_cell(text) : NULL;
 }
 
 /* Moves the pending exception out as a cell (+1): the program's errors become host Error objects (name, message and
@@ -511,6 +533,8 @@ static ScrJsval *hi_take_pending(void) {
       break;
     default: break;
   }
+  /* A checked-dynamic value (`throw obj` in untyped code): as the uncaught printer renders it. */
+  if (!v && x->release_fn == scr_dyn_release_v && x->payload != NULL && x->kind != SCR_EXC_OBJ) v = hi_dyn_thrown((ScrDyn *)x->payload);
   if (!v) v = hi_str_cell(scr_str_new("[object]", 8)); /* other references render like the uncaught printer */
   scr_exc_clear();
   return v;
@@ -627,12 +651,28 @@ ScrJsval *scr_jsval_global_get(const ScrStr *name) {
  * a wasm function returned, a transferred buffer): an ArrayBuffer, a typed array, a class instance or an object
  * answers as the program's own does. NULL when the value is another kind (the caller throws), else +1 or NULL pending
  * through *done. */
+/* A canonical array index ("0", "17"), as `index`; false for any other name. */
+static bool hi_array_index(const ScrStr *name, double *index) {
+  if (name->len == 0 || name->len > 10 || (name->len > 1 && name->data[0] == '0')) return false;
+  double n = 0;
+  for (size_t i = 0; i < name->len; i++) {
+    if (name->data[i] < '0' || name->data[i] > '9') return false;
+    n = n * 10 + (name->data[i] - '0');
+  }
+  *index = n;
+  return n < 4294967295.0;
+}
+
 static ScrJsval *hi_program_get(const ScrJsval *o, const ScrStr *name, bool *done) {
   const ScrDyn *d = hi_closure(o->ref)->dynfn;
   ScrDyn *r = NULL;
+  double index;
   if (d && d->kind == SCR_DYN_HANDLE) r = scr_dyn_handle_key_get(d, name);
   else if (d && d->kind == SCR_DYN_BYTES) r = scr_dyn_bytes_key_get(d, name);
   else if (d && d->kind == SCR_DYN_OBJ) r = scr_dyn_obj_read(d, name->data, name->len);
+  /* An array of the program's held by reference (one a page member keeps): its length and its elements. */
+  else if (d && d->kind == SCR_DYN_ARR && name->len == 6 && memcmp(name->data, "length", 6) == 0) r = scr_dyn_new_num((double)d->v.arr.len);
+  else if (d && d->kind == SCR_DYN_ARR && hi_array_index(name, &index)) r = scr_dyn_index_get(d, index); /* +1; NULL past the end or at a hole */
   else if (d && d->kind == SCR_DYN_TYPED_REF) {
     r = scr_dyn_typed_ref_key_get(d, name);
     if (!r && !scr_exc_pending()) {
@@ -643,7 +683,9 @@ static ScrJsval *hi_program_get(const ScrJsval *o, const ScrStr *name, bool *don
   } else return NULL;
   *done = true;
   if (!r) return scr_exc_pending() ? NULL : scr_jsval_undefined();
-  ScrJsval *v = hi_from_dyn(r);
+  /* A member that is itself an object or array stays the program's: by reference, as it went in (hi_dynjs_key_set), so
+   * `window.state.self === window.state` and a value that holds itself reads without a copy. */
+  ScrJsval *v = r->kind == SCR_DYN_OBJ || r->kind == SCR_DYN_ARR ? scr_jsval_from_program(r) : hi_from_dyn(r);
   scr_dyn_release(r);
   return v;
 }
@@ -652,12 +694,12 @@ static ScrJsval *hi_program_get(const ScrJsval *o, const ScrStr *name, bool *don
  * Function.prototype's members, which nothing here answers, leave *done false (the caller throws). */
 static ScrJsval *hi_function_get(const ScrJsval *o, const ScrStr *name, bool *done) {
   const ScrDyn *d = hi_closure(o->ref)->dynfn;
-  if (d && d->kind == SCR_DYN_FUNC && scr_closure_identity(d->v.fn.clo)->props) {
+  if (d && d->kind == SCR_DYN_FUNC && scr_dyn_fn_props(d)) {
     ScrDyn *table = scr_dyn_fn_properties(d), *r = scr_dyn_obj_read(table, name->data, name->len);
     scr_dyn_release(table);
     if (!r && scr_exc_pending()) { *done = true; return NULL; }
     if (r && r->kind != SCR_DYN_UNDEF) {
-      ScrJsval *v = hi_from_dyn(r);
+      ScrJsval *v = scr_jsval_from_dyn_ref(r);
       scr_dyn_release(r);
       *done = true;
       return v;
@@ -702,7 +744,7 @@ int scr_jsval_set_prop(ScrJsval *o, const ScrStr *name, ScrJsval *v) {
   /* A record or class instance of the program's held by reference: its own member. */
   if (o->kind == SCR_HV_PROGRAM) {
     ScrDyn *d = hi_closure(o->ref)->dynfn;
-    if (d && (d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_TYPED_REF)) {
+    if (d && (d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_ARR || d->kind == SCR_DYN_TYPED_REF)) {
       ScrDyn *value = scr_dyn_from_jsval(v);
       scr_dyn_key_set(d, (ScrStr *)name, value);
       scr_dyn_release(value);
@@ -778,7 +820,8 @@ static ScrJsval *hi_call_dyn(ScrDyn *box, const ScrStr *method, int argc, ScrJsv
     return NULL;
   }
   if (!r) return scr_jsval_undefined();
-  ScrJsval *out = scr_jsval_from_dyn(r);
+  /* (An object or array answered stays the program's, as hi_program_get answers a member.) */
+  ScrJsval *out = r->kind == SCR_DYN_OBJ || r->kind == SCR_DYN_ARR ? scr_jsval_from_program(r) : scr_jsval_from_dyn(r);
   scr_dyn_release(r);
   return out;
 }
@@ -880,8 +923,11 @@ static ScrJsval *hi_closure_method(ScrJsval *f, const ScrStr *name, int argc, Sc
 ScrJsval *scr_jsval_call_method(ScrJsval *o, const ScrStr *name, int argc, ScrJsval **argv) {
   hi_entry();
   if (o->kind == SCR_HV_CLOSURE) return hi_closure_method(o, name, argc, argv);
-  /* A runtime object the program holds by reference (a text codec): its methods are the runtime's. */
-  if (o->kind == SCR_HV_PROGRAM && hi_closure(o->ref)->dynfn->kind == SCR_DYN_HANDLE) return hi_call_dyn(hi_closure(o->ref)->dynfn, name, argc, argv);
+  /* A runtime object the program holds by reference (a text codec), or a plain object or array of the program's that a
+   * page member keeps (hi_dynjs_key_set): its methods are the runtime's, called with it as `this`. */
+  if (o->kind == SCR_HV_PROGRAM && (hi_closure(o->ref)->dynfn->kind == SCR_DYN_HANDLE || hi_closure(o->ref)->dynfn->kind == SCR_DYN_OBJ ||
+                                    hi_closure(o->ref)->dynfn->kind == SCR_DYN_ARR))
+    return hi_call_dyn(hi_closure(o->ref)->dynfn, name, argc, argv);
   /* A record or class instance held by reference: a member that reads as a function is called (a record's function
    * field). One that does not read here, as a class method the compiler kept to itself, throws below. */
   if (o->kind == SCR_HV_PROGRAM) {
@@ -952,6 +998,9 @@ int scr_jsval_instance_of(ScrJsval *v, ScrJsval *c) {
 
 /* A callback's string result stays readable until the next call. */
 static SCR_TL ScrJsval *hi_last_result;
+/* The host's calls into the program in progress: while one is, program code is on the stack, and no microtask
+ * checkpoint belongs (scr_host_microtask_checkpoint). */
+static SCR_TL int hi_program_calls;
 
 int scr_host_closure_call(ScrHostRef id, int argc, const ScrHostVal *argv, ScrHostVal *out) {
   hi_entry();
@@ -960,7 +1009,9 @@ int scr_host_closure_call(ScrHostRef id, int argc, const ScrHostVal *argv, ScrHo
   if (!cells) hi_fail("out of memory");
   /* The host's references stay the host's: each cell takes its own count. */
   for (int i = 0; i < argc; i++) cells[i] = hi_borrow(&argv[i]);
+  hi_program_calls++;
   ScrJsval *r = hi_call_closure(id, argc, cells);
+  hi_program_calls--;
   for (int i = 0; i < argc; i++) scr_jsval_release(cells[i]);
   if (cells != stack) free(cells);
   scr_jsval_release(hi_last_result);
@@ -970,6 +1021,52 @@ int scr_host_closure_call(ScrHostRef id, int argc, const ScrHostVal *argv, ScrHo
   if (!r) return SCR_HOST_THREW;
   *out = hi_view(r);
   return SCR_HOST_OK;
+}
+
+/* The host calling a compiled function with a receiver (scr_host_island.h): the receiver is the function's `this` for
+ * the call. Before, a function the host called read whatever receiver the program's own call in progress had, so an
+ * accessor the program defined on a node (React's value tracker: `get() { return get.call(this); }`) did not get the
+ * node. */
+static ScrDyn *hi_dyn_of(ScrJsval *v);
+int scr_host_closure_call_this(ScrHostRef id, const ScrHostVal *receiver, int argc, const ScrHostVal *argv, ScrHostVal *out) {
+  hi_entry();
+  ScrJsval *cell = hi_borrow(receiver);
+  ScrDyn *self = hi_dyn_of(cell);
+  scr_jsval_release(cell);
+  scr_dyn_this_push_dyn(self);
+  scr_dyn_release(self);
+  int status = scr_host_closure_call(id, argc, argv, out);
+  scr_dyn_this_pop();
+  return status;
+}
+
+/* The page's queueMicrotask (scr_host_island.h): a job on the program's microtask queue that calls the closure with no
+ * arguments. Before, the host armed a timer of 0 ms for it, which ran after every promise reaction queued after it. A
+ * throw stays pending, as one in the program's own queueMicrotask callback does: the queue reports it as uncaught. */
+static void *hi_ref_retain_v(void *ref) {
+  scr_host_closure_retain((ScrHostRef)(uintptr_t)ref);
+  return ref;
+}
+static void hi_ref_release_v(void *ref) { scr_host_closure_release((ScrHostRef)(uintptr_t)ref); }
+
+static void hi_microtask_fire(ScrClosure *self) {
+  ScrJsval *r = hi_call_closure((ScrHostRef)(uintptr_t)scr_box_get_ref(self->caps[0]), 0, NULL);
+  if (r) scr_jsval_release(r);
+}
+
+int scr_host_microtask_checkpoint(void) {
+  hi_entry();
+  if (hi_program_calls > 0) return scr_exc_pending() ? -1 : 0;
+  return scr_loop_host_checkpoint();
+}
+
+void scr_host_queue_microtask(ScrHostRef id) {
+  hi_entry();
+  scr_host_closure_retain(id);
+  ScrClosure *job = scr_closure_new((void *)hi_microtask_fire, 1);
+  job->caps[0] = scr_box_new_obj(hi_ref_retain_v, hi_ref_release_v, NULL);
+  scr_box_set_ref(job->caps[0], (void *)(uintptr_t)id);
+  scr_queue_microtask(job);
 }
 
 /* ── literals ────────────────────────────────────────────────────────── */
@@ -1389,6 +1486,17 @@ int scr_host_alias_buffer(uint8_t *data, size_t len, ScrHostVal *out) {
   ScrBytes *owner = scr_bytes_host_alias(data, len);
   ScrDyn *buffer = scr_array_buffer_from_bytes(owner);
   scr_bytes_release(owner);
+  *out = (ScrHostVal){.kind = SCR_HV_PROGRAM, .ref = hi_closure_add((HiClosure){.dynfn = buffer})};
+  return SCR_HOST_OK;
+}
+
+int scr_host_program_buffer(const uint8_t *data, size_t len, ScrHostVal *out) {
+  hi_entry();
+  ScrBytes *storage = scr_bytes_new(SCR_BYTES_U8, (double)len);
+  if (!storage) hi_fail("out of memory for an ArrayBuffer");
+  if (len > 0) memcpy(storage->data, data, len);
+  ScrDyn *buffer = scr_array_buffer_from_bytes(storage);
+  scr_bytes_release(storage);
   *out = (ScrHostVal){.kind = SCR_HV_PROGRAM, .ref = hi_closure_add((HiClosure){.dynfn = buffer})};
   return SCR_HOST_OK;
 }
@@ -1996,6 +2104,15 @@ bool scr_page_record_known(const ScrDyn *d, const char *type) {
          hi_record_for(d->v.jsval.cell->ref, type) != NULL;
 }
 
+bool scr_page_record_match(const ScrDyn *d, const ScrRecordType *type) {
+  return scr_page_record_known(d, (const char *)scr_ref(type, type->key)) || scr_record_match(d, type);
+}
+
+void *scr_page_record_check(const ScrDyn *d, const ScrDynPath *path, const ScrRecordCheck *type) {
+  static const ScrPageRecords page = {scr_page_record_begin, scr_page_record_settle};
+  return scr_record_check_with(d, path, type, d->kind == SCR_DYN_JSVAL ? &page : NULL);
+}
+
 /* The page object a record stands for (+1), or NULL for any other record: as a cell, and as a checked-dynamic value. */
 ScrJsval *scr_jsval_page_record(const void *rec) {
   HiPageRecord *e = hi_record_of(rec);
@@ -2037,9 +2154,53 @@ static const char *hi_dyn_unmarshalable(ScrDynKind kind) {
   }
 }
 
+/* The containers hi_from_dyn is copying, outermost first: a container met again is a cycle, which a copy cannot hold
+ * (JSON.stringify's TypeError, as structured data refuses one), and the path's length is bounded as the call stack of a
+ * JavaScript engine's own conversion is. */
+static SCR_TL struct {
+  const void **at;
+  size_t len, cap;
+} hi_copying;
+
+#define HI_COPY_DEPTH 4096
+
+static ScrJsval *hi_from_dyn_container(const ScrDyn *d, const void *identity);
+static ScrJsval *hi_from_dyn_value(const ScrDyn *d);
+
 /* The dyn tree rebuilt as host values — a deep copy (the jsMarshal aliasing stance); a JSVAL node is its own cell (the
- * identity round trip) and a function crosses as a closure-table entry over its thunk. NULL pending. */
+ * identity round trip) and a function crosses as a closure-table entry over its thunk. NULL pending. Objects, arrays and
+ * a record's static view (by its data's identity) are containers whose copy checks the path (hi_copying). */
 static ScrJsval *hi_from_dyn(const ScrDyn *d) {
+  if (d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_ARR) return hi_from_dyn_container(d, d);
+  if (d->kind == SCR_DYN_TYPED_REF && !(d->v.typed_ref.type_key_len >= 7 && memcmp(d->v.typed_ref.type_key, "object:", 7) == 0))
+    return hi_from_dyn_container(d, d->v.typed_ref.ptr);
+  return hi_from_dyn_value(d);
+}
+
+static ScrJsval *hi_from_dyn_container(const ScrDyn *d, const void *identity) {
+  for (size_t i = 0; i < hi_copying.len; i++) {
+    if (hi_copying.at[i] == identity) {
+      hi_type_error("Converting circular structure to a page value: an object the program hands the page by copy holds itself");
+      return NULL;
+    }
+  }
+  if (hi_copying.len >= HI_COPY_DEPTH) {
+    static const char msg[] = "Maximum call stack size exceeded";
+    scr_throw_error_msg(SCR_ERR_RANGE, msg, sizeof msg - 1);
+    return NULL;
+  }
+  if (hi_copying.len == hi_copying.cap) {
+    hi_copying.cap = hi_copying.cap ? hi_copying.cap * 2 : 32;
+    hi_copying.at = realloc(hi_copying.at, hi_copying.cap * sizeof *hi_copying.at);
+    if (!hi_copying.at) hi_fail("out of memory");
+  }
+  hi_copying.at[hi_copying.len++] = identity;
+  ScrJsval *v = hi_from_dyn_value(d);
+  hi_copying.len--;
+  return v;
+}
+
+static ScrJsval *hi_from_dyn_value(const ScrDyn *d) {
   /* A program's Error (its checked-dynamic view: an object, or a reference to it) crosses as the host's Error. */
   if (d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_TYPED_REF || d->kind == SCR_DYN_HANDLE) {
     ScrJsval *err = hi_from_error_dyn(d);
@@ -2117,10 +2278,28 @@ static ScrJsval *hi_from_dyn(const ScrDyn *d) {
 }
 
 /* The own fields of a class instance the program handed over by reference, as a plain host object for a structured clone
- * (Rust: channels.rs): true, *out counted once for the caller. False for another compiled value. */
+ * (Rust: channels.rs), and a copy of a plain object or array handed over by reference, as a host object or array (a page
+ * member that takes it as data: objects.rs to_display): true, *out counted once for the caller. False for another
+ * compiled value, and for one that holds itself (no exception is left pending: String() of it is the object's tag). */
 bool scr_host_program_fields(ScrHostRef ref, ScrHostVal *out) {
   const ScrDyn *d = hi_closure(ref)->dynfn;
-  if (!d || d->kind != SCR_DYN_TYPED_REF) return false;
+  if (!d) return false;
+  if (d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_ARR) {
+    hi_entry();
+    ScrJsval *copy = hi_from_dyn(d);
+    if (!copy) {
+      scr_exc_clear();
+      return false;
+    }
+    bool made = copy->kind == SCR_HV_OBJECT;
+    if (made) {
+      *out = hi_view(copy);
+      hops->retain(copy->ref);
+    }
+    scr_jsval_release(copy);
+    return made;
+  }
+  if (d->kind != SCR_DYN_TYPED_REF) return false;
   ScrDyn *view = scr_dyn_typed_ref_materialize(d);
   ScrJsval *v = view && view->kind == SCR_DYN_OBJ ? hi_from_dyn(view) : NULL;
   if (view) scr_dyn_release(view);
@@ -2529,6 +2708,14 @@ ScrJsval *scr_jsval_from_program(ScrDyn *d) {
   return v;
 }
 
+/* A program value the page holds: an object or array of the program's by reference, as a member write crosses
+ * (hi_dynjs_key_set), so it is that object when it comes back and the page sees later writes; anything else as its page
+ * value (hi_from_dyn). +1, NULL pending. */
+ScrJsval *scr_jsval_from_dyn_ref(const ScrDyn *d) {
+  hi_entry();
+  return d->kind == SCR_DYN_OBJ || d->kind == SCR_DYN_ARR ? scr_jsval_from_program((ScrDyn *)d) : hi_from_dyn(d);
+}
+
 ScrJsval *scr_jsval_from_posted(const ScrDyn *d) {
   hi_entry();
   return hi_untyped_program && hi_message_container(d) ? scr_jsval_from_program((ScrDyn *)d) : hi_from_dyn(d);
@@ -2570,7 +2757,7 @@ static ScrDyn *hi_dyn_of(ScrJsval *v) {
     scr_promise_release(p);
     if (d) return d;
   }
-  return scr_dyn_alloc_jsval(scr_jsval_retain(v), &hi_dynjs_ops);
+  return scr_dyn_alloc_jsval(scr_jsval_retain(v), scr_hi_dynjs_ops ? scr_hi_dynjs_ops : &hi_dynjs_ops);
 }
 
 ScrDyn *scr_dyn_from_jsval(ScrJsval *cell) {
@@ -2606,7 +2793,11 @@ static bool hi_dynjs_is_nullish(ScrJsval *cell) { return scr_jsval_is_nullish(ce
 static ScrDyn *hi_dynjs_key_get(ScrJsval *cell, const ScrStr *k) { return hi_dyn_take(scr_jsval_get_prop(cell, k)); }
 
 static bool hi_dynjs_key_set(ScrJsval *cell, const ScrStr *k, const ScrDyn *v) {
-  ScrJsval *vj = scr_jsval_from_dyn(v);
+  /* A program's object or array written to a page object's member crosses by reference, as a class instance does: an
+   * expando keeps it (`node[internalKey] = fiber`, React's container mark), and reading the member back answers the
+   * same object, whose later writes either side sees. A member that is the page's own takes its value as data (the host
+   * reads a copy: objects.rs to_display, through scr_host_program_fields). */
+  ScrJsval *vj = v->kind == SCR_DYN_OBJ || v->kind == SCR_DYN_ARR ? scr_jsval_from_program((ScrDyn *)v) : scr_jsval_from_dyn(v);
   if (!vj) return false;
   int ok = scr_jsval_set_prop(cell, k, vj);
   scr_jsval_release(vj);
@@ -2653,7 +2844,7 @@ static ScrDyn *hi_dynjs_construct(ScrJsval *cell, ScrDyn *const *args, size_t ar
 
 static ScrDyn *hi_dynjs_call(ScrJsval *cell, ScrDyn *const *args, size_t argc) {
   ScrDyn *receiver = scr_dyn_this_get();
-  ScrJsval *rc = scr_jsval_from_dyn(receiver);
+  ScrJsval *rc = scr_jsval_from_dyn_ref(receiver);
   scr_dyn_release(receiver);
   if (!rc) return NULL;
   ScrDyn *r = hi_dynjs_invoke_on(cell, rc->kind == SCR_HV_OBJECT ? rc->ref : 0, args, argc);
@@ -2702,13 +2893,32 @@ static ScrDyn *hi_list_call(ScrJsval *cell, int which, ScrDyn *const *args, size
   return r;
 }
 
+/* The host's call_method with dyn arguments (hi_call_method's arguments, from the checked-dynamic tree). */
+static ScrDyn *hi_dynjs_host_method(ScrJsval *cell, const char *method, ScrDyn *const *args, size_t argc) {
+  ScrJsval *stack[HI_STACK_ARGS];
+  ScrJsval **cells = argc <= HI_STACK_ARGS ? stack : malloc(argc * sizeof *cells);
+  if (!cells) hi_fail("out of memory");
+  ScrJsval *r = NULL;
+  if (hi_dynjs_args_in(args, argc, cells)) {
+    r = hi_call_method(cell, method, (int)argc, cells);
+    for (size_t i = 0; i < argc; i++) scr_jsval_release(cells[i]);
+  }
+  if (cells != stack) free(cells);
+  return hi_dyn_take(r);
+}
+
 static ScrDyn *hi_dynjs_invoke(ScrJsval *cell, const char *method, ScrDyn *const *args, size_t argc, const char *what) {
   ScrJsval *fn = hi_get(cell, method);
   if (!fn) return NULL;
   if (!hi_callable(fn)) {
+    bool absent = fn->kind == SCR_HV_UNDEFINED;
     scr_jsval_release(fn);
     int which = hi_dynjs_is_array(cell) ? hi_list_method(method) : -1;
     if (which >= 0) return hi_list_call(cell, which, args, argc, what);
+    /* A member no read answers, on a host object: the host's own method, called as a typed call calls it
+     * (scr_jsval_call_method). Electron's objects serve their methods by call alone (`win.loadURL(url)` where `win`
+     * is untyped). */
+    if (absent && cell->kind == SCR_HV_OBJECT) return hi_dynjs_host_method(cell, method, args, argc);
     char msg[256];
     snprintf(msg, sizeof msg, "%s is not a function", what);
     hi_type_error(msg);
@@ -2721,7 +2931,7 @@ static ScrDyn *hi_dynjs_invoke(ScrJsval *cell, const char *method, ScrDyn *const
   if (hi_untyped_program && argc > 0 && argc <= HI_STACK_ARGS && strcmp(method, "postMessage") == 0 && cell->kind == SCR_HV_OBJECT &&
       hi_message_container(args[0]) && hops->type_probe(cell->ref, "takesMessage", 12)) {
     memcpy(posted, args, argc * sizeof *posted);
-    posted[0] = message = scr_dyn_alloc_jsval(scr_jsval_from_program(args[0]), &hi_dynjs_ops);
+    posted[0] = message = scr_dyn_alloc_jsval(scr_jsval_from_program(args[0]), scr_hi_dynjs_ops ? scr_hi_dynjs_ops : &hi_dynjs_ops);
     args = posted;
   }
   ScrDyn *r = hi_dynjs_invoke_on(fn, cell->kind == SCR_HV_OBJECT ? cell->ref : 0, args, argc);
@@ -2815,6 +3025,20 @@ void scr_host_object_disposed(ScrHostRef obj) {
 }
 
 static bool hi_dynjs_assign(ScrJsval *cell, const ScrDyn *src) {
+  /* `Object.assign(pageObject, { … })`: each own member is written as `pageObject[key] = value` is (hi_dynjs_key_set),
+   * so the page's setters run and the program's objects among the values keep their identity. */
+  if (src->kind == SCR_DYN_OBJ) {
+    for (size_t i = 0; i < src->v.obj.len; i++) {
+      const ScrDynEntry *ent = &scr_dyn_obj_dict_entries(src)[i];
+      ScrStr *key = scr_str_new(ent->key, ent->key_len);
+      ScrDyn *value = scr_dyn_retain(ent->value ? ent->value : scr_dyn_undefined());
+      bool ok = hi_dynjs_key_set(cell, key, value);
+      scr_dyn_release(value);
+      scr_str_release(key);
+      if (!ok) return false;
+    }
+    return true;
+  }
   ScrJsval *sj = scr_jsval_from_dyn(src);
   if (!sj) return false;
   ScrJsval *r = scr_jsval_obj_spread(cell, sj);
@@ -2879,16 +3103,23 @@ static ScrDyn *hi_dynjs_reflect(ScrJsval *cell, const ScrStr *k) {
   return hi_dyn_take(r);
 }
 
-/* Object.defineProperty(host object, k, descriptor): the host's own, with the descriptor's parts as arguments. */
-static bool hi_dynjs_define(ScrJsval *cell, const ScrStr *k, const ScrDyn *value, const ScrDyn *get, const ScrDyn *set) {
+/* Object.defineProperty(host object, k, descriptor): the host's own, with the descriptor's parts as arguments, then which
+ * parts it holds (the host's prototypes.rs `has` bits: value 1, get 2, set 4, enumerable 8 and its value 16), so `{
+ * enumerable: true }` alone is not a write of undefined (React's value tracker redefines its accessor so). A host that
+ * reads five arguments takes the parts as before. */
+static bool hi_dynjs_define(ScrJsval *cell, const ScrStr *k, const ScrDyn *value, const ScrDyn *get, const ScrDyn *set,
+                            const ScrDyn *descriptor) {
   static const char global[] = "Object";
   ScrHostVal out = {0};
   ScrJsval *object = hi_result(hops->global_get(global, sizeof global - 1, &out), &out);
   if (!object) return false;
   const ScrDyn *none = scr_dyn_undefined();
-  ScrJsval *args[5] = {cell, scr_jsval_from_str(k), hi_from_dyn(value ? value : none), hi_from_dyn(get ? get : none), hi_from_dyn(set ? set : none)};
-  ScrJsval *r = args[2] && args[3] && args[4] ? hi_call_method(object, "defineProperty", 5, args) : NULL;
-  for (int i = 1; i < 5; i++) scr_jsval_release(args[i]);
+  const ScrDyn *enumerable = descriptor && descriptor->kind == SCR_DYN_OBJ ? scr_dyn_obj_get(descriptor, "enumerable", 10) : NULL;
+  double parts = (value ? 1 : 0) + (get ? 2 : 0) + (set ? 4 : 0) + (enumerable ? 8 : 0) + (enumerable && scr_dyn_truthy(enumerable) ? 16 : 0);
+  ScrJsval *args[6] = {cell, scr_jsval_from_str(k), scr_jsval_from_dyn_ref(value ? value : none), hi_from_dyn(get ? get : none), hi_from_dyn(set ? set : none),
+                       scr_jsval_from_f64(parts)};
+  ScrJsval *r = args[2] && args[3] && args[4] ? hi_call_method(object, "defineProperty", 6, args) : NULL;
+  for (int i = 1; i < 6; i++) scr_jsval_release(args[i]);
   scr_jsval_release(object);
   bool done = r != NULL;
   scr_jsval_release(r);
@@ -2939,6 +3170,26 @@ static int hi_dynjs_instance_of(const ScrDyn *value, ScrJsval *ctor) {
   return is;
 }
 
+/* Object.prototype.toString of a page value: the host's tag for its object (objects.rs object_tag: `[object Window]`,
+ * `[object HTMLDivElement]`); a function the program handed over is a Function, and a program value the page holds by
+ * reference is tagged as the program tags it. */
+static ScrStr *hi_dynjs_object_tag(ScrJsval *cell) {
+  if (cell->kind == SCR_HV_PROGRAM) return scr_dyn_object_tag(hi_closure(cell->ref)->dynfn);
+  if (cell->kind == SCR_HV_CLOSURE) return scr_str_new("[object Function]", 17);
+  if (cell->kind != SCR_HV_OBJECT) return scr_str_new("[object Object]", 15);
+  static const char global[] = "Object";
+  ScrHostVal out = {0};
+  ScrJsval *object = hi_result(hops->global_get(global, sizeof global - 1, &out), &out);
+  if (!object) return NULL;
+  ScrJsval *args[1] = {cell};
+  ScrJsval *r = hi_call_method(object, "prototype.toString", 1, args);
+  scr_jsval_release(object);
+  if (!r) return NULL;
+  ScrStr *tag = r->kind == SCR_HV_STRING ? scr_str_retain(r->str) : scr_str_new("[object Object]", 15);
+  scr_jsval_release(r);
+  return tag;
+}
+
 static const ScrDynJsvalOps hi_dynjs_ops = {
   hi_dynjs_release,
   hi_dynjs_typeof,
@@ -2970,7 +3221,10 @@ static const ScrDynJsvalOps hi_dynjs_ops = {
   hi_dynjs_clone,
   hi_dynjs_remove,
   hi_dynjs_instance_of,
+  hi_dynjs_object_tag,
 };
+/* This unit's own operations, which scr_page_subclass.c wraps. */
+const ScrDynJsvalOps *const scr_hi_dynjs_base = &hi_dynjs_ops;
 
 /* `new Intl.Collator(locales, options).compare(a, b)`. The host keeps the collators it opened last, so one made for
  * each comparison costs no more than the calls. */
@@ -3056,7 +3310,7 @@ static void hi_prom_wrap_entry(ScrFiber *self, void *arg) {
       case HI_PAYLOAD_DYN: {
         ScrDyn *d = scr_await_dyn(w->p);
         if (d) {
-          v = scr_jsval_from_dyn(d);
+          v = scr_jsval_from_dyn_ref(d);
           scr_dyn_release(d);
         }
         break;

@@ -1,10 +1,11 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, STRING, type IrExpr, type IrStmt } from "../../ir/ir.js";
+import { BOOL, DYN, STRING, type IrExpr, type IrLocal, type IrStmt } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { locOf } from "../program.js";
 import { dynUndefinedExpr, type Lowerer } from "./lowerer.js";
 import { classMemberNameOf, classValueRef, type ClassInfo } from "./lower-classes.js";
+import { dynCallArgs } from "./lower-calls.js";
 import { classMethodValue } from "./class-method-values.js";
 import { classPrototypeData } from "./class-prototypes.js";
 
@@ -51,6 +52,7 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
     const definitions = members.filter((member) => ts.isMethodDeclaration(member) || ts.isAccessor(member));
     const initializers = members.filter((member) => !ts.isMethodDeclaration(member) && !ts.isAccessor(member));
     for (const member of [...definitions, ...initializers]) {
+      if (!prototypeMembers.includes(member)) staticHomes.set(member, { info, local, ctx: lowerer.ctx });
       if (ts.isClassStaticBlockDeclaration(member)) {
         statements.push(...lowerer.lowerStmts(member.body.statements));
         continue;
@@ -86,6 +88,36 @@ export function initializeRuntimeStatics(lowerer: Lowerer, info: ClassInfo, valu
     lowerer.ctx.thisLocal = previousThis;
   }
   return { kind: "seqExpr", stmts: statements, result: receiver, type: receiver.type, loc };
+}
+
+/** Each static member initializeRuntimeStatics defines, with its class and the local holding the class value. */
+const staticHomes = new WeakMap<ts.Node, { info: ClassInfo; local: IrLocal; ctx: Lowerer["ctx"] }>();
+
+/** `super.m(...)` and `super.x` in a static member of a class whose statics are live constructor properties (a method or
+ * accessor lowered as a plain function, a static field initializer, a static block): the member's [[HomeObject]] is the
+ * class, so the read is Reflect.get(Object.getPrototypeOf(C), key, this) and a call calls that with `this`. Null when the
+ * `super` is in no such member. */
+export function lowerRuntimeStaticSuper(lowerer: Lowerer, access: ts.PropertyAccessExpression, call: ts.CallExpression | null): IrExpr | null {
+  let container: ts.Node | undefined = access.parent;
+  while (container && !(ts.isFunctionLike(container) && !ts.isArrowFunction(container)) && !ts.isClassStaticBlockDeclaration(container) &&
+    !ts.isPropertyDeclaration(container)) container = container.parent;
+  const home = container ? staticHomes.get(container) : undefined;
+  if (!home) return null;
+  const loc = locOf(access);
+  // A top-level class's value is its own; a function-local class's is the evaluation's, held where its statics run.
+  let classValue: IrExpr;
+  if (!home.info.localClass) classValue = lowerer.coerceToExpected(classValueRef(lowerer, home.info, access), DYN);
+  else if (lowerer.ctx === home.ctx) classValue = lowerer.coerceToExpected(varRef(home.local.id, home.local.type, loc), DYN);
+  else return lowerer.unsupported("SC1090", access, "'super' in a static method of a function-local class");
+  const thisLocal = lowerer.resolveThis();
+  if (!thisLocal) return lowerer.unsupported("SC1080", access);
+  const receiver = lowerer.coerceToExpected(varRef(thisLocal.id, thisLocal.type, loc), DYN);
+  const value: IrExpr = { kind: "libCall", fn: "dyn.reflectGet", args: [
+    { kind: "libCall", fn: "dyn.getPrototype", args: [classValue], type: DYN, loc },
+    lowerer.coerceToExpected({ kind: "strLit", value: access.name.text, type: STRING, loc }, DYN), receiver,
+  ], type: DYN, loc };
+  if (!call) return value;
+  return { kind: "dynCall", callee: value, receiver, calleeName: access.getText(), args: dynCallArgs(lowerer, call), type: DYN, loc };
 }
 
 /** A `super` anywhere in the member's body, outside nested non-arrow functions and classes. */

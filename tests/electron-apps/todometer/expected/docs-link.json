@@ -1,0 +1,11 @@
+{
+ "items": [],
+ "events": [
+  "shell openExternal https://github.com/cassidoo/todometer/blob/main/docs/api-and-mcp-setup.md"
+ ],
+ "db": [],
+ "config": {
+  "apiEnabled": true,
+  "apiToken": "t-scenarios"
+ }
+}

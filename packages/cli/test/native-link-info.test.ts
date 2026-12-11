@@ -5,7 +5,7 @@ import { release as osRelease, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import { RUNTIME_ABI_MARKER, type NativeLinkInfo } from "@scriptc/compiler";
+import { RUNTIME_ABI_MARKER, RUNTIME_ABI_VERSION, type NativeLinkInfo } from "@scriptc/compiler";
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -63,7 +63,8 @@ describe.runIf(supported)("macOS arm64 native link info", () => {
         minimum_os: "14.0",
       },
       program: { object, entry_symbol: "main" },
-      runtime_abi: { version: 6, marker: "scr_runtime_abi_v6" },
+      // The runtime ABI this compiler links against: the program object and the pack it names must agree on it.
+      runtime_abi: { version: RUNTIME_ABI_VERSION, marker: RUNTIME_ABI_MARKER },
       runtime_pack: {
         kind: "precompiled",
         package: "@scriptc/runtime-darwin-arm64",

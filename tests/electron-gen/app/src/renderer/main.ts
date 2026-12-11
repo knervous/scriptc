@@ -6,7 +6,11 @@ import { label, topLetters } from "@page/letters";
 import { stored } from "@page/stored";
 import { untyped } from "@page/untyped";
 import { fail, schema } from "egen-schema";
+import "../shared/early";
 
+window.egen.ticks();
+// A module script runs after the stylesheets the page's head links (a missing one included).
+const styledAtStart = getComputedStyle(document.body).marginTop;
 const input = document.getElementById("text") as HTMLTextAreaElement;
 const out = document.getElementById("out") as HTMLElement;
 
@@ -68,7 +72,7 @@ window.smoke = async () => {
   // The window's open handler hears of this and denies it.
   const popup = window.open("https://example.invalid/popup", "_blank") === null;
   // The page's stylesheet applied (served by the handler for a page loaded from egen:), and where the page is.
-  const styled = getComputedStyle(document.body).marginTop;
+  const styled = `${styledAtStart} ${getComputedStyle(document.body).marginTop}`;
   // A package's error class picks its base at run time: what it throws is still an Error here.
   const told = (error: unknown): string => error instanceof Error ? error.message : "no error";
   let failed = "";

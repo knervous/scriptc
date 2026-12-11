@@ -3,6 +3,7 @@ import * as ts from "../ts7/adapter.js";
 import { BOOL, DYN, STRING, VOID, isClassOwnEnumerableFieldName, type IrExpr, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
 import { isJsSourceFile, locOf } from "../program.js";
+import { tsUntyped } from "../browser-target.js";
 import { dynUndefinedExpr, type Lowerer } from "./lowerer.js";
 import { findMethodOn, type ClassInfo } from "./lower-classes.js";
 import { classPropertiesHelper } from "./class-dynamic-dispatch.js";
@@ -19,6 +20,8 @@ export function isClassCallback(lowerer: Lowerer, info: ClassInfo, name: string)
   if (info.def.runtime || info.builtinError || info.builtinEmitter || info.builtinStream || info.fields.has(name)) return false;
   // Generic classes (the family and each instantiation) and mixin instances have no prototype data object to fall back on when the bag has no entry.
   if (info.generic || info.genericInstance || info.mixinInstance) return false;
+  // experimentalTsUntyped: nor does a class that holds a function's variables (`return new class { cancel() { source.cancel(); } }`).
+  if (tsUntyped() && info.def.localCaptures?.length) return false;
   const found = findMethodOn(lowerer, info, name);
   if (!found) return false;
   // A method a generic or mixin ancestor declares has no prototype data entry either (a layer's inherited

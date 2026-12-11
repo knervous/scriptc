@@ -253,6 +253,46 @@ Compiled typed code runs in about half of JavaScript's time, and 65% of what is 
 
 The next step is therefore typing JavaScript objects under the native model: class instances, typed arrays and closures in typed slots, with member access that keeps JavaScript's semantics, and types inferred over the whole compiled-in program. No Babylon Lite scene is at 1.0 times JavaScript yet.
 
+## three.js's WebGPU renderer compiled into the module
+
+`three-webgpu/`, built with `--compile-packages three --intrinsics recipes/three-webgpu.intrinsics.json` (27.0 MB release, the WebGL fallback left out). On the machine's GPU (Apple M2 Pro, Chrome), its pixels match JavaScript's. Its uploads differ from JavaScript's only in values near zero (at most about 1e-16) in the per-object matrices, the compiled `Math.sin`/`Math.cos` difference the Babylon Lite scenes show.
+
+| 2026-12-08 | 1,000 meshes | 5,000 meshes |
+|---|---|---|
+| JavaScript | 2.63 ms | 7.13 ms |
+| compiled | 50.0 ms (19×) | 103 ms (14×) |
+
+Where a compiled frame goes at 1,000 meshes (CPU profile of 60 frames, a named build, self time grouped by the kind of function): untyped member reads and calls by name 48%, object shape and key lookups 17%, three.js's own compiled code 11%, the page and the browser 7%, crossings to the page 5%, closures 4%, untyped arrays 3%. No three.js function holds more than 6% with the runtime work it calls. Its classes' fields are untyped: a JavaScript class field holds what it is given unless its JSDoc types it as a number, text or boolean, so fields set from constructor parameters (`Vector3.x`, `Bindings.backend`) and fields and parameters documented with a class (`@type {Backend}`, `@param {Vector3} v`) are untyped, and so is every member read and call through them.
+
+### Weak entries of class instances kept on the key
+
+three.js's renderer caches state per object in WeakMaps (`ChainMap`, `DataMap`), keyed by meshes, materials, geometries, scenes and cameras. Those classes define an `id` when constructed, so their property bag is made over a prototype chosen among their subclasses', and the compiled WeakMap kept entries on the key only for bags made over the class's own prototype. Every lookup converted its key to the page value and asked a page WeakMap. Any ordinary bag now holds them. Interleaved, 3 pages, on a loaded machine (the JavaScript lane moved 25% between runs):
+
+| | module | 1,000 meshes | 5,000 meshes |
+|---|---|---|---|
+| JavaScript | | 3.35 ms | 11.9 ms |
+| before | 27,041,731 B | 52.8 ms | 135 ms |
+| after | 27,045,689 B | 59.6 ms | 139 ms |
+
+Within the noise. In a profile the class-to-page conversion went from 1.9% of the frame to none, crossings to the page from 4.9% to 2.5%, and the `get` dispatcher that calls the WeakMaps from 12.3% to 8.9%.
+
+### JavaScript class parameters in checked JSDoc's typed clones (opt-in)
+
+Checked JSDoc (`experimentalCheckedJsdoc`) made a typed clone of a verified JavaScript function, trusting its number, string and boolean parameters. It now also trusts a parameter whose JSDoc type is one class the program's JavaScript declares (`@param {Vector3} v`). The clone takes the instance at its class and reads its fields directly: `v.x` in `Vector3.copy`, `a.elements` in `Matrix4.multiplyMatrices`, `position.x` and `quaternion._x` in `Matrix4.compose`. Other callers reach it through the original function's entry check, one subtype test that admits subclass instances and runs no user code. Anything else, including a plain object made over the class's prototype, takes the untyped body (fixture `checked-jsdoc-class-params`). three.js gets 499 typed clones, up from 201.
+
+Checked JSDoc was refused on this scene in release builds before this change. Under it, `Node.update`'s `@return {?boolean}` is only a description, so the method returns an untyped value, and 21 of its overrides (`update`, `updateAfter`) return nothing. Such an override now returns undefined into the base's untyped slot (fixture `checked-jsdoc-void-override`).
+
+Interleaved, 3 pages, Chrome on the machine's GPU (`--hardware --channel chrome`), `receipts/three-webgpu-checked-jsdoc-classes.json`. Every lane draws JavaScript's pixels, and the compiled lanes upload the same bytes as each other:
+
+| | module | 1,000 meshes | 5,000 meshes |
+|---|---|---|---|
+| JavaScript | | 2.56 ms | 6.69 ms |
+| no checked JSDoc | 23,589,071 B | 45.1 ms | 95.1 ms |
+| checked JSDoc, scalar parameters | 23,391,192 B | 52.4 ms | 123.4 ms |
+| checked JSDoc, scalar and class parameters | 23,635,028 B | 50.7 ms | 115.6 ms |
+
+Class parameters take back about a quarter of what checked JSDoc costs here, but checked JSDoc as a whole is slower than leaving it off: 12% at 1,000 meshes and 22% at 5,000. It turns on the speculative JavaScript types, which the section on untyped number locals above also measured slower than the default mode on three.js's WebGL scene.
+
 ## three.js compiled into the module
 
 ```console

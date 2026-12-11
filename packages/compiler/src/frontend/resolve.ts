@@ -23,6 +23,7 @@ import { provenanceEntryFor } from "./provenance-registry.js";
 import { trackedAccessibleEntries, trackedDirectoryExists, trackedExists, trackedExistsOnce, trackedFileExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
 import { isRelativeSpecifier, packageNameOfSpecifier, registerConditionSourcePackage } from "./workspace-registry.js";
 import { browserTarget, llvmLaneTarget } from "./browser-target.js";
+import { clearResolutionWorlds, resolutionWorldsActive, withNodeWorldSubpaths } from "./resolution-worlds.js";
 
 function isFile(path: string): boolean {
   return trackedFileExists(path);
@@ -387,19 +388,7 @@ export function resolveRelativeModule(fromFile: string, specifier: string): stri
   // shipped JS, never to a sibling declaration twin: the .d.ts is the
   // claim, the JS is the code that compiles (npm-static.ts — the tsgo
   // host hides the same files, so both worlds answer the JS).
-  if (npmStaticPackageOfPath(resolve(fromFile)) !== null) {
-    // The one TypeScript edge a package file has: the import an intrinsics manifest's substitution adds, naming its
-    // replacement module exactly (intrinsic-substitutions.ts).
-    if (isSubstitutionReplacement(base)) return normalizeResolvedPath(base);
-    // A package that ships its TypeScript sources (exports naming `./src/index.ts`): a source file's relative edge
-    // spells the emitted name (`./effects.js`) and means its TypeScript twin, as TypeScript resolves it. Declaration
-    // files never answer.
-    if (/\.(?:ts|tsx|mts|cts)$/.test(fromFile) && !/\.d\.[mc]?ts$/.test(fromFile)) {
-      const source = loadAsFile(base);
-      if (source !== null && !/\.d\.(?:[mc]?ts|json\.ts)$/.test(source)) return normalizeResolvedAnswer(source);
-    }
-    return normalizeResolvedAnswer(loadAsJsFile(base) ?? loadAsJsDirectory(base));
-  }
+  if (npmStaticPackageOfPath(resolve(fromFile)) !== null) return resolvePackageRelative(fromFile, specifier);
   const answer = loadAsFile(base) ?? loadAsDirectory(base);
   // A project declaration TWIN answers its runtime sibling (see
   // projectDtsRuntimeSibling — Node's truth for project code).
@@ -408,6 +397,24 @@ export function resolveRelativeModule(fromFile: string, specifier: string): stri
     if (sibling !== null) return normalizeResolvedPath(sibling);
   }
   return normalizeResolvedAnswer(answer);
+}
+
+/** A relative edge of a compiled package's file, as resolveRelativeModule answers it inside an opted-in --npm-static
+ * package: the shipped JS, never a sibling declaration twin (the resolution worlds' scan reads every package this way,
+ * before the build opts any in). */
+export function resolvePackageRelative(fromFile: string, specifier: string): string | null {
+  const base = resolve(dirname(resolve(fromFile)), specifier);
+  // The one TypeScript edge a package file has: the import an intrinsics manifest's substitution adds, naming its
+  // replacement module exactly (intrinsic-substitutions.ts).
+  if (isSubstitutionReplacement(base)) return normalizeResolvedPath(base);
+  // A package that ships its TypeScript sources (exports naming `./src/index.ts`): a source file's relative edge
+  // spells the emitted name (`./effects.js`) and means its TypeScript twin, as TypeScript resolves it. Declaration
+  // files never answer.
+  if (/\.(?:ts|tsx|mts|cts)$/.test(fromFile) && !/\.d\.[mc]?ts$/.test(fromFile)) {
+    const source = loadAsFile(base);
+    if (source !== null && !/\.d\.(?:[mc]?ts|json\.ts)$/.test(source)) return normalizeResolvedAnswer(source);
+  }
+  return normalizeResolvedAnswer(loadAsJsFile(base) ?? loadAsJsDirectory(base));
 }
 
 /** The JS-only twin of loadAsFile for --npm-static package internals:
@@ -816,6 +823,8 @@ function loadPathInPass(
   rel: string,
   pass: ResolutionPass,
   runtimeOnly = false,
+  /** The package's "main" as the opted-in transform answers it (npmStaticTransformPkgJson), for its root. */
+  mainOverride?: string,
 ): string | null {
   const base = rel === "." ? pkgDir : join(pkgDir, rel);
   if (rel !== ".") {
@@ -834,8 +843,9 @@ function loadPathInPass(
         }
       }
     }
-    if (typeof pkg.main === "string" && pkg.main !== "") {
-      const viaMain = loadTargetInPass(base, pkg.main, pass, runtimeOnly);
+    const main = mainOverride ?? pkg.main;
+    if (typeof main === "string" && main !== "") {
+      const viaMain = loadTargetInPass(base, main, pass, runtimeOnly);
       if (viaMain) return viaMain;
     }
   }
@@ -942,12 +952,16 @@ export function resolveBareModule(
     // The opted-in exports lookup runs over the SAME transformed document
     // the tsgo host serves (types stripped, runtime conditions preserved) — the two
     // resolvers must answer one file. Cloned per lookup; never cached, so
-    // the raw cache stays clean for flagless compiles.
+    // the raw cache stays clean for flagless compiles. A program that
+    // resolves in two worlds reads every package's exports with its Node
+    // world's subpaths beside them (resolution-worlds.ts), as the tsgo host
+    // serves them too.
     const pkg =
-      npmStatic && rawPkg !== null
+      (npmStatic || resolutionWorldsActive()) && rawPkg !== null && (npmStatic || rawPkg.exports !== undefined)
         ? (() => {
             const clone = JSON.parse(JSON.stringify(rawPkg)) as PkgJson & Record<string, unknown>;
-            npmStaticTransformPkgJson(clone);
+            if (npmStatic) npmStaticTransformPkgJson(clone);
+            else withNodeWorldSubpaths(clone);
             return clone;
           })()
         : rawPkg;
@@ -961,7 +975,8 @@ export function resolveBareModule(
       }
       return null;
     }
-    const file = loadPathInPass(nmPkgDir, subpath === "." ? "." : `./${rest}`, pass, runtimeOnly);
+    const transformedMain = npmStatic && subpath === "." && typeof pkg?.main === "string" ? pkg.main : undefined;
+    const file = loadPathInPass(nmPkgDir, subpath === "." ? "." : `./${rest}`, pass, runtimeOnly, transformedMain);
     if (!file) return null;
     // A SUBPATH answered through a nested package.json (the
     // @restart/hooks/useMergedRefs shape): 5.9.3 forms the packageId from
@@ -1110,6 +1125,7 @@ export function clearResolveCaches(): void {
   projectRealmPkgJson = null;
   projectPathMappings = null;
   importedTwins.clear();
+  clearResolutionWorlds();
 }
 
 /** True when `path` is under a node_modules directory (the

@@ -16,9 +16,11 @@
  * line, before what is there, so every line keeps its number; a rewritten element that spanned more lines than its
  * call pads the call with line breaks inside its props, so the code after it keeps its lines too.
  *
- * Classic JSX (`"jsx": "react"`, a `@jsx` pragma) and files that name no runtime are left as they are. */
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+ * A file whose tsconfig names no runtime (no "jsx", "preserve", or no tsconfig) takes its bundler's automatic runtime
+ * when the build names one for its folder (setBundlerJsxRuntimes, the compile option `jsxRuntimes`). Classic JSX
+ * (`"jsx": "react"`, a `@jsx` pragma) and files with no runtime are left as they are. */
+import { dirname, join, resolve, sep } from "node:path";
+import { trackedExists, trackedReadFile } from "./input-tracker.js";
 import type * as ts from "./ts7/adapter.js";
 import { walkPreorder } from "./ts7/ast.js";
 import { SyntaxKind } from "./ts7/enums.js";
@@ -166,18 +168,36 @@ function decodeEntities(s: string): string {
 /** The runtime package a file's JSX calls: its `@jsxImportSource` pragma, else the nearest tsconfig.json's automatic
  * runtime (`jsx` react-jsx or react-jsxdev, with `jsxImportSource`, "react" when unset); null for classic JSX or
  * none named. */
-function importSourceOf(fileName: string, text: string): string | null {
+export function importSourceOf(fileName: string, text: string): string | null {
   const pragma = /@jsxImportSource\s+(\S+)/.exec(text);
   if (pragma) return pragma[1]!.replace(/\*\/$/, "");
   if (/@jsx\s+\S/.test(text)) return null;
   for (let dir = dirname(fileName); ; dir = dirname(dir)) {
     const config = join(dir, "tsconfig.json");
-    if (existsSync(config)) {
-      const raw = readFileSync(config, "utf8");
+    // Tracked: the config's runtime decides the calls the JSX becomes (the executable cache's frontend inputs).
+    const raw = trackedExists(config) ? trackedReadFile(config) : null;
+    if (raw !== null) {
       const jsx = /"jsx"\s*:\s*"([^"]+)"/.exec(raw)?.[1];
-      if (jsx !== "react-jsx" && jsx !== "react-jsxdev") return null;
-      return /"jsxImportSource"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "react";
+      if (jsx === "react-jsx" || jsx === "react-jsxdev") return /"jsxImportSource"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "react";
+      // A config that leaves JSX to the bundler (no "jsx", or "preserve") takes the bundler's runtime.
+      return jsx === undefined || jsx === "preserve" ? bundlerImportSourceOf(fileName) : null;
     }
-    if (dirname(dir) === dir) return null;
+    if (dirname(dir) === dir) return bundlerImportSourceOf(fileName);
   }
+}
+
+/** The automatic JSX runtimes the app's bundler applies, each to the files under its root (project-gen reads them from
+ * a layer's Vite config: @vitejs/plugin-react's default is React's). A file whose tsconfig names no runtime takes the
+ * runtime of the innermost root it is under. */
+let bundlerRuntimes: readonly { readonly root: string; readonly importSource: string }[] = [];
+export function setBundlerJsxRuntimes(runtimes: readonly { readonly root: string; readonly importSource: string }[] | null): void {
+  bundlerRuntimes = (runtimes ?? []).map((r) => ({ root: resolve(r.root), importSource: r.importSource })).sort((x, y) => y.root.length - x.root.length);
+}
+/** What the rewrite's answers depend on besides the file (a cache of rewritten files keys on it). */
+export function bundlerJsxRuntimesKey(): string {
+  return bundlerRuntimes.map((r) => `${r.root}=${r.importSource}`).join(";");
+}
+function bundlerImportSourceOf(fileName: string): string | null {
+  const file = resolve(fileName);
+  return bundlerRuntimes.find((r) => file.startsWith(r.root + sep))?.importSource ?? null;
 }

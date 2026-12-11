@@ -119,12 +119,14 @@ async function tryFastPath(): Promise<number | null> {
     ...(values.strip ? { strip: true as const } : {}),
     npmStatic,
     ffiProfile: ffiPath === null ? null : { path: ffiPath, bytes: ffiBytes! },
+    // The compiler's environment switches, as the full compiler adds them (executable/cache-identity.ts): the
+    // options this route builds with are all named by fields of their own.
     target: `${process.env["SCRIPTC_TARGET"] ?? "native"}:${buildPlatform}:${process.arch}:${
       helperObjectRoute ? "runtime-pack" : "driver-tu"
-    }`,
+    }${startup.executableLaneIdentity({}, null, process.env) ?? ""}`,
     compiler: [helperObjectRoute
       ? startup.resolvePlatformLinker(process.env, helperRuntimePackTarget.defaultLinker)
-      : (process.env["SCRIPTC_CC"] ?? "clang")],
+      : (process.env["SCRIPTC_CC"] ?? "clang"), `checker:${startup.ts7Executable()}`],
     nativeEnvironment: () => helperObjectRoute
       ? startup.executableLinkerEnvironmentFingerprint(
         process.env,

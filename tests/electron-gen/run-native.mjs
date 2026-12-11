@@ -18,6 +18,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sortNotes } from "./notes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 process.env.EGEN_NATIVE = "1"; // the app checks what only this lane has
@@ -44,7 +45,7 @@ const STORED = '0 2 kv+notes true 1 2 7 8 ConstraintError "root" complete {"path
 // With --scheme-page the page is loaded from egen://app/ (loadURL), served by the same handler, stylesheet included.
 function checkHost(host, schemePage, userData) {
   const location = schemePage ? "egen://app/out/renderer/index.html" : String(host?.location).startsWith("file:///") && String(host?.location).endsWith("/out/renderer/index.html") ? host.location : "file:///.../out/renderer/index.html";
-  const want = { ua: true, answer: `201 served ${JSON.stringify({ host: "echo", path: "/path", method: "POST", n: 42 })}`, popup: true, opened: ["https://example.invalid/popup"], frame: schemePage ? "egen egen://app true" : "file file:// true", styled: "16px", untyped: '3 1|0||x|null|7 1|0|0|NaN|0|7 5432 5432 true true {"x-key":"k","accept":"a/b"} {"accept":"a/b"} 3,4 ac undefined 7 1112 function,function,object,true,true a0[{"kind":"cost","by":2},{"kind":"add","effect":{"type":"song","radius":3,"loud":true,"each":[]}}]bc1[{"kind":"add","effect":{"type":"song","radius":4,"loud":true,"each":[{"type":"stop"}]}}]-,none,top,none,TypeError: absent is not a constructor main 6', schema: "5 long ok 1 failure f 1 bad TypeError 8 true late late plain later", handled: HANDLED, location, navigated: schemePage ? "egen://app egen://app egen://app other?q=1#top other?q=1#part SecurityError popstate popstate true kept" : "file:// file:// https://example.invalid:8443 other?q=1#top other?q=1#part elsewhere popstate popstate popstate true kept", stored: STORED, copied: 's1231,t456dark {"id":7,"name":null,"tags":["x"],"deep":{"a":[9,{"b":2}]}} {"id":7,"name":null,"tags":["x"],"deep":{"a":[1,{"b":2}]}} 089789 li8li722 li813', reflected: "369 properties", helped: 'page 201 {"host":"echo","path":"/worker","method":"POST","n":63} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', userData };
+  const want = { ua: true, answer: `201 served ${JSON.stringify({ host: "echo", path: "/path", method: "POST", n: 42 })}`, popup: true, opened: ["https://example.invalid/popup"], frame: schemePage ? "egen egen://app true" : "file file:// true", styled: "16px 16px", untyped: '3 1|0||x|null|7 1|0|0|NaN|0|7 5432 5432 true true {"x-key":"k","accept":"a/b"} {"accept":"a/b"} 3,4 ac undefined 7 1112 function,function,object,true,true a0[{"kind":"cost","by":2},{"kind":"add","effect":{"type":"song","radius":3,"loud":true,"each":[]}}]bc1[{"kind":"add","effect":{"type":"song","radius":4,"loud":true,"each":[{"type":"stop"}]}}]-,none,top,none,TypeError: absent is not a constructor main 6', schema: "5 long ok 1 failure f 1 bad TypeError 8 true late late plain later", handled: HANDLED, location, navigated: schemePage ? "egen://app egen://app egen://app other?q=1#top other?q=1#part SecurityError popstate popstate true kept" : "file:// file:// https://example.invalid:8443 other?q=1#top other?q=1#part elsewhere popstate popstate popstate true kept", stored: STORED, copied: 's1231,t456dark {"id":7,"name":null,"tags":["x"],"deep":{"a":[9,{"b":2}]}} {"id":7,"name":null,"tags":["x"],"deep":{"a":[1,{"b":2}]}} 089789 li8li722 li813', reflected: "369 properties", helped: 'page 201 {"host":"echo","path":"/worker","method":"POST","n":63} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', userData, ticks: "tick 1, tick 1 then, tick 2, tick 2 then" };
   if (JSON.stringify(host) !== JSON.stringify(want)) fail(`the host services${schemePage ? " (page served by its scheme)" : ""} printed ${JSON.stringify(host)}, want ${JSON.stringify(want)}`);
 }
 
@@ -74,10 +75,19 @@ try {
   const compile = { experimentalTsNativeAny: true };
   const { runElectronNativeGen } = await import(pathToFileURL(path.join(repo, "packages/compiler/dist/index.js")).href);
   // testHooks: the host honours the dialog and shell test variables the launch below sets (a shipped build ignores them).
-  const r = await runElectronNativeGen({ app, testHooks: true, compile }, { log: (line) => console.log(line) });
+  const logged = [];
+  const r = await runElectronNativeGen({ app, testHooks: true, compile }, { log: (line) => { logged.push(line); console.log(line); } });
+  // project-gen runs the migration rules first by default (exact): their list beside the executable, their count in the log.
+  const migrated = path.join(r.out, "migrate.json");
+  if (!fs.existsSync(migrated) || JSON.parse(fs.readFileSync(migrated, "utf8")).level !== "exact") fail("no exact migrate.json in the output");
+  if (!logged.some((l) => /^project-gen --electron --native: migrate exact: \d+ edits? applied/.test(l))) fail("the log does not count the migration's edits");
   const want = { main: "out/main/index.js", utility: "out/worker/index.cjs", worker: "out/thread/index.js", preload: "out/preload/index.js", renderer: "out/renderer/main.js" };
   for (const [kind, output] of Object.entries(want)) if (!r.layers.some((l) => l.kind === kind && l.output === output)) fail(`no ${kind} layer at ${output}`);
-  if (r.notes.length) fail(`notes: ${r.notes.join("; ")}`);
+  // Notes are information (tests/electron-gen/notes.mjs): the kinds it declares unexpected fail, the rest are printed.
+  const { unexpected, information } = sortNotes(r.notes);
+  for (const note of information) console.log(`electron-gen native: note: ${note}`);
+  for (const { kind, note } of unexpected) fail(`note (${kind}): ${note}`);
+  if (r.fences.length) fail(`${r.fences.length} refusals fenced: ${r.fences.map((f) => `${f.code} ${f.kind} ${f.name} (${f.module ?? f.file}:${f.line})`).join("; ")}`);
   // The scaffold and the default output stay out of git (decision 15).
   const ignore = path.join(app, ".scriptw/.gitignore");
   if (!fs.existsSync(ignore) || fs.readFileSync(ignore, "utf8") !== "*\n") fail("no .scriptw/.gitignore holding `*`");
@@ -103,8 +113,9 @@ try {
   // Electron's --user-data-dir switch names app.getPath("userData") (Electron answers the real path, so the switch gives one).
   const userData = path.join(fs.realpathSync(work), "user-data");
   const launch = (args, executable = r.executable) => new Promise((resolve) => {
-    // --panels: the dialogs and the shell, answered ahead (dialogs.rs) and echoed instead of opened.
-    const env = { ...process.env, SCRIPTW_ELECTRON_HOST_DIALOG_PATHS: ["/egen/a.txt", "/egen/b.txt"].join(path.delimiter), SCRIPTW_ELECTRON_HOST_DIALOG_BUTTON: "1,checked", SCRIPTW_ELECTRON_HOST_SHELL: "echo" };
+    // --panels: the dialogs and the shell, answered ahead (dialogs.rs) and echoed instead of opened; notifications echoed;
+    // the clipboard a private pasteboard.
+    const env = { ...process.env, SCRIPTW_ELECTRON_HOST_DIALOG_PATHS: ["/egen/a.txt", "/egen/b.txt"].join(path.delimiter), SCRIPTW_ELECTRON_HOST_DIALOG_BUTTON: "1,checked", SCRIPTW_ELECTRON_HOST_SHELL: "echo", SCRIPTW_ELECTRON_HOST_NOTIFY: "echo", SCRIPTC_HOST_PASTEBOARD: `egen-${process.pid}` };
     const child = spawn(executable, [`--user-data-dir=${userData}`, ...args], { cwd: os.tmpdir(), env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout.on("data", (d) => { stdout += d; });
@@ -115,11 +126,13 @@ try {
       const line = stdout.split("\n").find((l) => l.startsWith("@@SMOKE "));
       const files = stdout.split("\n").find((l) => l.startsWith("@@FILES "))?.slice(8);
       const pool = stdout.split("\n").find((l) => l.startsWith("@@POOL "))?.slice(7);
+      const world = stdout.split("\n").find((l) => l.startsWith("@@WORLD "))?.slice(8);
       const host = stdout.split("\n").find((l) => l.startsWith("@@HOST "))?.slice(7);
       const panels = stdout.split("\n").find((l) => l.startsWith("@@PANELS "))?.slice(9);
+      const sqlite = stdout.split("\n").find((l) => l.startsWith("@@SQLITE "))?.slice(9);
       if (line && code !== 0) resolve({ error: `printed its result but exited ${code ?? signal}: ${stderr.trim().slice(-800)}` });
       else if (stderr.includes("released once too often")) resolve({ error: stderr.trim().slice(-800) }); // the host dropped a count twice
-      else resolve(line ? { ...JSON.parse(line.slice(8)), files, pool, host: host && JSON.parse(host), panels: panels && JSON.parse(panels), stderr } : { error: `exited ${code ?? signal} without a result: ${(stderr || stdout).trim().slice(-800)}` });
+      else resolve(line ? { ...JSON.parse(line.slice(8)), files, pool, world, host: host && JSON.parse(host), panels: panels && JSON.parse(panels), sqlite, stderr } : { error: `exited ${code ?? signal} without a result: ${(stderr || stdout).trim().slice(-800)}` });
     });
   });
   const got = await launch(["--smoke", "--panels"]);
@@ -132,7 +145,12 @@ try {
     const digest = crypto.createHash("sha256").update(expected).digest("hex");
     if (got.files !== digest) fail(`the main process's file round trip printed ${JSON.stringify(got.files)}, want ${digest}`);
     // An npm package's values through Object.values over a partial record (Node lists the two keys set).
-    if (got.pool !== "2 first,third") fail(`the main process's package values printed ${JSON.stringify(got.pool)}, want "2 first,third"`);
+    if (got.pool !== "2 first,third true true:ENOENT true:ENOENT") fail(`the main process's package values printed ${JSON.stringify(got.pool)}, want "2 first,third true true:ENOENT true:ENOENT"`);
+    // The main process is Node: no window, no document (typeof, and a read's ReferenceError).
+    if (got.world !== "undefined undefined ReferenceError") fail(`the main process's window and document printed ${JSON.stringify(got.world)}, want "undefined undefined ReferenceError"`);
+    // node:sqlite on the host (sqlite.rs), over the system's SQLite library.
+    const wantSqlite = JSON.stringify({ first: [1, 1], rows: ["1:a:0", "2:b:1"], bytes: "1+2", refused: "ERR_SQLITE_ERROR", open: true });
+    if (got.sqlite !== wantSqlite) fail(`node:sqlite printed ${got.sqlite}, want ${wantSqlite}`);
     // process.versions (decision 4): the app's Electron, the Node release scriptw's Node library targets, no Chromium.
     const node = JSON.parse(fs.readFileSync(path.join(repo, "internal/compatibility/node-v24.json"), "utf8")).version;
     const versions = `electron ${electronVersion}, chrome , node ${node} (v${node})`;
@@ -142,8 +160,9 @@ try {
     for (const kept of ["local-storage.tsv", "indexed-db/egen%20shared.idb"]) if (!fs.existsSync(path.join(userData, kept))) fail(`the page's storage is not in userData: no ${kept}`);
     // The dialogs (answered ahead) and the shell (echoed).
     const panels = JSON.stringify(got.panels);
-    const wantPanels = JSON.stringify({ picked: ["/egen/a.txt", "/egen/b.txt"], canceled: false, saved: "/egen/a.txt", box: [1, true] });
+    const wantPanels = JSON.stringify({ picked: ["/egen/a.txt", "/egen/b.txt"], canceled: false, saved: "/egen/a.txt", box: [1, true], desktop: [2, true, "egen clip", 1, true, true, true] });
     if (panels !== wantPanels) fail(`the dialogs answered ${panels}, want ${wantPanels}`);
+    if (!got.stderr.includes(`scriptw-electron: notification "Egen" "noticed"\n`)) fail("the notification was not echoed");
     for (const opened of ["shell.openExternal https://example.invalid/popup", `shell.showItemInFolder ${path.join(os.tmpdir(), "egen-shown")}`, "shell.openExternal https://example.invalid/external"]) {
       if (!got.stderr.includes(`scriptw-electron: ${opened}\n`)) fail(`the shell did not echo ${opened}`);
     }

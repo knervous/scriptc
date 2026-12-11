@@ -2838,6 +2838,16 @@ function lowerFsSyncBufferWindow(
       // declaration enforces the pair at typecheck; @types/node accepts
       // every BufferEncoding).
       const enc = lowerer.typeOf(expr.arguments[1]!);
+      // An encoding chosen at run time (conf's `readFileSync(path, key ? null : "utf8")`) on the LLVM lane: the call runs
+      // as Node's readFileSync does, through the runtime's fs value (fs.callbackValue, scr_fs_sync_value_call), which
+      // answers a Buffer for null and a string for an encoding.
+      if (!(enc.isStringLiteralType() && (enc.value === "utf8" || enc.value === "utf-8")) && bi.module === "fs" && llvmLaneTarget()) {
+        const callee: IrExpr = { kind: "libCall", fn: "fs.callbackValue", args: [{ kind: "strLit", value: bi.member, type: STRING, loc }], type: DYN, loc };
+        const args = expr.arguments.map((arg) => lowerer.lowerExprExpecting(arg, DYN));
+        const made: IrExpr = { kind: "dynCall", callee, calleeName: `fs.${bi.member}`, args, type: DYN, loc };
+        const type = lowerer.mapTypeOf(lowerer.typeOf(expr));
+        return type && type.kind !== "dyn" ? lowerer.coerceInto(expr, made, type) : made;
+      }
       if (!(enc.isStringLiteralType() && (enc.value === "utf8" || enc.value === "utf-8"))) {
         lowerer.noLowering(
           `${bi.member} with a non-"utf8" encoding`,
@@ -4278,13 +4288,8 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
         : target?.module === "fs" && target.member === "readFile"
           ? { kind: "promisified-builtin" as const, module: "fs/promises", member: "readFile" }
           : null;
-    if (!projection) {
-      lowerer.noLowering(
-        "util.promisify of this target",
-        argNode ?? e,
-        "child_process.execFile and fs.readFile are the supported targets",
-      );
-    }
+    // Any other target is a runtime value: the call lowers to util.promisifyDyn (lowerUtilModuleCall).
+    if (!projection) return false;
     const symbol = lowerer.checker.getSymbolAtLocation(nameNode);
     if (symbol) lowerer.staticCallables.set(symbol, projection);
     return true;
@@ -5250,7 +5255,18 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
           if (helper) value = { kind: "call", callee: helper, args: [value], type: narrowed, loc };
         }
       }
+      // A null root (`JSON.stringify(null)`): its value crosses as the checked-dynamic null, which the dyn root serializes
+      // as "null"; the typed serializers take no bare unit value.
+      if (value.type.kind === "nullT") value = lowerer.coerceToExpected(value, DYN);
       const replacer = call.arguments[1];
+      // An undefined root with no replacer (`JSON.stringify(undefined)`, a void call): the result is undefined, as for
+      // no argument at all, after the argument is evaluated. (The checker types the call `string`; an undefined in a
+      // plain string slot was a TypeError.)
+      if ((value.type.kind === "undefinedT" || value.type.kind === "void") && (!replacer || jsonNullishArgument(lowerer, replacer))) {
+        const result = lowerer.wrappedUndefined(lowerer.withUndefinedArm(STRING), loc)!;
+        const evaluated = value.type.kind === "undefinedT" ? lowerer.coerceToExpected(value, DYN) : value;
+        return { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: evaluated, loc }], result, type: result.type, loc };
+      }
       if (replacer && !jsonNullishArgument(lowerer, replacer)) {
         const callback = lowerJsonCallback(lowerer, replacer, "replacer");
         if (value.type.kind === "undefinedT" || value.type.kind === "nullT") value = lowerer.coerceToExpected(value, DYN);
@@ -5344,7 +5360,9 @@ export function lowerForkCall(lowerer: Lowerer, expr: ts.CallExpression, loc: Sr
           };
           // An object root always serializes to text (only a toJSON answering
           // undefined could drop it, and the checked conversion reports that).
-          const rootMayVanish = value.type.kind === "union" && lowerer.armTag(value.type.unionId, UNDEFINED_T) >= 0;
+          // (experimentalTsUntyped: such a class's text can be missing, `toJSON(): object | undefined`.)
+          const rootMayVanish = value.type.kind === "union" && lowerer.armTag(value.type.unionId, UNDEFINED_T) >= 0 ||
+            tsUntyped() && value.type.kind === "object" && lowerer.findMethodOn(lowerer.classes.get(value.type.className) ?? null, "toJSON") !== null;
           return { kind: "dynCheck", value: raw, type: rootMayVanish ? lowerer.withUndefinedArm(STRING) : STRING, loc };
         }
       }
@@ -6649,11 +6667,17 @@ function lowerOptionalStringSearchParams(lowerer: Lowerer, init: IrExpr, loc: Sr
       call.arguments.length === 0
     ) {
       const receiver = lowerer.lowerExpr(access.expression);
+      const loc = locOf(call);
+      // A checked-dynamic value TypeScript types as Stats (a promisified fs.stat's result in JavaScript): its own method.
+      if (receiver.type.kind === "dyn") {
+        const invoke: IrExpr = { kind: "dynInvoke", recv: receiver, method: name, calleeName: access.getText(), args: [], type: DYN, loc };
+        return { kind: "dynCheck", value: invoke, type: BOOL, loc };
+      }
       const fn =
         name === "isFile" ? "stats.isFile"
         : name === "isDirectory" ? "stats.isDirectory"
         : "stats.isSymbolicLink";
-      return { kind: "libCall", fn, args: [receiver], type: BOOL, loc: locOf(call) };
+      return { kind: "libCall", fn, args: [receiver], type: BOOL, loc };
     }
     lowerer.noLowering(
       `Stats.${name}`,
@@ -7027,6 +7051,11 @@ function lowerOptionalStringSearchParams(lowerer: Lowerer, init: IrExpr, loc: Sr
         name === "atimeMs" || name === "mtimeMs" || name === "ctimeMs")
     ) {
       const receiver = lowerer.lowerExpr(expr.expression);
+      // A checked-dynamic value TypeScript types as Stats: its own field.
+      if (receiver.type.kind === "dyn") {
+        const read: IrExpr = { kind: "dynKeyGet", key: { kind: "strLit", value: name, type: STRING, loc }, value: receiver, type: DYN, loc };
+        return { kind: "dynCheck", value: read, type: F64, loc };
+      }
       const fn = `stats.${name}` as
         | "stats.dev"
         | "stats.ino"
@@ -10261,6 +10290,12 @@ function lowerStoredTextCodecCall(lowerer: Lowerer, call: ts.CallExpression, acc
         }
         const argT = lowerer.typeOf(argNode);
         const argIr = lowerer.mapTypeOf(argT);
+        // experimentalTsUntyped: `Promise.resolve(provider.provide(at))` with a value, a promise or a thenable: the same.
+        if (tsUntyped() && argIr?.kind === "dyn") {
+          const result = lowerer.mapTypeOf(lowerer.typeOf(call)), any: IrType = { kind: "promise", inner: DYN };
+          const settled: IrExpr = { kind: "libCall", fn: "dyn.promiseResolve", args: [lowerer.lowerExprExpecting(argNode, DYN), dynUndefinedExpr(loc)], type: any, loc };
+          return result?.kind === "promise" && !typeEquals(result, any) ? lowerer.coerceToExpected(lowerer.dynFromValue(settled, loc), result) : settled;
+        }
         if (argIr?.kind === "promise") {
           const v = lowerer.lowerExpr(argNode);
           if (v.type.kind !== "promise") lowerer.badType(argNode, argT);
@@ -11107,7 +11142,7 @@ function promiseOrValueResolve(lowerer: Lowerer, call: ts.CallExpression, argNod
   const branches: { tag: number; value: IrExpr }[] = [];
   for (const arm of arms) {
     const tag = lowerer.armTag(unionId, arm);
-    const narrowed: IrExpr = { kind: "unionNarrow", unionId, tag, value: ref(), type: arm, loc };
+    const narrowed: IrExpr = isUnitType(arm) ? { kind: "unitLit", unit: arm.kind === "nullT" ? "null" : "undefined", type: arm, loc } : { kind: "unionNarrow", unionId, tag, value: ref(), type: arm, loc };
     if (arm === promiseArm) { branches.push({ tag, value: narrowed }); continue; }
     if (inner.kind === "void") {
       if (!isUnitType(arm)) return null;
@@ -11162,7 +11197,11 @@ function promiseOrUnitEntry(lowerer: Lowerer, entry: IrExpr, loc: SrcLoc): IrExp
  * one per entry. The void countdown runs, then a lifted async helper builds that array at the checker's element
  * type. Null when the checker's result is not a promise of an array. Shared by the array and tuple-literal paths. */
 export function voidPromiseAllValues(lowerer: Lowerer, call: ts.CallExpression, entries: IrExpr, loc: SrcLoc): IrExpr | null {
-    const used = lowerer.mapTypeOf(lowerer.typeOf(call));
+    const mapped = lowerer.mapTypeOf(lowerer.typeOf(call));
+    // A combined array that maps to the checked-dynamic value (VS Code's `Promises.settled<T>`, whose `Promise.all` is a
+    // `Promise<(Awaited<T> | undefined)[]>`, instantiated with a void T): as on the dyn-entry path, the countdown's vector is a dyn[]
+    // (here of undefined), which converts at its slot.
+    const used: IrType | null = mapped?.kind === "promise" && mapped.inner.kind === "dyn" ? { kind: "promise", inner: arrayOf(DYN) } : mapped;
     // A tuple literal's `Promise<[void, void]>`: the same countdown, then the tuple record of undefined fields.
     const tuple = used?.kind === "promise" && used.inner.kind === "record" ? lowerer.shapes.get(used.inner.shapeId) : undefined;
     if (used?.kind === "promise" && used.inner.kind === "record" && tuple?.tuple) {

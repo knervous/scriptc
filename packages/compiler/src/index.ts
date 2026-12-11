@@ -9,9 +9,10 @@ import { analyzeKernels } from "./backend/wgsl/analysis.js";
 import { intrinsicModule } from "./ir/intrinsic-libraries.js";
 import { emitKernelSidecars, type KernelBuildReport } from "./backend/wgsl/emit.js";
 import { createHash } from "node:crypto";
-import { pageProgramConfig, pageWorkerPieces } from "./frontend/page-worker-pieces.js";
+import { PAGE_WORKERS_TOGETHER_MIN_SHARE, pageProgramConfig, pageWorkerIsModule, pageWorkerPieces, pageWorkersShare } from "./frontend/page-worker-pieces.js";
 import { programAssets, recordProgramAsset, resetProgramAssets } from "./frontend/program-assets.js";
-import { type DefinedValue, setBatchRoots, setBrowserTarget, setHostCallChecks, setProcessModules, setNodeFetchModules, setLlvmLane, setWasmGcLane, setDefines, setHostModules, setNodeHost, setNodeBuiltinsNative, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setTsFences, setTsUntyped, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setSourceTextRoot, llvmLaneTarget, setProjectConfig, setDeferredSink, setProjectLib, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc, setPageEngine } from "./frontend/browser-target.js";
+import { buildNotes, recordBuildNote, resetBuildNotes } from "./frontend/build-notes.js";
+import { deferredSink, type DefinedValue, setBatchRoots, setBrowserTarget, setHostCallChecks, setProcessModules, setBundledCjsModules, setNodeFetchModules, setNodeResolutionModules, setNodeResolutionConditions, setNodeWorld, setLlvmLane, setWasmGcLane, setKeyFieldTables, setDefines, setHostModules, setNodeHost, setNodeBuiltinsNative, setHostModuleSchemes, setNativeDyn, setNativeAny, setPageBuffersStayPage, setTsFences, setTsUntyped, setUndefinedSlots, setHostHandles, setStripSourceSites, setSourcePathPrefixMap, setSourceTextRoot, llvmLaneTarget, setProjectConfig, setDeferredSink, setProjectLib, setStrictHostModules, setInterfaceClassArms, setStrictFrontend, setCheckedJsdoc, setPageEngine, setPageWorkerRoots } from "./frontend/browser-target.js";
 import { repositoryAround } from "./source-root.js";
 import { collectFences, releaseFenceMessage } from "./release-fences.js";
 import { compilationTiming, type CompilationTiming } from "./timing.js";
@@ -28,7 +29,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { clearCcCaches, configuredTargetPlatform, type NativeArtifactDependency } from "./backend/native-toolchain.js";
-import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache } from "./backend/build-cache.js";
+import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache, withBuildCacheSettings } from "./backend/build-cache.js";
 import {
   CcCompileError,
   compileExternalC,
@@ -60,6 +61,7 @@ import {
 import { splitLlvmLibraryProgram, splitLlvmProgram } from "./backend/llvm/split.js";
 import { emitLibraryIdentityLines, replaceLibraryIdentity, stripLibraryIdentity } from "./backend/library-identity-markers.js";
 import { ffiNativeBuildDiag, iceDiag, intrinsicsDiag, nativeCodegenDiag, type ScrDiagnostic } from "./diagnostics/diagnostic.js";
+import { setBundlerJsxRuntimes } from "./frontend/jsx-rewrite.js";
 import { loadLibraryProfile, type LibraryProfile } from "./library/library-profile.js";
 import { clearFenceEvalCaches, decorateLibraryRefusals } from "./library/fence-eval.js";
 import {
@@ -78,7 +80,7 @@ import { profileRecordPass, VALUE_KINDS } from "./ir/profile-record.js";
 import { coldFunctions, countFunctions, type FunctionDecision } from "./profile/functions.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
 import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
-import { intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
+import { classesLeftOut, intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
 import { FAST_ALIASES, FAST_ALIAS_PACKAGES } from "./frontend/fast-aliases.js";
 import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
 import { discoverKernelLoops, instrumentKernelLoops } from "./backend/wgsl/discover.js";
@@ -94,6 +96,7 @@ import { loadProgram } from "./frontend/program-node.js";
 import { runFrontend, type FrontendFactory } from "./frontend/pipeline.js";
 import { provenanceSources } from "./frontend/provenance-registry.js";
 import { clearResolveCaches, setCompileConditions } from "./frontend/resolve.js";
+import { resolutionWorldNotes } from "./frontend/resolution-worlds.js";
 import { loadFfiProfile, type FfiProfile } from "./ffi/ffi-manifest.js";
 import { executableLinkFeatures } from "./backend/executable-features.js";
 import { withRequiredLinkFeatures } from "./backend/native-link-info-core.js";
@@ -101,8 +104,10 @@ import { hostCacheIdentity, linksHostIsland, moduleCallsHost, type HostLinkOptio
 import { androidMainTarget, writeAndroidMainVersionScript } from "./backend/android-main.js";
 import { FrontendInputTracker, trackedReadFile } from "./frontend/input-tracker.js";
 import { libraryFrontendImplementationFingerprint, publishEarlyLibraryCache, readEarlyLibraryCache, readSemanticLibraryCache, type EarlyLibraryCacheOptions, type EarlyLibraryCachePublish, type EarlyLibraryNativeFeatures, type SemanticLibraryCacheHit } from "./library/library-cache.js";
-import { publishEarlyExecutableCache, publishEarlyExecutableRoute, readEarlyExecutableCache, type EarlyExecutableCacheOptions, type EarlyExecutableNativeFeatures } from "./executable/executable-cache.js";
-import { compilerImplementationIdentity } from "./library/compiler-self-identity.js";
+import { executableLaneIdentity } from "./executable/cache-identity.js";
+import { ts7Executable } from "./frontend/ts7/executable.js";
+import { publishEarlyExecutableCache, publishEarlyExecutableRefusal, publishEarlyExecutableRoute, readEarlyExecutableCache, readEarlyExecutableRefusal, type EarlyExecutableCacheOptions, type EarlyExecutableNativeFeatures } from "./executable/executable-cache.js";
+import { compilerIdentity } from "./library/compiler-self-identity.js";
 
 export const VERSION = "0.0.1";
 
@@ -269,6 +274,7 @@ export function analyze(entryPath: string, opts: AnalyzeOptions = {}): AnalyzeRe
   setBrowserTarget(browser);
   setLlvmLane(false);
   setWasmGcLane(false);
+  setKeyFieldTables(false);
   setHostModules([]);
   setNodeHost(browser && (opts as { nodeHost?: boolean }).nodeHost === true);
   setNodeBuiltinsNative((opts as { nodeBuiltins?: string }).nodeBuiltins === "native");
@@ -292,6 +298,7 @@ const nodeFrontend: FrontendFactory = (entry, npmStatic, externalTypes, libraryN
 /** The whole pipeline: load → preflight → lower → validate → emit LLVM → link. */
 function clearCompileSessionCaches(): void {
   resetProgramAssets();
+  resetBuildNotes();
   clearResolveCaches();
   clearCcCaches();
   clearSidecarCaches();
@@ -310,10 +317,19 @@ async function workerPiecesIdentity(pieces: readonly { name: string; object: str
   return parts.join(",");
 }
 
-/** A native page program's executable with page-style workers (frontend/page-worker-pieces.ts): each worker module
- * compiles as a worker piece (a thread-instanced object whose only global symbol is its entry,
+/** The objects of an executable's worker pieces, each once: the page workers of one program share it. */
+function workerPieceObjects(pieces: CompileBaseOptions["workerPieces"]): string[] {
+  return [...new Set((pieces ?? []).map((piece) => piece.object))];
+}
+
+/** A native page program's executable with page-style workers (frontend/page-worker-pieces.ts): the worker modules
+ * compile as worker pieces (thread-instanced objects whose only global symbols are their entries,
  * worker_<stem>_main, returning after the module's top-level code), and the program itself compiles thread-instanced
- * with the pieces linked beside it and registered with the host before main (scr_host_register_worker). The host's
+ * with the pieces linked beside it and registered with the host before main (scr_host_register_worker). Workers that
+ * are ES modules share one piece, a program with an entry for each (CompileBaseOptions.pageWorkers), so the modules
+ * they share compile once, when they share enough of their code (PAGE_WORKERS_TOGETHER_MIN_SHARE) or the build asks
+ * for it (pageWorkersTogether); a classic script compiles alone, and so does every worker when they share less or fail
+ * together (the result's `notes` say why). The host's
  * workers.rs starts a piece on a thread of its own, in a runtime instance of its own, for `new Worker(url)` and a
  * `?worker` import's constructor. Null when the build is not one (another output, no browser, no worker modules, or
  * `workerPieces` given). */
@@ -342,31 +358,64 @@ async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions)
   const pieces: { name: string; entry: string; object: string; features?: EarlyExecutableNativeFeatures }[] = [];
   const failed: CompileRequestResult[] = [];
   const pieceAssets: string[] = [];
-  for (const piece of found) {
-    const object = join(dir, `${piece.name}.o`);
-    const r = await compile(piece.source, {
-      ...(opts as CompileBaseOptions),
-      outputKind: "obj",
-      outDir: dir,
-      outPath: object,
-      nativeEntry: { symbol: piece.entry, runsLoop: false },
-      threadInstances: true,
-      workerPieces: [],
-      ...(projectConfigFile ? { projectConfig: projectConfigFile } : {}),
-    } as CompileRequestOptions);
-    if (!r.ok) failed.push(r);
-    else {
-      const features = r.artifact.kind === "obj" ? r.artifact.linkFeatures : undefined;
-      pieces.push({ name: piece.name, entry: piece.entry, object, ...(features === undefined ? {} : { features }) });
-      pieceAssets.push(...((r as { assets?: readonly string[] }).assets ?? []));
+  const build = (source: string, object: string, entry: string, together?: typeof found) => compile(source, {
+    ...(opts as CompileBaseOptions),
+    outputKind: "obj",
+    outDir: dir,
+    outPath: object,
+    nativeEntry: { symbol: entry, runsLoop: false },
+    threadInstances: true,
+    workerPieces: [],
+    ...(together === undefined ? {} : { pageWorkers: together.map((piece) => ({ source: piece.source, entry: piece.entry })) }),
+    ...(projectConfigFile ? { projectConfig: projectConfigFile } : {}),
+  } as CompileRequestOptions);
+  const built = (r: CompileRequestResult, object: string, held: typeof found): void => {
+    if (!r.ok) {
+      failed.push(r);
+      return;
+    }
+    const features = r.artifact.kind === "obj" ? r.artifact.linkFeatures : undefined;
+    for (const piece of held) pieces.push({ name: piece.name, entry: piece.entry, object, ...(features === undefined ? {} : { features }) });
+    pieceAssets.push(...((r as { assets?: readonly string[] }).assets ?? []));
+  };
+  let alone = found;
+  const notes: string[] = [];
+  const together = found.filter((piece) => pageWorkerIsModule(piece.source));
+  // Module workers compile as one program when the build asks for it (pageWorkersTogether), and otherwise when they
+  // repeat enough of their own code across their module graphs to pay for the one larger build; the note says when not.
+  const asked = (opts as { pageWorkersTogether?: boolean }).pageWorkersTogether;
+  let joint = together.length > 1 && asked !== false;
+  if (joint && asked === undefined) {
+    const share = pageWorkersShare(together.map((piece) => piece.source), projectConfigFile);
+    if (share < PAGE_WORKERS_TOGETHER_MIN_SHARE) {
+      joint = false;
+      notes.push(`the module workers ${workersShown(entryPath, together)} share ${(share * 100).toFixed(1)}% of their code (cutoff ${PAGE_WORKERS_TOGETHER_MIN_SHARE * 100}%): one piece each (pageWorkersTogether: true compiles them as one program)`);
     }
   }
+  if (joint) {
+    const object = join(dir, "page-workers.o");
+    const r = await build(together[0]!.source, object, "sc_page_workers_start", together);
+    // Workers that don't compile as one program compile each alone, where any failure is reported as its own. The
+    // build says so, with the reason: otherwise it only comes out larger and slower to build.
+    if (r.ok) {
+      built(r, object, together);
+      alone = found.filter((piece) => !together.includes(piece));
+    } else notes.push(jointWorkersNote(entryPath, together, r));
+  }
+  for (const piece of alone) {
+    const object = join(dir, `${piece.name}.o`);
+    built(await build(piece.source, object, piece.entry), object, [piece]);
+  }
+  const noted = <T extends CompileRequestResult>(r: T): T => {
+    if (notes.length > 0) Object.assign(r, { notes: [...((r as { notes?: readonly string[] }).notes ?? []), ...notes] });
+    return r;
+  };
   if (failed.length === 0) {
     const page = await compile(entryPath, { ...opts, threadInstances: true, workerPieces: pieces });
     // The files the workers reach by URL ship with the page program's (frontend/program-assets.ts).
     const assets = [...new Set([...pieceAssets, ...((page as { assets?: readonly string[] }).assets ?? [])])].sort();
     if (page.ok && assets.length > 0) Object.assign(page, { assets });
-    return page;
+    return noted(page);
   }
   // A piece that does not compile fails the build. Every piece was tried, and the page program is checked as far as
   // its LLVM IR (nothing to link), so one build reports every refusal at once (a partial build fences them in one
@@ -385,8 +434,22 @@ async function buildWorkerPieces(entryPath: string, opts: CompileRequestOptions)
   if (first === undefined) throw new Error("buildWorkerPieces: a worker piece failed without a failed result");
   const sourceTexts = new Map<string, string>();
   for (const r of [first, ...rest]) for (const [file, text] of r.sourceTexts) sourceTexts.set(file, text);
-  return { ...first, diagnostics: [first, ...rest].flatMap((r) => r.diagnostics), sourceTexts };
+  return noted({ ...first, diagnostics: [first, ...rest].flatMap((r) => r.diagnostics), sourceTexts });
 }
+
+/** buildWorkerPieces' note when a page program's module workers compile one piece each because as one program they
+ * did not compile: which workers, what that costs, and the joint build's first refusal (paths from the entry's folder). */
+function jointWorkersNote(entryPath: string, workers: readonly { source: string }[], r: Extract<CompileRequestResult, { ok: false }>): string {
+  const [first, ...more] = r.diagnostics;
+  const why = first === undefined
+    ? "the build failed without a diagnostic"
+    : `${first.code} ${first.message.replace(/\s+/g, " ")}${first.loc?.file ? ` (${shownFrom(entryPath, first.loc.file)})` : ""}${more.length > 0 ? `, and ${more.length} more` : ""}`;
+  return `the module workers ${workersShown(entryPath, workers)} compiled one piece each, so the modules they share compile once per worker: as one program they did not compile: ${why}`;
+}
+
+/** A file as buildWorkerPieces' notes name it: its path from the entry's folder. */
+const shownFrom = (entryPath: string, file: string): string => relative(dirname(entryPath), file).split(sep).join("/");
+const workersShown = (entryPath: string, workers: readonly { source: string }[]): string => workers.map((w) => shownFrom(entryPath, w.source)).join(", ");
 
 export { readFunctionCounts, writeFunctionProfile } from "./profile/functions.js";
 
@@ -428,10 +491,13 @@ export async function runElectronGen(config: import("./electron/electron-gen.js"
 export async function runElectronNativeGen(config: import("./electron/electron-native.js").ElectronNativeConfig, opts: { log?: (line: string) => void } = {}) {
   const { electronNativeGen } = await import("./electron/electron-native.js");
   return electronNativeGen(config, async (entry, outPath, options) => {
-    const r = await compile(entry, { conditions: ["wasmgc"], ...options, outPath, outDir: dirname(outPath) } as CompileRequestOptions);
-    if (!r.ok) return { ok: false, message: r.diagnostics.slice(0, 3).map((d) => `${d.code ? `${d.code} ` : ""}${d.message}${d.loc?.file ? ` (${d.loc.file})` : ""}`).join("; ") };
+    const put: ScrDiagnostic[] = [];
+    const r = await compile(entry, { conditions: ["wasmgc"], ...options, outPath, outDir: dirname(outPath), onDeferred: (d: readonly ScrDiagnostic[]) => put.push(...d) } as CompileRequestOptions);
+    const notes = r.notes === undefined ? {} : { notes: r.notes };
+    if (!r.ok) return { ok: false, message: r.diagnostics.slice(0, 3).map((d) => `${d.code ? `${d.code} ` : ""}${d.message}${d.loc?.file ? ` (${d.loc.file})` : ""}`).join("; "), ...notes };
     const { binaryPath, assets, partial } = r as { binaryPath?: string; assets?: readonly string[]; partial?: PartialFence[] };
-    return { ok: true, ...(binaryPath ? { binaryPath } : {}), ...(assets ? { assets } : {}), ...(partial ? { fences: partial } : {}) };
+    const deferred = put.map((d) => ({ code: d.code, message: d.message, file: d.loc.file, start: d.loc.start }));
+    return { ok: true, ...(binaryPath ? { binaryPath } : {}), ...(assets ? { assets } : {}), ...(partial ? { fences: partial } : {}), ...(deferred.length > 0 ? { deferred } : {}), ...notes };
   }, opts);
 }
 
@@ -449,10 +515,13 @@ async function compileWithOverlay(entryPath: string, opts: CompileRequestOptions
   setSourceRewrite(outer ? (path, text) => { const t = outer(path, text) ?? text; return overlay.rewrite(path, t) ?? (t === text ? undefined : t); } : overlay.rewrite);
   const catches = getCatchSetting();
   if (overlay.catchesAnnotated) setCatchSetting("annotated");
+  // TypeScript copies of JavaScript modules: files beside their modules for this build alone.
+  const { setVirtualSources, virtualSourcesNow } = await import("./frontend/input-tracker.js");
+  const virtualBefore = overlay.virtual.size ? setVirtualSources(new Map([...virtualSourcesNow(), ...overlay.virtual])) : null;
   try {
     const result = await compile(entryPath, rest as CompileRequestOptions);
     return Object.assign(result, { overlay: { used: [...overlay.used].sort(), stale: [...overlay.stale].sort() } });
-  } finally { setSourceRewrite(outer, outerIdentity); setCatchSetting(catches); }
+  } finally { setSourceRewrite(outer, outerIdentity); setCatchSetting(catches); if (overlay.virtual.size) setVirtualSources(virtualBefore); }
 }
 
 /** compile() as a partial build (CompileOptions.partial, partial/partial.ts): a refusal fences the smallest function or
@@ -527,6 +596,16 @@ export function compile(
 ): Promise<CompileExecutableResult>;
 export function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult>;
 export async function compile(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
+  return withBuildCacheSettings(
+    {
+      ...(opts.cacheDir === undefined ? {} : { dir: opts.cacheDir }),
+      ...(opts.cacheMaxMb === undefined ? {} : { maxMb: opts.cacheMaxMb }),
+    },
+    () => compileRequest(entryPath, opts),
+  );
+}
+
+async function compileRequest(entryPath: string, opts: CompileRequestOptions): Promise<CompileRequestResult> {
   if (opts.smallCode === true && opts.outputKind === "wasmgc") return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "smallCode is for native builds", entryPath)], sourceTexts: new Map() };
   {
     const profileDir = (opts as { profile?: string }).profile;
@@ -546,6 +625,10 @@ export async function compile(entryPath: string, opts: CompileRequestOptions): P
   // A native page program's files reached by URL (frontend/program-assets.ts), which ship beside the executable.
   const assets = programAssets();
   if (result.ok && assets.length > 0) Object.assign(result, { assets });
+  // Imports in modules the main process and a page both reach, which resolve as the page's where Node's answer differs.
+  // And what lowering noted (frontend/build-notes.ts): members the redefined-members guard cannot cover, and the like.
+  const noted = [...resolutionWorldNotes(), ...buildNotes()];
+  if (noted.length > 0) Object.assign(result, { notes: [...((result as { notes?: readonly string[] }).notes ?? []), ...noted] });
   return result;
 }
 
@@ -573,6 +656,8 @@ async function compileProgram(entryPath: string, opts: CompileRequestOptions, se
     setLlvmLane(kind === undefined || kind === "exe" || kind === "obj" || kind === "llvm" || kind === "asm");
     setWasmGcLane(kind === "wasmgc");
   }
+  // A build for size finds a class's members by computed key in its field table (smaller, slower in tight loops).
+  setKeyFieldTables(opts.smallCode === true);
   setPageEngine(opts.host === "quickjs");
   setHostModules((opts as { hostModules?: readonly string[] }).hostModules ?? []);
   setHostCallChecks(opts.hostCallChecks ?? []);
@@ -595,8 +680,14 @@ async function compileProgram(entryPath: string, opts: CompileRequestOptions, se
   setProjectLib(opts.projectLib === true);
   setDeferredSink(opts.onDeferred ?? null);
   setProcessModules(opts.processModules ?? null);
+  setBundledCjsModules(opts.bundledCjsModules ?? null);
+  setBundlerJsxRuntimes(opts.jsxRuntimes ?? null);
   setNodeFetchModules(opts.nodeFetchModules ?? null);
+  setNodeResolutionModules(opts.nodeResolutionModules?.map((file) => resolve(file)) ?? null);
+  setNodeResolutionConditions(opts.nodeResolutionConditions ?? null);
+  setNodeWorld(opts.nodeWorld === true);
   setProjectConfig(opts.projectConfig === undefined ? null : resolve(opts.projectConfig));
+  setPageWorkerRoots((opts.pageWorkers ?? []).slice(1).map((worker) => resolve(worker.source)));
   setStrictHostModules(opts.strictHostModules === true);
   setHostModuleSchemes(opts.hostModuleSchemes);
   // Class arms are the WasmGC lanes' structural-type model (browser or not): without them a class instance entering a
@@ -661,7 +752,7 @@ async function compileProgram(entryPath: string, opts: CompileRequestOptions, se
     const plan = await planSubstitutions(opts.intrinsics, entryPath, compiled, { strictMath });
     if (plan.errors.length)
       return { ok: false, diagnostics: plan.errors.map((e) => intrinsicsDiag(e.message, typeof opts.intrinsics === "string" ? opts.intrinsics : entryPath, e.hint)), sourceTexts: new Map() };
-    setIntrinsicSubstitutions(plan.active);
+    setIntrinsicSubstitutions(plan.active, plan.leftOut);
     substitutionReport = {
       applied: plan.active.map(({ package: pkg, version, module, target, with: by, precision, body, checked }) => ({ package: pkg, version, module, target, with: by, precision, body, checked })),
       warnings: plan.warnings,
@@ -683,7 +774,7 @@ async function compileProgram(entryPath: string, opts: CompileRequestOptions, se
       const fast = plan.active.filter((s) => !taken.has(`${s.file}#${s.target}`)).map((s) => ({ ...s, entry: s.entry + 100000 }));
       if (process.env["SCRIPTC_DEBUG_FAST_ALIASES"] === "1") for (const m of [...plan.warnings, ...plan.errors.map((e) => e.message)]) console.error(`fast alias: ${m}`);
       if (fast.length) {
-        setIntrinsicSubstitutions([...intrinsicSubstitutions(), ...fast]);
+        setIntrinsicSubstitutions([...intrinsicSubstitutions(), ...fast], classesLeftOut());
         const applied = fast.map(({ package: pkg, version, module, target, with: by, precision, body, checked }) => ({ package: pkg, version, module, target, with: by, precision, body, checked }));
         substitutionReport = { applied: [...substitutionReport?.applied ?? [], ...applied], warnings: substitutionReport?.warnings ?? [] };
       }
@@ -1121,6 +1212,7 @@ async function prepareExecutableInput(
           ? { hostIsland: true, ...(opts.experimentalTsNativeAny === true ? { untypedProgram: true } : {}) }
           : {}),
         ...(opts.nativeEntry !== undefined ? { nativeEntry: opts.nativeEntry } : {}),
+        ...(opts.pageWorkers !== undefined && opts.pageWorkers.length > 0 ? { pageWorkerEntries: opts.pageWorkers.map((worker) => worker.entry) } : {}),
         ...(opts.threadInstances === true ? { threadInstances: true } : {}),
         ...(opts.workerPieces !== undefined && opts.workerPieces.length > 0 ? { workerPieces: opts.workerPieces.map(({ name, entry }) => ({ name, entry })) } : {}),
         ...(opts.nativeExports !== undefined ? { nativeExports: opts.nativeExports } : {}),
@@ -1143,9 +1235,9 @@ async function prepareExecutableInput(
           ...(opts.sanitize === undefined ? {} : { sanitize: opts.sanitize }),
           ...(outputKind === "obj" && foldsEqualFunctions(opts) ? { addressSignificance: true } : {}),
           // A worker piece (a thread-instanced object with an entry) links beside other programs: only its entry
-          // stays global.
+          // stays global, or the entries of the page workers it holds.
           ...(outputKind === "obj" && opts.threadInstances === true && opts.nativeEntry !== undefined
-            ? { preserveSymbols: [opts.nativeEntry.symbol] }
+            ? { preserveSymbols: opts.pageWorkers !== undefined && opts.pageWorkers.length > 0 ? opts.pageWorkers.map((worker) => worker.entry) : [opts.nativeEntry.symbol] }
             : {}),
         });
       } catch (err) {
@@ -1427,7 +1519,10 @@ async function compileTracked(
       sourceTexts: new Map(),
     };
   }
-  const cacheRoot = outputKind === "exe" && provenanceSources() === null
+  // Every option the early cache's other fields leave out, and the compiler's environment switches
+  // (executable/cache-identity.ts); null for an option that is not plain data, which leaves the build uncached.
+  const lane = outputKind === "exe" ? executableLaneIdentity(opts, sourceRewriteIdentity() || null) : "";
+  const cacheRoot = outputKind === "exe" && provenanceSources() === null && lane !== null
     ? await prepareBuildCacheRoot(buildCacheRoot())
     : null;
   let earlyCacheOptions: EarlyExecutableCacheOptions | null = null;
@@ -1438,7 +1533,7 @@ async function compileTracked(
     // the same cache key. Start both before waiting so edits do not pay their
     // filesystem and subprocess latency serially.
     const [implementation, nativeEnvironment] = await Promise.all([
-      compilerImplementationIdentity(),
+      compilerIdentity(),
       helperObjectRoute
         ? executableLinkerEnvironmentFingerprint(
           process.env,
@@ -1474,11 +1569,14 @@ async function compileTracked(
         opts.nativeProgramObject === true
           ? "helper-object"
           : helperObjectRoute ? "runtime-pack" : "driver-tu"
-      }${opts.cpuDispatch === true ? ":cpu-dispatch" : ""}${opts.targetCpu === undefined || opts.targetCpu === "baseline" ? "" : `:cpu-${opts.targetCpu}`}${opts.nativeOutput === "android-main" ? ":android-main" : ""}${laneCacheIdentity(opts)}`,
+      }${opts.cpuDispatch === true ? ":cpu-dispatch" : ""}${opts.targetCpu === undefined || opts.targetCpu === "baseline" ? "" : `:cpu-${opts.targetCpu}`}${opts.nativeOutput === "android-main" ? ":android-main" : ""}${lane ?? ""}`,
     compiler: [
         helperObjectRoute
           ? resolvePlatformLinker(process.env, nativeCodegenTarget()?.defaultLinker)
           : (process.env["SCRIPTC_CC"] ?? "clang"),
+        // The checker this build runs: the implementation digest covers its bytes, and the startup route, which proves
+        // the implementation by the files it recorded, must also see which checker would run now.
+        `checker:${ts7Executable()}`,
       ],
       nativeEnvironment,
       nodeVersion: process.version,
@@ -1493,6 +1591,9 @@ async function compileTracked(
     timing("executable-cache-hit");
     // The files the program reaches by URL, as the build that wrote the entry recorded them (compile() lists them).
     for (const asset of earlyHit.assets) recordProgramAsset(asset);
+    for (const note of earlyHit.notes) recordBuildNote(note);
+    // The refusals it put off until run time, reported as the build that wrote the entry reported them.
+    if (earlyHit.deferred.length > 0) deferredSink()?.(earlyHit.deferred);
     if (earlyCacheOptions === null) {
       throw new InternalCompilerError("executable cache hit without executable cache options");
     }
@@ -1561,9 +1662,10 @@ async function compileTracked(
             executableRestored: true,
             nativeDependencies: dependencies,
             frontend: earlyHit.frontend,
+            deferred: earlyHit.deferred,
           });
         },
-        [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
+        [...(nativeProgramObject?.partitionPaths ?? []), ...workerPieceObjects(opts.workerPieces)],
         hostLinkOptions(opts),
         opts.nativeOutput === "android-main",
         opts.smallCode === true,
@@ -1607,8 +1709,35 @@ async function compileTracked(
     };
   }
   timing("executable-cache-miss");
-  const prepared = await prepareExecutableInput(entryPath, opts, ffi, buildPlatform, timing);
-  if ("ok" in prepared) return prepared;
+  // A partial build's first round over unchanged sources: the refusals the frontend gave them before.
+  if (earlyCacheOptions !== null) {
+    const refused = await readEarlyExecutableRefusal(cacheRoot, earlyCacheOptions);
+    if (refused !== null) {
+      timing("executable-cache-refusal");
+      if (refused.deferred.length > 0) deferredSink()?.(refused.deferred);
+      return { ok: false, diagnostics: refused.diagnostics, sourceTexts: refused.sourceTexts };
+    }
+  }
+  // The refusals the frontend puts off until run time, kept with the cache entry so a restored build reports them too.
+  const deferred: ScrDiagnostic[] = [];
+  const reportDeferred = deferredSink();
+  setDeferredSink((put) => { deferred.push(...put); reportDeferred?.(put); });
+  let prepared: Awaited<ReturnType<typeof prepareExecutableInput>>;
+  try {
+    prepared = await prepareExecutableInput(entryPath, opts, ffi, buildPlatform, timing);
+  } finally {
+    setDeferredSink(reportDeferred);
+  }
+  if ("ok" in prepared) {
+    if (!prepared.ok && earlyCacheOptions !== null)
+      await publishEarlyExecutableRefusal(cacheRoot, earlyCacheOptions, {
+        diagnostics: prepared.diagnostics,
+        deferred,
+        sourceTexts: prepared.sourceTexts,
+        frontend: frontendInputs.snapshot(),
+      }).catch(() => undefined);
+    return prepared;
+  }
   const { llvmSource, llvmPath, irPath, nativeFeatures, programSplit, sourceTexts } = prepared;
   const backend = "llvm" as const;
   await mkdir(dirname(opts.outPath), { recursive: true });
@@ -1655,11 +1784,13 @@ async function compileTracked(
           nativeDependencies: dependencies,
           frontend: frontendInputs.snapshot(),
           assets: programAssets(),
+          notes: buildNotes(),
+          deferred,
           ...(irPath === undefined ? {} : { irPath }),
         });
         publishedExecutable = true;
       },
-      [...(nativeProgramObject?.partitionPaths ?? []), ...(opts.workerPieces ?? []).map((piece) => piece.object)],
+      [...(nativeProgramObject?.partitionPaths ?? []), ...workerPieceObjects(opts.workerPieces)],
       hostLinkOptions(opts),
       opts.nativeOutput === "android-main",
       opts.smallCode === true,
@@ -1697,6 +1828,8 @@ async function compileTracked(
       executableRestored: false,
       frontend: frontendInputs.snapshot(),
       assets: programAssets(),
+      notes: buildNotes(),
+      deferred,
       ...(irPath === undefined ? {} : { irPath }),
     }).catch(() => undefined);
   }
@@ -2458,16 +2591,6 @@ function classSitesOption(opts: CompileRequestOptions, entryPath: string): strin
  * GC_DISCOVERY.md, wave 9 w9-gc-floor): one allocation for objects of up to five
  * properties. A shared runtime keeps 0 (dyn:obj's layout is its ABI). */
 export const DEFAULT_DYN_INLINE_SLOTS = 5;
-/** The options that change what a source compiles to beyond the ones the executable cache names itself (a page program's
- * lane, the modules it finds, its replaced names): the same entry built another way is another executable. */
-const LANE_OPTIONS = ["browser", "dynModel", "nodeHost", "nodeBuiltins", "hostModules", "define", "conditions", "partial", "projectConfig", "projectLib",
-  "migrate", "sourcePathPrefixMap", "sourceTextRoot", "experimentalTsNativeAny", "experimentalUndefinedSlots", "processModules", "nodeFetchModules"] as const;
-function laneCacheIdentity(opts: object): string {
-  const values = LANE_OPTIONS.map((name) => (opts as Record<string, unknown>)[name] ?? null);
-  values.push(sourceRewriteIdentity() || null);
-  return values.every((value) => value === null) ? "" : `:lane-${createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 16)}`;
-}
-
 /** The inline-slot count a compile uses: the option when given (0 turns it off), else the default. */
 function dynInlineSlots(opts: CompileRequestOptions): number {
   if (opts.experimentalDynInlineSlots !== undefined) return opts.experimentalDynInlineSlots;

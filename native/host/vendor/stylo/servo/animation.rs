@@ -54,6 +54,18 @@ pub struct PropertyAnimation {
 }
 
 impl PropertyAnimation {
+    /// [fork] The value this animates from and the one it animates to, serialized as their declarations' values, and
+    /// its timing function's text: an embedder's Web Animations `getKeyframes()` of a CSS transition.
+    pub fn css_from_to(&self) -> (String, String, String) {
+        use style_traits::ToCss;
+        let text = |value: &AnimationValue| {
+            let mut out = String::new();
+            let _ = value.uncompute().to_css(&mut out);
+            out
+        };
+        (text(&self.from), text(&self.to), self.timing_function.to_css_string())
+    }
+
     /// Returns the given property longhand id.
     pub fn property_id(&self) -> PropertyDeclarationId<'_> {
         debug_assert_eq!(self.from.id(), self.to.id());
@@ -1176,6 +1188,30 @@ impl Transition {
 }
 
 impl Animation {
+    /// [fork] This CSS animation's keyframes, as Web Animations' `getKeyframes()` reports them: each one's offset (0 to
+    /// 1), its timing function's text, and the (property, value) pairs it declares, serialized.
+    pub fn css_keyframes(&self) -> Vec<(f64, String, Vec<(String, String)>)> {
+        use style_traits::ToCss;
+        self.computed_steps
+            .iter()
+            .map(|step| {
+                let values = step
+                    .values
+                    .iter()
+                    .filter_map(|value| match value {
+                        AnimationValueOrReference::AnimationValue(value) => {
+                            let mut text = String::new();
+                            let _ = value.uncompute().to_css(&mut text);
+                            Some((value.id().name().to_string(), text))
+                        },
+                        AnimationValueOrReference::NotDefinedHere(..) => None,
+                    })
+                    .collect();
+                (step.start_percentage, step.timing_function.to_css_string(), values)
+            })
+            .collect()
+    }
+
     /// [fork] The properties this animation changes (an embedder deciding which elements its compositor animates).
     pub fn properties_changed(&self) -> &PropertyDeclarationIdSet {
         &self.properties_changed
@@ -1355,6 +1391,16 @@ impl ElementAnimationSet {
         // We convert old values into `before-change-style` here.
         if self.has_active_transition() || self.has_active_animation() {
             self.apply_active_animations(context, &mut before_change_style);
+        }
+
+        // [fork] A transition canceled since the last style (an embedder's Web Animations `cancel()` on a
+        // CSSTransition: Stylo's own cancels are cleared at the end of the pass that makes them) does not start again:
+        // its end value is the before-change value, as when it has run to its end.
+        if self.transitions.iter().any(|t| t.state == AnimationState::Canceled) {
+            let mutable = Arc::make_mut(&mut before_change_style);
+            for transition in self.transitions.iter().filter(|t| t.state == AnimationState::Canceled) {
+                transition.property_animation.to.set_in_style_for_servo(mutable, context);
+            }
         }
 
         let transitioning_properties = start_transitions_if_applicable(

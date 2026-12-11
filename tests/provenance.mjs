@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readFingerprint, sourceDigests } from "../packages/compiler/scripts/source-fingerprint.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const forkRoot = path.resolve(here, "..");
@@ -23,12 +24,21 @@ export function treeHash(dir, filter = () => true) {
   return sha(out.join("\n"));
 }
 
-/** Source files whose compiled output is missing or older than the source:
- * a run would use the previous build while srcTree/srcDiff describe the
- * edited source. tsc rewrites only changed outputs, so an unchanged file
- * merely touched by a checkout can also appear here; rebuilding clears it. */
-export function staleDist() {
-  const src = path.join(compilerDir, "src"), dist = path.join(compilerDir, "dist"), stale = [];
+/** Source files whose compiled output is missing or out of date: a run would
+ * use the previous build while srcTree/srcDiff describe the edited source.
+ * With the digests the dist was built from (packages/compiler/scripts/
+ * source-fingerprint.mjs, written by its build) a source is stale when its
+ * content differs or it was not built; a rewrite with the same content (a git
+ * switch, a dist copied from a store) is not. Without them, by dates: an
+ * output older than its source, which a file merely touched also is. */
+export function staleDist(dir = compilerDir) {
+  const src = path.join(dir, "src"), dist = path.join(dir, "dist");
+  const recorded = readFingerprint(dist);
+  if (recorded !== null) {
+    const now = sourceDigests(src);
+    return Object.keys(now).filter((rel) => now[rel] !== recorded[rel] || !fs.existsSync(path.join(dist, rel.replace(/\.ts$/, ".js"))));
+  }
+  const stale = [];
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
     const p = path.join(d, e.name);
     if (e.isDirectory()) { walk(p); continue; }

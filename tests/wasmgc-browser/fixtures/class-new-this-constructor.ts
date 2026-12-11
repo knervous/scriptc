@@ -1,5 +1,3 @@
-// @known-defect(engine): engine dyn has no class values: `new this.constructor(...)` refuses at compile time (never an invalid module: the gate rejects those outright)
-// @known-defect-expect: compile: marshalling classval to JavaScript
 // A class cloning itself through its own constructor value (three.js's Object3D.clone / BufferAttribute.clone shape).
 import { Base, Derived, cloneAll } from "./class-new-this-constructor-helper.js";
 const copies = cloneAll([new Base(1), new Derived(2)]);

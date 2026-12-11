@@ -5,9 +5,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FrontendInputTracker, trackedFileExists, trackedReadFile } from "../frontend/input-tracker.js";
 import { nativeArtifactDependenciesStillMatch, snapshotNativeArtifactDependencies } from "../backend/native-toolchain.js";
 import { installDarwinDebugSymbols, readDarwinDebugSymbols } from "../backend/debug-symbols.js";
+import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import {
   publishEarlyExecutableCache,
+  publishEarlyExecutableRefusal,
   readEarlyExecutableCache,
+  readEarlyExecutableRefusal,
   readRoutedExecutableCache,
   type EarlyExecutableCacheOptions,
   type EarlyExecutableNativeFeatures,
@@ -121,6 +124,7 @@ test("early executable cache restores the emitted TU, IR, and native feature gat
   expect(hit?.native).toEqual(native);
   expect(hit?.executableRestored).toBe(false);
   expect(hit?.assets).toEqual([]);
+  expect(hit?.notes).toEqual([]);
   expect(await readFile(f.llvmPath, "utf8")).toBe("; generated llvm\n");
   expect(await readFile(f.irPath, "utf8")).toContain("irVersion");
   expect(await readFile(alternateC, "utf8")).toBe("/* user-owned native source */\n");
@@ -135,6 +139,17 @@ test("early executable cache keeps the files the program reaches by URL", async 
     llvmPath: f.llvmPath, irPath: f.irPath, native, executableRestored: false, frontend: tracker.snapshot(), assets,
   });
   expect((await readEarlyExecutableCache(f.root, f.options))?.assets).toEqual(assets);
+});
+
+test("early executable cache keeps what lowering noted, so a restored build reports it", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  const notes = ["Base.prototype.each (class at main.js:1) is a generator, so the redefined-members guard does not cover it"];
+  await publishEarlyExecutableCache(f.root, f.options, {
+    llvmPath: f.llvmPath, irPath: f.irPath, native, executableRestored: false, frontend: tracker.snapshot(), notes,
+  });
+  expect((await readEarlyExecutableCache(f.root, f.options))?.notes).toEqual(notes);
 });
 
 test("early dev cache restores the matching dSYM and rejects a missing payload", async () => {
@@ -477,4 +492,60 @@ test("the route index still isolates eager and deferred native environments", as
   expect(await readRoutedExecutableCache(f.root, f.options)).toBeNull();
   expect(await readRoutedExecutableCache(f.root, { ...f.options, nativeEnvironment: async () => f.options.nativeEnvironment })).toBeNull();
   expect((await readRoutedExecutableCache(f.root, { ...f.options, nativeEnvironment: async () => "another driver" }))?.executableRestored).toBe(true);
+});
+
+test("a restored build reports the refusals its build put off until run time", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  const deferred: ScrDiagnostic[] = [{ code: "SC1090", message: "require() inside a function is not supported yet", loc: { file: f.source, start: 3, end: 9 } }];
+  await publishEarlyExecutableCache(f.root, f.options, {
+    llvmPath: f.llvmPath, irPath: f.irPath, native, executableRestored: false, frontend: tracker.snapshot(), deferred,
+  });
+  expect((await readEarlyExecutableCache(f.root, f.options))?.deferred).toEqual(deferred);
+});
+
+test("an entry that does not record the put-off refusals is a miss", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  await publishEarlyExecutableCache(f.root, f.options, {
+    llvmPath: f.llvmPath, irPath: f.irPath, native, executableRestored: false, frontend: tracker.snapshot(),
+  });
+  // An entry written before the list was kept: re-signed without it.
+  const [key] = await readdir(join(f.root, "early-exe"));
+  const stampFile = join(f.root, "early-exe", key!, "stamp.json");
+  const { integrity: _integrity, deferred: _deferred, ...unsigned } = JSON.parse(await readFile(stampFile, "utf8")) as Record<string, unknown>;
+  const { stampIntegrity } = await import("../library/cache-primitives.js");
+  await writeFile(stampFile, JSON.stringify({ ...unsigned, integrity: stampIntegrity("early-executable-stamp-v1", unsigned) }));
+  expect(await readEarlyExecutableCache(f.root, f.options)).toBeNull();
+});
+
+test("a frontend's refusal is kept for unchanged inputs and dropped when they change", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  const diagnostics: ScrDiagnostic[] = [{ code: "SC2020", message: "'f.length' has no scriptc lowering yet", loc: { file: f.source, start: 0, end: 7 } }];
+  const refusal = { diagnostics, deferred: [], sourceTexts: new Map([[f.source, 'console.log("hello");\n'], [f.missing, "other"]]), frontend: tracker.snapshot() };
+  await publishEarlyExecutableRefusal(f.root, f.options, refusal);
+  const kept = await readEarlyExecutableRefusal(f.root, f.options);
+  expect(kept?.diagnostics).toEqual(diagnostics);
+  // Only the texts the diagnostics point into are kept.
+  expect([...kept!.sourceTexts.keys()]).toEqual([f.source]);
+  // Another key (another option or switch) does not see it.
+  expect(await readEarlyExecutableRefusal(f.root, { ...f.options, target: "test:lane-0000000000000000" })).toBeNull();
+  // An edit of an input it read drops it.
+  await writeFile(f.source, 'console.log("changed");\n');
+  expect(await readEarlyExecutableRefusal(f.root, f.options)).toBeNull();
+});
+
+test("only refusals the sources make are kept, not a toolchain's", async () => {
+  const f = await fixture();
+  const tracker = new FrontendInputTracker();
+  tracker.run(() => trackedReadFile(f.source));
+  await publishEarlyExecutableRefusal(f.root, f.options, {
+    diagnostics: [{ code: "SC3003", message: "the native helper is not installed", loc: { file: f.source, start: 0, end: 0 } }],
+    deferred: [], sourceTexts: new Map(), frontend: tracker.snapshot(),
+  });
+  expect(await readEarlyExecutableRefusal(f.root, f.options)).toBeNull();
 });

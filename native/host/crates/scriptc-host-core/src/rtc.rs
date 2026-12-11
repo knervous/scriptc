@@ -1386,7 +1386,7 @@ fn deliver(out: Out) -> bool {
                 trace(&format!("dc{dc}: a message dropped (no listener, or the channel is not open)"));
                 return false;
             }
-            let data = if text { Value::Str(String::from_utf8_lossy(&data).into_owned()) } else { values::new_bytes(values::U8, data) };
+            let data = if text { Value::Str(String::from_utf8_lossy(&data).into_owned()) } else { values::new_array_buffer(data) };
             fire(obj, handlers, "message", &[("data", data)])
         }
         Out::Drained { dc, sent, outstanding } => {

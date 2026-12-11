@@ -1,5 +1,5 @@
 import { keyedHelperName } from "./stable-names.js";
-import { browserTarget, hostHandlesEnabled, isDomLibFile, llvmLaneTarget, nativeDyn, undefinedSlots, wasmGcLaneTarget } from "../browser-target.js";
+import { browserTarget, hostHandlesEnabled, isDomLibFile, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, tsUntyped, undefinedSlots, wasmGcLaneTarget } from "../browser-target.js";
 import { objectEnumerationReceiver } from "./object-enumeration-receiver.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Container-surface call lowering: array methods (including the HOF family
@@ -722,7 +722,8 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
           // that boundary before spreading the represented elements.
           let arg = lowerer.lowerExpr(argNode);
           // A binding read early elsewhere keeps an undefined-armed slot (var-hoisting.ts): extract the array arm checked.
-        if (arg.type.kind === "dyn" || arg.type.kind === "union") arg = lowerer.coerceInto(argNode, arg, argArrayType);
+          // So does the list an interface's only class answers (`Hover[]` for a `Part[]`).
+          if (arg.type.kind === "dyn" || arg.type.kind === "union" || arg.type.kind === "array" && !typeEquals(arg.type.elem, elem)) arg = lowerer.coerceInto(argNode, arg, argArrayType);
           if (arg.type.kind !== "array") lowerer.badType(argNode, lowerer.typeOf(argNode));
           shape.push("a");
           args.push(arg);
@@ -741,6 +742,16 @@ function fenceProducedArrayElem(lowerer: Lowerer, node: ts.Node, producer: strin
             args.push(arg);
             continue;
           }
+        }
+        // experimentalTsUntyped: a list of other elements that fit (`{ lane, persist: boolean | undefined }[]` joined to a
+        // `{ lane, persist?: boolean }[]`) is spread, converted into the receiver's type.
+        const arms = elem.kind === "union" ? lowerer.unions.get(elem.unionId)?.arms ?? [] : [elem];
+        if (tsUntyped() && argArrayType !== null && receiverIr.kind === "array" && !arms.some((arm) => arm.kind === "array" || arm.kind === "dyn" || arm.kind === "jsval" || arm.kind === "record" && lowerer.shapes.get(arm.shapeId)?.tuple)) {
+          const arg = lowerer.lowerExprExpecting(argNode, receiverIr);
+          if (arg.type.kind !== "array") lowerer.badType(argNode, lowerer.typeOf(argNode));
+          shape.push("a");
+          args.push(arg);
+          continue;
         }
         // An element value — union elements wrap exactly like a push.
         shape.push("e");
@@ -2277,7 +2288,7 @@ export function lowerTupleReadMethodCall(
 
 /** `xs[i]!` on the WasmGC lanes: the element when `i` is a present index, else what JavaScript reads there (undefined)
  * where the element type can hold it exactly (a union with undefined; a number or string slot under
- * experimentalUndefinedSlots), and otherwise a catchable TypeError naming the read. `!` is a type assertion: it is not
+ * experimentalUndefinedSlots; a number slot on a native page), and otherwise a catchable TypeError naming the read. `!` is a type assertion: it is not
  * taken as proof that the index is in range (a lifted helper, so the receiver and index evaluate once). */
 export function lowerAssertedIndexRead(lowerer: Lowerer, arr: IrExpr, index: IrExpr, loc: SrcLoc): IrExpr | null {
   if (arr.type.kind !== "array") return null;
@@ -2315,7 +2326,7 @@ export function lowerAssertedIndexRead(lowerer: Lowerer, arr: IrExpr, index: IrE
     };
     const fallback: IrExpr =
       (elem.kind === "union" ? lowerer.wrappedUndefined(elem, loc) : null) ??
-      (elem.kind === "f64" && undefinedSlots() ? { kind: "libCall", fn: "num.undefined", args: [], type: F64, loc } : null) ??
+      (elem.kind === "f64" && (undefinedSlots() || nativePageWithoutEngine()) ? { kind: "libCall", fn: "num.undefined", args: [], type: F64, loc } : null) ??
       (elem.kind === "string" && undefinedSlots() ? { kind: "libCall", fn: "str.undefined", args: [], type: STRING, loc } : null) ??
       // The TypeError is built out of line (`%arr.idxBangMiss.*`): a loop site that expands this helper in place keeps
       // one call for the rare miss instead of the message's construction.
@@ -4271,6 +4282,9 @@ function narrowToCollectionArm(lowerer: Lowerer, value: IrExpr, arm: IrType, loc
       const type = receiverIr.value.kind === "dyn" ? DYN
         : probedUntyped && !isJsSourceFile(access.getSourceFile()) ? (lowerer.withUndefinedArmOf(receiverIr.value) ?? DYN)
         : lowerer.irTypeOf(call);
+      // JavaScript whose JSDoc types the map, while the call's result is untyped there.
+      const stored = type.kind === "dyn" && receiverIr.value.kind !== "dyn" ? lowerer.withUndefinedArmOf(receiverIr.value) : null;
+      if (stored) return lowerer.coerceToExpected({ kind: "mapIntrinsic", method: "get", receiver, args: [k], type: stored, loc }, DYN);
       if (type.kind !== "union" && type.kind !== "dyn") lowerer.badType(call, lowerer.typeOf(call));
       return { kind: "mapIntrinsic", method: "get", receiver, args: [k], type, loc };
     }

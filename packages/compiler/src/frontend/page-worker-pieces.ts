@@ -100,6 +100,45 @@ function* ownModules(entryPath: string, paths: Record<string, string[]> | null, 
   }
 }
 
+/** Whether a worker's file is an ES module (an import or export statement, or import.meta): a classic script's
+ * top-level names are global, so it can't share a program with another worker. */
+export function pageWorkerIsModule(file: string): boolean {
+  let text: string;
+  try {
+    text = stripComments(readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+  return /^[ \t]*(?:import(?:\s+[\w{*]|\s*[{*"'`])|export\s)|\bimport\.meta\b/m.test(text);
+}
+
+/** The least pageWorkersShare at which a page program's module workers compile as one program unless the build says
+ * otherwise (CompileBaseOptions.pageWorkersTogether). Measured: a code editor's two workers repeat 47% (one program:
+ * 3.3 MB smaller, built in less time), another editor's 42% (5.6 MB smaller); four app workers repeat 1.3% (one program:
+ * 0.8% smaller, a fifth longer to build and 1 GB more memory). */
+export const PAGE_WORKERS_TOGETHER_MIN_SHARE = 0.2;
+
+/** How much of the workers' own code repeats across their module graphs: the characters (comments out) of each module
+ * more than one worker reaches, once per worker after the first, over those of all the graphs. The scan is
+ * pageWorkerPieces' (packages are not followed), under the page program's config (`config`, its `paths`). The most
+ * it can be is (n - 1) / n for n workers; 0 for none. */
+export function pageWorkersShare(workers: readonly string[], config: string | undefined): number {
+  const paths = config ? configPathsMap(config) : null;
+  const reached = new Map<string, { chars: number; workers: number }>();
+  let total = 0;
+  for (const worker of workers) {
+    for (const { file, text } of ownModules(worker, paths, true)) {
+      const module = reached.get(file) ?? { chars: text.length, workers: 0 };
+      module.workers++;
+      reached.set(file, module);
+      total += text.length;
+    }
+  }
+  let repeated = 0;
+  for (const module of reached.values()) repeated += module.chars * (module.workers - 1);
+  return total === 0 ? 0 : repeated / total;
+}
+
 /** Whether an Electron main process may give its pages Node (`nodeIntegration` with anything but a plain false). */
 export function givesPagesNode(mainPath: string): boolean {
   const config = pageProgramConfig(mainPath);

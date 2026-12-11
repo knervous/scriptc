@@ -1,6 +1,8 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 #include "server.h"
 
 #include "diagnostics.h"
+#include "jobserver.h"
 
 #ifdef _WIN32
 
@@ -261,6 +263,9 @@ int serve(int Argc, char **Argv) {
   if (SocketPath.empty())
     return reportError("usage", "serve requires --socket <path>");
   if (IdleSeconds < 0) IdleSeconds = 0;
+  // The server outlives the build that started it and answers others: the
+  // jobserver of that build is not theirs.
+  forgetJobserver();
   if (SocketPath.size() >= sizeof(sockaddr_un::sun_path) - 1)
     return reportError("socket_path_too_long",
                        "the server socket path is too long for this host");

@@ -1,0 +1,5 @@
+plain Error string
+typed TypeError string
+an object with a message Event undefined
+a literal Literal string
+RangeError: range N: m

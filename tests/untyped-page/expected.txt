@@ -1,3 +1,22 @@
+# animations.js
+made: true true true running true 0 null 1 true true [object Animation] [object KeyframeEffect]
+keyframes: [{"composite":"auto","computedOffset":0,"easing":"linear","offset":null,"opacity":"0","translate":"0px"},{"composite":"auto","computedOffset":1,"easing":"linear","offset":null,"opacity":"1","translate":"100px 20px"}]
+timing: {"delay":0,"direction":"normal","duration":300,"easing":"linear","endDelay":0,"fill":"auto","iterationStart":0,"iterations":1} 300 300 300
+at 0: 0 0px 1
+paused: paused true
+seeked: paused false 250 150px
+seeked: 200px
+finished: finished 1000 100px
+before cancel: 10px
+canceled: idle null null false false 10px
+states: running* paused* running* finished* 0.5 true
+after cancel: idle 0
+transition: 1 true true translate running true [[0,"none"],[1,"50px"]] 10000 true
+transition canceled: 0 50px idle
+drag final keyframe: 1 0px 1
+drag forced: finished none
+drag restored: running 0 0px 40px
+drop: running 2 0px 40px
 # attributes.js
 true true 3 onclick t a undefined null
 id,title,onclick true true
@@ -15,8 +34,13 @@ shadowRoot function
 <p id="a" title="t">one</p> <a href="b" viewBox="0"></a>
 c c true
 <a href="b" viewBox="0"></a>
+# audio-constructor.js
+audio true AUDIO missing-sound.mp3 auto true function
+audio play rejected NotSupportedError
 # box-shadow.js
 rgb(255, 0, 0) 1px 0px 0px 0px inset
+# by-reference.js
+by reference true true true 2 2
 # canvas.js
 0,0,0,0 51,102,153,255 51,102,153,255 0,0,0,0 #336699
 153,51,76,255 rgba(255, 0, 0, 0.5)
@@ -27,6 +51,8 @@ rgba(255, 0, 0, 0.5)
 3 24 255,0,0,255 1,2,3,255 0,0,0,0
 10 10 16px Menlo
 0,0,0,0 #000000 true null
+# clicks.js
+click 0 0 0 0 0 false false false null true 1 0 true
 # collator.js
 words 0 "apfel" "Apfel" "äpfel" "Äpfel" "apple" "Apple" "cote" "coté" "côte" "côté" "Ol" "öl" "oz" "resume" "Resume" "résume" "résumé" "ss" "SS" "ß" "st" "uber" "Uber" "über" "zebra" "Zebra" ties: 
 files 0 "" "1" "10" "9" "a1b10" "a1b9" "file" "file 1" "file_1" "file-1" "file02" "file1" "file10" "file2" "File2" "x.10.2" "x.9.11" ties: 
@@ -109,6 +135,10 @@ many true
 object function undefined
 function
 function
+# date-setters.js
+date-setters 917785815250 920464215250 921501015250 921542355250 921539106007 921539130007 921539130999 978303930999 2000-12-31T23:05:30.999Z
+date-setters year 2021 1622505600000
+date-setters time NaN 1234 1234 NaN
 # define-property.js
 7
 7 7
@@ -130,6 +160,13 @@ enabled false,false,false,true
 caret false,false,true false 0
 all true 0 9
 other false false
+# expando-objects.js
+same true true true true
+seen 5 c 2
+list true 3 true
+assign true a,b a,b
+window true 5 true 4 4
+copy done
 # fitted-rows.js
 fitted row 2 2
 fitted row in a block 2 2
@@ -150,11 +187,49 @@ floats flex item box:0+40 1:0+20 2:20+20
 floats little room box:0+30 1:0+20 2:0+20
 floats clear box:0+35 1:0+20 2:0+30 3:30+5
 floats text area field:0+19 rest:19+400
+# forms.js
+requestSubmit(): submit SubmitEvent true true true true null | focused: none
+requestSubmit(save): submit SubmitEvent true true true true f-save | focused: none
+save.click(): submit SubmitEvent true true true true f-save | focused: none
+a plain button: TypeError Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.
+an input: TypeError Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.
+another form's button: NotFoundError Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not owned by this form element.
+a text: TypeError Failed to execute 'requestSubmit' on 'HTMLFormElement': parameter 1 is not of type 'HTMLElement'.
+refused submitters: nothing | focused: none
+willValidate: true,false,false,true,true,true
+checkValidity: false
+after checkValidity: invalid f-name false true true; invalid f-pick false true true; invalid f-agree false true true; invalid f-r1 false true true; invalid f-r2 false true true; invalid f-note false true true | focused: none
+requestSubmit() with required fields empty: invalid f-name false true true; invalid f-pick false true true; invalid f-agree false true true; invalid f-r1 false true true; invalid f-r2 false true true; invalid f-note false true true | focused: f-name
+requestSubmit(skip) with formnovalidate: submit SubmitEvent true true true true f-skip | focused: f-name
+requestSubmit() with novalidate: submit SubmitEvent true true true true null | focused: f-name
+reportValidity: false
+reportValidity, the first invalid handled: invalid f-name false true true; invalid f-pick false true true; invalid f-agree false true true; invalid f-r1 false true true; invalid f-r2 false true true; invalid f-note false true true | focused: f-pick
+filled checkValidity: true
+controls: false false
+bad email, number off its step: invalid f-mail false true true; invalid f-count false true true | focused: f-pick
+controls: true true true
+over max: false
+custom: false false
+custom error: invalid f-count false true true; invalid f-note false true true; invalid f-note false true true | focused: f-note
+requestSubmit(save) valid: submit SubmitEvent true true true true f-save | focused: f-note
+submit(): nothing | focused: f-note
+constructed: f-save null true false
+bad submitter: TypeError
 # geometry.js
 10 20 100 40 40 true
 1 28 20
 true true true
 class,style,data-q,aria-label 1 y
+# intersections.js
+io: null 0px 0px 0px 0px [0,0.25,0.5,1] true
+records: 0
+io2: true 10px 20% 10px 20% [0.5]
+io3: true -10px -10px -10px -10px 100
+margin: SyntaxError Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.
+threshold: RangeError Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1
+root: TypeError Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': The provided value is not of type '(Document or Element)'.
+# kept-ports.js
+# keyboard-activation.js
 # listener-removal.js
 1 plain 1
 2 options false 1
@@ -200,6 +275,16 @@ false 60 90 25 45
 true 60 90 13 23
 1 3 9 4 true
 null
+# new-windows.js
+popup https://example.com/opened "" foreground-tab ""
+opened null
+popup https://example.com/sized "sized" new-window "width=300,height=200"
+opened with features null
+popup https://example.com/blank "" foreground-tab ""
+popup https://example.com/named "docs" foreground-tab ""
+popup https://example.com/based "" foreground-tab ""
+# object-tags.js
+tags Window HTMLDocument HTMLDivElement HTMLBodyElement HTMLElement Text CSSStyleDeclaration DOMTokenList NodeList HTMLCollection Location Navigator Storage AbortSignal MediaQueryList Event Function HTMLElement CSSStyleDeclaration Window HTMLDivElement [object Window] [object HTMLDivElement] true false false
 # page-lists.js
 page flat ["2","3","1"]
 page flatMap ["2",0,"3",0,"1",0]
@@ -223,12 +308,19 @@ apply ["t-3-2-3-1","r-3-2-3-1","-3-2-3-1","-3-2-3-1"]
 "<template><i>g</i></template>|h|||"
 "|i|||"
 true true true
+# preload-loaded.js
+preload {"ran":true,"methods":"function,function,function,function,function","absent":"undefined"} {"loaded":true}
 # press-cancelled.js
+# press-while-busy.js
 # promise-lists.js
 all 3
 # prototypes.js
 cloneNode:B nextSibling:I childNodes:list 1 parentNode:DIV shadowRoot:null nodeType:1 remove:undefined missing:null 1 function true true false true true true
+# receivers.js
+receivers true true true DIV DIV true
 # right-press.js
+# scripting.js
+scripting 0 0 true true false
 # scrolled-texts.js
 20000 20000
 400 800000
@@ -275,6 +367,7 @@ null closed true true
 false true
 false true
 20 rgb(0, 0, 255) null 1
+# shared-module-workers.js
 # style.js
 a --k: 1;
 b color: red; --k: 1;
@@ -285,6 +378,8 @@ outline solid 1px rgb(1, 2, 3)
 0px 7px 0px
 # svg-background.js
 repeat-x
+# symbol-keys.js
+symbol keys true true 1  false 1 true 2  false got true
 # text-and-events.js
 "a b c\n\nd\ne f\ng\ni  j\nk"
 one<br>two  three<br><br>four "one\ntwo three\n\nfour"
@@ -294,6 +389,7 @@ one<br>two  three<br><br>four "one\ntwo three\n\nfour"
 5 2 true false true
 # timers.js
 timers number number true
+# transition-frames.js
 # unhandled.js
 # untyped-new.js
 <p>one</p> https://a.example/b/c?d=1 7 q
@@ -307,6 +403,8 @@ agent  AppleWebKit/# (KHTML, like Gecko) untyped-page/# Chrome/# Electron/# Safa
 # user-timing.js
 object function function object number function function function
 1
+# value-tracker.js
+value tracker HTMLInputElement object function function true true false typed typed true value,mark function function true true typed after false HTMLInputElement object function function true true false true true HTMLTextAreaElement object function function true true false lines lines true true
 # window-members.js
 codicon-x\:1 \31 a \- -\32  a\ b\1  object
 true false true
@@ -314,8 +412,11 @@ true false true
 capture,once,bubble,capture,bubble
 process undefined none true process is not defined
 window true Window
+# worker-lifetime.js
+# worker-state.js
 # workers.js
 worker kind true false function Worker
+worker kept ping pong
 1 "true 2"
 2 2
 3 [1,2]
@@ -342,6 +443,7 @@ page promises ["hi",3]
 voids "2undefined"
 unhandled: the page goes on
 timers global,window 2
+kept messages broadcast b port 1 port 2 queued q
 message worker shared true true true
 message worker cycle true true
 message worker part false {"n":3,"next":{"n":4,"next":null}} undefined undefined
@@ -369,6 +471,37 @@ worker {"started":"start","scope":["undefined","undefined","undefined","function
 worker {"id":1,"value":6.5,"kind":"answer"} Object false
 worker {"id":2,"value":["x","y","inner"],"kind":"answer"} Object false
 worker {"id":3,"value":"TypeError","kind":"answer"} Object false
+shared module {"worker":"left","before":[0,0,0,"plain first",false],"after":[2,"l0,l1",3,"left l1","left","side"]}
+shared module {"worker":"right","before":[0,0,0,"plain first",false],"after":[3,"r0,r1,r2",4,"right r2","right","side"]}
+shared module {"worker":"left","before":[0,0,0,"plain first",false],"after":[1,"l0",2,"left l0","left","side"]}
+shared module {"worker":"left","before":[0,0,0,"plain first",false],"after":[2,"l0,l1",3,"left l1","left","side"]}
+shared module {"worker":"right","before":[0,0,0,"plain first",false],"after":[3,"r0,r1,r2",4,"right r2","right","side"]}
+shared module {"worker":"left","before":[0,0,0,"plain first",false],"after":[1,"l0",2,"left l0","left","side"]}
+worker state {"name":"a0","state":[0,"",false,null,0,0,null,"function",null,"",0,"",0,null,"5"]}
+worker state {"name":"a0","state":[0.5,"a0",true,{"name":"a0","i":0,"last":null},1,1,"a0","function",1,"calls",1,"a00",10,1,"5"]}
+worker state {"name":"b0","state":[0.5,"b0",true,{"name":"b0","i":0,"last":null},1,1,"b0","function",1,"calls",1,"b00",10,1,"5"]}
+worker state {"name":"b0","state":[1.5,"b0b0b0",true,{"name":"b0","i":1,"last":0},3,2,"b0","function",3,"calls",3,"b00,b00,b01",30,3,"5"]}
+worker state {"name":"c0","state":[1,"c0c0",false,{"name":"c0","i":1,"last":0},2,2,"c0","function",2,"calls",2,"c00,c01",20,2,"5"]}
+worker state {"name":"c0","state":[2.5,"c0c0c0c0c0",true,{"name":"c0","i":2,"last":1},5,3,"c0","function",5,"calls",5,"c00,c01,c00,c01,c02",50,5,"5"]}
+worker state {"name":"d0","state":[1.5,"d0d0d0",true,{"name":"d0","i":2,"last":1},3,3,"d0","function",3,"calls",3,"d00,d01,d02",30,3,"5"]}
+worker state {"name":"d0","state":[3.5,"d0d0d0d0d0d0d0",true,{"name":"d0","i":3,"last":2},7,4,"d0","function",7,"calls",7,"d00,d01,d02,d00,d01,d02,d03",70,7,"5"]}
+worker state {"name":"a1","state":[0,"",false,null,0,0,null,"function",null,"",0,"",0,null,"5"]}
+worker state {"name":"a1","state":[0.5,"a1",true,{"name":"a1","i":0,"last":null},1,1,"a1","function",1,"calls",1,"a10",10,1,"5"]}
+worker state {"name":"b1","state":[0.5,"b1",true,{"name":"b1","i":0,"last":null},1,1,"b1","function",1,"calls",1,"b10",10,1,"5"]}
+worker state {"name":"b1","state":[1.5,"b1b1b1",true,{"name":"b1","i":1,"last":0},3,2,"b1","function",3,"calls",3,"b10,b10,b11",30,3,"5"]}
+worker state {"name":"c1","state":[1,"c1c1",false,{"name":"c1","i":1,"last":0},2,2,"c1","function",2,"calls",2,"c10,c11",20,2,"5"]}
+worker state {"name":"c1","state":[2.5,"c1c1c1c1c1",true,{"name":"c1","i":2,"last":1},5,3,"c1","function",5,"calls",5,"c10,c11,c10,c11,c12",50,5,"5"]}
+worker state {"name":"d1","state":[1.5,"d1d1d1",true,{"name":"d1","i":2,"last":1},3,3,"d1","function",3,"calls",3,"d10,d11,d12",30,3,"5"]}
+worker state {"name":"d1","state":[3.5,"d1d1d1d1d1d1d1",true,{"name":"d1","i":3,"last":2},7,4,"d1","function",7,"calls",7,"d10,d11,d12,d10,d11,d12,d13",70,7,"5"]}
+worker state {"name":"a2","state":[0,"",false,null,0,0,null,"function",null,"",0,"",0,null,"5"]}
+worker state {"name":"a2","state":[0.5,"a2",true,{"name":"a2","i":0,"last":null},1,1,"a2","function",1,"calls",1,"a20",10,1,"5"]}
+worker state {"name":"b2","state":[0.5,"b2",true,{"name":"b2","i":0,"last":null},1,1,"b2","function",1,"calls",1,"b20",10,1,"5"]}
+worker state {"name":"b2","state":[1.5,"b2b2b2",true,{"name":"b2","i":1,"last":0},3,2,"b2","function",3,"calls",3,"b20,b20,b21",30,3,"5"]}
+worker state {"name":"c2","state":[1,"c2c2",false,{"name":"c2","i":1,"last":0},2,2,"c2","function",2,"calls",2,"c20,c21",20,2,"5"]}
+worker state {"name":"c2","state":[2.5,"c2c2c2c2c2",true,{"name":"c2","i":2,"last":1},5,3,"c2","function",5,"calls",5,"c20,c21,c20,c21,c22",50,5,"5"]}
+worker state {"name":"d2","state":[1.5,"d2d2d2",true,{"name":"d2","i":2,"last":1},3,3,"d2","function",3,"calls",3,"d20,d21,d22",30,3,"5"]}
+worker state {"name":"d2","state":[3.5,"d2d2d2d2d2d2d2",true,{"name":"d2","i":3,"last":2},7,4,"d2","function",7,"calls",7,"d20,d21,d22,d20,d21,d22,d23",70,7,"5"]}
+worker state [100,"page",2,40,["calls"]]
 press cancelled pointerdown 0 pressed-field
 press cancelled pointerup 0 pressed-field
 press cancelled click 1 pressed-field
@@ -390,6 +523,13 @@ press plain pointerup 0
 press plain mouseup 2 
 press plain click 2 
 press plain dblclick 2 
+press keyboard button 0 true 0 0
+press keyboard checkbox true 0 true
+press keyboard tab true
+window close kept true
+window activate false
+window shown
+window closes
 shadow root pointerdown two 9 BODY null 69 9
 shadow document pointerdown shadow-host 9 BODY null 69 29
 shadow root mousedown two 9 BODY null 69 9
@@ -407,3 +547,17 @@ right mousedown 0 1 1 true 530 true
 right contextmenu 0 1 0 true 530 true 
 right pointerup 0 0 0 true 530 true 
 right mouseup 0 0 1 true 530 true 
+animation b finished
+animation c rejected AbortError true
+animation c oncancel cancel null number
+animation-drop finished finished finished none 0
+animation a finished true finished false 300 1 none
+animation a onfinish finish true 300 number true
+intersection-document inner true 0.250 150,50,50,50
+intersection-element inner true 0.540 150,50,90,60 -40,-10,280,120
+intersection-viewport inner true 0.250 150,50,100,100 150,50,50,50 number true
+intersection-viewport outside false 0.000 2000,0,10,10 0,0,0,0 number true
+intersection move
+intersection-document inner true 0.450 10,50,90,50
+intersection-viewport inner true 0.500 0,50,100,100 0,50,100,50 number true
+intersection done

@@ -106,6 +106,8 @@ const INERT_LIB_CALLS = new Set<IrLibFn>([
   "dyn.classCase",
   "dyn.classValueHash",
   "dyn.bagGet",
+  "dyn.classFieldGet",
+  "dyn.classFieldHas",
   "json.parse",
   "process.stderrWrite",
   "process.stdoutWrite",

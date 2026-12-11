@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Own properties that JavaScript adds to runtime handles: a Date, RegExp,
  * Map, Set, WeakMap, WeakSet, ArrayBuffer, SharedArrayBuffer,
  * FinalizationRegistry, WeakRef, ChildProcess or a fetch Request, Response or
@@ -8,13 +9,17 @@
  * and its identity is the native object, so its properties live in a side
  * table keyed by that object: one ordinary null-prototype checked object
  * per handle, the representation functions and byte views use for theirs.
- * The object carries the handle's integrity state too. The table keeps
- * each handle it describes alive until the thread exits (Date and RegExp
- * frees report no disposal, so the key cannot be weak). The fetch classes
- * are the exception in both directions: their unit adopts the table into
- * the native object and traces it, so the cycle collector sees a property
- * that refers back to its handle and reclaims the two together, and the
- * unit reports the release that frees the object, which drops the slot.
+ * The object carries the handle's integrity state too. The table holds
+ * each handle it describes weakly: the handle's free reaches the table
+ * through scr_json.c's dispose observers (every accepted class reports its
+ * frees), and the slot and its properties go with it, so a Map or a Date
+ * that got `x.label = …` is freed when nothing else holds it. A property
+ * that refers back to its own handle keeps the two alive, since the
+ * collector does not see the table as the handle's. The fetch classes are
+ * the exception in both directions: their unit adopts the table into the
+ * native object and traces it, so the cycle collector sees a property that
+ * refers back to its handle and reclaims the two together, and the unit
+ * reports the release that frees the object, which drops the slot.
  *
  * scr_json.c's JavaScript object model build asks this unit, through
  * scr_dyn_handle_props_hooks, about every own-property operation of a
@@ -29,7 +34,12 @@
  * class's prototype accessor (`req.url = ...`) adds no own property: it
  * takes V8's getter-only TypeError in strict code and is ignored by sloppy
  * code, as in Node. Linked only by programs that add properties to a handle
- * or use fetch (the compiler's handle-properties.ts). */
+ * or use fetch (the compiler's handle-properties.ts).
+ *
+ * The last section keeps the prototypes of the Maps and Sets that a
+ * JavaScript class over Map or Set made (scr_page_subclass.c's
+ * js.builtinSubclass): only that builder reaches it, so a program without
+ * such a class links none of it. */
 #include "scr_runtime.h"
 
 #include <stdint.h>
@@ -38,8 +48,7 @@
 #include <string.h>
 
 typedef struct {
-  void *ptr;      /* the handle, retained through hp_orig[tag]->retain unless
-                     hp_fetch_tag(tag) holds it weakly; NULL = empty slot */
+  void *ptr;      /* the handle, held weakly; NULL = empty slot */
   ScrDynHandleTag tag;
   ScrDyn *props;  /* null-prototype checked object; owned here unless the
                      native unit adopted it, then borrowed */
@@ -55,13 +64,11 @@ static SCR_TL bool hp_wrapped[SCR_DYNH_CAPACITY];
  * name grant allows one. The child's tag is always open (its compiler side
  * already routes every member through the box). */
 static SCR_TL bool hp_members_open[SCR_DYNH_CAPACITY];
-/* The fetch classes. Their table is the exception to the retention rule
+/* The fetch classes. Their slots are the exception to the dispose rule
  * above: scr_fetch.c reports the release that frees a Request, Response or
- * Headers list through the released hook, so the entry goes with its handle
- * instead of keeping it alive until the thread exits (a server would leak
- * one entry per request). Their member names are open too: the writes that
- * add properties to them come from untyped JavaScript, which no grant
- * string can census. */
+ * Headers list through the released hook, which drops the entry. Their
+ * member names are open too: the writes that add properties to them come
+ * from untyped JavaScript, which no grant string can census. */
 static bool hp_fetch_tag(ScrDynHandleTag tag) {
   return tag == SCR_DYNH_FETCH_REQUEST || tag == SCR_DYNH_FETCH_RESPONSE ||
          tag == SCR_DYNH_FETCH_HEADERS;
@@ -90,12 +97,9 @@ static void hp_cleanup(void) {
   for (size_t i = 0; i < capacity; i++) {
     if (!slots[i].ptr) continue;
     /* A fetch unit adopted its table, and the native object releases it
-     * (the collector frees both when the handle is unreachable). */
+     * (the collector frees both when the handle is unreachable). No slot
+     * retains its handle. */
     if (slots[i].owns_props) scr_dyn_release(slots[i].props);
-    /* A fetch entry never retained its handle, so there is nothing to
-     * release (and the slot's pointer may already name a freed object). */
-    if (hp_fetch_tag(slots[i].tag)) continue;
-    hp_orig[slots[i].tag]->release(slots[i].ptr);
   }
   free(slots);
   for (size_t i = 0; i < hp_grant_n; i++) free(hp_grants[i].name);
@@ -145,6 +149,28 @@ static void hp_released(const void *handle) {
     if (owns) scr_dyn_release(props);
     return;
   }
+}
+
+/* The collection prototypes' own disposal (their section, below), when
+ * installed: one dispose observer serves both tables. */
+static SCR_TL void (*hp_protos_disposed)(void *handle);
+
+/* scr_json.c's dispose observer: `handle`, an address a slot may name, is
+ * being freed. The slot goes before its table is released (a value in the
+ * table can free another handle, whose disposal moves slots). A fetch slot
+ * waits for its unit's released hook. */
+static void hp_handle_disposed(void *handle) {
+  for (size_t i = hp_capacity ? hp_bucket(handle) : 0; hp_capacity && hp_slots[i].ptr; i = (i + 1) & (hp_capacity - 1)) {
+    if (hp_slots[i].ptr != handle) continue;
+    if (hp_fetch_tag(hp_slots[i].tag)) break;
+    ScrDyn *props = hp_slots[i].props;
+    bool owns = hp_slots[i].owns_props;
+    hp_remove_at(i);
+    scr_dyn_handle_slot_unobserve();
+    if (owns) scr_dyn_release(props);
+    break;
+  }
+  if (hp_protos_disposed) hp_protos_disposed(handle);
 }
 
 static void hp_grow(void) {
@@ -405,7 +431,7 @@ static ScrDyn *hp_props_of_box(const ScrDyn *handle) {
   size_t i = hp_bucket(h);
   while (hp_slots[i].ptr) i = (i + 1) & (hp_capacity - 1);
   props = scr_dyn_new_obj_null_proto();
-  hp_slots[i].ptr = hp_fetch_tag(tag) ? h : hp_orig[tag]->retain(h);
+  hp_slots[i].ptr = h;
   hp_slots[i].tag = tag;
   hp_slots[i].props = props;
   /* The fetch unit's native object holds and traces the table, so a
@@ -414,6 +440,7 @@ static ScrDyn *hp_props_of_box(const ScrDyn *handle) {
   hp_slots[i].owns_props = !(hp_fetch_tag(tag) && hp_orig[tag]->adopt_props);
   if (!hp_slots[i].owns_props) hp_orig[tag]->adopt_props(h, props);
   hp_count++;
+  if (!hp_fetch_tag(tag)) scr_dyn_handle_slot_observe(h, hp_handle_disposed);
   return props;
 }
 
@@ -982,8 +1009,13 @@ static ScrDyn *hp_invoke(void *h, ScrDyn *self, const char *method, ScrDyn *cons
  * `child` is 1 when the program adds properties to children: only then
  * does the child tag take a wrapper (its unit installs its ops before
  * %main, and a program without child additions never boxes one). */
+/* The hooks table in force: hp_hooks, or the collection prototypes' once
+ * they are installed (scr_dyn_handle_props_protos), which a later install
+ * keeps. */
+static SCR_TL const ScrDynHandlePropsHooks *hp_active;
+
 void scr_dyn_handle_props_install(double child) {
-  scr_dyn_handle_props_hooks = &hp_hooks;
+  scr_dyn_handle_props_hooks = hp_active ? hp_active : &hp_hooks;
   if (child == 0) return;
   hp_members_open[SCR_DYNH_CHILD] = true;
   const ScrDynHandleOps *current = hp_current_ops(SCR_DYNH_CHILD);
@@ -1115,6 +1147,8 @@ typedef struct {
  * from the old linear scan's O(visited). */
 static size_t hp_seen_probes;
 size_t scr_dyn_handle_props_seen_probes(void) { return hp_seen_probes; }
+/* The number of handles the table describes (a freed handle's slot goes). */
+size_t scr_dyn_handle_props_slots(void) { return hp_count; }
 #define HP_SEEN_PROBE() (hp_seen_probes++)
 #else
 #define HP_SEEN_PROBE() ((void)0)
@@ -1238,4 +1272,292 @@ void scr_dyn_handle_props_check(ScrDyn *value, ScrStr *consumer) {
   bool found = hp_found(value, 0, &seen);
   hp_seen_free(&seen);
   if (found) hp_refuse(consumer);
+}
+
+/* ── collections a JavaScript class over Map or Set made ───────────────── */
+
+/* `class OrderedDict extends Map`: the instance is a real Map with the
+ * class's prototype in front (scr_page_subclass.c). Its program prototype
+ * lives in this table, keyed by the collection's native object and held
+ * weakly: the collection's free reaches hpp_disposed through scr_json.c's
+ * dispose observers. Between the handle's own properties (the table above,
+ * whose wrapper stays outermost) and the collection's ops, the Map and Set
+ * tags take one more layer of ops: a read or a call of a name the program
+ * prototype chain holds answers from it (the class's `set` override, its
+ * other methods; an accessor runs on the collection), every other name from
+ * the collection (`size`, `forEach`, `get`). Object.getPrototypeOf,
+ * instanceof and console.log ask the hooks below (scr_json.c,
+ * scr_inspect.c), `in` sees the chain, and the collection's own methods run
+ * past the layer (base_invoke: `Map.prototype.set.call(dict, k, v)` and
+ * `super.set(k, v)` are Map's). */
+typedef struct {
+  void *ptr;     /* the collection's native object; NULL = empty slot */
+  ScrDyn *proto; /* +1 */
+} HppSlot;
+static SCR_TL HppSlot *hpp_slots;
+static SCR_TL size_t hpp_count, hpp_capacity; /* capacity: 0 or a power of two */
+/* The layer's ops per tag (0 Map, 1 Set) and the ops below it. */
+static SCR_TL const ScrDynHandleOps *hpp_orig[2];
+static SCR_TL ScrDynHandleOps hpp_ops[2];
+static SCR_TL bool hpp_wrapped[2];
+
+static int hpp_index(ScrDynHandleTag tag) {
+  return tag == SCR_DYNH_MAP ? 0 : tag == SCR_DYNH_SET ? 1 : -1;
+}
+
+static size_t hpp_bucket(const void *ptr) {
+  uintptr_t x = (uintptr_t)ptr;
+  x ^= x >> 33;
+  x *= UINT64_C(0xff51afd7ed558ccd);
+  x ^= x >> 33;
+  return (size_t)x & (hpp_capacity - 1);
+}
+
+static HppSlot *hpp_slot(const void *ptr) {
+  if (!hpp_count) return NULL;
+  for (size_t i = hpp_bucket(ptr);; i = (i + 1) & (hpp_capacity - 1)) {
+    if (!hpp_slots[i].ptr) return NULL;
+    if (hpp_slots[i].ptr == ptr) return &hpp_slots[i];
+  }
+}
+
+static ScrDyn *hpp_find(const void *ptr) {
+  HppSlot *slot = hpp_slot(ptr);
+  return slot ? slot->proto : NULL;
+}
+
+static void hpp_cleanup(void) {
+  HppSlot *slots = hpp_slots;
+  size_t capacity = hpp_capacity;
+  hpp_slots = NULL;
+  hpp_count = hpp_capacity = 0;
+  for (size_t i = 0; i < capacity; i++)
+    if (slots[i].ptr) scr_dyn_release(slots[i].proto);
+  free(slots);
+}
+
+/* The dispose observer's call: a collection with a program prototype is
+ * being freed. The slot goes before the prototype is released (a release
+ * can free another collection, whose disposal moves slots). */
+static void hpp_disposed(void *handle) {
+  HppSlot *slot = hpp_slot(handle);
+  if (!slot) return;
+  ScrDyn *proto = slot->proto;
+  size_t i = (size_t)(slot - hpp_slots);
+  hpp_slots[i].ptr = NULL;
+  hpp_count--;
+  for (size_t j = (i + 1) & (hpp_capacity - 1); hpp_slots[j].ptr; j = (j + 1) & (hpp_capacity - 1)) {
+    HppSlot moved = hpp_slots[j];
+    hpp_slots[j].ptr = NULL;
+    size_t k = hpp_bucket(moved.ptr);
+    while (hpp_slots[k].ptr) k = (k + 1) & (hpp_capacity - 1);
+    hpp_slots[k] = moved;
+  }
+  scr_dyn_handle_slot_unobserve();
+  scr_dyn_release(proto);
+}
+
+static void hpp_put(void *ptr, ScrDyn *proto) {
+  HppSlot *slot = hpp_slot(ptr);
+  if (slot) {
+    ScrDyn *old = slot->proto;
+    slot->proto = scr_dyn_retain(proto);
+    scr_dyn_release(old);
+    return;
+  }
+  if ((hpp_count + 1) * 2 > hpp_capacity) {
+    HppSlot *old = hpp_slots;
+    size_t old_capacity = hpp_capacity;
+    hpp_capacity = old_capacity ? old_capacity * 2 : 64;
+    hpp_slots = calloc(hpp_capacity, sizeof *hpp_slots);
+    if (!hpp_slots) scr_trap("scriptc: out of memory\n");
+    for (size_t i = 0; i < old_capacity; i++) {
+      if (!old[i].ptr) continue;
+      size_t j = hpp_bucket(old[i].ptr);
+      while (hpp_slots[j].ptr) j = (j + 1) & (hpp_capacity - 1);
+      hpp_slots[j] = old[i];
+    }
+    free(old);
+  }
+  size_t i = hpp_bucket(ptr);
+  while (hpp_slots[i].ptr) i = (i + 1) & (hpp_capacity - 1);
+  hpp_slots[i].ptr = ptr;
+  hpp_slots[i].proto = scr_dyn_retain(proto);
+  hpp_count++;
+  scr_dyn_handle_slot_observe(ptr, hp_handle_disposed);
+}
+
+/* A member of the program prototype chain from `proto` (+1, an accessor
+ * read with `self` as `this`), up to the first object that is no program
+ * object; NULL with *found false when none holds it, or NULL with an
+ * exception pending. */
+static ScrDyn *hpp_read(ScrDyn *proto, ScrDyn *self, const char *key, size_t key_len, bool *found) {
+  *found = false;
+  for (ScrDyn *at = proto; at && at->kind == SCR_DYN_OBJ; at = scr_dyn_own_prototype(at)) {
+    if (!hp_has(at, key, key_len)) continue;
+    *found = true;
+    return hp_read(at, self, key, key_len);
+  }
+  return NULL;
+}
+
+static ScrDyn *hpp_get_tag(int i, ScrDynHandleTag tag, void *h, const char *key, size_t key_len) {
+  ScrDyn *proto = hpp_find(h);
+  if (proto) {
+    ScrDyn *self = scr_dyn_new_handle(h, tag);
+    bool found;
+    ScrDyn *result = hpp_read(proto, self, key, key_len, &found);
+    scr_dyn_release(self);
+    if (found || scr_exc_pending()) return result;
+  }
+  return hpp_orig[i]->get ? hpp_orig[i]->get(h, key, key_len) : NULL;
+}
+
+static ScrDyn *hpp_invoke_tag(int i, void *h, ScrDyn *self, const char *method, ScrDyn *const *args, size_t argc,
+                              const char *what) {
+  ScrDyn *proto = hpp_find(h);
+  const ScrDynHandleOps *orig = hpp_orig[i];
+  bool found = false;
+  ScrDyn *fn = proto ? hpp_read(proto, self, method, strlen(method), &found) : NULL;
+  if (!found) {
+    if (scr_exc_pending()) return NULL;
+    if (orig->invoke) return orig->invoke(h, self, method, args, argc, what);
+    fn = orig->get ? orig->get(h, method, strlen(method)) : NULL;
+    if (scr_exc_pending()) { scr_dyn_release(fn); return NULL; }
+    if (!fn) fn = scr_dyn_retain(scr_dyn_undefined());
+  }
+  if (!fn) return NULL;
+  scr_dyn_this_push_dyn(self);
+  ScrDyn *result = scr_dyn_call(fn, args, argc, what);
+  scr_dyn_this_pop();
+  scr_dyn_release(fn);
+  return result;
+}
+
+static ScrDyn *hpp_get_map(void *h, const char *k, size_t n) { return hpp_get_tag(0, SCR_DYNH_MAP, h, k, n); }
+static ScrDyn *hpp_get_set(void *h, const char *k, size_t n) { return hpp_get_tag(1, SCR_DYNH_SET, h, k, n); }
+static ScrDyn *hpp_invoke_map(void *h, ScrDyn *self, const char *m, ScrDyn *const *a, size_t c, const char *w) {
+  return hpp_invoke_tag(0, h, self, m, a, c, w);
+}
+static ScrDyn *hpp_invoke_set(void *h, ScrDyn *self, const char *m, ScrDyn *const *a, size_t c, const char *w) {
+  return hpp_invoke_tag(1, h, self, m, a, c, w);
+}
+
+/* The layer over `current` (the collection's own ops). */
+static void hpp_refresh(int i, const ScrDynHandleOps *current) {
+  hpp_orig[i] = current;
+  hpp_ops[i] = *current;
+  hpp_ops[i].get = i == 0 ? &hpp_get_map : &hpp_get_set;
+  hpp_ops[i].invoke = i == 0 ? &hpp_invoke_map : &hpp_invoke_set;
+}
+
+/* scr_dyn_handle_install's hook while the layer is installed: an owning
+ * unit installing its ops again (every new Map installs Map's) keeps the
+ * layer over them, under the own-property wrapper when that has one. */
+static const ScrDynHandleOps *hpp_install(ScrDynHandleTag tag, const ScrDynHandleOps *ops) {
+  int i = hpp_index(tag);
+  if (i >= 0 && hpp_wrapped[i] && ops != &hpp_ops[i] && ops != &hp_ops[tag]) {
+    if (ops != hpp_orig[i]) hpp_refresh(i, ops);
+    ops = &hpp_ops[i];
+  }
+  return hp_install(tag, ops);
+}
+
+/* Puts the layer under the own-property wrapper (or installs it, when the
+ * tag has none): the first collection of the tag that takes a prototype. */
+static void hpp_wrap(ScrDynHandleTag tag) {
+  int i = hpp_index(tag);
+  if (hpp_wrapped[i]) return;
+  hpp_refresh(i, hp_wrapped[tag] ? hp_orig[tag] : hp_current_ops(tag));
+  hpp_wrapped[i] = true;
+  if (hp_wrapped[tag]) hp_refresh(tag, &hpp_ops[i]); /* in place: the wrapper stays installed */
+  else scr_dyn_handle_install(tag, &hpp_ops[i]);
+}
+
+static bool hpp_adopt(ScrDyn *handle, ScrDyn *proto) {
+  if (handle->kind != SCR_DYN_HANDLE || proto->kind != SCR_DYN_OBJ || hpp_index(handle->v.handle.tag) < 0) return false;
+  hpp_wrap(handle->v.handle.tag);
+  hpp_put(handle->v.handle.ptr, proto);
+  return true;
+}
+
+static ScrDyn *hpp_prototype(const ScrDyn *handle) {
+  ScrDyn *proto = hpp_find(handle->v.handle.ptr);
+  return proto ? scr_dyn_retain(proto) : NULL;
+}
+
+/* `key` of the collection: its own property, then its program prototypes'. */
+static ScrDyn *hpp_member(ScrDyn *handle, const char *key, size_t key_len, bool *found) {
+  ScrDyn *props = hp_find(handle->v.handle.ptr);
+  if (hp_has(props, key, key_len)) {
+    *found = true;
+    return hp_read(props, handle, key, key_len);
+  }
+  ScrDyn *proto = hpp_find(handle->v.handle.ptr);
+  *found = false;
+  return proto ? hpp_read(proto, handle, key, key_len, found) : NULL;
+}
+
+/* The collection's own method on `handle`, past its own properties and its
+ * program prototype. */
+static ScrDyn *hpp_base_invoke(ScrDyn *handle, const char *method, ScrDyn *const *args, size_t argc) {
+  ScrDynHandleTag tag = handle->v.handle.tag;
+  int i = hpp_index(tag);
+  const ScrDynHandleOps *ops = i >= 0 && hpp_wrapped[i] ? hpp_orig[i] : hp_wrapped[tag] ? hp_orig[tag] : hp_current_ops(tag);
+  if (ops->invoke) return ops->invoke(handle->v.handle.ptr, handle, method, args, argc, method);
+  ScrDyn *fn = ops->get ? ops->get(handle->v.handle.ptr, method, strlen(method)) : NULL;
+  if (scr_exc_pending()) { scr_dyn_release(fn); return NULL; }
+  if (!fn) fn = scr_dyn_retain(scr_dyn_undefined());
+  scr_dyn_this_push_dyn(handle);
+  ScrDyn *result = scr_dyn_call(fn, args, argc, method);
+  scr_dyn_this_pop();
+  scr_dyn_release(fn);
+  return result;
+}
+
+/* `key in handle`: its own properties, then its program prototype chain. */
+static bool hpp_in(const ScrDyn *handle, const ScrStr *key, bool *out) {
+  if (hp_in(handle, key, out)) return true;
+  for (const ScrDyn *at = hpp_find(handle->v.handle.ptr); at && at->kind == SCR_DYN_OBJ; at = scr_dyn_own_prototype(at))
+    if (hp_has(at, key->data, key->len)) {
+      *out = true;
+      return true;
+    }
+  return false;
+}
+
+/* The name of the class whose prototype the collection has (the `name` of
+ * the nearest own `constructor` of its program prototypes): +1, or NULL. */
+static ScrStr *hpp_class_name(ScrDyn *handle) {
+  ScrStr *name = NULL;
+  for (const ScrDyn *at = hpp_find(handle->v.handle.ptr); at && at->kind == SCR_DYN_OBJ && !name; at = scr_dyn_own_prototype(at)) {
+    ScrDyn *ctor = scr_dyn_obj_get(at, "constructor", 11);
+    if (!ctor || ctor->kind != SCR_DYN_FUNC) continue;
+    ScrDyn *value = scr_dyn_fn_get(ctor, "name", 4);
+    if (value && value->kind == SCR_DYN_STR && value->v.str->len) name = scr_str_retain(value->v.str);
+    if (value) scr_dyn_release(value);
+    if (scr_exc_pending()) scr_exc_clear();
+  }
+  return name;
+}
+
+static const ScrDynHandlePropsHooks hpp_hooks = {
+  .table = hp_table_of, .install = hpp_install, .write_table = hp_write_table,
+  .in = hpp_in, .has_own = hp_has_own, .delete_key = hp_delete_key,
+  .own_descriptor = hp_own_descriptor, .define = hp_define, .own_names = hp_own_names,
+  .objwalk = hp_objwalk, .for_in_keys = hp_for_in_keys, .integrity = hp_integrity,
+  .released = hp_released, .adopt = hpp_adopt, .prototype = hpp_prototype, .member = hpp_member,
+  .base_invoke = hpp_base_invoke, .class_name = hpp_class_name,
+};
+
+/* The collection prototypes' hooks, installed on first use (in place of
+ * hp_hooks, which they extend). */
+const ScrDynHandlePropsHooks *scr_dyn_handle_props_protos(void) {
+  if (hp_active != &hpp_hooks) {
+    hp_active = &hpp_hooks;
+    hp_protos_disposed = hpp_disposed;
+    scr_atexit(hpp_cleanup);
+  }
+  scr_dyn_handle_props_hooks = &hpp_hooks;
+  return &hpp_hooks;
 }

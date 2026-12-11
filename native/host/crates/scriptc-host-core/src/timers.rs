@@ -106,6 +106,11 @@ fn key_us(ms: f64) -> u64 {
 }
 
 fn arm(closure: u64, after_ms: f64, interval: Option<f64>, args: Vec<Value>, frame: bool) -> u64 {
+    arm_at(closure, now_ms() + after_ms, interval, args, frame)
+}
+
+/// Arms a timer due at `at_ms` (on [`now_ms`]'s clock).
+fn arm_at(closure: u64, at_ms: f64, interval: Option<f64>, args: Vec<Value>, frame: bool) -> u64 {
     abi::closure_retain(closure);
     for a in &args {
         if let Value::Object(r) = a { objects::retain(*r) }
@@ -115,7 +120,8 @@ fn arm(closure: u64, after_ms: f64, interval: Option<f64>, args: Vec<Value>, fra
         let mut t = t.borrow_mut();
         t.next_id += 1;
         let id = FIRST_ID + t.next_id;
-        let at = key_us(now_ms() + after_ms);
+        let at = key_us(at_ms);
+        let after_ms = at_ms - now_ms();
         if after_ms >= LONG_MS && trace() {
             eprintln!("scriptc-host timers: #{id} armed for {after_ms} ms at {:.0} ms", now_ms());
             LONG.with(|l| l.borrow_mut().insert(id));
@@ -143,9 +149,13 @@ pub fn add_frame(closure: u64) -> u64 {
             id
         });
     }
+    // Due at the frame's own time, so the frame's callbacks run in the order they were requested. Was: each was armed
+    // for the delay to the frame from its own reading of the clock, and the clock read again in `arm`, so the time between
+    // the two readings moved each deadline by a different amount: of two callbacks requested in a row, the second could
+    // run first.
     let now = now_ms();
     let next_frame = (now / FRAME_MS).floor() * FRAME_MS + FRAME_MS;
-    arm(closure, next_frame - now, None, Vec::new(), true)
+    arm_at(closure, next_frame, None, Vec::new(), true)
 }
 
 fn drop_timer(timer: Timer) {
@@ -203,6 +213,10 @@ pub fn frames_waiting() -> bool {
 /// requested from inside them waits for the next). One that throws is reported and the rest run, as a browser runs
 /// its animation frame callbacks (dom.rs `report_exception`).
 pub fn run_frames(ts: f64) {
+    // Web Animations' "update animations and send events", before the frame callbacks (dom.rs animations.rs).
+    if crate::render_thread::is_main_thread() {
+        crate::dom::animations::update();
+    }
     let frames = TIMERS.with(|t| std::mem::take(&mut t.borrow_mut().frames));
     // The frame block's clocks before the frame's callbacks read them (the layer's frame hook).
     crate::layer::get().before_frame();
@@ -465,6 +479,8 @@ pub fn run_due() -> bool {
             }
             abi::calls::callback()
         });
+        // The callback's microtasks run before the next timer's callback (abi.rs after_callback); one that throws is
+        // reported there, and an interval keeps its schedule.
         let threw = abi::call_closure(timer.closure, &args).is_err();
         drop(callback);
         // A window-less page's frame (its frame callbacks run as timers): its paint events follow the callback.

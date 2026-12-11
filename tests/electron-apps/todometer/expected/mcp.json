@@ -1,0 +1,10 @@
+{
+ "items": [],
+ "shows \"TODOMETER_API_TOKEN\": \"t-scenarios\"": true,
+ "shows mcp/index.mjs": true,
+ "db": [],
+ "config": {
+  "apiEnabled": true,
+  "apiToken": "t-scenarios"
+ }
+}

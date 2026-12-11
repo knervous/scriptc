@@ -12,6 +12,7 @@
     "contracts",
     "wasm",
     "platforms",
+    "electron",
     "---Reference---",
     "cli",
     "how-it-works",

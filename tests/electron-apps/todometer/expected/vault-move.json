@@ -1,0 +1,9 @@
+{
+ "items": [],
+ "shows <dir>/vault": true,
+ "db": [],
+ "db vault": [],
+ "config": {
+  "vaultPath": "<dir>/vault"
+ }
+}

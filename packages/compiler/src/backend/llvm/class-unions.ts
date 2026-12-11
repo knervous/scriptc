@@ -1,8 +1,12 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Class-union helpers (nullable-unions.ts ClassUnion). A class union's value
- * is the instance pointer; its arm is the arm whose preorder interval holds
+ * is the instance pointer; its arm is the arm whose membership intervals hold
  * the instance's class id, which every arm's hierarchy keeps in its header
- * (classes.ts LlClassMeta.idInRc). Each union gets a tag helper, and the
- * unions over the same classes share one retain, release and trace. */
+ * (classes.ts LlClassMeta.idInRc). An arm's members are its class and
+ * subclasses and, for a generic family, the instantiations beside it
+ * (generic-bases.ts): the classes a checked conversion into the arm's class
+ * accepts (class-capsules.ts classRefTest). Each union gets a tag helper, and
+ * the unions over the same classes share one retain, release and trace. */
 import { InternalCompilerError } from "../../errors.js";
 import type { IrModule } from "../../ir/ir.js";
 import { mangleClassRelease, mangleClassTrace } from "../mangle.js";
@@ -26,12 +30,11 @@ import { FN_ATTRS, cycleRootLines, retainBody } from "./shapes.js";
  * to switch on the id; wider unions test each arm's interval. */
 const CLASS_TAG_SWITCH_SPAN = 32;
 
-/** One arm's class ids: its class's preorder interval plus 1. */
+/** One arm's class ids: its class's membership intervals (preorder numbers) plus 1. */
 interface ArmIds {
   tag: number;
   className: string;
-  lo: number;
-  hi: number;
+  ranges: { lo: number; hi: number }[];
 }
 
 function armIds(
@@ -44,29 +47,36 @@ function armIds(
       throw new InternalCompilerError(
         `llvm emitter bug: class-union arm ${arm.className} keeps no class id`,
       );
-    return { tag: arm.tag, className: arm.className, lo: meta.pre + 1, hi: meta.post + 1 };
+    const membership = meta.membership.length > 0 ? meta.membership : [{ pre: meta.pre, post: meta.post }];
+    return { tag: arm.tag, className: arm.className, ranges: membership.map(({ pre, post }) => ({ lo: pre + 1, hi: post + 1 })) };
   });
   return { arms, first: classMeta.get(union.arms[0]!.className)! };
 }
 
 /** Lines that branch from the open block on the class id of the instance
- * `%o`: to `%a<tag>` for the arm holding it and to `missing` for none. */
+ * `%o`: to `%a<tag>` for the arm holding it and to `missing` for none. A
+ * class two arms hold goes to the first. */
 function armBranchLines(arms: readonly ArmIds[], first: LlClassMeta, missing: string): string[] {
   const lines = classIdLoadLines(first, "%o", "%id", "");
-  const span = Math.max(...arms.map((arm) => arm.hi)) - Math.min(...arms.map((arm) => arm.lo)) + 1;
+  const entries = arms.flatMap((arm) => arm.ranges.map((range, k) => ({ arm, range, name: k === 0 ? `${arm.tag}` : `${arm.tag}.${k}` })));
+  const span = Math.max(...entries.map(({ range }) => range.hi)) - Math.min(...entries.map(({ range }) => range.lo)) + 1;
   if (span <= CLASS_TAG_SWITCH_SPAN) {
-    const cases: string[] = [];
-    for (const arm of arms)
-      for (let id = arm.lo; id <= arm.hi; id++) cases.push(`i32 ${id}, label %a${arm.tag}`);
+    const cases: string[] = [], seen = new Set<number>();
+    for (const { arm, range } of entries)
+      for (let id = range.lo; id <= range.hi; id++) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        cases.push(`i32 ${id}, label %a${arm.tag}`);
+      }
     lines.push(`  switch i32 %id, label %${missing} [ ${cases.join(" ")} ]`);
     return lines;
   }
-  arms.forEach((arm, i) => {
-    const next = i + 1 < arms.length ? `n${arm.tag}` : missing;
+  entries.forEach(({ arm, range, name }, i) => {
+    const next = i + 1 < entries.length ? `n${name}` : missing;
     lines.push(
-      `  %r${arm.tag} = sub i32 %id, ${arm.lo}`,
-      `  %in${arm.tag} = icmp ult i32 %r${arm.tag}, ${arm.hi - arm.lo + 1}`,
-      `  br i1 %in${arm.tag}, label %a${arm.tag}, label %${next}`,
+      `  %r${name} = sub i32 %id, ${range.lo}`,
+      `  %in${name} = icmp ult i32 %r${name}, ${range.hi - range.lo + 1}`,
+      `  br i1 %in${name}, label %a${arm.tag}, label %${next}`,
     );
     if (next !== missing) lines.push(`${next}:`);
   });

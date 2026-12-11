@@ -14,6 +14,11 @@
 //   --keep          keep the generated domain entries beside the fixtures after the run
 //   --summary-json F  also write the summary as JSON to F (scripts/gate.mjs reads it)
 //
+// Under a GNU make jobserver (MAKEFLAGS: make, cargo, a machine-wide pool; scripts/jobserver.mjs) every Node run of the
+// oracle phase and every worker's task takes a job slot first, so --jobs is the most at once and the jobserver may
+// allow fewer; without one, --jobs alone decides. The summary says how many ran at once at most and how long tasks
+// waited for a slot.
+//
 // What it does (the directives are gate.mjs's, judged by gate-check.mjs, the same code gate.mjs runs):
 //
 // 1. Node runs every selected fixture once, alone, for all lanes (the oracle; cached by content, gate-cache.mjs).
@@ -55,6 +60,7 @@ import { cache, cacheable, cacheRoot, closureHash, closureOwns, importClosure, o
 import { DOMAIN_NAMES, applySplits, cleanDomainEntries, domainInput, domainOf, optionsKeyOf, pinFor, pinnedAlone, planDomains, soloReason, splitFrames, syncCase, writeDomainEntry } from "./domain-plan.mjs";
 import { fixtureDirs, fixtureIndex, reportsDir } from "./fixture-dirs.mjs";
 import { rerunWithWasmFlags, wasmNodeArgs } from "./node-flags.mjs";
+import { jobserver, withJobSlot } from "../../scripts/jobserver.mjs";
 
 const started = performance.now();
 rerunWithWasmFlags();
@@ -187,13 +193,22 @@ async function coordinatorMain() {
   const provenanceBefore = compilerProvenance();
   const phases = {};
   const mark = (k, t0) => { phases[k] = Math.round(performance.now() - t0); };
-  console.log(`domain-gate: ${names.length} fixture${names.length === 1 ? "" : "s"} (${selectAll ? "--all" : [domainNames.length ? `domains ${domainNames.join(", ")}` : "", grep === null ? "" : `grep /${grep}/`, only.length ? `${only.length} named` : ""].filter(Boolean).join(", ")}), lanes ${lanes.map((l) => `${l.name}(${l.L.modes.join("+")})`).join(" ")}, ${jobs} jobs${solo ? ", every case alone" : `, domains of up to ${maxDomain}`}${noCache ? ", no cache" : ""}`);
+  // The jobserver, if this run has one: each oracle run and each task takes a slot (scripts/jobserver.mjs).
+  const slots = jobserver();
+  console.log(`domain-gate: ${names.length} fixture${names.length === 1 ? "" : "s"} (${selectAll ? "--all" : [domainNames.length ? `domains ${domainNames.join(", ")}` : "", grep === null ? "" : `grep /${grep}/`, only.length ? `${only.length} named` : ""].filter(Boolean).join(", ")}), lanes ${lanes.map((l) => `${l.name}(${l.L.modes.join("+")})`).join(" ")}, ${jobs} jobs${slots ? ` under the jobserver ${slots.auth}` : ""}${solo ? ", every case alone" : `, domains of up to ${maxDomain}`}${noCache ? ", no cache" : ""}`);
   cleanDomainEntries(fixtureDirs);
 
   // Workers start now (importing the compiler takes a moment) and wait for their batch.
   // Workers inherit the run's start: under --no-cache they read only results this run wrote.
   process.env.GATE_RUN_STARTED = String(Math.floor(Date.now() - performance.now() + started));
-  const pool = startPool(jobs, { noCache });
+  // Jobs (oracle runs, tasks) running at once, and the most there were.
+  const running = { now: 0, peak: 0 };
+  const job = (fn) => withJobSlot(slots, fn);
+  const counted = async (fn) => {
+    running.peak = Math.max(running.peak, ++running.now);
+    try { return await fn(); } finally { running.now--; }
+  };
+  const pool = startPool(jobs, { noCache, job, counted });
 
   // 1. Oracles: every fixture some lane runs, once.
   let t0 = performance.now();
@@ -205,7 +220,7 @@ async function coordinatorMain() {
     const file = fixtureFile(n), opts = { env: worldEnvOf(src.get(n)), cwd: path.dirname(file), nodeArgs: jsxArgs(src.get(n)) };
     const key = oracleCache.key(oracleKey(file, opts));
     let r = oracleCache.get(key);
-    if (!r) { oracleSpawns++; r = await runNodeAsync([file], opts); if (cacheable(r)) oracleCache.put(key, r); }
+    if (!r) { oracleSpawns++; r = await job(() => counted(() => runNodeAsync([file], opts))); if (cacheable(r)) oracleCache.put(key, r); }
     oracles.set(n, r);
   });
   mark("oracles", t0);
@@ -421,11 +436,13 @@ async function coordinatorMain() {
   console.log(`caches: oracle ${oracleCache.stats.hits} hit/${oracleCache.stats.misses} miss (${oracleSpawns} Node runs)${c ? `, ${c}` : ""}${noCache ? " (reads off: --no-cache)" : ""}`);
   console.log(`work: ${stats.domainsRun} domain programs (${stats.domainCompiles} compiles), ${stats.soloRuns} cases alone, ${stats.interactions} interactions; compile ${Math.round(stats.compileMs / 1000)} s, run ${Math.round(stats.runMs / 1000)} s, oracle ${Math.round(stats.oracleMs / 1000)} s (summed over ${jobs} workers)`);
   console.log(`phases (s): oracles ${(phases.oracles / 1000).toFixed(1)}, plan ${(phases.plan / 1000).toFixed(1)}, tasks ${(phases.tasks / 1000).toFixed(1)}; wall ${(wallMs / 1000).toFixed(1)} on ${os.availableParallelism()} cores`);
+  const concurrency = { peak: running.peak, jobs, jobserver: slots ? { auth: slots.auth, waits: slots.stats.waits, waitedMs: Math.round(slots.stats.waitedMs) } : null };
+  console.log(`jobs at once: at most ${running.peak} of ${jobs}${slots ? `; jobserver ${slots.auth}: ${slots.stats.waits} waits for a slot, ${(slots.stats.waitedMs / 1000).toFixed(1)} s waited in all` : " (no jobserver)"}`);
   if (summaryJson) {
     const caches = { oracle: { ...oracleCache.stats }, ...Object.fromEntries(Object.entries(stats.cache).map(([k, v]) => [k === "oracle" ? "oracle-worker" : k, v])) };
     writeJson(summaryJson, {
       lanes: summary.map((s) => ({ lane: s.lane, count: s.count, inDomain: s.inDomain, domains: s.domains, alone: s.alone, aloneWhy: s.aloneWhy, sentAlone: s.sentAlone, receipt: s.receipt, failed: s.failed.map((f) => ({ name: f.name, why: line(f).replace(/^FAIL \S+\s+/, "") })) })),
-      notes, caches, noCache, phases, wallMs, jobs, cores: os.availableParallelism(),
+      notes, caches, noCache, phases, wallMs, jobs, cores: os.availableParallelism(), concurrency,
       work: { domainsRun: stats.domainsRun, domainCompiles: stats.domainCompiles, soloRuns: stats.soloRuns, interactions: stats.interactions, compileMs: stats.compileMs, runMs: stats.runMs, oracleMs: stats.oracleMs, oracleSpawns },
       ...(changed.length ? { unsuccessful: `compiler changed during the run (${changed.join(", ")})` } : {}),
     });
@@ -456,8 +473,9 @@ async function mapLimit(items, limit, fn) {
 }
 
 /** Workers that pull tasks: each answers one task at a time on its stdout. A worker that exits between tasks (it made
- * its share of programs) is replaced by a fresh one. */
-function startPool(n, { noCache }) {
+ * its share of programs) is replaced by a fresh one. `job` runs each task in a job slot (the jobserver's, when the run
+ * has one): a worker takes its next task once it has a slot. `counted` counts the tasks running. */
+function startPool(n, { noCache, job, counted }) {
   const stallMs = Number(process.env.GATE_STALL_MS ?? 600000);
   let initMsg = null;
   const spawnWorker = (i) => {
@@ -503,16 +521,24 @@ function startPool(n, { noCache }) {
     async drain(queue, onResult) {
       await Promise.all(workers.map(async (_, i) => {
         for (;;) {
-          const task = queue.shift();
-          if (!task) {
+          if (!queue.length) {
             // Another worker may still add tasks (a domain's cases sent alone): wait while any is busy.
             if (workers.some((x) => x.busy)) { await new Promise((r) => setTimeout(r, 50)); continue; }
             return;
           }
-          const w = await live(i);
-          w.busy = task;
-          const res = await send(w, task);
-          w.busy = null;
+          // The slot first, then the task: a worker waiting for a slot holds none (another may take it, or have
+          // taken the last task by then).
+          let task = null, w = null;
+          const res = await job(async () => {
+            task = queue.shift();
+            if (!task) return null;
+            return counted(async () => {
+              w = await live(i);
+              w.busy = task;
+              try { return await send(w, task); } finally { w.busy = null; }
+            });
+          });
+          if (!task) continue;
           if (res.error) {
             // A lost worker fails what it held; a fresh one takes the next task.
             if (task.op === "solos") onResult(task, { items: task.names.map((name) => ({ name, ok: false, builds: [{ mode: "all", ok: false, why: res.error }] })) });

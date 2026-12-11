@@ -4,10 +4,6 @@ import type { ReactContext as PortReactContext, ReactNode as PortReactNode, Reac
 import type { ReactElement as PortReactElement } from './shared/ReactElementType';
 
 declare global {
-  // V8's stack trace hook (React swaps it while describing component frames).
-  interface ErrorConstructor {
-    prepareStackTrace?: (error: Error, structuredStackTrace: unknown[]) => unknown;
-  }
   // Network Information API (Chromium only).
   interface Navigator {
     readonly connection?: { readonly downlink?: number | null };

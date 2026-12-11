@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's receivers: receiver reads, and the analyses that decide when calls, receivers and returns borrow. */
 import { inlineFieldTail } from "./inline-arrays.js";
 import type { LlEmitter } from "./emitter.js";
@@ -65,6 +66,7 @@ export function emitReadReceiver(emitter: LlEmitter, e: IrExpr): LlValue {
     return lent;
   }
   if (e.kind === "varRef") {
+    if (emitter.numberLocals.has(e.localId)) return emitter.emitExpr(e);
     emitter.materializeSplitLocal(e.localId);
     const binding = emitter.binding(e.localId);
     if (binding.kind === "boxed") {
@@ -300,7 +302,7 @@ export function canBorrowCallArgument(emitter: LlEmitter, value: IrExpr): boolea
   // An optional chain's bound receiver stays unchanged until its body
   // finishes (see emitReadReceiver).
   if (value.kind === "chainRecv") return emitter.chainSlots.has(value.id);
-  if (value.kind !== "varRef") return false;
+  if (value.kind !== "varRef" || emitter.numberLocals.has(value.localId)) return false;
   const binding = emitter.binding(value.localId);
   // A module constant owns its value for the rest of the program.
   if (binding.kind === "global") return emitter.stableGlobals.has(value.localId);
@@ -324,6 +326,7 @@ export function canBorrowReceiver(emitter: LlEmitter, e: IrExpr): boolean {
     case "chainRecv":
       return emitter.chainSlots.has(e.id);
     case "varRef": {
+      if (emitter.numberLocals.has(e.localId)) return false;
       const binding = emitter.binding(e.localId);
       return (
         binding.kind !== "boxed" ||

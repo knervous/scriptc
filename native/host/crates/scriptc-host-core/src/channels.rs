@@ -78,6 +78,14 @@ pub fn structured_clone(v: &Value) -> Result<Value, String> {
     Ok(clone_in(&clone_at(v, 0, "structuredClone")?))
 }
 
+/// The own fields of an instance of one of the program's classes, or a copy of a plain object or array of the program's,
+/// as a host object counted once for the caller.
+pub(crate) fn program_fields(id: u64) -> Option<u64> {
+    let mut fields = crate::abi::HostVal::UNDEFINED;
+    // SAFETY: the runtime's own value by the id it gave it, and it answers an object.
+    unsafe { scr_host_program_fields(id, &mut fields) }.then_some(fields.r#ref)
+}
+
 fn clone_at(v: &Value, depth: usize, api: &str) -> Result<Cloned, String> {
     if depth > CLONE_DEPTH {
         return Err(format!("Failed to execute '{api}': the value is too deeply nested (or cyclic) to be cloned."));
@@ -90,18 +98,13 @@ fn clone_at(v: &Value, depth: usize, api: &str) -> Result<Cloned, String> {
         Value::Str(s) => Cloned::Str(s.clone()),
         Value::BigInt(b) => Cloned::BigInt(b.clone()),
         Value::Closure(_) => return Err(not_cloneable(api, "a function")),
-        Value::Program(id) if values::program_bytes(*id).is_some() => Cloned::Bytes(values::U8, values::source_bytes(v).unwrap_or_default()),
-        // An instance of one of the program's classes: a plain object with its own fields, as browsers clone one.
+        Value::Program(id) if values::program_bytes(*id).is_some() => Cloned::Bytes(values::BUFFER, values::source_bytes(v).unwrap_or_default()),
+        // An instance of one of the program's classes: a plain object with its own fields, as browsers clone one. A plain
+        // object or array of the program's (one written to a page member) clones as its copy.
         Value::Program(id) => {
-            let mut fields = crate::abi::HostVal::UNDEFINED;
-            // SAFETY: the runtime's own value by the id it gave it; the answer's count is released below.
-            if !unsafe { scr_host_program_fields(*id, &mut fields) } {
-                return Err(not_cloneable(api, "a compiled object"));
-            }
-            // SAFETY: the object the call above made.
-            let plain = unsafe { crate::abi::value_from_wire(&fields) };
-            let cloned = clone_at(&plain, depth + 1, api);
-            objects::release(fields.r#ref);
+            let fields = program_fields(*id).ok_or_else(|| not_cloneable(api, "a compiled object"))?;
+            let cloned = clone_at(&Value::Object(fields), depth + 1, api);
+            objects::release(fields);
             cloned?
         }
         Value::Object(r) => {
@@ -147,6 +150,7 @@ pub fn clone_in(c: &Cloned) -> Value {
         Cloned::Number(n) => Value::Number(*n),
         Cloned::Str(s) => Value::Str(s.clone()),
         Cloned::BigInt(b) => Value::BigInt(b.clone()),
+        Cloned::Bytes(values::BUFFER, data) => values::new_array_buffer(data.clone()),
         Cloned::Bytes(elem, data) => values::new_bytes(*elem, data.clone()),
         Cloned::Array(items) => {
             let items: Vec<Value> = items.iter().map(clone_in).collect();
@@ -280,6 +284,8 @@ struct Port {
     /// Started (`start()`, or an `onmessage` set): messages are delivered; before that they wait here.
     started: bool,
     waiting: VecDeque<Cloned>,
+    /// The program let go of the port's object: it lives on only while the platform keeps it ([`port_freed`]).
+    orphan: bool,
 }
 
 enum Task {
@@ -304,8 +310,8 @@ pub fn new_channel() -> (u32, u32) {
         let mut p = p.borrow_mut();
         let a = p.len() as u32;
         let b = a + 1;
-        p.push(Some(Port { receiver: Receiver::default(), other: Some(b), started: false, waiting: VecDeque::new() }));
-        p.push(Some(Port { receiver: Receiver::default(), other: Some(a), started: false, waiting: VecDeque::new() }));
+        p.push(Some(Port { receiver: Receiver::default(), other: Some(b), started: false, waiting: VecDeque::new(), orphan: false }));
+        p.push(Some(Port { receiver: Receiver::default(), other: Some(a), started: false, waiting: VecDeque::new(), orphan: false }));
         (a, b)
     })
 }
@@ -378,9 +384,11 @@ pub fn port_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String> {
                 p.other.take()
             })
             .flatten();
-            // Disentangled: the other side's posts go nowhere from now on.
+            // Disentangled: the other side's posts go nowhere from now on. An other side the program let go of can
+            // receive nothing more: it goes once its queued messages are delivered.
             if let Some(o) = other {
                 with_port(o, |p| p.other = None);
+                settle_port(o);
             }
             Ok(Value::Undefined)
         }
@@ -396,8 +404,28 @@ pub fn port_call(id: u32, name: &str, args: &[Value]) -> Result<Value, String> {
     }
 }
 
-/// The program let go of a port's object: it closes, and its entry goes.
+/// The program let go of a port's object. A started port with a handler, entangled with a port the program still
+/// holds, stays: HTML does not collect such a port while its partner lives, so the partner's posts still reach the
+/// handler (React's scheduler keeps only `channel.port2` and sets `channel.port1.onmessage`; closed here, its work
+/// never ran and the page never rendered). Otherwise it closes, and its entry goes once its queued messages are
+/// delivered.
 pub fn port_freed(id: u32) {
+    with_port(id, |p| p.orphan = true);
+    settle_port(id);
+}
+
+/// An orphaned port ([`port_freed`]) goes once nothing can reach its handler any more: not started or no handler, or
+/// no partner the program holds, and none of its messages queued. Closing it disentangles its partner, which then
+/// settles the same way (two ports the program let go of both go).
+fn settle_port(id: u32) {
+    let Some((orphan, other, live)) = with_port(id, |p| (p.orphan, p.other, p.started && !p.receiver.closed && !p.receiver.handlers().is_empty())) else { return };
+    if !orphan {
+        return;
+    }
+    let partner_held = other.and_then(|o| with_port(o, |q| !q.orphan)).unwrap_or(false);
+    if live && (partner_held || TASKS.with(|t| t.borrow().iter().any(|task| matches!(task, Task::Port(p, _) if *p == id)))) {
+        return;
+    }
     let _ = port_call(id, "close", &[]);
     PORTS.with(|p| {
         if let Some(slot) = p.borrow_mut().get_mut(id as usize) {
@@ -534,8 +562,12 @@ fn unregister(id: u32) {
     REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !(r.thread == me && r.id == id));
 }
 
-/// The program let go of a channel's object: it closes, and its entry goes.
+/// The program let go of a channel's object: it closes, and its entry goes. One with a handler that was not closed
+/// stays (HTML does not collect it while it has `message` listeners): other channels' posts of its name still reach it.
 pub fn broadcast_freed(id: u32) {
+    if with_broadcast(id, |(_, r)| !r.closed && !r.handlers().is_empty()) == Some(true) {
+        return;
+    }
     with_broadcast(id, |(_, r)| r.close());
     unregister(id);
     BROADCASTS.with(|b| {
@@ -596,13 +628,21 @@ pub fn run() -> bool {
             let _ = values::set(e, "origin", Value::Str(origin));
             let _ = values::set(e, "lastEventId", Value::Str(String::new()));
         }
+        let mut threw = false;
         for h in handlers {
             crate::abi::closure_retain(h);
-            let threw = crate::abi::call_closure(h, std::slice::from_ref(&event)).is_err();
+            threw = crate::abi::call_closure(h, std::slice::from_ref(&event)).is_err();
             crate::abi::closure_release(h);
             if threw {
-                return true;
+                break;
             }
+        }
+        // An orphaned port whose partner went goes once its last queued message is delivered.
+        if let Task::Port(id, _) = task {
+            settle_port(id);
+        }
+        if threw {
+            return true;
         }
         drop(_op);
         values::run_jobs();

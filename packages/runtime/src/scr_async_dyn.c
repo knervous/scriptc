@@ -3192,9 +3192,25 @@ static void scr_dyn_promise_inspect(const ScrPromise *p, bool *pending, bool *re
   *value = *pending ? NULL : scr_promise_reason_dyn(p);
 }
 
+/* A boxed promise's own-property table (+1), on the identity every box of
+ * the promise shares; created when `create`, NULL when it has none. */
+static void scr_dyn_promise_props_release(void *props) { scr_dyn_release((ScrDyn *)props); }
+
+static ScrDyn *scr_dyn_promise_props(const ScrDyn *d, bool create) {
+  void **slot = scr_promise_props_slot(d->v.promise, create);
+  if (!slot) return NULL;
+  if (!*slot) {
+    if (!create) return NULL;
+    scr_promise_props_release_fn = scr_dyn_promise_props_release;
+    *slot = scr_dyn_new_obj_null_proto();
+  }
+  return scr_dyn_retain((ScrDyn *)*slot);
+}
+
 ScrDyn *scr_dyn_new_promise(ScrPromise *p) {
   scr_dyn_promise_identity_fn = scr_promise_identity_equal;
   scr_dyn_promise_member_fn = scr_dyn_promise_member;
+  scr_dyn_promise_props_fn = scr_dyn_promise_props;
   scr_promise_inspect_dyn_fn = scr_dyn_promise_inspect;
   ScrDyn *d = scr_dyn_alloc_promise(scr_promise_release);
   d->v.promise = scr_promise_retain(p);
@@ -3213,6 +3229,7 @@ ScrDyn *scr_dyn_new_promise_adapting(ScrPromise *src,
   scr_promise_share_identity(dst, src);
   scr_dyn_promise_identity_fn = scr_promise_identity_equal;
   scr_dyn_promise_member_fn = scr_dyn_promise_member;
+  scr_dyn_promise_props_fn = scr_dyn_promise_props;
   scr_promise_inspect_dyn_fn = scr_dyn_promise_inspect;
   scr_promise_race_add(dst, src, adapt);
   ScrDyn *d = scr_dyn_alloc_promise(scr_promise_release);

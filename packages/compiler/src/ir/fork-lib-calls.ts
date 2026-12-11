@@ -85,6 +85,12 @@ export function widenedForkLibCallResult(e: LibCallExpr, upstream: IrType): IrTy
 /** The `length` Node's filesystem callback functions carry (`fs.readFile.length` is 3), as upstream's frontend
  * passes it to fs.callbackValue (frontend/lowering/surfaces.ts). */
 const FS_CALLBACK_VALUE_LENGTHS: Readonly<Record<string, number | undefined>> = {
+  // The synchronous forms a program takes as values without a value contract of their own (stubborn-fs's
+  // attemptifySync(fs.mkdirSync)): the runtime serves them with their callback form's work.
+  accessSync: 2, appendFileSync: 3, copyFileSync: 3, cpSync: 3, ftruncateSync: 1, futimesSync: 3, globSync: 2,
+  lstatSync: 1, lutimesSync: 3, mkdirSync: 2, mkdtempSync: 2, openSync: 3, readdirSync: 2, readFileSync: 2,
+  readSync: 5, realpathSync: 2, rmdirSync: 2, rmSync: 2, statSync: 1, truncateSync: 2, utimesSync: 3,
+  writeFileSync: 3, writeSync: 5,
   access: 3,
   cp: 4,
   copyFile: 4,

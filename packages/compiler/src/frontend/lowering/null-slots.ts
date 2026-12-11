@@ -3,13 +3,22 @@ import type { IrType } from "../../ir/ir.js";
 import { isJsSourceFile } from "../program.js";
 import { withUnitArm } from "../type-mapper.js";
 import type { Lowerer } from "./lowerer.js";
+import { isDoubtedLater } from "./asserted-variables.js";
+import { assertingNames, calledName, isAssertingCall } from "./generic-results.js";
+import { isTested } from "./expressions/tested.js";
 import { widePosition } from "./narrowing-stability.js";
 
 /* experimentalTsUntyped: fields, record members and parameters that hold null or undefined although their type has neither.
  *
  * `this.parent = null!` when a node leaves its tree, `new Node(null!)` for a sentinel: Node carries the null until something
  * uses it. Such a slot's type gets the null, which for a class, a record or a list is still one pointer; a read that needs
- * the declared type throws when the null is there. A parameter passes it on to the field it is stored in. */
+ * the declared type throws when the null is there. A parameter passes it on to the field it is stored in.
+ *
+ * `private ids!: string[]` passed on before its first assignment, to a method that tests its parameter
+ * (`if (!oldIds) oldIds = []`): that parameter holds undefined.
+ *
+ * `createNode({ element: undefined!, parent: null })` with `createNode(props) { return { ...props, children: [] }; }`: the
+ * spread copies the props' member into a record of another type, whose member of the same name holds it too. */
 
 type Unit = "nullT" | "undefinedT";
 /** The units each declared field and parameter holds. */
@@ -50,8 +59,41 @@ function declarationAt(lowerer: Lowerer, name: ts.Node): ts.Node | undefined {
   return symbol && lowerer.checker.valueDeclarationOf(symbol);
 }
 
+/** Every use of a parameter in its function's body. */
+function usesOf(lowerer: Lowerer, parameter: ts.ParameterDeclaration, use: (node: ts.Identifier) => void): void {
+  const name = parameter.name, body = (parameter.parent as ts.FunctionLikeDeclaration).body;
+  if (body && ts.isIdentifier(name)) ts.walkPreorder(body, (node) => {
+    if (ts.isIdentifier(node) && node.text === name.text && declarationAt(lowerer, node) === parameter) use(node);
+    return undefined;
+  });
+}
+
+/** The parameter in the methods that a call of its method can reach: those of the classes that implement its interface or
+ * extend its class. */
+function implementations(lowerer: Lowerer): (parameter: ts.ParameterDeclaration) => ts.ParameterDeclaration[] {
+  let methods: Map<string, ts.MethodDeclaration[]> | undefined;
+  return (parameter) => {
+    const method = parameter.parent!, owner = method.parent, { checker } = lowerer;
+    if (!ts.isMethodSignatureDeclaration(method) && !ts.isMethodDeclaration(method) || !owner || !ts.isInterfaceDeclaration(owner) && !ts.isClassDeclaration(owner) || !owner.name) return [];
+    if (!methods) {
+      methods = new Map();
+      for (const file of lowerer.program.getSourceFiles()) if (!file.isDeclarationFile && !isJsSourceFile(file)) ts.walkPreorder(file, (node) => {
+        if (!ts.isMethodDeclaration(node) || !node.body || !ts.isClassDeclaration(node.parent) || !node.parent.name) return undefined;
+        const name = node.name.getText(), known = methods!.get(name);
+        if (known) known.push(node); else methods!.set(name, [node]);
+        return undefined;
+      });
+    }
+    const index = method.parameters.indexOf(parameter as never), declared = checker.getTypeAtLocation(owner.name);
+    return (methods.get(method.name.getText()) ?? []).filter((found) => found !== method && checker.isTypeAssignableTo(checker.getTypeAtLocation((found.parent as ts.ClassDeclaration).name!), declared))
+      .flatMap((found) => found.parameters[index] && !found.parameters[index]!.dotDotDotToken ? [found.parameters[index]!] : []);
+  };
+}
+
+const mayBeUndefined = (type: ts.TypeNode): boolean => type.kind === ts.SyntaxKind.UndefinedKeyword || ts.isUnionTypeNode(type) && type.types.some(mayBeUndefined);
+
 function scan(lowerer: Lowerer): Held {
-  const held: Held = new Map();
+  const held: Held = new Map(), implementing = implementations(lowerer);
   const hold = (declaration: ts.Node | undefined, unit: Unit): void => {
     if (!declaration || declaration.getSourceFile().isDeclarationFile || 
         !ts.isPropertyDeclaration(declaration) && !ts.isPropertySignature(declaration) && !ts.isParameter(declaration)) return;
@@ -59,12 +101,8 @@ function scan(lowerer: Lowerer): Held {
     if (units.has(unit)) return;
     held.set(declaration, units.add(unit));
     if (!ts.isParameter(declaration)) return;
-    const name = declaration.name, body = (declaration.parent as ts.FunctionLikeDeclaration).body;
-    if (!body || !ts.isIdentifier(name)) return;
-    ts.walkPreorder(body, (node) => {
-      if (ts.isIdentifier(node) && node.text === name.text && declarationAt(lowerer, node) === declaration) hold(destinationOf(lowerer, node), unit);
-      return undefined;
-    });
+    for (const same of implementing(declaration)) hold(same, unit);
+    usesOf(lowerer, declaration, (node) => hold(destinationOf(lowerer, node), unit));
   };
   for (const file of lowerer.program.getSourceFiles()) {
     if (file.isDeclarationFile || isJsSourceFile(file) || !ASSERTED.test(file.text)) continue;
@@ -74,6 +112,70 @@ function scan(lowerer: Lowerer): Held {
       if (unit) hold(destinationOf(lowerer, node), unit);
       return undefined;
     });
+  }
+  // `this.delay = settings.getValue<number>("delay")`: a missing setting (generic-results.ts).
+  const own = lowerer.program.getSourceFiles().filter((file) => !file.isDeclarationFile && !isJsSourceFile(file)), names = assertingNames(own);
+  if (names.size > 0) for (const file of own) ts.walkPreorder(file, (node) => {
+    if (!ts.isCallExpression(node) || !names.has(calledName(node) ?? "") || ts.isExpressionStatement(node.parent)) return undefined;
+    const to = destinationOf(lowerer, node);
+    if (to && isAssertingCall(lowerer, node)) hold(to, "undefinedT");
+    return undefined;
+  });
+  // `accept(kind?: Kind): boolean;` over `accept(kind: Kind, value?: boolean) { if (kind === undefined ...`: what an overload
+  // lets the caller leave out, the implementation gets.
+  for (const file of own) ts.walkPreorder(file, (node) => {
+    if (!ts.isMethodDeclaration(node) && !ts.isFunctionDeclaration(node) || node.body || !node.name || !node.parameters.some((p) => p.questionToken || p.type && mayBeUndefined(p.type))) return undefined;
+    const symbol = lowerer.checker.getSymbolAtLocation(node.name), body = symbol && lowerer.checker.declarationsOf(symbol).find((d) => (ts.isMethodDeclaration(d) || ts.isFunctionDeclaration(d)) && d.body !== undefined) as ts.MethodDeclaration | undefined;
+    node.parameters.forEach((p, i) => {
+      const to = body?.parameters[i];
+      if (to && (p.questionToken || p.type && mayBeUndefined(p.type)) && !to.questionToken && !to.initializer && !to.dotDotDotToken && to.type && !mayBeUndefined(to.type) &&
+          (lowerer.checker.getTypeAtLocation(to.name).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0) hold(to, "undefinedT");
+    });
+    return undefined;
+  });
+  // A field declared with ! that is passed on.
+  const tested = (parameter: ts.ParameterDeclaration): boolean => {
+    let found = false;
+    usesOf(lowerer, parameter, (node) => { found ||= isTested(node); });
+    return found;
+  };
+  for (const file of lowerer.program.getSourceFiles()) {
+    if (file.isDeclarationFile || isJsSourceFile(file) || !/\w!\s*:/.test(file.text)) continue;
+    const fields = new Set<string>();
+    ts.walkPreorder(file, (node) => {
+      if (ts.isPropertyDeclaration(node) && node.postfixToken?.kind === ts.SyntaxKind.ExclamationToken && ts.isIdentifier(node.name)) fields.add(node.name.text);
+      return undefined;
+    });
+    if (fields.size > 0) ts.walkPreorder(file, (node) => {
+      if (!ts.isPropertyAccessExpression(node) || node.expression.kind !== ts.SyntaxKind.ThisKeyword || !fields.has(node.name.text)) return undefined;
+      const field = declarationAt(lowerer, node.name), to = field && ts.isPropertyDeclaration(field) && field.postfixToken?.kind === ts.SyntaxKind.ExclamationToken ? destinationOf(lowerer, node) : undefined;
+      if (to && ts.isParameter(to) && [to, ...implementing(to)].some(tested)) hold(to, "undefinedT");
+      return undefined;
+    });
+  }
+  // `{ ...props, children: [] }` in a literal of another record type: each member the spread copies holds what the same
+  // member of the spread value holds. Pairs of members first, then the units along them until nothing changes (one spread
+  // can feed another).
+  if (held.size > 0) {
+    const { checker } = lowerer, pairs: [ts.Node, ts.Node][] = [];
+    const member = (node: ts.Node | undefined): node is ts.Node => node !== undefined && (ts.isPropertyDeclaration(node) || ts.isPropertySignature(node)) && !node.getSourceFile().isDeclarationFile;
+    for (const file of own) if (file.text.includes("...")) ts.walkPreorder(file, (node) => {
+      if (!ts.isSpreadAssignment(node)) return undefined;
+      const to = checker.getContextualType(node.parent as ts.ObjectLiteralExpression);
+      if (to) for (const copied of checker.getPropertiesOfType(checker.getTypeAtLocation(node.expression))) {
+        const source = checker.valueDeclarationOf(copied), target = checker.getPropertyOfType(to, copied.name), into = target && checker.valueDeclarationOf(target);
+        if (member(source) && member(into) && source !== into) pairs.push([source, into]);
+      }
+      return undefined;
+    });
+    for (let changed = pairs.length > 0; changed;) {
+      changed = false;
+      for (const [source, into] of pairs) for (const unit of held.get(source) ?? []) {
+        if (held.get(into)?.has(unit)) continue;
+        hold(into, unit);
+        changed ||= held.get(into)?.has(unit) === true;
+      }
+    }
   }
   return held;
 }
@@ -99,6 +201,12 @@ export function withHeldMember(lowerer: Lowerer, member: ts.Symbol, type: IrType
   return tableOf(lowerer).size > 0 ? withUnitsOf(lowerer, lowerer.checker.valueDeclarationOf(member), type) : type;
 }
 
+/** Whether the value of `node` goes to a slot that holds undefined past its declared type. */
+export function goesToHeldSlot(lowerer: Lowerer, node: ts.Node): boolean {
+  const table = tableOf(lowerer), to = table.size > 0 ? destinationOf(lowerer, node) : undefined;
+  return to !== undefined && table.get(to)?.has("undefinedT") === true;
+}
+
 /** What a read of such a slot may be: `raw` where the stored value itself is tested or stored in a slot that holds the same,
  * `checked` where its declared type is needed. Null for a read of any other slot. */
 export function heldRead(lowerer: Lowerer, node: ts.Node): "raw" | "checked" | null {
@@ -106,5 +214,5 @@ export function heldRead(lowerer: Lowerer, node: ts.Node): "raw" | "checked" | n
   const declaration = table.size > 0 && name ? declarationAt(lowerer, name) : undefined, units = declaration && table.get(declaration);
   if (!units) return null;
   const position = widePosition(node as ts.Expression), stored = table.get(destinationOf(lowerer, node) ?? node);
-  return position === "test" || position === "chain" || stored && [...units].every((unit) => stored.has(unit)) ? "raw" : "checked";
+  return position === "test" || position === "chain" || stored && [...units].every((unit) => stored.has(unit)) || isDoubtedLater(lowerer, node as ts.Expression) ? "raw" : "checked";
 }

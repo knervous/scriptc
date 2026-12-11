@@ -344,7 +344,8 @@ pub fn blob_has_method(name: &str) -> bool {
 /// A Blob's reads: arrayBuffer, bytes and text as promises, stream() a fresh stream of its bytes, slice() a Blob.
 pub fn blob_call(b: &Blob, name: &str, args: &[Value]) -> Result<Value, String> {
     Ok(match name {
-        "arrayBuffer" | "bytes" => resolved(values::new_bytes(values::U8, b.bytes.to_vec())),
+        "arrayBuffer" => resolved(values::new_array_buffer(b.bytes.to_vec())),
+        "bytes" => resolved(values::new_bytes(values::U8, b.bytes.to_vec())),
         "text" => resolved(Value::Str(String::from_utf8_lossy(&b.bytes).into_owned())),
         "stream" => objects::new_byte_stream(ByteStream::new(BodyBytes::Ready(b.bytes.to_vec()), false)),
         "slice" => {

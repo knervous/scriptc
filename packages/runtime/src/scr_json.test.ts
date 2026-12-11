@@ -68,6 +68,19 @@ test.each([false, true])(
         expect(result.stdout).toBe("checked storage and weak metadata lifetime checks passed\n");
         expect(result.stderr).toBe("");
       }
+      // SCR_CYCLE_LOG=1: the growing structure's full pass, asked for by the growth rule from a release.
+      const logged = await exec(binary, [], {
+        env: { ...process.env, SCR_CYCLE_LOG: "1", ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1", UBSAN_OPTIONS: "halt_on_error=1" },
+      });
+      expect(logged.stdout).toBe("checked storage and weak metadata lifetime checks passed\n");
+      expect(logged.stderr).toMatch(/^scriptw collector [0-9a-f]{4}: full pass \(growth, at a release\) \d+\.\d ms: \d+ live before, \d+ after, \d+ candidates at the level, \d+ freed$/m);
+      // A judging run of the weak entries of 1 ms or more has a line of its own (the checks build with sanitizers,
+      // so whether one takes that long is the machine's), which says when a sample stopped at its budget.
+      const weakLine =
+        /^scriptw weak entries: judged (all|a sample) in \d+\.\d ms: \d+ entries, \d+ objects walked, \d+ ended, \d+ reclaimed of \d+ grown, heap \d+(, the sample stopped at its budget)?$/;
+      expect(
+        logged.stderr.split("\n").filter((line) => line && !/^scriptw collector [0-9a-f]{4}: /.test(line) && !weakLine.test(line)),
+      ).toEqual([]);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

@@ -232,7 +232,7 @@ static void scr_enable_utf8_console_output(void) {
 }
 #endif
 
-void scr_runtime_abi_v5203(void) {}
+void scr_runtime_abi_v5219(void) {}
 
 static void scr_init_process(void) {
 #ifdef SCR_WORKERS

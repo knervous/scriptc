@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { cacheRootDir, ensurePrivateCacheRoot, fileExists, pruneCache } from "../build-cache.js";
+import { buildCacheDirConfigured, cacheRootDir, ensurePrivateCacheRoot, fileExists, pruneCache } from "../build-cache.js";
 import { type CcDriver, targetPlatform, resolveCc } from "./driver.js";
 import { clearCcCaches } from "./runtime-objects.js";
 import { compileCInternal } from "./executable.js";
@@ -48,7 +48,7 @@ export async function warmNativeCaches(
       "the native build cache is disabled (unset SCRIPTC_NO_CACHE and use a non-empty SCRIPTC_CACHE_DIR)",
     );
   }
-  await ensurePrivateCacheRoot(cacheRoot, process.env["SCRIPTC_CACHE_DIR"] === undefined);
+  await ensurePrivateCacheRoot(cacheRoot, !buildCacheDirConfigured());
   const known = new Set<NativeCacheWarmProfile>(["runtime", "tls", "dynamic"]);
   for (const profile of options.profiles ?? []) {
     if (!known.has(profile)) throw new Error(`unknown native cache warm profile '${profile}'`);

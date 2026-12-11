@@ -18,7 +18,7 @@ The compiler already has the pieces, as separate experiments:
 - **Class-site recording** (`experimentalClassSites: "record:<table>"`). The compiled module itself counts each untyped
   member site's receiver classes, and `benchmarks/3d/class-sites.mjs` turns a run into a profile.
 - **Checked JSDoc** (`experimentalCheckedJsdoc`). A typed clone of a JS function, with an entry check, when its
-  primitive parameters are declared.
+  primitive or class parameters are declared (a class parameter's check is one subtype test).
 - **Number shadows** (`experimentalNumberShadows`) and speculative JS types (`SCRIPTC_JS_SPECULATIVE_TYPES`).
 
 What's missing is one pipeline that records any program, merges runs, feeds every consumer, and adapts.
@@ -63,6 +63,11 @@ generation (compile option `onLowered`), so it costs no second compile: 121 ms a
   which packages project-gen last ran over.
 - `project-gen --dry-run` prints the counts and writes nothing.
 - A native executable restored from the build cache lowers nothing, so it is not checked.
+
+**Unused classes** (`profile/unused-classes.ts`). `<out>/unused-classes.json` lists the classes of the packages compiled
+in that the run neither made nor called, largest first, as entries for an intrinsics manifest's `leaveOut`
+(docs/intrinsics.md). A run shows what ran, not what can run, so nothing is left out by itself. Only classes with a
+compiled constructor and 4 KB of source or more are listed. A package run (`project-gen <package>`) lists none.
 
 **Published types** (`profile/published-types.ts`, `migrate/published-rules.ts`). For each package compiled in, the types
 it publishes are compared with what the run saw. `<out>/types.json` has the result.
@@ -119,7 +124,15 @@ export (`__prof_dump`), and the compiler writes a site table beside the record b
 - **Coverage:** each function entry and branch arm reached (one bit per arm). This steers exploration.
 - **Value kinds:** at untyped parameters, returns, and the operands of arithmetic, comparison and bitwise operators:
   int32, number, string, boolean, null, undefined, function (which closure site made it), object (class, or plain-object
-  layout as its own keys), array (element kinds), other.
+  layout as its own keys), array (element kinds), other. A list is a list of numbers, a list of such lists, an empty
+  list (which fits either; the decision joins it to what the site saw otherwise), or else an array. The elements are
+  read in place, so a list stored as numbers stays so.
+- **Locals:** the values stored into each untyped local variable, and into each one that holds a list (`const xs = []`
+  in JavaScript holds an `any[]`): one site per variable. A list filled by `push` after an empty start is seen empty;
+  the typed rules on a TypeScript copy type it from what is pushed.
+- **A test file as the entry:** its `node:test` import takes a small runner in the record build: `test()` and `it()`
+  run in order once the modules have loaded, a failure is printed, `describe()` runs its body. So a module's own tests
+  drive its run. The test file's own sites are not profiled (the import moved its offsets).
 - **Member sites:** receiver class or layout per untyped property read, write and method call (the class-site
   recording, folded in).
 - **Closures:** per closure creation site, the kinds of the captured variables when the closure runs, and which call
@@ -162,8 +175,8 @@ Observations merge across runs by site with counts. Translation, per site:
 Consumers:
 
 - member sites: layout and class guards (site profiles, class sites);
-- parameters monomorphic in a primitive: typed clones with an entry check (checked JSDoc's machinery, fed by the
-  profile);
+- parameters monomorphic in a primitive or a class: typed clones with an entry check (checked JSDoc's machinery, fed
+  by the profile);
 - arithmetic: number shadows seeded where operands were always numbers;
 - closures: typed clones of callbacks whose parameters were monomorphic.
 
@@ -254,6 +267,30 @@ After the profile (steps 1–5 above):
      mirroring the project, with `<out>/overlay.json`. `scriptw build --profile <out>` reads a copy in place of its
      file only while the file still hashes as it did when the copy was made. A stale copy is ignored and reported.
      The sources are untouched.
+     A JavaScript module can have a TypeScript copy instead (`x.mts` for `x.mjs`, in `overlay.json` as `as`). The
+     build reads it as a file beside the module, and `./x.mjs` resolves to `./x.mts` first, so every importer takes
+     the copy without being changed.
+     The assistant makes such a copy of each JavaScript module of the program the run typed
+     (`profile/ts-copy.ts`), unless apply is `write`:
+     - The copy is the module as it is, with the run's types written in as annotations: parameters, results and
+       local variables that held one of number, string or boolean, a list of numbers (`number[]`) or a list of such
+       lists (`number[][]`). A list literal the run saw only empty, or did not reach, takes the list type of the
+       parameter it is handed to. A declaration file beside the module adds its number, string and boolean
+       parameters the run did not reach.
+     - Each is an assume edit, kept only where the program type-checks with it. The migration rules leave the copy
+       alone: a typed rule would take its types from the callers the run had (a test's literals, say).
+     - Where it adds no types the copy is checked as leniently as JavaScript (implicit `any`, unread declarations),
+       an empty `new Set()` or `new Map()` holds `any`, and an object literal that gains properties later is `any`.
+       A copy with other errors as it is leaves the module out, with the first error.
+     - A module with top-level `let` or `var` gets no copy.
+     - A list type stays inside the module: a typed list that untyped code holds throws when that code stores a
+       non-number in it, and a list an untyped caller hands to a typed parameter becomes typed for the caller too.
+       So a list is typed only where the module made it and it never leaves: not returned to, stored for or passed to
+       code outside (the typed arrays' `from` and Math's functions excepted). Exported functions' lists, and lists
+       read from their arguments, are typed only when every importer of the module is TypeScript. The report lists
+       each list type left out and why.
+     - `assistant.json` lists the copies, the types kept and dropped, the functions they type, and the modules left
+       out with the reason.
    - `write`: the kept edits go into the codebase itself, never the fences. A file with uncommitted changes, or one
      outside version control, is refused unless `allowDirty` (`--allow-dirty`). `<out>/applied.patch` records exactly
      what was written.

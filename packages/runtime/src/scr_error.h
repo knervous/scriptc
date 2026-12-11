@@ -320,6 +320,9 @@ bool scr_error_is(const void *obj);
 SCR_COLD void scr_throw_error(int kind, ScrStr *message);
 SCR_COLD void scr_throw_error_msg(int kind, const char *message, size_t len);
 SCR_COLD void scr_throw_error_named(ScrStr *name, ScrStr *message);
+/* The same with Node's string `code` stamped on it (a host Error's: node:sqlite's ERR_SQLITE_ERROR). Borrows code,
+ * which may be NULL; name and message move in. */
+SCR_COLD void scr_throw_error_named_code(ScrStr *name, ScrStr *message, ScrStr *code);
 /* A read of a declare-d const nothing defines: throws Node's catchable
  * ReferenceError "<name> is not defined". Borrows name; always throws. */
 SCR_COLD void scr_undef_global_read(ScrStr *name);

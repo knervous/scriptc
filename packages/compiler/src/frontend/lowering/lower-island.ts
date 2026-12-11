@@ -1,5 +1,5 @@
 import { readsUntypedResult } from "./js-untyped-results.js";
-import { nativeAnyEnabled, browserTarget, hostHandlesEnabled, nativeDyn, nativePageWithoutEngine } from "../browser-target.js";
+import { nativeAnyEnabled, browserTarget, llvmLaneTarget, hostHandlesEnabled, nativeDyn, nativePageWithoutEngine } from "../browser-target.js";
 import { importCallSpecifier } from "./import-call.js";
 import { dynCallArgs } from "./lower-calls.js";
 import { pageExitDeclared } from "./lower-exprs.js";
@@ -157,6 +157,22 @@ import {
     return (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "") === "postMessage";
   }
 
+  /** Native any on the native page lane: the value a member write gives a page object (`window.state = obj`,
+   * `el[key] = fiber`), which crosses by reference as untyped code's own writes do (the runtime's hi_dynjs_key_set): the
+   * member keeps the object itself, and reading it back answers it. A member the page owns reads a copy as data. And
+   * an operand of an equality with a page value. */
+  function isPageMemberWrite(node: ts.Node): boolean {
+    if (!nativePageWithoutEngine() || !nativeAnyEnabled()) return false;
+    const p = node.parent;
+    if (p === undefined || !ts.isBinaryExpression(p)) return false;
+    // An operand of an equality against a page value (`window.state === obj`) crosses the same way: a copy would never
+    // be the object the page holds.
+    const op = p.operatorToken.kind;
+    if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+        op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) return true;
+    return op === ts.SyntaxKind.EqualsToken && p.right === node && (ts.isPropertyAccessExpression(p.left) || ts.isElementAccessExpression(p.left));
+  }
+
   /** Native any on the native page lane: a typed object on its way to the page (a host function's argument, a property of a
    * page object, the console) as the value untyped code holds, so both take one route. The JSON route loses undefined,
    * functions and class instances. Null where the lane or the type keeps its own route. */
@@ -215,6 +231,11 @@ import {
 
   export function jsvalIn(lowerer: Lowerer, e: IrExpr, node: ts.Node): IrExpr {
     if (e.type.kind === "jsval") return e;
+    // A builtin module's namespace (native): its namespace object, as an untyped value (coerceToExpected's rule).
+    if (e.type.kind === "moduleNs" && e.type.moduleId.startsWith("builtin:") && llvmLaneTarget() && nativeDyn()) {
+      const value = lowerer.coerceToExpected(e, DYN);
+      if (value.type.kind === "dyn") return lowerer.coerceToExpected(value, JSVAL);
+    }
     // A compiled typed array is a view over the module memory, which the linked build shares: at a position that
     // admits only ArrayBuffer-backed views (Blob parts, TextDecoder, DecompressionStream writes) the page takes a
     // copy instead (a project decision, 2026-10-19); [AllowShared] positions (GPU writes) keep the view, zero-copy.
@@ -277,10 +298,10 @@ import {
       const p = node.parent;
       const callArg = p !== undefined && (ts.isCallExpression(p) || ts.isNewExpression(p)) && (p.arguments ?? []).includes(node as ts.Expression);
       const store = browserTarget() && nativeDyn() && !nativeAnyEnabled() && !callArg;
-      return { kind: "jsMarshal", value: e, type: JSVAL, ...(store ? { bufferStore: true as const } : {}), ...(isPostedMessage(node) ? { opaque: true as const } : {}), loc: e.loc };
+      return { kind: "jsMarshal", value: e, type: JSVAL, ...(store ? { bufferStore: true as const } : {}), ...(isPostedMessage(node) || isPageMemberWrite(node) ? { opaque: true as const } : {}), loc: e.loc };
     }
     const crossed = untypedForPage(lowerer, e);
-    if (crossed) return { kind: "jsMarshal", value: crossed, type: JSVAL, ...(isPostedMessage(node) ? { opaque: true as const } : {}), loc: e.loc };
+    if (crossed) return { kind: "jsMarshal", value: crossed, type: JSVAL, ...(isPostedMessage(node) || isPageMemberWrite(node) ? { opaque: true as const } : {}), loc: e.loc };
     // Closures cross INTO the island as host functions — THE package
     // callback pattern (`.action((a, b) => ...)`). Unannotated params stay
     // 'any' (contextual typing against package signatures) and pass through
@@ -350,6 +371,8 @@ import {
       if (lowerer.jsvalLiftable(e.type)) return lowerer.jsvalLiftExpr(e, e.loc);
       // Browser target: a compiled reference crosses as an opaque JS object.
       if (browserTarget() && isOpaqueCrossingType(e.type)) return { kind: "jsMarshal", value: e, type: JSVAL, opaque: true, loc: e.loc };
+      // Engine model: a class value by reference, as the page function standing for it (identity kept), which unwraps back to it.
+      if (browserTarget() && !nativeDyn() && e.type.kind === "classval") return { kind: "jsMarshal", value: e, type: JSVAL, loc: e.loc };
       // A nullable reference (`Entity | null`) crosses the same way, its absent arms as the page's own.
       if (browserTarget() && e.type.kind === "union") {
         const crossed = lowerer.nullableOpaqueIntoPage(e);
@@ -3685,7 +3708,8 @@ export function lowerStaticReadableStreamReaderCall(
           return { kind: "numLit", value: name === "max" ? -Infinity : Infinity, type: F64, loc };
         }
         const { stmts, args } = numberArgs();
-        let acc = args[0]!;
+        // (alone it is converted to a number all the same: a number slot that holds undefined answers NaN)
+        let acc: IrExpr = args.length === 1 && nativePageWithoutEngine() ? { kind: "libCall" as const, fn: "num.canon" as const, args, type: F64, loc } : args[0]!;
         for (let i = 1; i < args.length; i++) {
           acc = { kind: "libCall", fn: staticMath.fn, args: [acc, args[i]!], type: F64, loc };
         }

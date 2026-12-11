@@ -674,11 +674,17 @@ void scr_sa_free_foreign(void *p);
 #endif
 
 #if defined(SCR_THREAD_INSTANCES) && !defined(SCR_LIB)
-/* The emitted code's inline-cache tables, per thread in a thread-instanced
- * executable: on the calling thread's first use `*caches` (a thread-local
- * slot) gets a zeroed block of `size` bytes, pointing `before` bytes in.
- * The block goes with its thread. A no-op once the slot is set. */
-void scr_thread_caches(void **caches, size_t before, size_t size);
+/* What a program keeps per thread in a thread-instanced executable: its
+ * inline caches, module variables, function values and class objects
+ * (compiler: llvm/thread-block.ts). On the calling thread's first use
+ * `*block` (a thread-local slot) gets the block `image` describes
+ * (ScrThreadBlock, scr_fields.h), which goes with its thread. A no-op once
+ * the slot is set. */
+struct ScrThreadBlock;
+void scr_thread_block(char **block, const struct ScrThreadBlock *image);
+/* Releases the block's module variables, in the image's order, and what its
+ * function values and class objects hold. Doing so again does nothing. */
+void scr_thread_block_release(char **block, const struct ScrThreadBlock *image);
 #endif
 
 #if defined(SCR_MUSL) && !defined(SCR_LIB)

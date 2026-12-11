@@ -14,13 +14,32 @@ const dynRef = (id: string): IrExpr => ({ kind: "varRef", localId: id, type: DYN
 
 test("the clone fits only with its trusted parameters at scalar types and a return F's return holds", () => {
   const f = fn("f", [DYN, DYN], DYN);
-  expect(typedCloneFits(f, fn("f%t", [F64, DYN], F64), [0])).toBe(true);
-  expect(typedCloneFits(f, fn("f%t", [F64, STRING], DYN), [0, 1])).toBe(true);
+  expect(typedCloneFits(f, fn("f%t", [F64, DYN], F64), [0], ["number"])).toBe(true);
+  expect(typedCloneFits(f, fn("f%t", [F64, STRING], DYN), [0, 1], ["number", "string"])).toBe(true);
   // An untrusted parameter must stay what F takes; a non-scalar trusted parameter does not fit.
-  expect(typedCloneFits(f, fn("f%t", [F64, F64], F64), [0])).toBe(false);
-  expect(typedCloneFits(f, fn("f%t", [{ kind: "array", elem: F64 }, DYN], DYN), [0])).toBe(false);
+  expect(typedCloneFits(f, fn("f%t", [F64, F64], F64), [0], ["number"])).toBe(false);
+  expect(typedCloneFits(f, fn("f%t", [{ kind: "array", elem: F64 }, DYN], DYN), [0], ["number"])).toBe(false);
   // A void clone of a value-returning F would lose the value.
-  expect(typedCloneFits(f, fn("f%t", [F64, DYN], { kind: "void" }), [0])).toBe(false);
+  expect(typedCloneFits(f, fn("f%t", [F64, DYN], { kind: "void" }), [0], ["number"])).toBe(false);
+});
+
+test("a class parameter fits as an instance of its class, and only where its kind says class", () => {
+  const f = fn("f", [DYN, DYN], DYN), vec: IrType = { kind: "object", className: "Vec" };
+  expect(typedCloneFits(f, fn("f%t", [vec, DYN], DYN), [0], ["class"])).toBe(true);
+  // The clone may answer the instance where F answers it untyped.
+  expect(typedCloneFits(f, fn("f%t", [vec, DYN], vec), [0], ["class"])).toBe(true);
+  expect(typedCloneFits(f, fn("f%t", [vec, DYN], DYN), [0], ["number"])).toBe(false);
+  expect(typedCloneFits(f, fn("f%t", [F64, DYN], DYN), [0], ["class"])).toBe(false);
+});
+
+test("the entry check of a class parameter is one subtype test, and the clone takes the instance at its class", () => {
+  const vec: IrType = { kind: "object", className: "Vec" };
+  const f = fn("f", [DYN, DYN], DYN), clone = fn("f%t", [vec, F64], DYN);
+  const s = entryCheck(f, clone, [0, 1], ["class", "number"]) as Extract<IrFunction["body"][number], { kind: "if" }>;
+  expect(s.cond).toMatchObject({ kind: "logical", op: "&&",
+    left: { kind: "libCall", fn: "dyn.classInstanceOf", args: [{ localId: "p0" }, { kind: "strLit", value: "object:Vec" }] },
+    right: { kind: "dynTest", test: "number", value: { localId: "p1" } } });
+  expect(s.then).toMatchObject([{ kind: "return", value: { kind: "call", callee: "f%t", args: [{ kind: "dynCheck", type: vec }, { kind: "dynCheck", type: F64 }] } }]);
 });
 
 test("the entry check tests every trusted argument without converting it, and returns the clone's result as F's", () => {

@@ -67,7 +67,7 @@
  * toString/valueOf or callback can be reached through them, so they keep
  * the mirror's epoch (an `@d<n>` twin counts as its base name). */
 export const PAGE_CODE_FREE: ReadonlySet<string> = new Set([
-  "js.eq", "js.neq", "js.classify", "js.unwrapAny", "js.unwrapFacade", "js.toNum", "js.toBool", "js.fromNum", "js.fromBool", "js.null",
+  "js.eq", "js.neq", "js.classify", "js.unwrapAny", "js.unwrapFacade", "js.classValueFacade", "js.toNum", "js.toBool", "js.fromNum", "js.fromBool", "js.null",
   "js.undefined", "js.arrayIterPristine", "js.iterPristine", "js.arrayMemberPristine", "js.fromDynFn", "js.dynFacade", "js.dynFacadeCached", "js.symFor", "js.symWellKnown",
   "js.is.string", "js.is.number", "js.is.boolean", "js.is.undefined", "js.is.nullish", "js.is.array", "js.is.object", "js.is.function",
   "js.is.symbol", "js.is.bigint", "js.typeof", "js.isNullish", "num.toString", "num.toStringRadix", "math.random", "math.sin", "math.cos", "math.tan", "obj.id",

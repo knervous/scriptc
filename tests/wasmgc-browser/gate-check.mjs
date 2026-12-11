@@ -82,6 +82,9 @@ export function skipReason(L, src, { named = false } = {}) {
   // lane-specific answers (exact facades, or a loud TypeError naming the limitation); every other lane skips the fixture.
   const plainOnly = /^\/\/ @plain-native-only: (.+)$/m.exec(src)?.[1]?.trim();
   if (plainOnly && (dynModel !== "native" || nativeAny)) return `plain-native-only: ${plainOnly}`;
+  // @not-plain-native: a crossing the plain native lane (TS `any` a page value) refuses with its loud TypeError, which every other lane has.
+  const notPlain = /^\/\/ @not-plain-native: (.+)$/m.exec(src)?.[1]?.trim();
+  if (notPlain && dynModel === "native" && !nativeAny && !nativeSim) return `not-plain-native: ${notPlain}`;
   return null;
 }
 export const usesHostHandlesSrc = (src) => /^\/\/ @options: .*"hostHandles"\s*:\s*true/m.test(src);

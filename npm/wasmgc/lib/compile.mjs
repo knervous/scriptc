@@ -1,8 +1,7 @@
 // The programmatic compiler: `import { compile } from "scriptw"`. Node only (the type checker is a native executable).
 import fs from "node:fs";
 import path from "node:path";
-
-const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
+import { compilerDist } from "./compiler-dist.mjs";
 
 // The package ships wasm-opt 133 as JavaScript and wasm only (vendor/binaryen-133/binaryen-version_133), not the native
 // per-platform wasm-opt the repository fetches for darwin-arm64. The emitter refuses to fall back to wasm-opt.js

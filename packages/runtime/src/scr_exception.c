@@ -901,7 +901,31 @@ void scr_library_check_exc(void) {
 }
 #endif /* SCR_LIB */
 
+#if defined(SCR_TRACE_THROWS) && defined(__APPLE__) && !defined(SCR_LIB)
+#include <execinfo.h>
+#include <unistd.h>
+/* A runtime pack built with SCRIPTC_RUNTIME_DEFINES=SCR_TRACE_THROWS, run with SCRIPTC_TRACE_THROWS=1: where each thrown value
+ * comes from, on stderr (a check that fails in a promise's task reports only its message). Other packs have no trace. */
+static void scr_trace_throw(void) {
+  static _Atomic int tracing = -1;
+  int on = atomic_load_explicit(&tracing, memory_order_relaxed);
+  if (on < 0) {
+    const char *asked = getenv("SCRIPTC_TRACE_THROWS");
+    on = asked != NULL && asked[0] == '1';
+    atomic_store_explicit(&tracing, on, memory_order_relaxed);
+  }
+  if (!on) return;
+  void *frames[24];
+  int count = backtrace(frames, 24);
+  fputs("throw\n", stderr);
+  backtrace_symbols_fd(frames, count, STDERR_FILENO);
+}
+#else
+#define scr_trace_throw() ((void)0)
+#endif
+
 void scr_throw_f64(double v) {
+  scr_trace_throw();
   scr_exc_reset();
   scr_exc_kind = SCR_EXC_F64;
   scr_exc_f64 = v;
@@ -909,6 +933,7 @@ void scr_throw_f64(double v) {
 }
 
 void scr_throw_bool(bool v) {
+  scr_trace_throw();
   scr_exc_reset();
   scr_exc_kind = SCR_EXC_BOOL;
   scr_exc_bool = v;
@@ -916,6 +941,7 @@ void scr_throw_bool(bool v) {
 }
 
 void scr_throw_str(ScrStr *v) {
+  scr_trace_throw();
   scr_exc_reset();
   scr_exc_kind = SCR_EXC_STR;
   scr_exc_payload = v; /* ownership moves in */
@@ -924,6 +950,7 @@ void scr_throw_str(ScrStr *v) {
 
 void scr_throw_ref(void *v, void *(*retain)(void *), void (*release)(void *),
                     ScrTraceFn trace) {
+  scr_trace_throw();
   scr_exc_reset();
   scr_exc_kind = SCR_EXC_REF;
   scr_exc_payload = v; /* ownership moves in */
@@ -983,6 +1010,10 @@ bool scr_exc_handle_uncaught(bool from_promise) {
   if (result < 0) scr_uncaught_handler_failed = true;
   return result > 0;
 }
+
+/* The dyn core's renderer of a thrown object, array or function (scr_dyn_uncaught_text), installed when the program
+ * links the dyn core: NULL in a program that throws no checked-dynamic value. */
+ScrStr *(*scr_uncaught_dyn_text)(ScrDyn *value);
 
 static bool scr_uncaught_print_dyn_primitive(const ScrDyn *d) {
   switch (d->kind) {
@@ -1088,6 +1119,15 @@ void scr_exc_print_uncaught(void) {
     if (scr_exc_release_fn == scr_dyn_release_v && scr_exc_payload != NULL &&
         scr_uncaught_print_dyn_primitive((const ScrDyn *)scr_exc_payload))
       break;
+    /* An object, array or function: as Node's report prints it (util.inspect; scr_json.c scr_dyn_uncaught_text). */
+    if (scr_exc_release_fn == scr_dyn_release_v && scr_exc_payload != NULL && scr_uncaught_dyn_text) {
+      ScrStr *shown = scr_uncaught_dyn_text((ScrDyn *)scr_exc_payload);
+      if (shown) {
+        fwrite(shown->data, 1, shown->len, stderr);
+        scr_str_release(shown);
+        break;
+      }
+    }
     fputs("[object]", stderr);
     break;
   case SCR_EXC_NONE: /* main only calls this when pending */

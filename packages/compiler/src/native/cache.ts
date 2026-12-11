@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveBuildCacheRoot } from "../backend/cache-root.js";
+import { buildCacheCapSetting, buildCacheDirConfigured, resolveBuildCacheRoot } from "../backend/cache-root.js";
 
 export function contentDigest(value: string | Uint8Array): string {
   const hash = createHash("sha256");
@@ -51,7 +51,7 @@ export class NativeCache {
 
   prune(): void {
     try {
-      const configured = Number(process.env["SCRIPTC_CACHE_MAX_MB"] ?? "4096");
+      const configured = Number(buildCacheCapSetting() ?? "4096");
       const limit = (Number.isFinite(configured) && configured >= 0 ? configured : 4096) * 1024 * 1024;
       const files: { path: string; size: number; time: number }[] = [];
       let total = 0;
@@ -85,7 +85,7 @@ export function openNativeCache(isPrivate: (path: string, harden: boolean) => bo
   if (root === null) return null;
   try {
     mkdirSync(root, { recursive: true, mode: 0o700 });
-    if (!isPrivate(root, process.env["SCRIPTC_CACHE_DIR"] === undefined)) return null;
+    if (!isPrivate(root, !buildCacheDirConfigured())) return null;
     const cache = new NativeCache(root);
     if (!isPrivate(cache.root, false)) return null;
     return cache;

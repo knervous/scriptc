@@ -73,6 +73,7 @@ A declaration in the standard library does not guarantee that an API compiles. U
 - **Compression:** `zlib.deflateSync`, `deflateRawSync`, and `gzipSync` accept default options or an inline `{ level: n }` with an integer literal from `-1` through `9`. Other options and runtime-valued levels are unsupported.
 - **Synchronous iteration:** Checked `for...of` follows live iterator methods, including compiled class methods and abrupt-completion cleanup. Mapper-less checked `Array.from` accepts those iterators and plain array-like objects. Sparse checked arrays and general borrowed iterator factories are unsupported. Direct statically typed class loops also restrict iterator `return` and `throw` methods.
 - **Regular expressions:** Native checked storage preserves identity, `source`, `flags`, flag properties, and stateful `test`. Static `exec`, global `match`, and numeric `lastIndex` access use the native matcher. Runtime constructors accept checked strings and native regex copies; string replacement accepts checked regex values with string templates. Non-numeric `lastIndex`, detached methods, and `exec` through an untyped receiver are unsupported.
+- **Iterator helpers:** The `Iterator` global and its ES2025 helpers (`Iterator.from`, `Iterator.prototype.map`, `filter`, `take`, `drop`, `flatMap`, `reduce`, `toArray`, `forEach`, `some`, `every`, `find`, and the newer `Iterator.concat`, `zip` and `zipKeyed`) are unsupported in native programs: `Iterator` reads as undefined. Iteration itself (`for...of`, spread, generators) is unaffected. test262 areas: `built-ins/Iterator` and the helper tests of `built-ins/GeneratorPrototype`.
 - **Object freezing:** `Object.freeze` and `Object.isFrozen` support plain checked dictionaries and primitives. Freezing is shallow and preserves accessors. Aliased typed records, arrays, proxies, and other native objects cannot be frozen.
 
 ### Builtin function values
@@ -222,7 +223,7 @@ JavaScript can store `process.stdin`, `stdout`, and `stderr`, replace output `wr
 
 `process.argv[0]` is `"scriptc"`, `process.argv[1]` is the binary's path, and program arguments begin at index 2.
 
-Uncaught exceptions print `Uncaught <value>` to stderr instead of Node.js's stack-trace block. Exit codes and output written before the exception are preserved. Runtime errors expose `message` and Node's `code`, but not `errno`, `syscall`, or `path`.
+Uncaught exceptions print `Uncaught <value>` to stderr instead of Node.js's stack-trace block. The value is what Node prints after its source excerpt: an error's `name: message` line, and a thrown object, array or function as `util.inspect` shows it in Node's report (`Uncaught Test262Error { message: 'x' }`). Exit codes and output written before the exception are preserved. Runtime errors expose `message` and Node's `code`, but not `errno`, `syscall`, or `path`.
 
 ## Contract types
 

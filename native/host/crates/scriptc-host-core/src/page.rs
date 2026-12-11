@@ -57,6 +57,29 @@ pub enum PageObj {
     WakeLockSentinel,
 }
 
+/// A page object's interface (its Object.prototype.toString tag).
+pub fn interface(h: PageObj) -> &'static str {
+    match h {
+        PageObj::Location => "Location",
+        PageObj::History => "History",
+        PageObj::Navigator => "Navigator",
+        PageObj::Screen => "Screen",
+        PageObj::Storage(_) => "Storage",
+        PageObj::MediaQuery(_) => "MediaQueryList",
+        PageObj::Crypto => "Crypto",
+        PageObj::SubtleCrypto => "SubtleCrypto",
+        PageObj::CustomElements => "CustomElementRegistry",
+        PageObj::DomImplementation => "DOMImplementation",
+        PageObj::DomParser => "DOMParser",
+        PageObj::StorageManager => "StorageManager",
+        PageObj::VisualViewport => "VisualViewport",
+        PageObj::Keyboard => "Keyboard",
+        PageObj::Clipboard => "Clipboard",
+        PageObj::WakeLock => "WakeLock",
+        PageObj::WakeLockSentinel => "WakeLockSentinel",
+    }
+}
+
 thread_local! {
     /// Whether the page holds the screen wake lock (navigator.wakeLock).
     static WAKE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -676,7 +699,7 @@ pub fn call(h: PageObj, name: &str, args: &[Value]) -> Result<Value, String> {
             let (rejected, value) = match data {
                 None => (true, crate::values::new_error("TypeError", "Failed to execute 'digest' on 'SubtleCrypto': 2nd argument is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.")),
                 Some(data) => match crate::web::digest(&algorithm, &data) {
-                    Some(hash) => (false, crate::values::new_bytes(crate::values::U8, hash)),
+                    Some(hash) => (false, crate::values::new_array_buffer(hash)),
                     None => (true, crate::values::new_error("NotSupportedError", "Unrecognized algorithm name")),
                 },
             };
@@ -841,6 +864,8 @@ pub fn media_matches(query: &str, (w, h): (f64, f64), dark: bool) -> bool {
                 // A document the Fullscreen API took full screen reports `fullscreen`, as Chrome's does.
                 ("display-mode", Some(v)) => v == if touch_points() > 0 || crate::dom::fullscreen_active() { "fullscreen" } else { "browser" },
                 ("color", _) => true,
+                // The page's scripts run (Media Queries 5's `scripting`).
+                ("scripting", v) => v.is_none_or(|v| v == "enabled"),
                 ("min-width", v) => px(v).is_some_and(|n| w >= n),
                 ("max-width", v) => px(v).is_some_and(|n| w <= n),
                 ("min-height", v) => px(v).is_some_and(|n| h >= n),

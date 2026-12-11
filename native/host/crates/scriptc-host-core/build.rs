@@ -3,10 +3,19 @@
 //!
 //! The header: `SCR_HOST_ISLAND_H` when set; else the runtime's own, `packages/runtime/src/scr_host_island.h` two levels
 //! above this workspace (the host's place in the compiler's repository).
+//!
+//! It also tells the crate whether this is the `small` profile's build (cfg `scriptc_host_small`), which lib.rs writes
+//! into the archive's symbol table.
 
 use std::path::PathBuf;
 
 fn main() {
+    // Cargo builds a profile into target/[<triple>/]<profile>/, and a build script's OUT_DIR is <that>/build/<crate>/out.
+    println!("cargo::rustc-check-cfg=cfg(scriptc_host_small)");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    if out.ancestors().nth(3).and_then(|profile| profile.file_name()).is_some_and(|name| name == "small") {
+        println!("cargo:rustc-cfg=scriptc_host_small");
+    }
     println!("cargo:rerun-if-env-changed=SCR_HOST_ISLAND_H");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let workspace = manifest.join("../..");

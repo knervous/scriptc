@@ -3970,16 +3970,15 @@ void *scr_plr_alloc(size_t n) {
 #endif
 
 #if defined(SCR_THREAD_INSTANCES) && !defined(SCR_LIB)
-/* The inline caches of a thread-instanced program on the calling thread
- * (llvm/thread-caches.ts): `size` zeroed bytes, `*caches` pointing `before`
- * bytes into them. A program's entry calls this before its code runs on the
- * thread. The block is freed when the thread exits, after the reset that
- * clears the caches' entries (scr_thread_leave). */
+/* The block is freed when the thread exits, after the reset that clears the
+ * inline caches' entries (scr_thread_leave). */
+#include "scr_fields.h"
 #include <pthread.h>
-static pthread_key_t scr_caches_key;
-static pthread_once_t scr_caches_once = PTHREAD_ONCE_INIT;
+_Static_assert(sizeof(ScrClosure) == 56 && sizeof(ScrClassObj) == 88, "llvm/thread-block.ts has these sizes");
+static pthread_key_t scr_block_key;
+static pthread_once_t scr_block_once = PTHREAD_ONCE_INIT;
 
-static void scr_caches_free(void *block) {
+static void scr_block_free(void *block) {
   while (block) {
     void *next = *(void **)block;
     free(block);
@@ -3987,17 +3986,56 @@ static void scr_caches_free(void *block) {
   }
 }
 
-static void scr_caches_key_init(void) {
-  if (pthread_key_create(&scr_caches_key, scr_caches_free) != 0) scr_trap("scriptc: out of thread keys\n");
+static void scr_block_key_init(void) {
+  if (pthread_key_create(&scr_block_key, scr_block_free) != 0) scr_trap("scriptc: out of thread keys\n");
 }
 
-void scr_thread_caches(void **caches, size_t before, size_t size) {
-  if (*caches) return;
-  (void)pthread_once(&scr_caches_once, scr_caches_key_init);
-  char *block = calloc(1, 16 + size);
+void scr_thread_block(char **at, const ScrThreadBlock *image) {
+  if (*at) return;
+  (void)pthread_once(&scr_block_once, scr_block_key_init);
+  char *block = calloc(1, 16 + image->before + image->size);
   if (!block) scr_trap("scriptc: out of memory\n");
-  *(void **)block = pthread_getspecific(scr_caches_key);
-  (void)pthread_setspecific(scr_caches_key, block);
-  *caches = block + 16 + before;
+  *(void **)block = pthread_getspecific(scr_block_key);
+  (void)pthread_setspecific(scr_block_key, block);
+  block += 16 + image->before;
+  ScrClosure *values = (ScrClosure *)(block + image->values_at);
+  for (uint32_t i = 0; i < image->value_count; i++) {
+    const ScrFunctionValueImage *from = &image->values[i];
+    values[i].rc = SIZE_MAX;
+    values[i].fn = (void *)scr_ref(image->values, from->call);
+    values[i].function_kind = from->kind;
+    values[i].fn_borrowed = (void *)scr_ref(image->values, from->lending);
+  }
+  ScrClassObj *classes = (ScrClassObj *)(block + image->classes_at);
+  for (uint32_t i = 0; i < image->class_count; i++) {
+    const ScrClassObjImage *from = &image->classes[i];
+    classes[i].rc = SIZE_MAX;
+    classes[i].pre = from->pre;
+    classes[i].post = from->post;
+    classes[i].ctor = (void *)scr_ref(image->classes, from->ctor);
+    classes[i].name = (const ScrStr *)scr_ref(image->classes, from->name);
+    classes[i].length = from->length;
+    classes[i].base_name = (const ScrStr *)scr_ref(image->classes, from->base_name);
+    classes[i].own_static_fields = from->own_statics;
+  }
+  *at = block;
+}
+
+void scr_thread_block_release(char **at, const ScrThreadBlock *image) {
+  char *block = *at;
+  for (uint32_t i = 0; i < image->release_count; i++) {
+    const ScrVariableRelease *variable = &image->releases[i];
+    void **slot = (void **)(block + variable->offset), *value = *slot;
+    *slot = NULL;
+    ((void (*)(void *))scr_ref(image->releases, variable->release))(value);
+  }
+  ScrClosure *values = (ScrClosure *)(block + image->values_at);
+  for (uint32_t i = 0; i < image->value_count; i++) {
+    ScrBox *props = values[i].props;
+    values[i].props = NULL;
+    scr_box_release(props);
+  }
+  ScrClassObj *classes = (ScrClassObj *)(block + image->classes_at);
+  for (uint32_t i = 0; i < image->class_count; i++) scr_classobj_clear_properties(&classes[i]);
 }
 #endif

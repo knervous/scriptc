@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import {
   toolchainEnvironmentCachePolicy,
   toolchainEnvironmentFingerprint,
@@ -7,6 +8,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  buildCacheDirConfigured,
   cacheRootDir,
   copyValidCachedFile,
   ensurePrivateCacheRoot,
@@ -176,7 +178,7 @@ export async function compileLibArchive(opts: LibArchiveOptions): Promise<void> 
     try {
       await ensurePrivateCacheRoot(
         persistentCache.root,
-        process.env["SCRIPTC_CACHE_DIR"] === undefined,
+        !buildCacheDirConfigured(),
       );
     } catch {
       persistentCache = null;

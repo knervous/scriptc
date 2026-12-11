@@ -45,6 +45,14 @@ export type WasmGcTransform = (parts: Readonly<WasmGcArtifactParts>, context: Wa
 export interface CompileBaseOptions {
   /** Primary artifact path. The CLI supplies the output-kind default. */
   outPath: string;
+  /** The persistent build cache's directory for this compile, in place of
+   * `SCRIPTC_CACHE_DIR` (the compiled native code, its partitions and the
+   * early frontend results); "" turns it off. `SCRIPTC_NO_CACHE=1` still
+   * turns every cache off. */
+  cacheDir?: string;
+  /** The build cache's size cap in megabytes for this compile, in place of
+   * `SCRIPTC_CACHE_MAX_MB`; least recently used entries go first. */
+  cacheMaxMb?: number;
   /** Where generated intermediates and compatibility side artifacts land. */
   outDir: string;
   /** @deprecated This option no longer controls output cleanup; sibling artifacts are retained. */
@@ -359,8 +367,10 @@ export interface CompileBaseOptions {
   experimentalCastWriteThrough?: boolean;
   /** Browser target: a JavaScript function's JSDoc parameter types are trusted only where the checker (checkJs)
    * verifies its body with zero diagnostics, and only through a typed clone that verified callers reach directly and
-   * every other caller reaches through an entry check on the arguments (frontend/lowering/checked-jsdoc.ts). Every
-   * other JSDoc type is a description, as under SCRIPTC_JS_SPECULATIVE_TYPES=1. Also SCRIPTC_WASMGC_CHECKED_JSDOC=1. */
+   * every other caller reaches through an entry check on the arguments (frontend/lowering/checked-jsdoc.ts). The types
+   * trusted are number, string, boolean and one JavaScript class of the program (a compiled instance of it or of a
+   * subclass). Every other JSDoc type is a description, as under SCRIPTC_JS_SPECULATIVE_TYPES=1. Also
+   * SCRIPTC_WASMGC_CHECKED_JSDOC=1. */
   experimentalCheckedJsdoc?: boolean;
   /** Browser target: check the program against the libraries its tsconfig's `lib` names (itself or through `extends`),
    * in place of ESNext and the DOM. A class that implements `Map<K, V>` or `Set<T>` as an older ES version declares them
@@ -400,6 +410,33 @@ export interface CompileBaseOptions {
    * `scriptcNodeFetch`: those the `from` files reach and the `except` files do not. A module both reach calls the page's
    * fetch, which the host checks. Absent: every module calls the page's. */
   nodeFetchModules?: { readonly from: readonly string[]; readonly except: readonly string[] };
+  /** The same programs: the files whose modules resolve packages as Node resolves them (an Electron app's main process
+   * and its utility processes), where the program's other modules resolve them as the page's bundler does. A package's
+   * exports answer those modules with Node's conditions (`node`, then `import` or `require`, then `default`, and the
+   * compile's `conditions`), and the other modules with the page's (`browser` and `module` first). A package file the
+   * two worlds reach through different conditions is two files, so two modules. A module both worlds reach is one
+   * module, which resolves as the page's (the result's notes say where Node's answer differs). The resolution world
+   * reaches the checker as each module's specifier (resolution-worlds.ts). Absent: every module resolves as the page's. */
+  nodeResolutionModules?: readonly string[];
+  /** A page program that runs in Node only (project-gen --electron's main process, utility process or worker thread,
+   * each compiled as its own layer): Electron's Node realms have no `window` or `document`, so in every module
+   * `typeof window` and `typeof document` are "undefined" and reading either throws its ReferenceError, as for the
+   * modules only nodeResolutionModules reach in a program that holds both worlds. */
+  nodeWorld?: boolean;
+  /** The conditions the modules of nodeResolutionModules match in package exports, besides `import` or `require` and
+   * `default` (and the compile's `conditions`), each taken at its key's position as Node and bundlers take the first
+   * matching key: `["node"]`, Node's own (the default), or `["module", "node"]`, as Vite's and electron-vite's
+   * server-side build of a main process resolves (`ssr.resolve.conditions`). */
+  nodeResolutionConditions?: readonly string[];
+  /** The same programs: files whose modules the app ships bundled as CommonJS (an Electron layer whose bundler writes a
+   * `.cjs` file from ES modules). In the app's own modules they reach (not node_modules), `__dirname` and `__filename`
+   * are defined, as the bundle defines them, where an ES module run as written has neither: the module's own file and
+   * folder, through the source path map, as `import.meta.filename` and `import.meta.dirname` give them. */
+  bundledCjsModules?: readonly string[];
+  /** JSX that the app's bundler compiles with an automatic runtime (project-gen reads @vitejs/plugin-react from a layer's
+   * Vite config): a .jsx or .tsx file under `root` whose tsconfig names no runtime (no "jsx", "preserve", or no
+   * tsconfig) is rewritten into calls of `importSource`'s jsx-runtime, as with `"jsx": "react-jsx"`. */
+  jsxRuntimes?: readonly { readonly root: string; readonly importSource: string }[];
   /** WasmGC output: also write `<out>.map`, a source map from the module's code to the original sources (statement
    * locations and calls), and a `sourceMappingURL` custom section naming it. Off by default: the module is then
    * byte-identical to a build without the option. Environment: SCRIPTC_WASMGC_SOURCE_MAP=1. `sources` are the file
@@ -537,6 +574,18 @@ export interface CompileBaseOptions {
     object: string;
     features?: EarlyExecutableNativeFeatures;
   }[];
+  /** LLVM lane, a worker piece (`nativeEntry`, `threadInstances`) that holds several page workers: each worker module
+   * and the symbol a thread enters it by, the program's entry module first. A thread runs the module its symbol names
+   * (and what that imports), with module state of its own, as a piece of its own would; the modules the workers share
+   * compile once. `nativeEntry` is then the program's own start, which the symbols call. */
+  pageWorkers?: readonly { source: string; entry: string }[];
+  /** LLVM lane, a page program's executable (`browser`) with two or more workers that are ES modules: true compiles
+   * them as one program (one piece with an entry for each, `pageWorkers`), false compiles each alone. Absent: as one
+   * program when their own modules repeat at least PAGE_WORKERS_TOGETHER_MIN_SHARE of their code across the workers'
+   * module graphs (frontend/page-worker-pieces.ts pageWorkersShare), and the result's `notes` give the share when
+   * they don't. One program builds the shared modules once (smaller, and faster to build when they share much); for
+   * workers that share little it saves little and takes more time and memory to build. */
+  pageWorkersTogether?: boolean;
 }
 
 /** Executable compile options. This remains the compatibility type for the
@@ -608,11 +657,16 @@ export type CompileArtifact =
 
     };
 
+/** What the build decided on its own that its author should hear about, one line each, whether the build passed or
+ * not: page workers that compiled one piece each because as one program they did not compile, with the reason.
+ * Omitted when there is nothing to say. */
+type BuildNotes = { notes?: readonly string[] };
+
 export type CompileFailure = {
   ok: false;
   diagnostics: ScrDiagnostic[];
   sourceTexts: Map<string, string>;
-};
+} & BuildNotes;
 
 /** The files a native page program (`browser` on the LLVM lane) reaches by URL, absolute and sorted: every asset-URL
  * import (`./x.png?url`) and each WebAssembly module `new URL("./x.wasm", import.meta.url)` names. The program names them
@@ -621,7 +675,7 @@ export type CompileFailure = {
 type ProgramAssets = { assets?: readonly string[] };
 
 export type CompileSourceResult =
-  | ({ ok: true; artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }> } & ProgramAssets)
+  | ({ ok: true; artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }> } & ProgramAssets & BuildNotes)
   | CompileFailure;
 
 /** Historical executable result shape retained for source compatibility. */
@@ -638,7 +692,7 @@ export type CompileResult =
 
 export type CompileExecutableResult =
   /** The generated LLVM source is retained beside the executable. */
-  | (Extract<CompileResult, { ok: true }> & ProgramAssets & {
+  | (Extract<CompileResult, { ok: true }> & ProgramAssets & BuildNotes & {
       artifact: Extract<CompileArtifact, { kind: "exe" }>;
     })
   | CompileFailure;

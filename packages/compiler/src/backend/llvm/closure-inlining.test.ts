@@ -1,8 +1,10 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { compile, deserializeModule } from "../../index.js";
+import type { IrFunction } from "../../ir/ir.js";
+import { inlinesEverywhere, wrapperCalls } from "./closure-inlining.js";
 import { emitLlvmModule } from "./emitter.js";
 
 async function llvmFor(source: string): Promise<string> {
@@ -48,4 +50,19 @@ ${body}
 make()()
 `);
   expect(ir).not.toMatch(/define internal \S+ @sc_\S+\(ptr %sc_env[^\n]*alwaysinline #0 \{/);
+});
+
+describe("the emitted body's length", () => {
+  const closure = { captures: [] } as unknown as IrFunction, lines = (n: number) => Array.from({ length: n }, () => "  x").join("\n");
+
+  test("a short closure with a long body, or one compiled for size, keeps the cost model's decision", () => {
+    expect(inlinesEverywhere(closure, 20, lines(120), false)).toBe(true);
+    expect(inlinesEverywhere(closure, 20, lines(121), false)).toBe(false);
+    expect(inlinesEverywhere(closure, 20, lines(5), true)).toBe(false);
+  });
+
+  test("a wrapper holds a copy of a very short body only", () => {
+    expect(wrapperCalls(lines(40))).toBe(false);
+    expect(wrapperCalls(lines(41))).toBe(true);
+  });
 });

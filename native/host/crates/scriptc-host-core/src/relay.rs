@@ -47,6 +47,8 @@ pub fn publish_device(device: wgpu::Device, queue: wgpu::Queue, width: u32, heig
 /// opens headless and nothing composites it).
 #[cfg(feature = "gpu")]
 pub fn device(wait: Duration) -> Option<(wgpu::Device, wgpu::Queue, u32, u32)> {
+    // A render thread puts content of its own on the window's device.
+    crate::window::mark_gpu_resident("a render thread's GPU stream");
     let guard = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
     let (guard, _) = DEVICE_OPEN.wait_timeout_while(guard, wait, |d| d.is_none()).unwrap_or_else(|e| e.into_inner());
     guard.clone()

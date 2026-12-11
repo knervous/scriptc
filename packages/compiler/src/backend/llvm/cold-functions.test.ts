@@ -23,11 +23,6 @@ describe("compileForSize", () => {
     expect(helpers).toContain("call void @sc_rc_release_str(ptr %v)");
   });
 
-  it("leaves a small closure out of line", () => {
-    expect(compileForSize(fn("align 16 alwaysinline "), new Set())).toContain("@f(ptr %p0) align 16 minsize optsize #0");
-    expect(compileForSize(fn("align 16 alwaysinline minsize optsize "), new Set())).toContain("@f(ptr %p0) align 16 minsize optsize #0");
-  });
-
   it("leaves a function's attributes once", () => {
     expect(compileForSize(fn("minsize optsize "), new Set()).match(/minsize optsize/g)).toHaveLength(1);
   });

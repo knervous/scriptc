@@ -1,0 +1,15 @@
+{
+ "items": [
+  "From the API"
+ ],
+ "events": [
+  "POST created"
+ ],
+ "db": [
+  "From the API: pending"
+ ],
+ "config": {
+  "apiEnabled": true,
+  "apiToken": "t-scenarios"
+ }
+}

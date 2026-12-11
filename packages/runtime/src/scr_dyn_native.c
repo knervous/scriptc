@@ -30,6 +30,306 @@ static void scr_native_ctors_cleanup(void) {
   scr_native_ctor_count = 0;
 }
 
+/* The prototype objects of the built-in constructors that have no object of their own here (Map, Number, a typed
+ * array): one value per constructor, which Object.getPrototypeOf answers and which compares equal to itself and to the
+ * constructor's `prototype`. Its `constructor` and its methods are values (each method runs on its receiver,
+ * scr_dyn_invoke.c's built-in method values, with the length the member table gives) with the descriptors Node gives
+ * them; an accessor read on the prototype itself throws Node's incompatible-receiver TypeError, and any other member is
+ * refused, as is a call on the prototype itself. */
+#define SCR_NATIVE_PROTOTYPE_MAX 96
+static SCR_TL struct { char name[40]; ScrDyn *value; } scr_native_prototypes[SCR_NATIVE_PROTOTYPE_MAX];
+static SCR_TL size_t scr_native_prototype_count;
+
+/* Each built-in prototype's own string-keyed members as Node 24 has them: a method's `length`, or -1 for a getter and -2
+ * for a getter with a setter (generated from Node: Object.getOwnPropertyNames(C.prototype)). */
+static const struct { const char *ctor; const char *member; signed char length; } scr_native_members[] = {
+  {"Date", "toString", 0},
+  {"Date", "toDateString", 0},
+  {"Date", "toTimeString", 0},
+  {"Date", "toISOString", 0},
+  {"Date", "toUTCString", 0},
+  {"Date", "toGMTString", 0},
+  {"Date", "getDate", 0},
+  {"Date", "setDate", 1},
+  {"Date", "getDay", 0},
+  {"Date", "getFullYear", 0},
+  {"Date", "setFullYear", 3},
+  {"Date", "getHours", 0},
+  {"Date", "setHours", 4},
+  {"Date", "getMilliseconds", 0},
+  {"Date", "setMilliseconds", 1},
+  {"Date", "getMinutes", 0},
+  {"Date", "setMinutes", 3},
+  {"Date", "getMonth", 0},
+  {"Date", "setMonth", 2},
+  {"Date", "getSeconds", 0},
+  {"Date", "setSeconds", 2},
+  {"Date", "getTime", 0},
+  {"Date", "setTime", 1},
+  {"Date", "getTimezoneOffset", 0},
+  {"Date", "getUTCDate", 0},
+  {"Date", "setUTCDate", 1},
+  {"Date", "getUTCDay", 0},
+  {"Date", "getUTCFullYear", 0},
+  {"Date", "setUTCFullYear", 3},
+  {"Date", "getUTCHours", 0},
+  {"Date", "setUTCHours", 4},
+  {"Date", "getUTCMilliseconds", 0},
+  {"Date", "setUTCMilliseconds", 1},
+  {"Date", "getUTCMinutes", 0},
+  {"Date", "setUTCMinutes", 3},
+  {"Date", "getUTCMonth", 0},
+  {"Date", "setUTCMonth", 2},
+  {"Date", "getUTCSeconds", 0},
+  {"Date", "setUTCSeconds", 2},
+  {"Date", "valueOf", 0},
+  {"Date", "getYear", 0},
+  {"Date", "setYear", 1},
+  {"Date", "toJSON", 1},
+  {"Date", "toLocaleString", 0},
+  {"Date", "toLocaleDateString", 0},
+  {"Date", "toLocaleTimeString", 0},
+  {"RegExp", "exec", 1},
+  {"RegExp", "dotAll", -1},
+  {"RegExp", "flags", -1},
+  {"RegExp", "global", -1},
+  {"RegExp", "hasIndices", -1},
+  {"RegExp", "ignoreCase", -1},
+  {"RegExp", "multiline", -1},
+  {"RegExp", "source", -1},
+  {"RegExp", "sticky", -1},
+  {"RegExp", "unicode", -1},
+  {"RegExp", "unicodeSets", -1},
+  {"RegExp", "compile", 2},
+  {"RegExp", "toString", 0},
+  {"RegExp", "test", 1},
+  {"Map", "get", 1},
+  {"Map", "set", 2},
+  {"Map", "has", 1},
+  {"Map", "delete", 1},
+  {"Map", "clear", 0},
+  {"Map", "entries", 0},
+  {"Map", "forEach", 1},
+  {"Map", "keys", 0},
+  {"Map", "size", -1},
+  {"Map", "values", 0},
+  {"Set", "has", 1},
+  {"Set", "add", 1},
+  {"Set", "delete", 1},
+  {"Set", "difference", 1},
+  {"Set", "clear", 0},
+  {"Set", "entries", 0},
+  {"Set", "forEach", 1},
+  {"Set", "intersection", 1},
+  {"Set", "isSubsetOf", 1},
+  {"Set", "isSupersetOf", 1},
+  {"Set", "isDisjointFrom", 1},
+  {"Set", "size", -1},
+  {"Set", "symmetricDifference", 1},
+  {"Set", "union", 1},
+  {"Set", "values", 0},
+  {"Set", "keys", 0},
+  {"Promise", "then", 2},
+  {"Promise", "catch", 1},
+  {"Promise", "finally", 1},
+  {"WeakMap", "delete", 1},
+  {"WeakMap", "get", 1},
+  {"WeakMap", "set", 2},
+  {"WeakMap", "has", 1},
+  {"WeakSet", "delete", 1},
+  {"WeakSet", "has", 1},
+  {"WeakSet", "add", 1},
+  {"FinalizationRegistry", "register", 2},
+  {"FinalizationRegistry", "unregister", 1},
+  {"SharedArrayBuffer", "byteLength", -1},
+  {"SharedArrayBuffer", "slice", 2},
+  {"SharedArrayBuffer", "maxByteLength", -1},
+  {"SharedArrayBuffer", "growable", -1},
+  {"SharedArrayBuffer", "grow", 1},
+  {"DataView", "buffer", -1},
+  {"DataView", "byteLength", -1},
+  {"DataView", "byteOffset", -1},
+  {"DataView", "getInt8", 1},
+  {"DataView", "setInt8", 2},
+  {"DataView", "getUint8", 1},
+  {"DataView", "setUint8", 2},
+  {"DataView", "getInt16", 1},
+  {"DataView", "setInt16", 2},
+  {"DataView", "getUint16", 1},
+  {"DataView", "setUint16", 2},
+  {"DataView", "getInt32", 1},
+  {"DataView", "setInt32", 2},
+  {"DataView", "getUint32", 1},
+  {"DataView", "setUint32", 2},
+  {"DataView", "getFloat32", 1},
+  {"DataView", "setFloat32", 2},
+  {"DataView", "getFloat64", 1},
+  {"DataView", "setFloat64", 2},
+  {"DataView", "getBigInt64", 1},
+  {"DataView", "setBigInt64", 2},
+  {"DataView", "getBigUint64", 1},
+  {"DataView", "setBigUint64", 2},
+  {"DataView", "getFloat16", 1},
+  {"DataView", "setFloat16", 2},
+  {"WeakRef", "deref", 0},
+  {"AbortController", "signal", -1},
+  {"AbortController", "abort", 0},
+  {"Event", "initEvent", 1},
+  {"Event", "stopImmediatePropagation", 0},
+  {"Event", "preventDefault", 0},
+  {"Event", "target", -1},
+  {"Event", "currentTarget", -1},
+  {"Event", "srcElement", -1},
+  {"Event", "type", -1},
+  {"Event", "cancelable", -1},
+  {"Event", "defaultPrevented", -1},
+  {"Event", "timeStamp", -1},
+  {"Event", "composedPath", 0},
+  {"Event", "returnValue", -2},
+  {"Event", "bubbles", -1},
+  {"Event", "composed", -1},
+  {"Event", "eventPhase", -1},
+  {"Event", "cancelBubble", -2},
+  {"Event", "stopPropagation", 0},
+  {"Event", "isTrusted", -1},
+  {"CustomEvent", "detail", -1},
+  {"EventTarget", "addEventListener", 2},
+  {"EventTarget", "removeEventListener", 2},
+  {"EventTarget", "dispatchEvent", 1},
+  {"DOMException", "name", -1},
+  {"DOMException", "message", -1},
+  {"DOMException", "code", -1}
+};
+
+/* The member `key` of the prototype of `ctor`: its index in scr_native_members, or -1. */
+static int scr_native_member(const char *ctor, const char *key, size_t len) {
+  for (size_t i = 0; i < sizeof scr_native_members / sizeof *scr_native_members; i++)
+    if (strcmp(scr_native_members[i].ctor, ctor) == 0 && strlen(scr_native_members[i].member) == len &&
+        memcmp(scr_native_members[i].member, key, len) == 0)
+      return (int)i;
+  return -1;
+}
+
+/* The constructors the runtime's global table holds (scr_dyn_invoke.c dyn_global_ctor_names, less Object): only those
+ * can answer `constructor` here, as the table traps on any other name (Symbol's prototype, whose constructor is the
+ * compiler's own value, keeps its refusal). */
+static const char *const scr_native_table_ctors[] = {
+  "Date", "RegExp", "Map", "Set", "Promise", "WeakMap", "WeakSet", "FinalizationRegistry", "SharedArrayBuffer", "DataView",
+  "BigInt64Array", "BigUint64Array", "Proxy", "WeakRef", "MessageChannel", "AbortController", "Event", "CustomEvent",
+  "EventTarget", "DOMException",
+};
+
+/* `constructor` (+1), or NULL when the program links no global constructors or the table lacks this one. */
+static ScrDyn *scr_native_prototype_constructor(const char *ctor) {
+  if (!scr_dyn_global_constructor_hook) return NULL;
+  bool held = false;
+  for (size_t i = 0; i < sizeof scr_native_table_ctors / sizeof *scr_native_table_ctors; i++)
+    if (strcmp(scr_native_table_ctors[i], ctor) == 0) held = true;
+  if (!held) return NULL;
+  ScrStr *name = scr_str_new(ctor, strlen(ctor));
+  ScrDyn *value = scr_dyn_global_constructor_hook(name);
+  scr_str_release(name);
+  return value;
+}
+
+/* A method member's value (+1), or NULL when the program links no built-in method values. */
+static ScrDyn *scr_native_prototype_method(const char *ctor, int index) {
+  if (!scr_dyn_builtin_method_hook) return NULL;
+  ScrStr *owner = scr_str_new(ctor, strlen(ctor));
+  ScrStr *member = scr_str_new(scr_native_members[index].member, strlen(scr_native_members[index].member));
+  ScrDyn *value = scr_dyn_builtin_method_hook(owner, member, scr_native_members[index].length);
+  scr_str_release(owner);
+  scr_str_release(member);
+  return value;
+}
+
+static void *scr_native_prototype_retain(void *entry) { return entry; }
+static void scr_native_prototype_release(void *entry) { (void)entry; }
+
+static void scr_native_prototype_refuse(const void *entry, const char *member, size_t len) {
+  char message[160];
+  int used = snprintf(message, sizeof message, "%s.prototype.%.*s through a prototype value is not supported yet", (const char *)entry, (int)(len > 60 ? 60 : len), member);
+  scr_throw_error_msg_code(SCR_ERR_ERROR, message, (size_t)used, "SC2020");
+}
+
+static ScrDyn *scr_native_prototype_get(void *entry, const char *key, size_t len) {
+  const char *ctor = (const char *)entry;
+  if (len == 11 && memcmp(key, "constructor", 11) == 0) {
+    ScrDyn *value = scr_native_prototype_constructor(ctor);
+    if (value) return value;
+  } else {
+    int index = scr_native_member(ctor, key, len);
+    if (index >= 0 && scr_native_members[index].length < 0) {
+      /* An accessor's getter run on the prototype, which is no instance of its class (V8's text). */
+      char message[200];
+      int used = snprintf(message, sizeof message, "Method get %s.prototype.%.*s called on incompatible receiver #<%s>", ctor,
+                          (int)(len > 60 ? 60 : len), key, ctor);
+      scr_throw_error_msg(SCR_ERR_TYPE, message, (size_t)used);
+      return NULL;
+    }
+    ScrDyn *value = index >= 0 ? scr_native_prototype_method(ctor, index) : NULL;
+    if (value) return value;
+  }
+  scr_native_prototype_refuse(entry, key, len);
+  return NULL;
+}
+
+/* Object.getOwnPropertyDescriptor on a built-in prototype (scr_json.c through scr_dyn_builtin_prototype_descriptor_hook):
+ * `constructor` and each method as Node describes them (writable, not enumerable, configurable), undefined for a name
+ * the prototype does not have; an accessor's descriptor is refused, as its getter is no value here. +1, or NULL with
+ * the exception pending. */
+static ScrDyn *scr_native_prototype_descriptor(ScrDyn *prototype, const ScrStr *key) {
+  const char *ctor = (const char *)prototype->v.handle.ptr;
+  ScrDyn *value = NULL;
+  if (key->len == 11 && memcmp(key->data, "constructor", 11) == 0) value = scr_native_prototype_constructor(ctor);
+  else {
+    int index = scr_native_member(ctor, key->data, key->len);
+    if (index < 0) return scr_dyn_retain(scr_dyn_undefined());
+    if (scr_native_members[index].length >= 0) value = scr_native_prototype_method(ctor, index);
+  }
+  if (!value) {
+    scr_native_prototype_refuse(ctor, key->data, key->len);
+    return NULL;
+  }
+  ScrDyn *descriptor = scr_dyn_new_obj();
+  scr_dyn_obj_set(descriptor, "value", 5, value);
+  scr_dyn_obj_set(descriptor, "writable", 8, scr_dyn_new_bool(true));
+  scr_dyn_obj_set(descriptor, "enumerable", 10, scr_dyn_new_bool(false));
+  scr_dyn_obj_set(descriptor, "configurable", 12, scr_dyn_new_bool(true));
+  return descriptor;
+}
+
+static ScrDyn *scr_native_prototype_invoke(void *entry, ScrDyn *self, const char *method, ScrDyn *const *args, size_t argc, const char *what) {
+  (void)self; (void)args; (void)argc; (void)what;
+  scr_native_prototype_refuse(entry, method, strlen(method));
+  return NULL;
+}
+
+static void scr_native_prototypes_cleanup(void) {
+  while (scr_native_prototype_count) scr_dyn_release(scr_native_prototypes[--scr_native_prototype_count].value);
+}
+
+static ScrDyn *scr_native_builtin_prototype(const char *constructor) {
+  for (size_t i = 0; i < scr_native_prototype_count; i++)
+    if (strcmp(scr_native_prototypes[i].name, constructor) == 0) return scr_dyn_retain(scr_native_prototypes[i].value);
+  if (scr_native_prototype_count == SCR_NATIVE_PROTOTYPE_MAX || strlen(constructor) >= sizeof scr_native_prototypes[0].name) return NULL;
+  static const ScrDynHandleOps ops = { .cls = "Object", .retain = scr_native_prototype_retain, .release = scr_native_prototype_release,
+                                       .invoke = scr_native_prototype_invoke, .get = scr_native_prototype_get };
+  if (!scr_native_prototype_count) {
+    scr_dyn_handle_install(SCR_DYNH_BUILTIN_PROTOTYPE, &ops);
+    scr_atexit(scr_native_prototypes_cleanup);
+  }
+  size_t i = scr_native_prototype_count++;
+  strcpy(scr_native_prototypes[i].name, constructor);
+  scr_native_prototypes[i].value = scr_dyn_new_handle(scr_native_prototypes[i].name, SCR_DYNH_BUILTIN_PROTOTYPE);
+  return scr_dyn_retain(scr_native_prototypes[i].value);
+}
+
+__attribute__((constructor)) static void scr_native_prototypes_install(void) {
+  scr_dyn_builtin_prototype_hook = scr_native_builtin_prototype;
+  scr_dyn_builtin_prototype_descriptor_hook = scr_native_prototype_descriptor;
+}
+
 /* +1, or NULL before the value with this id is built. */
 ScrDyn *scr_dyn_native_ctor_cached(const char *id, size_t id_len) {
   for (size_t i = 0; i < scr_native_ctor_count; i++)
@@ -311,7 +611,7 @@ static const ScrMapOps scr_native_map_ops = {
 static ScrDyn *scr_native_map_new(const ScrDyn *seed) {
   ScrDyn *entries = NULL;
   if (seed->kind != SCR_DYN_NULL && seed->kind != SCR_DYN_UNDEF) {
-    entries = scr_dyn_iter_pack(seed, NULL);
+    entries = scr_dyn_destructure_rest(seed, NULL);
     if (!entries) return NULL;
   }
   ScrMap *map = scr_map_new(SCR_MAP_KEY_DYN, SCR_MAP_VAL_REF, &scr_native_map_ops);

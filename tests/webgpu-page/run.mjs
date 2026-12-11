@@ -2,8 +2,10 @@
 // a window, and run as JavaScript by Electron. Both must print the same lines, and every pixel of the two windows must
 // agree (within 2 of 255 in a channel: the screen's scaling rounds differently). Exits 1 on a difference.
 //
-// usage: node tests/webgpu-page/run.mjs --electron=<binary> [--out=<dir>]   (after pnpm build and native/host/scripts/build-electron-host.mjs)
-//   macOS only so far. The pictures stay in the output directory.
+// usage: node tests/webgpu-page/run.mjs --electron=<binary> [--out=<dir>]   (after pnpm build)
+//   macOS only so far. The pictures stay in the output directory. The Electron host archive as project-gen finds it:
+//   SCRIPTW_ELECTRON_HOST_LIB, else the host pack's (SCRIPTW_HOST_PACK, built with --sets full,electron), else
+//   native/host/target/release (node native/host/scripts/build-electron-host.mjs).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -23,13 +25,20 @@ const lines = (text) => text.split("\n").filter((l) => l.startsWith("gpu: "));
 
 // The native page program.
 const { compile } = await import(path.join(repo, "packages/compiler/dist/index.js"));
-const lib = path.join(repo, "native/host/target/release/libscriptc_electron_host.a"), exe = path.join(out, "native/page");
+const lib = electronHostArchive(), exe = path.join(out, "native/page");
 const frameworks = ["AppKit", "CoreVideo", "Security", "CoreFoundation", "QuartzCore", "CoreGraphics", "Metal", "Foundation", "CoreText"].flatMap((f) => ["-framework", f]);
 const built = await compile(path.join(here, "page.ts"), { outputKind: "exe", backend: "llvm", browser: true, dynModel: "native", nodeHost: true, outDir: path.dirname(exe), outPath: exe, hostLib: lib, hostLinkArgs: [...frameworks, "-lobjc", "-liconv"] });
 if (!built.ok) { console.error(built.diagnostics.map((d) => `${d.code} ${d.message}`).join("\n")); process.exit(1); }
 for (const f of ["native.png", "electron.png"]) fs.rmSync(path.join(out, f), { force: true });
-const native = spawnSync(exe, [], { encoding: "utf8", timeout: SETTLE + 3000, env: { ...process.env, SCRIPTC_HOST_WINDOW: SIZE.join("x"), SCRIPTC_HOST_BACKGROUND: "1", SCRIPTC_HOST_INJECT: `capture@${SETTLE}ms`, SCRIPTC_HOST_CAPTURE: path.join(out, "native.png") } });
+const native = spawnSync(exe, [], { encoding: "utf8", timeout: SETTLE + 3000, env: { ...process.env, SCRIPTC_HOST_WINDOW: SIZE.join("x"), SCRIPTC_HOST_BACKGROUND: "1", SCRIPTC_HOST_INJECT: `capture@${SETTLE}ms`, SCRIPTC_HOST_TRACE_PAINT: "1", SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE: "250", SCRIPTC_HOST_CAPTURE: path.join(out, "native.png") } });
 const got = lines(native.stdout);
+// A WebGPU page is GPU-resident: the window never drops its document painter's Vello pool, even with the test's short
+// still stretch (SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE=250; 30 s otherwise). The trace is kept beside the pictures.
+fs.writeFileSync(path.join(out, "native.stderr"), native.stderr ?? "");
+const residentProblems = process.platform !== "darwin" ? [] : [
+  ...(/^paint-trace: gpu-resident /m.test(native.stderr ?? "") ? [] : ["the native page never counted as GPU-resident"]),
+  ...(/^paint-trace: released /m.test(native.stderr ?? "") ? ["the native page's Vello pool was released"] : []),
+];
 const scale = fs.existsSync(path.join(out, "native.png")) ? fs.readFileSync(path.join(out, "native.png")).readUInt32BE(16) / SIZE[0] : 1;
 
 // Electron: page.ts without its types, the console printed, the page captured in sRGB (offscreen: no window comes up) at
@@ -69,7 +78,7 @@ function pixels(file) {
   return { w, h, at: (x, y) => px.subarray((y * w + x) * c, (y * w + x) * c + 3) };
 }
 
-const problems = [];
+const problems = [...residentProblems];
 if (want.at(-1) !== "gpu: done") problems.push(`Electron did not finish: ${want.join(" | ")}`);
 if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`printed\n  ${got.join("\n  ")}\nElectron printed\n  ${want.join("\n  ")}`);
 const [a, b] = ["electron.png", "native.png"].map((f) => pixels(path.join(out, f)));
@@ -84,3 +93,11 @@ else {
 }
 console.log(problems.length ? `webgpu-page: FAILED (${out})\n${problems.join("\n")}` : `webgpu-page: ok, ${want.length} lines and ${a.w * a.h} pixels as in Electron at scale ${scale}`);
 process.exit(problems.length ? 1 : 0);
+
+/** The Electron host archive: SCRIPTW_ELECTRON_HOST_LIB, else the host pack's, else the checkout's build. */
+function electronHostArchive() {
+  if (process.env.SCRIPTW_ELECTRON_HOST_LIB) return process.env.SCRIPTW_ELECTRON_HOST_LIB;
+  const manifest = process.env.SCRIPTW_HOST_PACK && path.join(process.env.SCRIPTW_HOST_PACK, "host-pack.json");
+  const host = manifest && fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, "utf8")).electron?.archives?.host?.path : undefined;
+  return host ? path.join(process.env.SCRIPTW_HOST_PACK, host) : path.join(repo, "native/host/target/release/libscriptc_electron_host.a");
+}

@@ -34,6 +34,12 @@ pub mod range_input;
 pub mod select_element;
 #[path = "text_field.rs"]
 mod text_field;
+// Form submission and constraint validation (requestSubmit, checkValidity, the SubmitEvent's submitter).
+#[path = "forms.rs"]
+mod forms;
+// Web Animations (element.animate, Animation, KeyframeEffect, getAnimations with Stylo's CSS ones).
+#[path = "animations.rs"]
+pub mod animations;
 // The clipboard (copy, cut, paste, DataTransfer) and the editing commands' keys (undo, redo).
 #[path = "clipboard.rs"]
 mod clipboard;
@@ -56,6 +62,8 @@ const SHELL: &str = "<!DOCTYPE html><html><head><title></title></head><body></bo
 pub enum Aux {
     /// `el.style` (CSSStyleDeclaration over the inline style).
     Style(NodeId),
+    /// An Animation, its KeyframeEffect, or the document's timeline (animations.rs).
+    Anim(animations::Handle),
     /// `el.classList` (DOMTokenList over the class attribute).
     ClassList(NodeId),
     /// `el.dataset` (DOMStringMap over the data-* attributes: `dataset.fooBar` is `data-foo-bar`).
@@ -92,6 +100,8 @@ pub enum Aux {
 pub enum Target {
     Node(NodeId),
     Window,
+    /// A Web Animations Animation (animations.rs), by id.
+    Animation(u64),
 }
 
 struct Listener {
@@ -132,6 +142,10 @@ struct EventState {
     detail: Option<Value>,
     /// A drawable canvas's `paint` event: its changedElements (drawable.rs).
     changed: Option<Vec<NodeId>>,
+    /// A SubmitEvent's `submitter` (None for another event; Some(None) when the form itself submitted: forms.rs).
+    submitter: Option<Option<NodeId>>,
+    /// An AnimationPlaybackEvent's `currentTime` and `timelineTime` (animations.rs).
+    playback: Option<(Option<f64>, Option<f64>)>,
 }
 
 /// Modifier keys held during an input event.
@@ -246,7 +260,7 @@ struct Dom {
 impl Dom {
     fn from_html(html: &str) -> Dom {
         // A window's viewport (window.rs), when the host opened one.
-        let viewport = crate::window::viewport().map(|(w, h, scale)| blitz_traits::shell::Viewport::new(w, h, scale, blitz_traits::shell::ColorScheme::Light));
+        let viewport = crate::window::viewport().map(|(w, h, scale)| zoomed(blitz_traits::shell::Viewport::new(w, h, scale, blitz_traits::shell::ColorScheme::Light)));
         // The document's URL is the page's (modules.rs: <PREFIX>PAGE_URL, else http://localhost/), so baseURI and
         // relative URLs resolve as on the page that fetches resolve against.
         let base_url = Some(crate::modules::page().to_string());
@@ -261,6 +275,7 @@ impl Dom {
             viewport,
             base_url,
             net_provider: Some(net_provider),
+            ua_stylesheets: vec![blitz_dom::UserAgentStylesheet::default_sheet(), scripting_sheet()],
             ..Default::default()
         };
         let mut doc = blitz_html::HtmlDocument::from_html(html, config).into_inner();
@@ -268,6 +283,30 @@ impl Dom {
         // ([`hit_element`], drawable.rs `hit_child`).
         doc.set_drawable_hit(Some(drawable_hit));
         Dom { doc, listeners: Vec::new(), next_listener: 1, expandos: HashMap::new(), events: Vec::new(), free_events: Vec::new(), origin: std::time::Instant::now(), mutations: 0, records: Vec::new() }
+    }
+    /// Loads a page into this document, made before the page was named ([`page_named`]): the page's URL becomes its
+    /// base, and the page's tree, parsed as a DOMParser's document is, replaces the document's children (taken out,
+    /// never dropped: the program may hold them). The tree's stylesheets, images and ids register as it is put in, as
+    /// a script's insertion of them does.
+    fn load_page(&mut self, html: &str) {
+        self.doc.set_base_url(crate::modules::page().as_str());
+        blitz_dom::util::set_svg_resource_root(crate::modules::document_root());
+        let root = self.doc.root_node().id;
+        let page = {
+            let mut m = self.mutate();
+            let page = m.create_element(html_name("div"), vec![]);
+            blitz_html::DocumentHtmlParser::parse_document_under(&mut m, page, html);
+            page
+        };
+        for old in self.children(root) {
+            self.detach(old);
+        }
+        for node in self.children(page) {
+            self.detach(node);
+            if let Err(e) = self.append(root, node) {
+                eprintln!("scriptc-host: loading the page into the document made before it: {e}");
+            }
+        }
     }
     /// The document's mutator, counted (a MutationObserver delivers when the count moved), and the page repainted.
     fn mutate(&mut self) -> blitz_dom::DocumentMutator<'_> {
@@ -544,6 +583,21 @@ impl Dom {
     /// Takes `id` out of its parent (never dropped: references may name it).
     fn detach(&mut self, id: NodeId) {
         if self.parent(id).is_some() {
+            // The focused element leaving (or one holding it): sequential focus navigation starts where it was, as a
+            // browser's starting point stays at a removed element's place (Tab after React swaps an edited field back).
+            if let Some(f) = self.doc.focus_owner() {
+                let mut at = Some(f);
+                while let Some(n) = at {
+                    if n == id {
+                        let (parent, previous) = (self.parent(id), self.sibling(id, -1, true));
+                        if let Some(parent) = parent {
+                            NAV_START.with(|s| s.set(Some(NavPoint::After { parent, previous })));
+                        }
+                        break;
+                    }
+                    at = self.up(n);
+                }
+            }
             // Live ranges inside it move to where it was (selection.rs); an edit being recorded notes it (undo).
             selection::node_removed(self, id);
             selection::record_removed(self, id);
@@ -869,9 +923,32 @@ fn with_quiet<R>(f: impl FnOnce(&mut Dom) -> R) -> R {
             if !crate::render_thread::is_main_thread() && std::env::var_os("SCRIPTC_HOST_TRACE_RENDER").is_some() {
                 eprintln!("render thread made a document\n{}", std::backtrace::Backtrace::force_capture());
             }
+            PROVISIONAL.with(|p| p.set(page_source().is_none() && page_path().is_none()));
             Dom::from_html(&page_html())
         }))
     })
+}
+
+thread_local! {
+    /// The document was made before the program named a page (no SCRIPTC_HOST_PAGE, no [`set_page_source`]): the empty
+    /// shell, made because code reached for the window first (an Electron main process's `window.addEventListener` at
+    /// start). The page named later is loaded into it ([`page_named`]).
+    static PROVISIONAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The program named its page (an Electron window's `loadFile`, or the HTML its `loadURL` handler answered): the
+/// document shows that page from here on. Until a document is made nothing changes, since it is made from the page. A
+/// document made before the page was named, from the empty shell, takes the page's tree in place of its own
+/// ([`Dom::load_page`]): it stays the one document, so the window's and the document's listeners stay registered, the
+/// nodes the program holds stay nodes of it (the shell's, detached, as removed nodes are), and timers are not the
+/// document's to change.
+pub fn page_named() {
+    if !PROVISIONAL.with(|p| p.replace(false)) {
+        return;
+    }
+    let html = page_html();
+    with(|d| d.load_page(&html));
+    repaint();
 }
 
 /// The page's HTML file: SCRIPTC_HOST_PAGE, else an install's page beside the executable (config.rs `installed_page`;
@@ -942,6 +1019,29 @@ pub fn document_focused() -> bool {
     WINDOW_FOCUSED.with(|f| f.get())
 }
 
+/// Whether a change waits for the window's next paint (`take_dirty` would answer true), without taking it: an idle
+/// window (window.rs) paints it at once.
+pub fn changes_pending() -> bool {
+    with_quiet(|d| {
+        sheets::flush(&mut d.doc);
+        canvas2d::flush(d);
+    });
+    DIRTY.with(|d| d.get()) || LOADED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Milliseconds until the shown caret's blink next turns it on or off (`caret_blink_tick`), None when no caret blinks:
+/// an idle window's deadline.
+pub fn caret_next_toggle_ms() -> Option<f64> {
+    let period = u128::from(caret_blink_ms().filter(|&ms| ms > 0)?);
+    let at = CARET_ACTIVITY.with(|c| c.get())?;
+    let shown = with_quiet(|d| d.doc.editing_caret().is_some() || d.doc.get_focussed_node_id().is_some_and(|f| text_field::is_field(d, f)));
+    if !shown {
+        return None;
+    }
+    let elapsed = at.elapsed().as_millis();
+    Some(((elapsed / period + 1) * period - elapsed) as f64)
+}
+
 /// Whether the document may have changed since the last call (the window repaints then).
 pub fn take_dirty() -> bool {
     // The caret's blink phase (its repaint is a change too).
@@ -957,6 +1057,16 @@ pub fn take_dirty() -> bool {
         DIRTY.with(|d| d.set(false));
     }
     dirty
+}
+
+/// Whether a stylesheet the document's head links is still loading (Blitz's render-blocking loads), the loads that
+/// already arrived handed over first (modules.rs `after_stylesheets`).
+pub fn stylesheets_loading() -> bool {
+    with_quiet(|d| {
+        crate::modules::deliver_loads();
+        d.doc.handle_messages();
+        d.doc.has_pending_critical_resources()
+    })
 }
 
 /// A load the document started delivered its bytes (on a loader thread): the next frame resolves and repaints.
@@ -992,15 +1102,58 @@ pub fn with_document_quiet<R>(f: impl FnOnce(&mut BaseDocument) -> R) -> R {
     })
 }
 
+/// The clipboard's text (None: it holds none), as the page's clipboard reads it (clipboard.rs).
+pub fn clipboard_text() -> Option<String> {
+    clipboard::read_text()
+}
+
+/// Puts `text` on the clipboard, as the page's clipboard writes it.
+pub fn set_clipboard_text(text: &str) {
+    clipboard::write_text(text);
+}
+
+/// The page's zoom (Electron's webContents zoom factor; 1 is unzoomed), as f32 bits: the document lays out in CSS
+/// pixels that many window points wide, and reads the pointer's positions in them.
+static PAGE_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn page_zoom() -> f32 {
+    f32::from_bits(PAGE_ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Sets the page's zoom (clamped to 0.25 to 5): the document lays out again, and the window hears `resize`.
+pub fn set_page_zoom(zoom: f32) {
+    let zoom = if zoom.is_finite() { zoom.clamp(0.25, 5.0) } else { 1.0 };
+    PAGE_ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    let changed = with(|d| {
+        let mut v = d.doc.viewport().clone();
+        if v.zoom == zoom {
+            return false;
+        }
+        v.zoom = zoom;
+        d.doc.set_viewport(v);
+        true
+    });
+    if changed {
+        repaint();
+        fire_window_event("resize");
+    }
+}
+
+fn zoomed(mut v: blitz_traits::shell::Viewport) -> blitz_traits::shell::Viewport {
+    v.zoom = page_zoom();
+    v
+}
+
 /// The window's size changed (physical pixels, scale).
 pub fn set_viewport(width: u32, height: u32, scale: f32) {
-    with(|d| d.doc.set_viewport(blitz_traits::shell::Viewport::new(width, height, scale, blitz_traits::shell::ColorScheme::Light)));
+    with(|d| d.doc.set_viewport(zoomed(blitz_traits::shell::Viewport::new(width, height, scale, blitz_traits::shell::ColorScheme::Light))));
     repaint();
 }
 
 /// Replaces the page with `html` (an embedding application's shell). References to the old page's nodes go stale.
 #[allow(dead_code)]
 pub fn load_html(html: &str) {
+    PROVISIONAL.with(|p| p.set(false));
     let dom = Dom::from_html(html);
     let old = DOM.with(|d| d.borrow_mut().replace(dom));
     drop(old);
@@ -1091,6 +1244,7 @@ fn target_value(t: Target) -> Value {
     match t {
         Target::Node(n) => Value::Object(objects::node_ref(n)),
         Target::Window => objects::global("window").unwrap_or(Value::Undefined),
+        Target::Animation(id) => animations::animation_value(id),
     }
 }
 
@@ -1378,6 +1532,9 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
         {
             return Ok(Some(v));
         }
+        if element && name == "willValidate" && let Some(v) = forms::get(d, n, name) {
+            return Ok(Some(v));
+        }
         Ok(Some(match name {
             "nodeType" => Value::Number(match &node.data {
                 NodeData::Element(_) | NodeData::AnonymousBlock(_) => 1.0,
@@ -1524,6 +1681,10 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
                 Value::Number(d.read_attr(n, attr).and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| *v >= 0).map_or(-1.0, f64::from))
             }
             "placeholder" if element && matches!(d.tag(n).as_deref(), Some("input" | "textarea")) => Value::Str(d.read_attr(n, "placeholder").unwrap_or_default()),
+            // A media element plays nothing here (its play() rejects): it stays paused at the start.
+            "paused" if element && matches!(d.tag(n).as_deref(), Some("audio" | "video")) => Value::Bool(true),
+            "ended" if element && matches!(d.tag(n).as_deref(), Some("audio" | "video")) => Value::Bool(false),
+            "currentTime" if element && matches!(d.tag(n).as_deref(), Some("audio" | "video")) => Value::Number(0.0),
             "form" if element && matches!(d.tag(n).as_deref(), Some("input" | "textarea" | "button" | "select")) => node_value(text_field::form_of(d, n)),
             "checked" if element => Value::Bool(match node.element_data().and_then(|e| e.checkbox_input_checked()) {
                 Some(c) => c,
@@ -1559,6 +1720,7 @@ pub fn get(n: NodeId, name: &str) -> Result<Option<Value>, String> {
             "head" if document => node_value(d.head()),
             "documentElement" if document => node_value(d.document_element()),
             "activeElement" if document => node_value(d.active_element(n).or_else(|| d.body())),
+            "timeline" if document => objects::aux_value(Aux::Anim(animations::Handle::Timeline)),
             "readyState" if document => Value::Str("complete".into()),
             "URL" | "documentURI" if document => Value::Str(d.doc.base_url().to_string()),
             "baseURI" => Value::Str(d.doc.base_url().to_string()),
@@ -1600,6 +1762,15 @@ impl Dom {
     fn expando(&self, n: NodeId, name: &str) -> Option<Value> {
         self.expandos.get(&n)?.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
     }
+}
+
+/// The page's scripts run, so what a `<noscript>` holds is hidden, as a browser with scripting on hides it. The default
+/// sheet's rule sits under `@media (scripting)`, which Stylo's Servo build does not know: todometer's
+/// "You need to enable JavaScript to run this app." showed above the app.
+fn scripting_sheet() -> blitz_dom::UserAgentStylesheet {
+    static SHEET: std::sync::LazyLock<blitz_dom::UserAgentStylesheet> =
+        std::sync::LazyLock::new(|| blitz_dom::UserAgentStylesheet::parse("noscript { display: none !important; }"));
+    SHEET.clone()
 }
 
 /// The event handler properties (`el.onclick = f`).
@@ -1798,6 +1969,22 @@ pub fn set(n: NodeId, name: &str, value: Value) -> Result<(), String> {
     r
 }
 
+/// An accessor the program defined on the node (prototypes.rs) takes its place among the node's own keys, in the order
+/// the program put them there: an entry of its name (undefined) unless the name has one.
+pub fn keep_key(n: NodeId, name: &str) {
+    with(|d| {
+        let props = d.expandos.entry(n).or_default();
+        if !props.iter().any(|(k, _)| k == name) {
+            props.push((name.to_string(), Value::Undefined));
+        }
+    });
+}
+
+/// The names of the properties the program set on the node, in the order it set them.
+pub fn expando_names(n: NodeId) -> Vec<String> {
+    with(|d| d.expandos.get(&n).map(|props| props.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default())
+}
+
 /// `delete node[name]`: a property the program set on the node.
 pub fn remove_expando(n: NodeId, name: &str) {
     let old = with(|d| {
@@ -1850,14 +2037,14 @@ pub const ELEMENT_METHODS: &[&str] = &[
     "removeAttributeNS", "getAttributeNS", "click", "focus", "blur", "closest", "matches", "querySelector", "querySelectorAll",
     "getElementsByTagName", "getElementsByClassName", "getBoundingClientRect", "getClientRects", "insertAdjacentHTML", "insertAdjacentElement", "insertAdjacentText",
     "setPointerCapture", "releasePointerCapture", "hasPointerCapture", "requestPointerLock", "requestFullscreen", "getAttributeNames", "getAttributeNode", "removeAttributeNode",
-    "webkitRequestFullscreen", "getAnimations", "attachShadow",
+    "webkitRequestFullscreen", "getAnimations", "attachShadow", "animate",
 ];
 const DOCUMENT_METHODS: &[&str] = &[
     "createElement", "createElementNS", "createTextNode", "createComment", "createEvent", "getElementById", "querySelector",
     "querySelectorAll", "getElementsByTagName", "getElementsByClassName", "hasFocus", "exitPointerLock",
     "execCommand", "queryCommandEnabled", "queryCommandSupported",
     "exitFullscreen", "webkitExitFullscreen", "createRange", "getSelection", "createDocumentFragment", "elementFromPoint", "elementsFromPoint",
-    "caretRangeFromPoint", "createNodeIterator", "createTreeWalker", "importNode", "adoptNode",
+    "caretRangeFromPoint", "createNodeIterator", "createTreeWalker", "importNode", "adoptNode", "getAnimations",
 ];
 
 /// HTMLMediaElement's methods, on a video or audio element.
@@ -1875,6 +2062,7 @@ pub fn has_method(n: NodeId, name: &str) -> bool {
         || (range_input::METHODS.contains(&name) && range_input::is_range(n))
         || (matches!(name, "setSelectionRange" | "select") && matches!(tag_of(n).as_deref(), Some("input" | "textarea")))
         || (crate::drawable::CANVAS_METHODS.contains(&name) && tag_of(n).as_deref() == Some("canvas"))
+        || forms::has_method(n, name)
 }
 
 pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
@@ -1903,7 +2091,7 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
     if crate::drawable::CANVAS_METHODS.contains(&name) && tag_of(n).as_deref() == Some("canvas") {
         return crate::drawable::call(n, name, args);
     }
-    if let Some(answer) = range_input::call(n, name, args).or_else(|| select_element::call(n, name, args)) {
+    if let Some(answer) = range_input::call(n, name, args).or_else(|| select_element::call(n, name, args)).or_else(|| forms::call(n, name, args)) {
         return answer;
     }
     match name {
@@ -1930,23 +2118,16 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
             "webgpu" if !canvas2d::has(n) => crate::web_gpu::canvas::context(n),
             _ => Value::Null,
         }),
-        // Web Animations' read side: no Animation objects exist on this host yet (scripted animations included), so the
-        // list is empty when Stylo runs no CSS animation or transition on the element (or, with `{ subtree: true }`, in
-        // its subtree). When one runs, that is said plainly rather than answered with an empty list.
-        "getAnimations" if with(|d| d.is_element(n)) => {
+        // Web Animations (animations.rs): Stylo's CSS transitions and animations, then the script's own.
+        "getAnimations" => {
             let subtree = match args.first() {
                 Some(Value::Object(r)) => objects::get(*r, "subtree").is_ok_and(|v| crate::values::truthy(&v)),
                 _ => false,
             };
-            // Styles resolved first: Stylo starts a CSS animation or transition as it restyles.
-            if with(|d| {
-                resolve_doc(&mut d.doc, "getAnimations");
-                d.doc.has_css_animations(n, subtree)
-            }) {
-                return Err(dom_exception("NotSupportedError", "Failed to execute 'getAnimations' on 'Element': a CSS animation or transition runs here, and this host has no Animation objects for it yet."));
-            }
-            return Ok(crate::values::new_array(&[]));
+            let document = with(|d| d.is_document(n));
+            return Ok(animations::get_animations(n, subtree || document));
         }
+        "animate" if with(|d| d.is_element(n)) => return animations::animate(n, args),
         // CSSOM View: the topmost element at viewport CSS px (x, y), through a drawable canvas to what the page drew
         // there; null outside the viewport, the root element over nothing. Both are WebIDL doubles: a non-finite one
         // throws.
@@ -2103,7 +2284,14 @@ pub fn call(n: NodeId, name: &str, args: &[Value]) -> Result<Value, String> {
         "click" => {
             if !with(|d| disabled_control(d, n)) {
                 text_field::click_with_activation(n, || {
-                    let ev = with(|d| d.new_event("click", true, true, false));
+                    // A mouse event at no position, with no button count (`detail` 0).
+                    let ev = with(|d| {
+                        let ev = d.new_event("click", true, true, false);
+                        if let Some(Some(e)) = d.events.get_mut(ev) {
+                            e.input = Some(Box::default());
+                        }
+                        ev
+                    });
                     fire(Target::Node(n), ev)
                 })?;
             }
@@ -2562,7 +2750,7 @@ fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
         let (composed, related) = (e.composed, e.input.as_deref().and_then(|i| i.related).or(e.related));
         let path: Rc<[shadow::Step]> = match target {
             Target::Node(n) => shadow::path(d, n, related, composed),
-            Target::Window => vec![shadow::Step { at: target, target, related, at_target: true }],
+            Target::Window | Target::Animation(_) => vec![shadow::Step { at: target, target, related, at_target: true }],
         }
         .into();
         let e = d.event(ev)?;
@@ -2612,8 +2800,14 @@ fn dispatch(target: Target, ev: usize, ev_ref: u64) -> Result<bool, String> {
                 Some(c)
             });
             let Some(c) = closure else { continue };
-            let called = abi::call_closure(c, &[Value::Object(ev_ref)]);
+            // A listener's `this` is the object it listens on (the event's currentTarget), as a browser calls it.
+            let called = match target_value(at) {
+                Value::Object(this) => abi::call_closure_this(c, this, &[Value::Object(ev_ref)]),
+                _ => abi::call_closure(c, &[Value::Object(ev_ref)]),
+            };
             abi::closure_release(c);
+            // The listener's microtasks ran before the next listener, when nothing else of the program is on the
+            // stack (abi.rs after_callback: an event the loop dispatches, not one `element.click()` does).
             if called.is_err() {
                 report_exception(&format!("a '{kind}' listener"));
             }
@@ -2742,6 +2936,16 @@ pub fn list_items(a: &Aux) -> Option<Vec<NodeId>> {
 }
 
 pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
+    if let Aux::Anim(h) = a {
+        if let (Some(kind), animations::Handle::Animation(id)) = (name.strip_prefix("on").filter(|k| matches!(*k, "finish" | "cancel" | "remove")), h) {
+            let found = with(|d| d.listeners.iter().find(|l| l.property && l.target == Target::Animation(*id) && l.kind == kind).map(|l| l.closure));
+            return Ok(Some(found.map_or(Value::Null, Value::Closure)));
+        }
+        if aux_has_method(a, name) {
+            return Ok(None);
+        }
+        return animations::get(*h, name);
+    }
     if let Some(items) = list_items(a) {
         if name == "length" {
             return Ok(Some(Value::Number(items.len() as f64)));
@@ -2805,6 +3009,9 @@ pub fn aux_get(a: &Aux, name: &str) -> Result<Option<Value>, String> {
                         Got::V(crate::values::new_array(&nodes))
                     }
                     "relatedTarget" if e.input.is_some() || shadow::FOCUS.contains(&e.kind.as_str()) => Got::T(e.related.or(e.input.as_deref().and_then(|i| i.related)).map(Target::Node)),
+                    "submitter" if e.submitter.is_some() => Got::T(e.submitter.flatten().map(Target::Node)),
+                    "currentTime" if e.playback.is_some() => Got::V(e.playback.and_then(|p| p.0).map_or(Value::Null, Value::Number)),
+                    "timelineTime" if e.playback.is_some() => Got::V(e.playback.and_then(|p| p.1).map_or(Value::Null, Value::Number)),
                     _ => match e.input.as_deref() {
                         Some(i) => Got::V(match name {
                             "clientX" | "pageX" | "screenX" | "x" => Value::Number(i.client.0),
@@ -2897,10 +3104,22 @@ pub fn aux_has_method(a: &Aux, name: &str) -> bool {
         Aux::DataTransfer(_) => clipboard::TRANSFER_METHODS.contains(&name),
         Aux::Walk(i) => inert::walk_methods(*i).contains(&name),
         Aux::Canvas2d(_) => canvas2d::METHODS.contains(&name),
+        Aux::Anim(h) => animations::has_method(*h, name),
     }
 }
 
 pub fn aux_set(a: &Aux, name: &str, value: Value) -> Result<(), String> {
+    if let Aux::Anim(h) = a {
+        if let Some(kind) = name.strip_prefix("on").filter(|k| matches!(*k, "finish" | "cancel" | "remove"))
+            && let animations::Handle::Animation(id) = h
+        {
+            set_handler(Target::Animation(*id), kind, if let Value::Closure(c) = value { Some(c) } else { None });
+            return Ok(());
+        }
+        if animations::set(*h, name, value.clone())? {
+            return Ok(());
+        }
+    }
     match a {
         Aux::Style(n) => {
             let v = css_value(&value);
@@ -2968,6 +3187,7 @@ fn token_arg(v: Option<&Value>) -> Result<String, String> {
 
 pub fn aux_call(obj: u64, a: &Aux, name: &str, args: &[Value]) -> Result<Value, String> {
     match a {
+        Aux::Anim(h) if name != "toString" => return animations::call(*h, name, args),
         Aux::Range(slot) => return selection::range_call(*slot, name, args),
         Aux::Selection => return selection::selection_call(name, args),
         Aux::Walk(i) => return inert::walk_call(*i, name),
@@ -3196,6 +3416,7 @@ pub fn aux_display(a: &Aux) -> String {
         Aux::DataTransfer(_) => "[object DataTransfer]".into(),
         Aux::Walk(i) => format!("[object {}]", inert::walk_interface(*i)),
         Aux::Canvas2d(_) => "[object CanvasRenderingContext2D]".into(),
+        Aux::Anim(h) => animations::display(*h),
         Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => format!("[object {}]", sheets::interface(a)),
         Aux::Event(i) => {
             let i = *i;
@@ -3413,22 +3634,56 @@ fn tab_navigation(back: bool) -> Result<(), String> {
         resolve_doc(&mut d.doc, "tab navigation");
         let order = tab_order(d);
         let old = focused_element(d);
-        let from = old.or_else(|| NAV_START.with(|s| s.get()).filter(|n| d.connected(*n)));
+        let start = match old {
+            Some(n) => Some(NavPoint::Node(n)),
+            None => NAV_START.with(|s| s.get()).filter(|p| match p {
+                NavPoint::Node(n) => d.connected(*n),
+                NavPoint::After { parent, previous } => d.connected(*parent) && previous.is_none_or(|p| d.connected(p) && d.parent(p) == Some(*parent)),
+            }),
+        };
         if order.is_empty() {
             return (old, None);
         }
+        let from = match start {
+            Some(NavPoint::Node(n)) => Some(n),
+            _ => None,
+        };
         let next = match from.and_then(|f| order.iter().position(|n| *n == f)) {
             Some(i) if back => order[(i + order.len() - 1) % order.len()],
             Some(i) => order[(i + 1) % order.len()],
             None => {
-                // From an element outside the order: the first after it (the last before it) in tree order.
+                // From an element outside the order: the first after it (the last before it) in tree order. From a
+                // removed element's place: the first after that place (the last before it).
                 let tree = d.rendered_descendants(d.root());
                 let pos = |n: NodeId| tree.iter().position(|m| *m == n).unwrap_or(0);
-                match from {
-                    Some(f) if back => order.iter().rev().copied().find(|n| pos(*n) < pos(f)).unwrap_or(order[order.len() - 1]),
-                    Some(f) => order.iter().copied().find(|n| pos(*n) > pos(f)).unwrap_or(order[0]),
-                    None if back => order[order.len() - 1],
-                    None => order[0],
+                // The place as a tree position: nodes up to `last` come before it.
+                let last = match start {
+                    Some(NavPoint::Node(f)) => Some(pos(f)),
+                    Some(NavPoint::After { parent, previous: Some(p) }) if tree.contains(&p) => {
+                        // `p`'s last descendant in tree order: the node before the first one past its subtree.
+                        let at = pos(p);
+                        let inside = |n: NodeId| {
+                            let mut a = Some(n);
+                            while let Some(m) = a {
+                                if m == p {
+                                    return true;
+                                }
+                                a = d.up(m);
+                            }
+                            false
+                        };
+                        let _ = parent;
+                        Some(tree.iter().enumerate().skip(at).take_while(|(_, n)| inside(**n)).last().map_or(at, |(i, _)| i))
+                    }
+                    Some(NavPoint::After { parent, .. }) => Some(pos(parent)),
+                    None => None,
+                };
+                match (last, start) {
+                    (Some(l), Some(NavPoint::Node(_))) if back => order.iter().rev().copied().find(|n| pos(*n) < l).unwrap_or(order[order.len() - 1]),
+                    (Some(l), _) if back => order.iter().rev().copied().find(|n| pos(*n) <= l).unwrap_or(order[order.len() - 1]),
+                    (Some(l), _) => order.iter().copied().find(|n| pos(*n) > l).unwrap_or(order[0]),
+                    (None, _) if back => order[order.len() - 1],
+                    (None, _) => order[0],
                 }
             }
         };
@@ -3447,9 +3702,18 @@ fn tab_navigation(back: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Where sequential focus navigation starts when nothing has the focus (HTML's sequential focus navigation starting
+/// point): an element (the one last pressed, or last focused), or the place a focused element was removed from.
+#[derive(Clone, Copy)]
+enum NavPoint {
+    Node(NodeId),
+    /// After `previous`'s subtree under `parent`, or at the start of `parent`'s children.
+    After { parent: NodeId, previous: Option<NodeId> },
+}
+
 thread_local! {
-    /// Where sequential focus navigation starts when nothing has the focus: the element last pressed.
-    static NAV_START: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+    /// Where sequential focus navigation starts when nothing has the focus ([`NavPoint`]).
+    static NAV_START: std::cell::Cell<Option<NavPoint>> = const { std::cell::Cell::new(None) };
     /// The last input was the keyboard's (a focus() then shows `:focus-visible`, as a browser's heuristic does).
     static KEYBOARD_MODALITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When the caret last moved or the user last typed: the caret's blink restarts there, solid.
@@ -3698,6 +3962,66 @@ thread_local! {
     static KEYBOARD_LOCK: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     /// When a locked Escape went down while full screen (held this long, fullscreen ends).
     static ESCAPE_HELD: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The control a Space press (not canceled) went down on: its release there clicks it ([`key_activation`]).
+    static SPACE_ARMED: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a key does to a focused control by itself, as a browser activates one by keyboard (HTML's activation
+/// behavior; Chromium's key handling): Enter, going down, clicks a button, a link or a details element's summary; Space
+/// clicks a button, a checkbox or radio button, or a summary when it comes up on the control it went down on (its press
+/// not canceled), and its press scrolls nothing. Not a disabled control's. The click is the one `element.click()` makes
+/// (no position, `detail` 0), with its activation (a checkbox toggles, a submit button submits). True when the key was
+/// the control's.
+fn key_activation(target: NodeId, key: &str, down: bool, mods: Mods) -> Result<bool, String> {
+    #[derive(PartialEq)]
+    enum Activates {
+        Button,
+        Checkable,
+        Link,
+        Summary,
+    }
+    let kind = with_quiet(|d| {
+        if in_disabled_control(d, target) {
+            return None;
+        }
+        let tag = d.tag(target)?;
+        let kind = d.read_attr(target, "type").unwrap_or_default().to_ascii_lowercase();
+        Some(match tag.as_str() {
+            "button" => Activates::Button,
+            "input" if matches!(kind.as_str(), "button" | "submit" | "reset" | "image") => Activates::Button,
+            "input" if matches!(kind.as_str(), "checkbox" | "radio") => Activates::Checkable,
+            "a" | "area" if d.read_attr(target, "href").is_some() => Activates::Link,
+            "summary" if d.up(target).and_then(|p| d.tag(p)).as_deref() == Some("details") => Activates::Summary,
+            _ => return None,
+        })
+    });
+    let Some(kind) = kind else {
+        if !down && key == " " {
+            SPACE_ARMED.with(|a| a.set(None));
+        }
+        return Ok(false);
+    };
+    if mods.ctrl || mods.alt || mods.meta {
+        return Ok(false);
+    }
+    let click = |n: NodeId| text_field::click_with_activation(n, || fire_input(n, "click", InputFields::default(), true));
+    match (key, down) {
+        ("Enter", true) if kind != Activates::Checkable => {
+            click(target)?;
+            Ok(true)
+        }
+        (" ", true) if kind != Activates::Link => {
+            SPACE_ARMED.with(|a| a.set(Some(target)));
+            Ok(true)
+        }
+        (" ", false) => {
+            if SPACE_ARMED.with(|a| a.take()) == Some(target) {
+                click(target)?;
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// How long a locked Escape is held to leave fullscreen (Chromium's "press and hold Esc").
@@ -4041,7 +4365,9 @@ pub fn input(ev: &Input) -> Result<(), String> {
             }
             let locked = if touch.is_none() { held_lock() } else { None };
             // A locked mouse stays where the lock found it.
-            let (x, y) = locked.map_or((*x, *y), |(_, at)| at);
+            // Window points to the page's CSS pixels (its zoom).
+            let zoom = f64::from(page_zoom());
+            let (x, y) = locked.map_or((*x / zoom, *y / zoom), |(_, at)| at);
             let movement = match locked {
                 Some(_) => (0.0, 0.0),
                 None => {
@@ -4320,14 +4646,26 @@ pub fn input(ev: &Input) -> Result<(), String> {
             if *down && proceed && key == "Tab" && !mods.ctrl && !mods.alt && !mods.meta {
                 return tab_navigation(mods.shift);
             }
-            // macOS: Command+Q and Command+W are the menu's, once the page has let them pass. There is one window, so both close it.
+            // macOS: Command+Q and Command+W are the menu's, once the page has let them pass. With no menu a layer set,
+            // there is one window, so both close it; with one, they do what its items do (an Electron app whose menu
+            // has no Close item keeps its window on Command-W, as Electron does).
             #[cfg(target_os = "macos")]
-            if *down && proceed && mods.meta && !mods.ctrl && !mods.alt && !mods.shift && matches!(key.as_str(), "q" | "w") {
+            if *down && proceed && mods.meta && !mods.ctrl && !mods.alt && !mods.shift && matches!(key.as_str(), "q" | "w") && !crate::app_menu::is_set() {
                 crate::window::request_close();
                 return Ok(());
             }
             if *down && proceed && clipboard::key_default(key, *mods)? {
                 return Ok(());
+            }
+            // A focused control's own key: Enter clicks a button or a link, Space (on its release) a button or a
+            // checkbox (key_activation). A press canceled, or a release canceled, activates nothing.
+            if let Some(f) = with(focused_element) {
+                if proceed && key_activation(f, key, *down, *mods)? {
+                    return Ok(());
+                }
+                if !proceed && key == " " {
+                    SPACE_ARMED.with(|a| a.set(None));
+                }
             }
             // A key down no listener canceled does what it does in an editing host (selection.rs: typing, deleting,
             // moving the caret).
@@ -4363,7 +4701,7 @@ fn focus_for_press(target: NodeId) -> Result<(), String> {
         (focused_element(d), new)
     });
     // Sequential focus navigation starts from where the press was.
-    NAV_START.with(|s| s.set(Some(target)));
+    NAV_START.with(|s| s.set(Some(NavPoint::Node(target))));
     if old == new {
         return Ok(());
     }
@@ -4380,6 +4718,10 @@ fn focus_for_press(target: NodeId) -> Result<(), String> {
 fn change_focus(old: Option<NodeId>, new: Option<NodeId>) -> Result<(), String> {
     // A text field the user edited fires `change` as it loses the focus, before its `blur` (text_field.rs).
     text_field::focus_moving(old, new)?;
+    // The starting point follows the focus: the element focused now, or the one that gave it up (blur()).
+    if let Some(n) = new.or(old) {
+        NAV_START.with(|s| s.set(Some(NavPoint::Node(n))));
+    }
     with(|d| match new {
         Some(n) => {
             { bump_epoch(); d.doc.set_focus_to(n); }
@@ -4418,7 +4760,8 @@ fn fire_focus(target: NodeId, kind: &str, bubbles: bool, related: Option<NodeId>
 pub const INTERFACES: &[&str] = &[
     "HTMLElement", "SVGElement", "Element", "Node", "Text", "Comment", "Document", "DocumentFragment", "Window",
     "Event", "CustomEvent", "UIEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "FocusEvent", "InputEvent", "WheelEvent", "TouchEvent",
-    "HTMLIFrameElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "HTMLFormElement", "HTMLAnchorElement",
+    "SubmitEvent", "Animation", "CSSTransition", "CSSAnimation", "AnimationEffect", "KeyframeEffect", "AnimationTimeline", "DocumentTimeline",
+    "AnimationPlaybackEvent", "HTMLIFrameElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "HTMLFormElement", "HTMLAnchorElement",
     "HTMLImageElement", "HTMLCanvasElement", "HTMLDivElement", "HTMLSpanElement", "HTMLButtonElement", "HTMLLabelElement",
     "HTMLOptionElement", "HTMLVideoElement", "HTMLAudioElement", "HTMLParagraphElement", "HTMLUListElement", "HTMLOListElement",
     "HTMLLIElement", "HTMLTableElement", "HTMLStyleElement", "HTMLLinkElement", "HTMLScriptElement", "HTMLBodyElement",
@@ -4502,13 +4845,20 @@ pub fn aux_interfaces(a: &Aux) -> Vec<&'static str> {
         Aux::Attributes(_) => return vec!["NamedNodeMap"],
         Aux::Walk(i) => return vec![inert::walk_interface(*i)],
         Aux::Canvas2d(_) => return vec!["CanvasRenderingContext2D"],
+        Aux::Anim(h) => return animations::interfaces(*h),
         Aux::Sheet(_) | Aux::Rules(_) | Aux::Rule(_) => return vec![sheets::interface(a)],
         _ => {}
     }
     let Aux::Event(slot) = a else { return Vec::new() };
-    let (kind, custom) = with_quiet(|d| d.events.get(*slot).and_then(|e| e.as_ref()).map(|e| (e.kind.clone(), e.detail.is_some()))).unwrap_or_default();
+    let (kind, custom, submit, playback) = with_quiet(|d| d.events.get(*slot).and_then(|e| e.as_ref()).map(|e| (e.kind.clone(), e.detail.is_some(), e.submitter.is_some(), e.playback.is_some()))).unwrap_or_default();
     if custom {
         return vec!["Event", "CustomEvent"];
+    }
+    if playback {
+        return vec!["Event", "AnimationPlaybackEvent"];
+    }
+    if submit {
+        return vec!["Event", "SubmitEvent"];
     }
     let mut out = vec!["Event"];
     let ui: &[&'static str] = match kind.as_str() {
@@ -4541,8 +4891,10 @@ fn data_attribute(key: &str) -> String {
     out
 }
 
+const SUBMITTER_NOT_ELEMENT: &str = "Failed to construct 'SubmitEvent': Failed to read the 'submitter' property from 'SubmitEventInit': Failed to convert value to 'HTMLElement'.";
+
 /// The event interfaces a program may construct.
-pub const CONSTRUCTIBLE_EVENTS: &[&str] = &["Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "FocusEvent", "InputEvent"];
+pub const CONSTRUCTIBLE_EVENTS: &[&str] = &["Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "FocusEvent", "InputEvent", "SubmitEvent"];
 
 /// `new MouseEvent(type, init)` (and the other constructible interfaces), as a browser answers it: an event of `type`,
 /// its fields from `init`: another event (a program may replay input on its canvas so), or the dictionary's members with
@@ -4565,7 +4917,14 @@ pub fn construct_event(interface: &str, args: &[Value]) -> Result<Value, String>
     };
     let text = |name: &str| field(name).map(|v| objects::to_display(&v)).unwrap_or_default();
     let custom = interface == "CustomEvent";
-    let given = (!matches!(interface, "Event" | "CustomEvent") && from.is_none()).then(|| {
+    // A SubmitEvent's submitter: an element, or null (the default).
+    let submitter = (interface == "SubmitEvent").then(|| match field("submitter") {
+        Some(Value::Object(r)) => objects::node_id(r).filter(|s| with_quiet(|d| d.is_element(*s))).map(Some)
+            .ok_or_else(|| SUBMITTER_NOT_ELEMENT.to_string()),
+        Some(Value::Null) | None => Ok(None),
+        Some(_) => Err(SUBMITTER_NOT_ELEMENT.to_string()),
+    }).transpose()?;
+    let given = (!matches!(interface, "Event" | "CustomEvent" | "SubmitEvent") && from.is_none()).then(|| {
         Box::new(InputFields {
             client: (num("clientX"), num("clientY")),
             button: num("button") as i16,
@@ -4600,6 +4959,7 @@ pub fn construct_event(interface: &str, args: &[Value]) -> Result<Value, String>
             e.composed = composed;
             e.input = input;
             e.detail = detail;
+            e.submitter = submitter;
         }
         slot
     });

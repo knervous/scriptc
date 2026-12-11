@@ -1351,7 +1351,22 @@ static void scr_fs_cb_fire(ScrClosure *closure) {
 }
 #endif
 
+/* A synchronous form taken as a value (stubborn-fs's attemptifySync(fs.mkdirSync)) runs its callback form's work with
+ * a marker callback: the completion keeps the result for the call to return, and leaves an error pending for it to
+ * throw, where a real callback's completion is scheduled. The marker of the call running now, and its result. */
+static SCR_TL const ScrDyn *scr_fs_sync_marker;
+static SCR_TL ScrDyn *scr_fs_sync_result;
+
 void scr_fs_cb_schedule(const ScrDyn *callback, ScrDyn *result, const ScrDyn *buffer) {
+  if (callback && callback == scr_fs_sync_marker) {
+    (void)buffer;
+    if (scr_exc_pending()) scr_dyn_release(result);
+    else {
+      scr_dyn_release(scr_fs_sync_result);
+      scr_fs_sync_result = result;
+    }
+    return;
+  }
   ScrDyn *arguments = scr_dyn_new_arr();
   if (scr_exc_pending()) {
     ScrCaught *caught = scr_exc_take();
@@ -2282,9 +2297,44 @@ done:
   return scr_dyn_retain(scr_dyn_undefined());
 }
 
+static ScrDyn *scr_fs_sync_marker_call(ScrClosure *closure, ScrDyn *const *args, size_t argc) {
+  (void)closure; (void)args; (void)argc;
+  return scr_dyn_retain(scr_dyn_undefined());
+}
+
+/* fs.<op>Sync(...args) as a value: fs.<op>(...args, marker), whose completion the marker keeps (scr_fs_cb_schedule).
+ * Nested calls (an option getter that calls another) keep their own marker and result. */
+static ScrDyn *scr_fs_sync_value_call(ScrStr *member, ScrDyn *const *args, size_t argc) {
+  ScrStr *op = scr_str_new(member->data, member->len - 4);
+  ScrDyn **with = scr_mem_alloc((argc + 1) * sizeof *with);
+  for (size_t i = 0; i < argc; i++) with[i] = args[i];
+  ScrDyn *marker = scr_dyn_new_func(scr_closure_new(NULL, 0), scr_fs_sync_marker_call, 0, "native:fs.sync", "");
+  with[argc] = marker;
+  const ScrDyn *outer_marker = scr_fs_sync_marker;
+  ScrDyn *outer_result = scr_fs_sync_result;
+  scr_fs_sync_marker = marker;
+  scr_fs_sync_result = NULL;
+  ScrDyn *started = scr_fs_cb_invoke(op, with, argc + 1);
+  ScrDyn *result = scr_fs_sync_result;
+  scr_fs_sync_marker = outer_marker;
+  scr_fs_sync_result = outer_result;
+  scr_mem_free(with);
+  scr_dyn_release(marker);
+  scr_str_release(op);
+  if (!started || scr_exc_pending()) {
+    scr_dyn_release(started);
+    scr_dyn_release(result);
+    return NULL;
+  }
+  scr_dyn_release(started);
+  return result ? result : scr_dyn_retain(scr_dyn_undefined());
+}
+
 static ScrDyn *scr_fs_cb_value_call(ScrClosure *closure, ScrDyn *const *args, size_t argc) {
   ScrStr *member = scr_box_get_ref(closure->caps[0]);
-  ScrDyn *result = scr_fs_cb_invoke(member, args, argc);
+  size_t n = member->len;
+  ScrDyn *result = n > 4 && !memcmp(member->data + n - 4, "Sync", 4) ? scr_fs_sync_value_call(member, args, argc)
+                                                                      : scr_fs_cb_invoke(member, args, argc);
   scr_str_release(member);
   return result;
 }

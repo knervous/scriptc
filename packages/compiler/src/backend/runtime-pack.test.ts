@@ -109,7 +109,7 @@ async function fixture(target: NativeTargetSpec = MACOS_ARM64_TARGET) {
       object_format: target.objectFormat,
       minimum_os: target.minimumOs,
     },
-    runtime_abi: { version: 5203, marker: "scr_runtime_abi_v5203" },
+    runtime_abi: { version: 5219, marker: "scr_runtime_abi_v5219" },
     compiler: {
       command: "clang",
       identity: "fixture clang",

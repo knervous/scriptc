@@ -69,8 +69,15 @@ pub struct Waker(Sender<Done>);
 
 impl Waker {
     pub fn wake(&self) {
-        let _ = self.0.send(Done::Wake);
+        finish(&self.0, Done::Wake);
     }
+}
+
+/// Posts a completion to a loop's pool; the main thread's loop, if it waits in AppKit's queue while its window idles
+/// (window.rs `idle_wait`), wakes there.
+fn finish(to: &Sender<Done>, done: Done) {
+    let _ = to.send(done);
+    crate::window::wake_if_idle();
 }
 
 /// Sleeps up to `ms` on this instance's pool (made on first use): a completion or a wake ends it early, and what
@@ -123,7 +130,7 @@ impl Queue {
                     let Ok(work) = waiting.lock().unwrap().recv() else { return };
                     let answer = work();
                     pending.fetch_sub(1, Ordering::AcqRel);
-                    let _ = done.send(answer);
+                    finish(&done, answer);
                 })
                 .expect("scriptc-host: spawn a worker thread");
             self.started += 1;
@@ -222,7 +229,7 @@ pub fn spawn_waiter(name: &str, work: Work) {
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _ = finished.send(work());
+            finish(&finished, work());
         })
         .expect("scriptc-host: spawn a waiter thread");
 }
@@ -232,8 +239,9 @@ pub fn pending() -> bool {
     POOL.with(|p| p.borrow().as_ref().is_some_and(|p| p.in_flight > 0))
 }
 
-/// Waits at most `max_wait_ms` for the first finished request, then settles every one that has finished.
-pub fn wait(max_wait_ms: f64) {
+/// Waits at most `max_wait_ms` for the first finished request, then settles every one that has finished: whether
+/// any had.
+pub fn wait(max_wait_ms: f64) -> bool {
     let mut finished = Vec::new();
     POOL.with(|p| {
         let p = p.borrow();
@@ -249,6 +257,7 @@ pub fn wait(max_wait_ms: f64) {
             pool.in_flight -= finished.len();
         }
     });
+    let any = !finished.is_empty();
     for done in finished {
         match done {
             Done::Fetch { promise, kind, redirected, reply } => {
@@ -275,6 +284,7 @@ pub fn wait(max_wait_ms: f64) {
             Done::Wake => {}
         }
     }
+    any
 }
 
 /// The page's URL, that relative URLs resolve against and whose origin is the document root's.
@@ -309,7 +319,7 @@ pub fn set_page(u: url::Url) {
 pub fn later(work: Box<dyn FnOnce() + Send>) {
     with_pool(|pool| {
         pool.in_flight += 1;
-        let _ = pool.finished.send(Done::Then(work));
+        finish(&pool.finished, Done::Then(work));
     })
 }
 
@@ -356,14 +366,71 @@ pub fn document_root() -> Option<PathBuf> {
 /// The document's own loads (the stylesheets, images and fonts the page names): a file: URL on disk as it is (a
 /// stylesheet beside the page), else as the page's fetches route
 /// it (under the document root, streamed from the remote asset base when not shipped; http(s) over the network); a
-/// data: URL decoded. A load that finds nothing delivers nothing. Read off the program's thread; handed to the
-/// document on it ([`deliver_loads`], before a frame resolves), since a handler parses a stylesheet under the lock the
-/// style pass holds.
+/// data: URL decoded. A load that finds nothing delivers its failure (a stylesheet the head links that is not there
+/// no longer holds the document's styles back). Read off the program's thread; handed to the document on it
+/// ([`deliver_loads`], before a frame resolves, or when a page's scripts ask: [`after_stylesheets`]), since a handler
+/// parses a stylesheet under the lock the style pass holds.
 pub struct DocumentNet;
 
-type Loaded = (String, Box<dyn blitz_traits::net::NetHandler>, Vec<u8>);
+type Loaded = (String, Box<dyn blitz_traits::net::NetHandler>, Result<Vec<u8>, String>);
 
 static LOADED: std::sync::Mutex<Vec<Loaded>> = std::sync::Mutex::new(Vec::new());
+
+/// A load in the document's list (its bytes or why it failed), for the next frame or [`loads_settled`] to hand over.
+fn arrived(url: String, handler: Box<dyn blitz_traits::net::NetHandler>, loaded: Result<Vec<u8>, String>) {
+    LOADED.lock().unwrap_or_else(|e| e.into_inner()).push((url, handler, loaded));
+    crate::dom::resource_arrived();
+}
+
+/// A document load started on the loop's thread: a request in flight until it is in the list (the program stays up),
+/// then [`loads_settled`] runs on the loop's thread. On another thread, nothing: the next frame takes the load in.
+struct Arrival(Option<Sender<Done>>);
+
+impl Arrival {
+    fn new() -> Arrival {
+        if !crate::render_thread::is_main_thread() {
+            return Arrival(None);
+        }
+        Arrival(Some(with_pool(|pool| {
+            pool.in_flight += 1;
+            pool.finished.clone()
+        })))
+    }
+}
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        if let Some(finished) = self.0.take() {
+            finish(&finished, Done::Then(Box::new(loads_settled)));
+        }
+    }
+}
+
+thread_local! {
+    /// What waits for the head's stylesheets ([`after_stylesheets`]).
+    static AFTER_SHEETS: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` on this, the loop's thread, once no stylesheet the document's head links is loading
+/// ([`crate::dom::stylesheets_loading`]): now when none is. A page's scripts and its `load` wait so, as a browser's
+/// parser-inserted stylesheets hold its deferred and module scripts; otherwise a script's first style read could come
+/// before the sheet.
+pub fn after_stylesheets(f: Box<dyn FnOnce()>) {
+    if !crate::dom::stylesheets_loading() {
+        return f();
+    }
+    AFTER_SHEETS.with(|a| a.borrow_mut().push(f));
+}
+
+/// A document load arrived (on the loop's thread): what waits for the stylesheets runs once none is loading.
+fn loads_settled() {
+    if AFTER_SHEETS.with(|a| a.borrow().is_empty()) || crate::dom::stylesheets_loading() {
+        return;
+    }
+    for f in AFTER_SHEETS.with(|a| std::mem::take(&mut *a.borrow_mut())) {
+        f();
+    }
+}
 
 impl blitz_traits::net::NetProvider for DocumentNet {
     fn fetch(&self, _doc_id: usize, request: blitz_traits::net::Request, handler: Box<dyn blitz_traits::net::NetHandler>) {
@@ -373,27 +440,28 @@ impl blitz_traits::net::NetProvider for DocumentNet {
         if !matches!(u.scheme(), "http" | "https" | "file" | "data" | "blob") {
             if crate::render_thread::is_main_thread() {
                 later(Box::new(move || scheme_load(u, handler)));
+            } else {
+                arrived(u.to_string(), handler, Err("a scheme the host does not carry, asked off the loop's thread".into()));
             }
             return;
         }
         // A remote document in an iframe (Blitz asks for a document as text/html) is refused with the page's other rules.
         if matches!(u.scheme(), "http" | "https") && request.headers.get("accept").is_some_and(|v| v == "text/html") && crate::layer::get().page_rules().is_some() {
             eprintln!("{}", net::redact(&format!("an iframe of {u}: remote pages are not loaded")));
+            arrived(u.to_string(), handler, Err("a remote page in an iframe".into()));
             return;
         }
+        let arrival = Arrival::new();
         std::thread::spawn(move || {
             let trace = crate::config::var_os("NET_TRACE").is_some();
-            match document_load(&u) {
-                Some(bytes) => {
-                    if trace {
-                        eprintln!("net: {u} delivered ({} bytes)", bytes.len());
-                    }
-                    LOADED.lock().unwrap_or_else(|e| e.into_inner()).push((u.to_string(), handler, bytes));
-                    crate::dom::resource_arrived();
-                }
-                None if trace => eprintln!("net: {u}: not found"),
-                None => {}
+            let loaded = document_load(&u).ok_or_else(|| String::from("not found"));
+            match &loaded {
+                Ok(bytes) if trace => eprintln!("net: {u} delivered ({} bytes)", bytes.len()),
+                Err(_) if trace => eprintln!("net: {u}: not found"),
+                _ => {}
             }
+            arrived(u.to_string(), handler, loaded);
+            drop(arrival);
         });
     }
 }
@@ -405,25 +473,27 @@ fn scheme_load(u: url::Url, handler: Box<dyn blitz_traits::net::NetHandler>) {
     let request = objects::new_request(FetchRequest::new(u.to_string(), "GET".into(), Vec::new(), None));
     let answer = crate::layer::get().scheme_fetch(&request);
     let name = u.to_string();
+    // Its bytes or its failure go to the list; what waits for the stylesheets looks again on a later turn.
+    let settle = move |url: String, handler: Box<dyn blitz_traits::net::NetHandler>, loaded: Result<Vec<u8>, String>| {
+        arrived(url, handler, loaded);
+        later(Box::new(loads_settled));
+    };
     let deliver = move |rejected: bool, v: &Value| {
         let response = if rejected { None } else { objects::response_of(v) };
         let Some(r) = response.filter(|r| (200..300).contains(&r.status)) else {
             if trace {
                 eprintln!("net: {u}: the scheme's handler answered no 2xx Response");
             }
-            return;
+            return settle(u.to_string(), handler, Err("the scheme's handler answered no 2xx Response".into()));
         };
-        let Some(body) = r.body.borrow_mut().take() else { return };
-        body.then(move |bytes| match bytes {
-            Ok(bytes) => {
-                if trace {
-                    eprintln!("net: {u} delivered by its scheme's handler ({} bytes)", bytes.len());
-                }
-                LOADED.lock().unwrap_or_else(|e| e.into_inner()).push((u.to_string(), handler, bytes));
-                crate::dom::resource_arrived();
+        let Some(body) = r.body.borrow_mut().take() else { return settle(u.to_string(), handler, Err("a Response without a body".into())) };
+        body.then(move |bytes| {
+            match &bytes {
+                Ok(bytes) if trace => eprintln!("net: {u} delivered by its scheme's handler ({} bytes)", bytes.len()),
+                Err(e) if trace => eprintln!("net: {u}: {e}"),
+                _ => {}
             }
-            Err(e) if trace => eprintln!("net: {u}: {e}"),
-            Err(_) => {}
+            settle(u.to_string(), handler, bytes);
         });
     };
     match answer {
@@ -432,8 +502,12 @@ fn scheme_load(u: url::Url, handler: Box<dyn blitz_traits::net::NetHandler>) {
             values::on_settled(p, deliver);
         }
         Some(v) => deliver(false, &v),
-        None if trace => eprintln!("net: {name}: no handler for its scheme"),
-        None => {}
+        None => {
+            if trace {
+                eprintln!("net: {name}: no handler for its scheme");
+            }
+            deliver(true, &Value::Undefined);
+        }
     }
 }
 
@@ -441,8 +515,11 @@ fn scheme_load(u: url::Url, handler: Box<dyn blitz_traits::net::NetHandler>) {
 pub fn deliver_loads() {
     let loaded = std::mem::take(&mut *LOADED.lock().unwrap_or_else(|e| e.into_inner()));
     let delivered = !loaded.is_empty();
-    for (url, handler, bytes) in loaded {
-        handler.bytes(url, blitz_traits::net::Bytes::from(bytes));
+    for (url, handler, loaded) in loaded {
+        match loaded {
+            Ok(bytes) => handler.bytes(url, blitz_traits::net::Bytes::from(bytes)),
+            Err(why) => handler.failed(url, why),
+        }
     }
     // The loads are in the document now (an image's size, a stylesheet): reads may differ (the page's epoch).
     if delivered {
@@ -1033,7 +1110,7 @@ pub fn run_main_fetches() {
     for f in std::mem::take(&mut *MAIN_FETCHES.lock().unwrap_or_else(|e| e.into_inner())) {
         let (promise, url, answer) = (f.promise, f.url.clone(), f.answer);
         let reply = move |reply: Result<Reply, String>| {
-            let _ = answer.send(Done::Fetch { promise, kind: "basic", redirected: false, reply: reply.map_err(|_| "Failed to fetch".to_string()) });
+            finish(&answer, Done::Fetch { promise, kind: "basic", redirected: false, reply: reply.map_err(|_| "Failed to fetch".to_string()) });
         };
         let deliver = move |rejected: bool, v: &Value| {
             let Some(r) = objects::response_of(v).filter(|_| !rejected) else { return reply(Err(String::new())) };
@@ -1110,7 +1187,8 @@ fn read_body(body: crate::streams::BodyBytes, name: &str, headers: &[(String, St
             "text" => Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
             "json" => values::json_parse(&[Value::Str(String::from_utf8_lossy(&bytes).into_owned())]).map_err(|(message, error)| (error.to_string(), message)),
             "blob" => Ok(objects::new_blob(crate::streams::Blob { bytes: std::rc::Rc::new(bytes), kind, file: None })),
-            _ => Ok(values::new_bytes(values::U8, bytes)),
+            "bytes" => Ok(values::new_bytes(values::U8, bytes)),
+            _ => Ok(values::new_array_buffer(bytes)),
         });
         match answer {
             Ok(v) => values::settle(p, false, &v),

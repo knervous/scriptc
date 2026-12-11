@@ -608,7 +608,10 @@ test("M6: a library build lowers Atomics for the LLVM lane", async () => {
  * Claims through Atomics on one shared cell all land, each thread's
  * stamp reaches the host, and every instance reads the others' writes. */
 const threadViewsDir = join(repoRoot, "tests/library-mode/thread-views");
-localizationTest("M6: mutable-bytes views one host buffer from every thread's instance", async () => {
+// The probe synchronizes its threads on a pthread_barrier_t, which macOS does not provide (an optional POSIX barrier): it
+// runs on linux and win32.
+const threadViewsTest = process.platform === "darwin" ? test.skip : localizationTest;
+threadViewsTest("M6: mutable-bytes views one host buffer from every thread's instance", async () => {
   const outDir = join(cacheDir, "thread-views");
   mkdirSync(outDir, { recursive: true });
   const profile = JSON.parse(readFileSync(join(threadViewsDir, "profile_t.json"), "utf8")) as { entry: string };

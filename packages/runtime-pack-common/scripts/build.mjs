@@ -16,7 +16,18 @@ import {
   runtimeForbiddenStrings,
 } from "./artifact-policy.mjs";
 import { createDeterministicArchive } from "./archive.mjs";
-import { buildRuntimeUnit, hostHelperPath, resolveRuntimeUnitHelper } from "./runtime-unit.mjs";
+import {
+  buildRuntimeUnit,
+  hostHelperPath,
+  resolveRuntimeUnitHelper,
+  runtimeUnitBitcodePath,
+  runtimeUnitHelperArgs,
+} from "./runtime-unit.mjs";
+import {
+  createCompileCache,
+  resolveRuntimePackCacheRoot,
+  runtimePackCacheCapBytes,
+} from "./compile-cache.mjs";
 import { probeHardeningSupport, runtimeHardeningFlags } from "./hardening.mjs";
 import { installRuntimePack, withBuildLock } from "./build-state.mjs";
 import { shareIdenticalArtifacts } from "./share-artifacts.mjs";
@@ -90,6 +101,20 @@ async function build() {
   const compilerArgs = config.compilerArgs ?? [];
   const archiver = process.env.AR ?? config.archiver ?? "ar";
   const archiverArgs = config.archiverArgs ?? [];
+  // Every compile runs from the package directory, wherever the build was
+  // started: its paths are absolute, so only the compile cache's key sees it.
+  const compileOptions = { cwd: packageRoot };
+  // Objects already compiled from the same preprocessed source, flags and
+  // compiler, by this checkout or another (compile-cache.mjs).
+  const compileCache = await createCompileCache({
+    root: resolveRuntimePackCacheRoot(),
+    capBytes: runtimePackCacheCapBytes(),
+    compiler,
+    compilerArgs,
+    stagingRoot: buildRoot,
+    checkoutRoot: repoRoot,
+    cwd: packageRoot,
+  });
   // Optional hardening flags follow what this compiler accepts.
   const hardeningSupport = await probeHardeningSupport({
     compiler,
@@ -108,6 +133,8 @@ async function build() {
     "-I",
     runtimeSrc,
     ...(config.runtimeDefines ?? []).map((define) => `-D${define}`),
+    // A debugging build's own macros (SCR_TRACE_THROWS: scr_exception.c), comma-separated.
+    ...(process.env.SCRIPTC_RUNTIME_DEFINES?.split(",").filter(Boolean) ?? []).map((define) => `-D${define}`),
   ];
   // Vendored archives build at -Os, which drops function alignment entirely,
   // so their hot loops (the regex interpreter's above all) land wherever
@@ -163,17 +190,9 @@ async function build() {
     // Zig emits DWARF by default even for optimized C. Packaged runtime
     // objects omit source debug payload, matching clang's default; the
     // compiler owns the program's development debug information.
-    await run(compiler, [
-      ...compilerArgs,
-      ...sourcePathFlags,
-      ...unwindTailFlags,
-      ...flags,
-      "-g0",
-      "-c",
-      source,
-      "-o",
-      output,
-    ]);
+    const args = [...sourcePathFlags, ...unwindTailFlags, ...flags, "-g0", "-c", source, "-o", output];
+    if (compileCache === null) await run(compiler, [...compilerArgs, ...args], compileOptions);
+    else await compileCache.compile(args, output);
     await endUnwindTable(output);
   };
   // Speed-flavor executable units are emitted through the host LLVM helper
@@ -541,36 +560,53 @@ async function build() {
             ];
             if (flavor === "speed") await mkdir(dirname(output), { recursive: true });
             let unitBuild = false;
+            const bitcodeArgs = (optimized) => [
+              ...sourcePathFlags,
+              ...unwindTailFlags,
+              ...unitFlags,
+              "-g0",
+              ...(speedProfile === null ? [] : ["-Xclang", "-disable-llvm-passes"]),
+              "-emit-llvm",
+              "-c",
+              join(runtimeSrc, unit.source),
+              "-o",
+              optimized,
+            ];
+            const unitOptions = {
+              helper: unitHelper,
+              compileBitcode: (optimized) =>
+                run(compiler, [...compilerArgs, ...bitcodeArgs(optimized)], compileOptions),
+              helperArgs:
+                speedProfile?.unpack && unprofiledUnits.has(unit.source)
+                  ? ["--opt-level", "2"]
+                  : (speedProfile?.args ?? []),
+              object: output,
+              triple: matrix.target.llvm_triple,
+              tag: unit.source.replace(/\.c$/, ""),
+              sections:
+                matrix.executable_section_elimination.compile_flags.includes(
+                  "-ffunction-sections",
+                ),
+            };
+            // An instrumenting build reports the functions it instrumented
+            // from the helper, so it compiles every unit.
+            const cacheUnit =
+              compileCache !== null && process.env.SCRIPTC_RUNTIME_PROFILE_GENERATE !== "1";
             if (
               flavor === "speed" &&
-              (unitBuild = await buildRuntimeUnit({
-                helper: unitHelper,
-                compileBitcode: (optimized) =>
-                  run(compiler, [
-                    ...compilerArgs,
-                    ...sourcePathFlags,
-                    ...unwindTailFlags,
-                    ...unitFlags,
-                    "-g0",
-                    ...(speedProfile === null ? [] : ["-Xclang", "-disable-llvm-passes"]),
-                    "-emit-llvm",
-                    "-c",
-                    join(runtimeSrc, unit.source),
-                    "-o",
-                    optimized,
-                  ]),
-                helperArgs:
-                  speedProfile?.unpack && unprofiledUnits.has(unit.source)
-                    ? ["--opt-level", "2"]
-                    : (speedProfile?.args ?? []),
-                object: output,
-                triple: matrix.target.llvm_triple,
-                tag: unit.source.replace(/\.c$/, ""),
-                sections:
-                  matrix.executable_section_elimination.compile_flags.includes(
-                    "-ffunction-sections",
-                  ),
-              }))
+              (unitBuild = cacheUnit
+                ? await compileCache.helperUnit(
+                    {
+                      args: bitcodeArgs(runtimeUnitBitcodePath(output)),
+                      bitcode: runtimeUnitBitcodePath(output),
+                      object: output,
+                      helper: unitHelper,
+                      helperArgs: runtimeUnitHelperArgs(unitOptions),
+                      files: unitOptions.helperArgs.includes("--profile-use") ? [unpackedProfile] : [],
+                    },
+                    () => buildRuntimeUnit(unitOptions),
+                  )
+                : await buildRuntimeUnit(unitOptions))
             ) {
               await endUnwindTable(output);
               if (unitBuild.profile !== undefined) profileMatches.push(unitBuild.profile);
@@ -898,7 +934,7 @@ async function build() {
       package: packageManifest.name,
       version: packageManifest.version,
       target: matrix.target,
-      runtime_abi: { version: 5203, marker: "scr_runtime_abi_v5203" },
+      runtime_abi: { version: 5219, marker: "scr_runtime_abi_v5219" },
       // The host island's ABI (scr_host_island.h), when the matrix carries
       // its units: the compiler refuses a host pack of another version.
       ...(matrix.runtime_units.some((unit) => unit.source === "scr_host_island.c")
@@ -949,6 +985,7 @@ async function build() {
       backupRoot: join(packageRoot, `.runtime-pack-artifacts-backup-${suffix}`),
       backupManifestPath: join(packageRoot, `.runtime-pack-manifest-backup-${suffix}`),
     });
+    await compileCache?.finish();
     if (process.env.SCRIPTC_RUNTIME_PROFILE_FUNCTIONS !== undefined)
       await writeFile(
         process.env.SCRIPTC_RUNTIME_PROFILE_FUNCTIONS,

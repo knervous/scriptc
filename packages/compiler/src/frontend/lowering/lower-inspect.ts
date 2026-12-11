@@ -1385,6 +1385,13 @@ export function lowerUtilModuleCall(
 ): IrExpr | null {
   if (bi.module !== "util") return null;
   switch (bi.member) {
+    case "promisify": {
+      // util.promisify(original) of a target with no compile-time projection (registerPromisifiedBuiltinDecl): the
+      // runtime's function over the target's own calls (scr_util_promisify; stubborn-fs's promisify(fs.chmod)).
+      const original = expr.arguments.length === 1 ? expr.arguments[0]! : null;
+      if (!original || ts.isSpreadElement(original)) return null;
+      return { kind: "libCall", fn: "util.promisifyDyn", args: [lowerer.lowerExprExpecting(original, DYN)], type: DYN, loc };
+    }
     case "styleText":
     case "isDeepStrictEqual": {
       if (expr.arguments.some(ts.isSpreadElement)) lowerer.noLowering(`util.${bi.member} with spread arguments`, expr);

@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's function emission: function bodies, generator and async scaffolding, async awaits, WASI fulfillment and trampolines. */
+import { findNumberLocals } from "./dyn-numbers.js";
 import { analyzeIntegerRanges } from "../../ir/integer-ranges.js";
 import { sourceTextPath, stripSourceSites } from "../../frontend/browser-target.js";
 import {
@@ -62,6 +63,7 @@ import {
 } from "../mangle.js";
 import { InternalCompilerError } from "../../errors.js";
 import { classEnvironmentIndex } from "./classes.js";
+import { inlinesEverywhere, wrapperCalls } from "./closure-inlining.js";
 import { FN_ATTRS, boxNewCall, releaseSym, traceArg, vAdapters } from "./shapes.js";
 import type { LlValue } from "./expr-context.js";
 import { INT32_ABI_SUFFIX, SCALAR_UNION_RESULT } from "./int32-abi.js";
@@ -384,6 +386,15 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
       : null;
   emitter.int32Locals = int32Locals?.locals ?? new Map();
   emitter.int32LocalWrites = int32Locals?.values ?? new Set();
+  emitter.numberLocals = new Map();
+  const numbers = emitter.debug === null ? findNumberLocals(emitter, fn) : { locals: [], rows: [] };
+  emitter.numberRows = new Map(numbers.rows.map((row) => [row.first, row]));
+  emitter.numberRowRest = new Set(numbers.rows.flatMap((row) => row.rest));
+  for (const id of numbers.locals) {
+    const number = `%${mangleLocal(id)}.number`;
+    B.entryAllocas.push(`${number} = alloca double`);
+    emitter.numberLocals.set(id, number);
+  }
   const localizedGlobals = new Set<string>();
   for (const global of initializerLocals) {
     if (!emitter.int32Locals.has(global.id)) continue;
@@ -914,19 +925,11 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   else if (versionedFunctions(emitter).has(fn.name)) attrs = `noinline ${attrs}`;
   if (fn.name.startsWith(RESULT_ENTRY_PREFIX)) attrs = `inlinehint ${attrs}`;
   if (attrs === FN_ATTRS && !unoptimized && compiledForSize(fn.name, B.hasLoop)) attrs = `minsize optsize ${attrs}`;
-  // A small closure body is inlined at every direct sibling call: the
-  // address the factory stores keeps the partitioner from following it
-  // otherwise, and the call is the only dispatch a known callee pays.
-  if (
-    !unoptimized &&
-    emitter.debug === null &&
-    !attrs.includes("noinline") &&
-    fn.captures !== undefined &&
-    !fn.async &&
-    !fn.generator &&
-    (emitter.nodeIndex.nodeCount(fn) ?? Infinity) <= 120
-  )
-    attrs = `alwaysinline ${attrs}`;
+  const rendered = B.render();
+  const forSize = attrs.includes("minsize") || emitter.targetOptions.coldFunctions?.has(fn.name) === true;
+  const everywhere = !unoptimized && emitter.debug === null && !attrs.includes("noinline") &&
+    inlinesEverywhere(fn, emitter.nodeIndex.nodeCount(fn) ?? Infinity, rendered, forSize);
+  if (everywhere) attrs = `alwaysinline ${attrs}`;
   if (unoptimized && attrs === FN_ATTRS) attrs = `noinline optnone ${attrs}`;
   const debug = emitter.debugScope === null ? "" : ` !dbg ${emitter.debugScope}`;
   const symbol = borrowed ? mangleBorrowedFunction(fn.name) : mangleFunction(fn.name);
@@ -937,7 +940,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     emitter.declare(`declare i32 @__gcc_personality_v0(...)`);
     emitter.declare(UNWIND_RESUME_DECLARATION);
   }
-  let body = `define internal ${ret} @${symbol}${int32Abi ? INT32_ABI_SUFFIX : ""}(${params.join(", ")}) ${attrs}${personality}${debug} { ; ${fn.name}\n${B.render()}\n}`;
+  let body = `define internal ${ret} @${symbol}${int32Abi ? INT32_ABI_SUFFIX : ""}(${params.join(", ")}) ${attrs}${personality}${debug} { ; ${fn.name}\n${rendered}\n}`;
   if (int32Abi) body += "\n" + emitter.emitInt32AbiWrapper(fn, symbol, int32Abi);
   if (emitter.integerClones.members.has(fn.name)) {
     const cloneHost = emitter.integerCloneHost();
@@ -959,7 +962,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     slot.size > 0 && slot.size !== borrowed.size
       ? "\n" + emitter.emitOwnedCallAdapter(fn, borrowed, slot)
       : "";
-  return body + "\n" + emitter.emitOwnedCallAdapter(fn, borrowed) + virtual;
+  return body + "\n" + emitter.emitOwnedCallAdapter(fn, borrowed, undefined, everywhere && wrapperCalls(rendered)) + virtual;
 }
 
 /** Per-generator-function machinery — the async scaffolding's lazy

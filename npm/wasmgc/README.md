@@ -249,6 +249,19 @@ Values cross to Electron's own APIs as plain copies, because Electron's native b
 
 `<out>/scriptw-electron.json` lists each layer's module and fences, and the JavaScript left: the loaders, the runtime, and npm packages a layer imports but does not compile in. `--compile-packages` compiles packages in; `--host-modules` leaves more to Node's `require`. How fast each layer runs is in benchmarks/intrinsics/ELECTRON.md of the source repository.
 
+### One native executable: `--native`
+
+`--native` compiles the whole app instead into one executable on scriptw's own host, with no Electron, Chromium or Node in it. `--bundle` (macOS) makes it a `.app`, which is what macOS needs to show the app's notifications:
+
+```
+$ scriptw project-gen --electron --native --bundle .   # in the app's directory
+$ open .scriptw/electron-native/<productName>.app
+```
+
+The build is partial by default: a construct the compiler refuses is fenced where it is written (it throws if it runs), and `scriptw-electron.json` beside the app lists the fences; `--no-partial` fails on the first instead. `scriptw project-gen --electron --help` lists every flag.
+
+A native build needs scriptw's native parts (the LLVM code generator, the C runtime and the native Electron host), which this package does not carry: run it from a source checkout that has built them. The source repository's `examples/electron-todometer` builds todometer, an electron-vite app with a React page, this way, with the prerequisites for a Mac and the build steps; the native app matches Electron on its 16 scenarios. What a native app gives up (one process, one page, no JavaScript engine, part of Electron's desktop APIs) is in `docs/electron-native.md` there.
+
 ## Capabilities
 
 Every module needs WasmGC and exception handling. What else it needs depends on the program and on the capability mode it was built under. The module records both in a `scriptc.capabilities` custom section, which the loader reads before instantiating; `app.wasm.capabilities.json` carries the same record. The mode's canonical key, such as `wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=off`, is the only form that names a build.

@@ -1,4 +1,3 @@
-// @native-only: engine dyn cannot marshal the class value its key dispatcher reads
 // Page code writes a JavaScript class instance's untyped field through the instance's page facade (a number, a
 // string, undefined) between compiled numeric writes, and compiled code then reads the field (in arithmetic, a getter
 // and strict equality) as JavaScript does.

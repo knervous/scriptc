@@ -1,5 +1,5 @@
-// @known-defect(engine): engine dyn cannot marshal a class value (the Bag class reached by the dyn class-keys helper) to JavaScript; the generator itself now crosses as a facade
-// @known-defect-expect: compile: marshalling classval to JavaScript
+// @known-defect(engine): engine dyn's page prototype of Bag does not carry its [Symbol.iterator] method, so the untyped for-of refuses (TypeError); the generator itself crosses as a facade
+// @known-defect-expect: run: exit:1 Bag.prototype.[Symbol.iterator] is not available to JavaScript
 class Bag {
   items: string[] = ["a", "b", "c"];
   *[Symbol.iterator](): Generator<string> {

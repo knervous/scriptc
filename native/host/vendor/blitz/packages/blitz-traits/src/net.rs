@@ -33,6 +33,9 @@ pub trait NetProvider: Send + Sync + 'static {
 /// the NetCallack with the result.
 pub trait NetHandler: Send + Sync + 'static {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes);
+    /// [fork] The load found nothing (a file that is not there, a refused or failed request): the document hears it,
+    /// so a stylesheet its head links no longer holds its styles back.
+    fn failed(self: Box<Self>, _resolved_url: String, _why: String) {}
 }
 
 /// A callback which gets called every time a network request completes

@@ -19,6 +19,10 @@ export interface AssistantReport {
   ms: { record: number; explore: number; edits?: number; measure?: number; total: number };
   profile: { sites: number; typed: number; polymorphic: { file: string; fn: string; name: string; kinds: string[] }[] };
   modules: { file: string; pkg: string | null; state: ModuleState; sites: number; dynamicSites: number; fenced: { line: number; code: string; message: string }[]; reason?: string }[];
+  /** TypeScript copies of JavaScript modules (profile/ts-copy.ts): the types kept and dropped, the functions they type,
+   * and the list types the limits left out. */
+  copies?: { file: string; as: string; functions: string[]; kept: { line: number; rule: string; text: string }[]; dropped: { line: number; rule: string; reason: string }[]; left: string[] }[];
+  copiesLeftOut?: { file: string; why: string }[];
   edits: { kept: { file: string; line: number; rule: string; text: string }[]; dropped: { file: string; line: number; rule: string; reason: string }[]; assumptions: string[] };
   measure: { before: MeasuredBuild; after: MeasuredBuild } | null;
   refusals: { code: string; message: string; hint?: string; locations: string[] }[];

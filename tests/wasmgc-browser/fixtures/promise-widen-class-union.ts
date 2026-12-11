@@ -1,4 +1,4 @@
-// @known-defect(engine,native,native-any): widening Promise<null> into Promise<Atlas | null> (the dynCheck promise boundary) compiles but traps "illegal cast" / "not the expected compiled object" when the payload is awaited
+// @known-defect(engine): widening Promise<null> into Promise<Atlas | null> (the dynCheck promise boundary) compiles but traps "illegal cast" / "not the expected compiled object" when the payload is awaited
 // A promise of a narrower payload stored in a slot of a wider one.
 class Atlas {
   readonly name: string;

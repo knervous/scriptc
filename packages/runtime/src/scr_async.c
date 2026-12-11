@@ -361,9 +361,18 @@ static void scr_promise_lazy_drop(ScrPromise *p) {
  * resolution, which adopts a promise or a thenable. */
 void (*scr_promise_adopt_hook)(ScrPromise *, ScrDyn *);
 
+SCR_TL void (*scr_promise_props_release_fn)(void *props) = NULL;
+
+/* The identity cell goes with the last promise that shares it, and its own
+ * properties with it. */
+static void scr_promise_identity_free(ScrPromiseIdentity *identity) {
+  if (identity->props != NULL && scr_promise_props_release_fn != NULL) scr_promise_props_release_fn(identity->props);
+  free(identity);
+}
+
 static void scr_promise_free_side(ScrPromise *p) {
   SCR_PROMISE_LAZY_DROP(p);
-  if (p->identity && --p->identity->rc == 0) free(p->identity);
+  if (p->identity && --p->identity->rc == 0) scr_promise_identity_free(p->identity);
   /* Most promises never park a fiber or a second waiter: skip the calls. */
   if (p->waiters && p->waiters != &p->waiter_inline) free(p->waiters);
 }
@@ -502,12 +511,13 @@ void scr_promise_share_identity(ScrPromise *dst, ScrPromise *src) {
     src->identity->rc = 1;
     src->identity->observed = false;
     src->identity->transferred = false;
+    src->identity->props = NULL;
   }
   /* Until a view has taken the tracking over, the source's own mark is a
    * reaction's (or says that it was reported, or that Node tracks it). */
   if (!src->identity->transferred && src->rejection_observed) src->identity->observed = true;
   if (dst->identity == src->identity) return;
-  if (dst->identity && --dst->identity->rc == 0) free(dst->identity);
+  if (dst->identity && --dst->identity->rc == 0) scr_promise_identity_free(dst->identity);
   dst->identity = src->identity;
   dst->identity->rc++;
 }
@@ -523,8 +533,14 @@ void *scr_promise_map_identity(void *promise) {
     p->identity->rc = 1;
     p->identity->observed = false;
     p->identity->transferred = false;
+    p->identity->props = NULL;
   }
   return p->identity;
+}
+
+void **scr_promise_props_slot(ScrPromise *p, bool create) {
+  if (!p->identity && !create) return NULL;
+  return &((ScrPromiseIdentity *)scr_promise_map_identity(p))->props;
 }
 
 #ifdef SCR_NODE_ISLANDS
@@ -536,7 +552,7 @@ void scr_promise_identity_hold(const void *key) { ((ScrPromiseIdentity *)key)->r
 
 void scr_promise_identity_drop(const void *key) {
   ScrPromiseIdentity *identity = (ScrPromiseIdentity *)key;
-  if (--identity->rc == 0) free(identity);
+  if (--identity->rc == 0) scr_promise_identity_free(identity);
 }
 #endif
 
@@ -6055,6 +6071,11 @@ static void scr_resume_fiber(ScrFiber *f) {
  * behavior. */
 static SCR_TL bool (*scr_io_pending_fn)(void) = NULL;
 static SCR_TL void (*scr_io_poll_fn)(double max_wait_ms) = NULL;
+/* Whether the loop is inside the host's io_poll, where the host runs the page's tasks (timers, frame callbacks, event
+ * listeners), each a call into the program from the loop itself (scr_loop_host_checkpoint). */
+static SCR_TL bool scr_in_io_poll = false;
+/* Whether scr_loop_host_checkpoint is draining: a task a job runs on the host does not start another. */
+static SCR_TL bool scr_in_host_checkpoint = false;
 
 void scr_loop_set_io(bool (*pending)(void), void (*poll)(double)) {
   scr_io_pending_fn = pending;
@@ -7166,6 +7187,23 @@ static bool scr_loop_run_checkpoint(void) {
   return true;
 }
 
+/* The microtask checkpoint the host performs after each task callback it runs from its io_poll: a timer's, a frame
+ * callback's, an event listener's (scr_host_island.h scr_host_microtask_checkpoint). Ticks and promise jobs to
+ * exhaustion, as the loop's own checkpoint after a timer of its own. A browser performs one whenever a callback
+ * returns to an empty stack; before, the host's callbacks left theirs until its whole turn had run, so a second timer
+ * due in the same turn ran ahead of the first one's promise reactions and queueMicrotask callbacks.
+ * -1: an exception is pending (the callback's or a job's). 0: no checkpoint belongs here: the loop is not in the
+ * host's io_poll (the main body, the runtime's own timers and jobs), a fiber runs, or this checkpoint is draining (a job
+ * that made the host run a listener). 1: it ran. */
+int scr_loop_host_checkpoint(void) {
+  if (scr_exc_pending()) return -1;
+  if (!scr_in_io_poll || scr_current != NULL || scr_in_host_checkpoint) return 0;
+  scr_in_host_checkpoint = true;
+  bool ok = scr_loop_run_checkpoint();
+  scr_in_host_checkpoint = false;
+  return ok && !scr_exc_pending() ? 1 : -1;
+}
+
 /* The timers phase: every timer due at `now` and armed before `seq_bound`
  * (the turn's timer snapshot; ~0UL for none), in deadline order, until
  * one queues microtasks (the turn drains them before more timers). True when
@@ -7654,7 +7692,9 @@ static bool scr_loop_run_pass(ScrPromise *top_level, bool first_checkpoint) {
        * socket latency during a fetch, without the reap-granularity
        * cost. */
       else if ((evw || net_io || dgram || watch || ffi || workers) && due > now + SCR_SIGNAL_POLL_MS) due = now + SCR_SIGNAL_POLL_MS;
+      scr_in_io_poll = true;
       scr_io_poll_fn(due > now ? due - now : 0);
+      scr_in_io_poll = false;
       now = scr_now_ms();
       if (scr_ready_len > 0) continue; /* io callbacks woke fibers */
     }
@@ -8205,6 +8245,15 @@ bool scr_report_unhandled_rejections(void) {
           if (p->release_fn == scr_dyn_release_v && p->payload != NULL &&
               scr_unhandled_print_dyn((const ScrDyn *)p->payload))
             break;
+          /* An object, array or function: as Node prints it (util.inspect; scr_json.c scr_dyn_uncaught_text). */
+          if (p->release_fn == scr_dyn_release_v && p->payload != NULL && scr_uncaught_dyn_text) {
+            ScrStr *shown = scr_uncaught_dyn_text((ScrDyn *)p->payload);
+            if (shown) {
+              fwrite(shown->data, 1, shown->len, stderr);
+              scr_str_release(shown);
+              break;
+            }
+          }
 #endif
           fputs("[object]", stderr);
           break;

@@ -66,7 +66,7 @@ export function lowerObjectAssignSources(lowerer: Lowerer, call: ts.CallExpressi
       const wanted = lowerer.fieldWriteType(to), only = fits(lowerer, field.type, wanted) ? null : present(lowerer, field.type)!;
       const given: IrExpr = only === null ? value : { kind: "unionNarrow", unionId: (field.type as IrType & { kind: "union" }).unionId, tag: lowerer.armTag((field.type as IrType & { kind: "union" }).unionId, only), value, type: only, loc };
       const write = lowerer.fieldSetStmt(to, lowerer.coerceToExpected(given, wanted), loc, call);
-      const untypedPresent = absent < 0 && from.type.kind === "record" && nativePageWithoutEngine() && mayBeLeftOut(lowerer, sources[i]!, field.name) ? untypedFieldPresent(value, loc) : null;
+      const untypedPresent = absent < 0 && from.type.kind === "record" && mayBeUnset(lowerer, sources[i]!, field) ? untypedFieldPresent(value, loc) : null;
       if (untypedPresent) stmts.push({ kind: "if", cond: untypedPresent, then: [write], else_: null, loc });
       else stmts.push(absent < 0 ? write : { kind: "if", cond: { kind: "unionIsTag", unionId: (field.type as IrType & { kind: "union" }).unionId, tag: absent, negated: true, value, type: BOOL, loc }, then: [write], else_: null, loc });
     }
@@ -81,9 +81,15 @@ export function mayBeLeftOut(lowerer: Lowerer, source: ts.Expression, name: stri
   return !property || (property.flags & ts.SymbolFlags.Optional) !== 0;
 }
 
-/** Whether a field held untyped or as a page value holds something: its unset slot is undefined, so an explicit undefined
- * counts as left out too. Null for other types. */
+/** The same on a native page, where a required number may be missing from the data (backend/llvm/missing-numbers.ts). */
+export function mayBeUnset(lowerer: Lowerer, source: ts.Expression, field: { name: string; type: IrType }): boolean {
+  return nativePageWithoutEngine() && (field.type.kind === "f64" || mayBeLeftOut(lowerer, source, field.name));
+}
+
+/** Whether a field held untyped, as a page value or as a number holds something: its unset slot is undefined, so an explicit
+ * undefined counts as left out too. Null for other types. */
 export function untypedFieldPresent(value: IrExpr, loc: SrcLoc): IrExpr | null {
+  if (value.type.kind === "f64") return { kind: "unary", op: "!", operand: { kind: "libCall", fn: "num.isUndefined", args: [value], type: BOOL, loc }, type: BOOL, loc };
   if (value.type.kind === "dyn") return { kind: "dynTest", test: "undefined", negated: true, value, type: BOOL, loc };
   return value.type.kind !== "jsval" ? null : { kind: "strEq", negated: true, left: { kind: "jsOp", op: "typeof", args: [value], type: STRING, loc },
     right: { kind: "strLit", value: "undefined", type: STRING, loc }, type: BOOL, loc };

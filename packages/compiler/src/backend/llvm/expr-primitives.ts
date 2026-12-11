@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Focused LLVM expression emission extracted from emitter.ts. */
+import { boxNumberLocal } from "./dyn-numbers.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import {
   emitInlineArrayGet,
@@ -217,6 +218,7 @@ export function emitLiteralExpr(
         B.line(`${bits} = load i32, ptr ${host.binding(e.localId).slot}`);
         return host.int32LocalValue(e.localId, bits, e.type);
       }
+      if (host.numberLocals.has(e.localId)) return boxNumberLocal(host, e);
       const b = host.binding(e.localId);
       if (b.kind === "global") host.checkGlobalTdz(e.localId);
       if (b.kind === "boxed") {
@@ -602,11 +604,7 @@ export function emitOperatorExpr(
                   ? ri
                   : undefined;
             if (other === null) {
-              const bits = B.tmp(), undef = B.tmp(), canon = B.tmp();
-              B.line(`${bits} = bitcast double ${t} to i64`);
-              B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
-              B.line(`${canon} = select i1 ${undef}, double 0x7FF8000000000000, double ${t}`);
-              return { name: canon, type: e.type };
+              return { name: definedNumber(host, t), type: e.type };
             }
           }
           const wrapped = emitWrappingSum(host, e, l, r, li, ri);
@@ -702,8 +700,11 @@ export function emitOperatorExpr(
       if (e.op === "~") markWrappingOperands(host, e.operand);
       const v = host.emitExpr(e.operand);
       const t = B.tmp();
-      if (e.op === "-") B.line(`${t} = fneg double ${v.name}`);
-      else if (e.op === "!") B.line(`${t} = xor i1 ${v.name}, true`);
+      if (e.op === "-") {
+        B.line(`${t} = fneg double ${v.name}`);
+        // (LLVM drops `-(-x)` too, and a negation keeps a NaN's other bits)
+        if (e.operand.kind === "unary" && e.operand.op === "-") return { name: definedNumber(host, t), type: e.type };
+      } else if (e.op === "!") B.line(`${t} = xor i1 ${v.name}, true`);
       else {
         const value = host.emitToUint32(v.name, e.operand, v.uint32);
         const result = B.tmp();
@@ -1246,6 +1247,16 @@ function reservedCapacity(host: LlvmEmitterContext, length: IrExpr): string {
   B.line(`${slots} = select i1 ${reserves}, double ${n.name}, double ${f64Lit(0)}`);
   B.line(`${capacity} = fptoui double ${slots} to ${host.sizeType}`);
   return capacity;
+}
+
+/** The number `value` after arithmetic that LLVM removes: JavaScript's undefined (UNDEF_NAN) is NaN. */
+function definedNumber(host: LlvmEmitterContext, value: string): string {
+  const B = host.B;
+  const bits = B.tmp(), undef = B.tmp(), canon = B.tmp();
+  B.line(`${bits} = bitcast double ${value} to i64`);
+  B.line(`${undef} = icmp eq i64 ${bits}, ${BigInt(UNDEF_NAN)}`);
+  B.line(`${canon} = select i1 ${undef}, double 0x7FF8000000000000, double ${value}`);
+  return canon;
 }
 
 /** The value of a numeric literal expression, negated forms included, or

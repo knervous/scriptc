@@ -204,6 +204,13 @@ impl StylesheetInvalidationSet {
 
         let mut kind = InvalidationKind::None;
 
+        // [fork] The snapshot's classes and id are its attributes, which a snapshot holds only when they changed: one
+        // taken for a state change alone (`:hover`) has none, and its readers must not be called then (ElementSnapshot,
+        // "Should only be called if `has_attrs()` returns true"). The element's own classes and id, read below, are
+        // the old ones too in that case. Was: a stylesheet added while an element held a state-only snapshot unwrapped
+        // the absent attributes and panicked (servo/selector_parser.rs `get_attr`).
+        let snapshot = snapshot.filter(|s| s.has_attrs());
+
         if !self.buckets.classes.is_empty() {
             element.each_class(|c| {
                 kind.add(self.buckets.classes.get(c, quirks_mode));

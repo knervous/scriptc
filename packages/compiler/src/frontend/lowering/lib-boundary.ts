@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget } from "../browser-target.js";
+import { browserTarget, tsUntyped } from "../browser-target.js";
 /* The lib-boundary pass: the checked-coercion chokepoint between lowered
  * statements and the validator's libCall/intrinsic signature tables.
  *
@@ -45,6 +45,11 @@ import { canAdaptDynFuncTo, canMarshalTypedFuncIntoIsland, DYN, DYN_HANDLE_KINDS
 import { libFnSignatures } from "../../ir/builtin-signatures.js";
 import { REGEX_INTRINSIC_SIGS, STR_INTRINSIC_SIGS } from "../../ir/intrinsic-signatures.js";
 import { unionMismatchDiag, unsupportedDiag } from "../../diagnostics/diagnostic.js";
+
+/** A value whose reading does nothing else. */
+const plainRead = (e: IrExpr): boolean => e.kind === "varRef" || e.kind === "unitLit" || e.kind === "numLit" || e.kind === "strLit" || e.kind === "boolLit" ||
+  (e.kind === "fieldGet" || e.kind === "recordGet") && plainRead(e.obj) || (e.kind === "unionNarrow" || e.kind === "unionWrap" || e.kind === "upcast" || e.kind === "dynFrom") && plainRead(e.value) ||
+  e.kind === "call" && e.callee.startsWith("%union.") && e.args.every(plainRead);
 
 /** What a dynCheck can validate — coerceToExpected's dyn→typed domain,
  * kept in lockstep with the wrap it emits there. Adaptable FUNCTION
@@ -215,6 +220,9 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
       const kept = e.args.filter((a) => !(a.kind === "varRef" || a.kind === "unitLit") || !(isUnitType(a.type) || lowerer.unitOnlyElem(a.type)));
       if (kept.length === params.length) e.args = kept;
     }
+    // A type argument's function can take fewer arguments than the constraint's (`T extends { update(value: T): void }`
+    // over `{ update(): void }`), and ignores the rest.
+    if (tsUntyped() && !e.callee.type.rest && e.args.length > params.length && e.args.slice(params.length).every(plainRead)) e.args = e.args.slice(0, params.length);
     if (e.args.length !== params.length) {
       fence(
         lowerer,
@@ -299,14 +307,16 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
 
 /** JavaScript evaluates surplus arguments before invoking a fixed native callback. */
 export function lowerSurplusCalls(lowerer: Lowerer, body: IrStmt[]): IrStmt[] {
+  const surplus = (e: IrExpr & { kind: "callValue" }): boolean => /\.(?:[cm]?js)$/.test(e.loc.file) ||
+    tsUntyped() && e.callee.type.kind === "func" && !e.callee.type.rest && !e.args.slice(e.callee.type.params.length).every(plainRead);
   const stmt = (value: IrStmt): IrStmt => {
-    // Only JavaScript permits this call shape. Preserve untouched IR
+    // Only JavaScript permits this call shape, and a type argument's function that takes less than its constraint's. Preserve untouched IR
     // identities, including the compiler's own recursive union layouts.
     let needed = false;
     const inspectStmt = (node: IrStmt): boolean => everyStmtChild(node, inspectExpr, inspectStmt);
     const inspectExpr = (node: IrExpr): boolean => {
       if (node.kind === "callValue" && node.callee.type.kind === "func" &&
-          node.args.length > node.callee.type.params.length && /\.(?:[cm]?js)$/.test(node.loc.file)) needed = true;
+          node.args.length > node.callee.type.params.length && surplus(node)) needed = true;
       return everyExprChild(node, inspectExpr, inspectStmt);
     };
     inspectStmt(value);
@@ -321,7 +331,7 @@ export function lowerSurplusCalls(lowerer: Lowerer, body: IrStmt[]): IrStmt[] {
     const e = mapExprChildren(value, expr, stmt);
     if (e.kind !== "callValue" || e.callee.type.kind !== "func") return e;
     const params = e.callee.type.params;
-    if (e.args.length > params.length && /\.(?:[cm]?js)$/.test(e.loc.file)) {
+    if (e.args.length > params.length && surplus(e)) {
       const callee = lowerer.declareHiddenLocal("%surplusCallee", e.callee.type);
       const stmts: IrStmt[] = [{ kind: "varDecl", localId: callee.id, init: e.callee, loc: e.loc }];
       let receiver = e.receiver;

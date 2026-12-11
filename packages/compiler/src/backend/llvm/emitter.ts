@@ -5,18 +5,22 @@ import { arraysMayFreeze, emitFrozenRecordGuard, freezableRecordShapes } from ".
 import type { TargetCpu } from "../target-cpu.js";
 import { loopEntryInlines } from "./loop-entry-versions.js";
 import { alignFunctionEntries } from "./function-alignment.js";
+import { stableSiteNames } from "./site-names.js";
 import type { FunctionLayout } from "./function-layout.js";
 import type { CompilationTiming } from "../../timing.js";
 import { relieveHeapPressure } from "../../heap-pressure.js";
 import { analyzeFrameEscapes, type FrameEscapes } from "./frame-escapes.js";
 import { wasmBoundsChecks } from "./wasm-modules.js";
 import { jsImmediates, jsTruthy } from "./jsword.js";
+import { emitClassValueRun } from "./class-value-runs.js";
+import { emitFieldArms, registerKeyFieldReplays } from "./key-fields.js";
 import { emitKeyRun, type KeyRunAccess } from "./key-runs.js";
 import { JsIcSites } from "../../ir/js-ic.js";
 import type { JsGroup, JsGroupPlan } from "../../ir/js-groups.js";
 import { type ArraySearchKind } from "./array-search.js";
 import { emitStringInputs } from "./string-lifetimes.js";
 import { emitThreadSlotsIntrinsic } from "./thread-slots.js";
+import { ThreadBlock } from "./thread-block.js";
 import { emitParallelIntrinsic } from "./parallel-loops.js";
 import {
   CYC_BUF,
@@ -75,6 +79,9 @@ import type {
   IrUnionDef,
   SrcLoc,
 } from "../../ir/ir.js";
+import { reportFailingChecks } from "../../ir/failing-checks.js";
+import { reportStartFaults } from "../../ir/start-faults.js";
+import { composeErrorMessages } from "./composed-messages.js";
 import { reportViewCopies } from "../../ir/view-copies.js";
 import {
   isDynTypedRefType,
@@ -319,8 +326,10 @@ import {
 } from "./expr-primitives.js";
 import { emitControlExpr } from "./expr-control.js";
 import { emitCallExpr, registerExprCallsReplays } from "./expr-calls.js";
-import { classCapsuleBoxer, numberedClassOfKey, registerClassCapsuleReplays } from "./class-capsules.js";
-import { registerFieldTableReplays } from "./field-tables.js";
+import { classCapsuleBoxer, keyNumber, registerClassCapsuleReplays } from "./class-capsules.js";
+import { registerConstructorTableReplays, withConstructorTable } from "./constructor-table.js";
+import { fieldBox, registerFieldTableReplays } from "./field-tables.js";
+import { recordType, registerRecordTableReplays } from "./record-tables.js";
 import { emitDynamicExpr } from "./expr-dynamic.js";
 import { emitIntrinsicExpr, emitSerializationExpr, emitAsyncExpr } from "./expr-async.js";
 import { PublishWalkers } from "./publish.js";
@@ -475,6 +484,7 @@ import {
   type DynHost,
   type JsEntryClosure,
 } from "./dyn.js";
+import type { NumberRow } from "./dyn-numbers.js";
 import { VirtualBorrows } from "./virtual-borrows.js";
 import {
   absentTrapLines,
@@ -631,7 +641,8 @@ export interface LlScopeEntry {
    * entries. */
   arena?: boolean;
   /** A lazily created box: the slot stays null on paths that build no
-   * environment, which skip the release call. */
+   * environment, which skip the release call. Or a number local's box
+   * (dyn-numbers.ts), null while the local holds a number. */
   lazy?: boolean;
 }
 
@@ -722,6 +733,9 @@ export interface LlvmTargetOptions {
   /** One program among several in one process (CompileBaseOptions.nativeEntry): the entry's symbol, and whether it
    * runs the event loop. Absent: `main`, running the loop. */
   nativeEntry?: { symbol: string; runsLoop: boolean };
+  /** A worker piece that holds several page workers (CompileBaseOptions.pageWorkers): the symbol of each, the program's
+   * entry module's first. Each sets the thread's root number and runs `nativeEntry`. */
+  pageWorkerEntries?: readonly string[];
   /** The program links a thread-instanced runtime (SCR_THREAD_INSTANCES) and keeps its module state thread-local, so
    * one piece can run on several threads at once (CompileBaseOptions.threadInstances: an executable with page-style
    * worker pieces, and those pieces). */
@@ -920,7 +934,8 @@ function prepareModule(input: IrModule, options: LlvmTargetOptions): PreparedMod
   // lowered in memory or read back from its serialized form.
   // Large literals build their rows in loops first: every later pass and
   // the emitter then see the loop, not thousands of row expressions.
-  const rolled = rollLiteralTables(prepareNativeSimd(unshareNodes(guardMissingKeys(input))));
+  // The compiler's own error messages are built from their shared parts when thrown (composed-messages.ts).
+  const rolled = rollLiteralTables(prepareNativeSimd(unshareNodes(composeErrorMessages(guardMissingKeys(input)))));
   // Each proof selectInt32Arrays asks for analyzes a marked module; the
   // emitter of the module it returns reuses the last one. A proof that
   // revised functions analyzed the module of the functions it ended with.
@@ -1121,8 +1136,9 @@ function verifyInt32Selection(
  * function's address in text the emitter generates. Each emission that
  * ends this way marks `llvm-emit-unwind-retry`. */
 function emitModuleText(input: IrModule, options: LlvmTargetOptions): string[] {
+  reportFailingChecks(input);
   if (process.env["SCRIPTC_VIEW_COPIES"]) reportViewCopies(input, process.env["SCRIPTC_VIEW_COPIES"] === "all");
-  const prepared = prepareModule(input, options);
+  const prepared = prepareModule(reportStartFaults(input), options);
   const given = options.unwindExcluded ?? new Set<string>();
   for (let excluded = given, retry = 1; ; retry++) {
     const emitter = moduleEmitter(prepared, { ...options, unwindExcluded: excluded });
@@ -1791,6 +1807,7 @@ export class LlEmitter {
   readonly emitLibraryIdentity: boolean;
   readonly runtimeAbiMarker: boolean;
   readonly nativeEntry: { symbol: string; runsLoop: boolean } | null;
+  readonly pageWorkerEntries: readonly string[];
   /** Links a thread-instanced runtime: a nativeEntry piece, or an explicit threadInstances build. */
   readonly threadInstanced: boolean;
   /** An explicit threadInstances build: module state is thread-local. */
@@ -1799,8 +1816,8 @@ export class LlEmitter {
   readonly compactUnwind: boolean;
   /** A thread-instanced executable whose hot per-thread state compiled code reads directly (thread-state.ts). */
   readonly threadSlot: boolean;
-  /** Such a build's inline caches are in a block per thread, not in thread-local variables (thread-caches.ts). */
-  readonly threadCaches: boolean;
+  /** What such a build keeps in a block per thread, not in thread-local variables (thread-block.ts). */
+  readonly threadBlock: ThreadBlock | null;
   readonly workerPieces: readonly { name: string; entry: string }[];
   readonly nativeExports: readonly { name: string; symbol: string; params: readonly string[]; returns: string }[];
   readonly detachedExit: boolean;
@@ -2346,6 +2363,10 @@ export class LlEmitter {
   /** Whether scr_stack_guard is thread-local: wherever the runtime defines it so (SCR_TL), in worker threads and
    * thread-instanced builds. Every declaration of it in a module says the same (integer-clones.ts too). */
   stackGuardThreadLocal(): boolean {
+    return this.closuresThreadLocal();
+  }
+  /** Whether each thread has its own copy of the interned function values. */
+  closuresThreadLocal(): boolean {
     return this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState;
   }
 
@@ -2545,6 +2566,11 @@ export class LlEmitter {
   /** Number locals of the current function stored only as an i32
    * (int32-locals.ts); their slots are `alloca i32`. */
   int32Locals = new Map<string, Int32Local>();
+  /** Untyped locals kept as a box or a number (dyn-numbers.ts), and the slot of the number. */
+  numberLocals = new Map<string, string>();
+  /** The array patterns over such locals by their first statement, and their other statements, which emitNumberRow emits. */
+  numberRows = new Map<IrStmt, NumberRow>();
+  numberRowRest = new Set<IrStmt>();
   /** The written values (and `++`/`--` nodes) the int32 proof covers. */
   int32LocalWrites: ReadonlySet<IrExpr> = new Set();
   /** Enclosing try-with-FINALLY regions, innermost last: a `return`
@@ -2783,11 +2809,12 @@ export class LlEmitter {
     this.emitLibraryIdentity = options.emitLibraryIdentity !== false;
     this.runtimeAbiMarker = options.runtimeAbiMarker === true;
     this.nativeEntry = options.nativeEntry ?? null;
+    this.pageWorkerEntries = options.pageWorkerEntries ?? [];
     this.threadLocalState = options.threadInstances === true;
     this.threadInstanced = this.nativeEntry !== null || this.threadLocalState;
     this.threadSlot = this.threadInstanced && mod.workers !== true && mod.lib === undefined &&
       /^(?:arm64|aarch64)-(?:apple-|darwin)/.test(host);
-    this.threadCaches = this.threadLocalState && mod.workers !== true && mod.lib === undefined && !this.wasi && options.pointerBits !== 32;
+    this.threadBlock = this.threadLocalState && mod.workers !== true && mod.lib === undefined && !this.wasi && options.pointerBits !== 32 ? new ThreadBlock() : null;
     this.workerPieces = options.workerPieces ?? [];
     this.nativeExports = options.nativeExports ?? [];
     this.detachedExit = options.detachedExit === true;
@@ -3148,6 +3175,8 @@ export class LlEmitter {
       dynAbsentRef: () => this.dynAbsentRef(),
       liveDynRefAdapter: (type) => this.liveDynRefAdapter(type),
       classCapsuleBoxer: (type) => classCapsuleBoxer(this, type),
+      fieldBox: (type) => fieldBox(this, type),
+      recordType: (sym, shape, use, self, flags, check) => recordType(this, sym, shape, use, self, flags, check),
       classMeta: () => this.classMeta,
       usesDynBuiltinStream: () => this.usesDynBuiltinStream,
       nodeIslands: () => this.nodeIslands,
@@ -3331,6 +3360,8 @@ export class LlEmitter {
         throw err;
       }
       this.globalTypes.set(g.id, g.type);
+      // A debugger reads a thread-local variable by its name.
+      if (this.debug === null) this.threadBlock?.variable(mangleGlobal(g.id), this.llType(g.type));
       // The guard reads NULL as "not yet declared". A pointer union with a
       // unit arm (nullable-unions.ts) encodes that arm as NULL too, so a
       // lexical `let f: Fn;` (Fn | undefined after its declaration, the
@@ -3649,7 +3680,9 @@ export class LlEmitter {
             this.cpuCopies === "dispatch" ? this.copySelection() : undefined,
           );
     const all = this.heapCensus === null ? out : [...out, this.heapCensus.definitions().join("\n")];
-    return alignFunctionEntries(all);
+    // Per-site globals named by their function, so an edit renames only its own functions' sites (site-names.ts);
+    // a thread block addresses them by number.
+    return alignFunctionEntries(this.threadBlock ? all : stableSiteNames(all));
   }
 
   /** The entry point and JavaScript name of each named function the
@@ -3891,13 +3924,14 @@ export class LlEmitter {
         fn.async === true || fn.generator !== undefined ? "ptr" : this.llType(fn.returnType);
       const call = `call ${ret} @${this.callTarget(name)}(${args})`;
       const lending = this.lendsEveryArgument(name);
+      this.threadBlock?.functionValues.set(mangleFnClosure(name), { call: `@${mangleWrapper(name)}`, lending: lending ? `@${mangleBorrowingWrapper(name)}` : null, kind: this.closureFunctionKind(fn) });
       out.push(
         `define internal ${ret} @${mangleWrapper(name)}(ptr %env${params.length ? ", " + params.join(", ") : ""}) ${FN_ATTRS} { ; ${name} as a value`,
         `entry:`,
         ret === "void" ? `  ${call}` : `  %r = ${call}`,
         ret === "void" ? `  ret void` : `  ret ${ret} %r`,
         `}`,
-        `@${mangleFnClosure(name)} = internal ${this.mod.workers === true || this.mod.lib?.threadInstances === true || this.threadLocalState ? "thread_local " : ""}global %ScrClosure { ${this.sizeType} -1, ptr @${mangleWrapper(name)}, ${this.sizeType} 0, ptr null, i32 ${this.closureFunctionKind(fn)}, i32 0, ptr null, ptr ${lending ? `@${mangleBorrowingWrapper(name)}` : "null"} }`,
+        ...(this.threadBlock ? [] : [`@${mangleFnClosure(name)} = internal ${this.closuresThreadLocal() ? "thread_local " : ""}global %ScrClosure { ${this.sizeType} -1, ptr @${mangleWrapper(name)}, ${this.sizeType} 0, ptr null, i32 ${this.closureFunctionKind(fn)}, i32 0, ptr null, ptr ${lending ? `@${mangleBorrowingWrapper(name)}` : "null"} }`]),
         ``,
       );
       if (lending)
@@ -4915,8 +4949,8 @@ export class LlEmitter {
       this.cstrs.set(text, c);
     }
     this.journal?.entry("cstr", text, c);
-    // A numbered class's key follows its numbers in the constant.
-    if (numberedClassOfKey(this, text)) return `getelementptr inbounds (i8, ptr @${c.sym}, i64 8)`;
+    // A numbered key follows its numbers in the constant.
+    if (keyNumber(this, text) !== null) return `getelementptr inbounds (i8, ptr @${c.sym}, i64 8)`;
     return `@${c.sym}`;
   }
 
@@ -5122,10 +5156,10 @@ export class LlEmitter {
     return frame;
   }
 
-  /** Whether a value is immortal: an interned constant, or a temp marked by
-   * markImmortal. */
+  /** Whether a value is immortal: an interned constant, a declared function's
+   * closure, a class object, or a temp marked by markImmortal. */
   private isImmortal(name: string): boolean {
-    return this.immortalValues.has(name) || this.B.immortalTemps.has(name);
+    return this.immortalValues.has(name) || this.B.immortalTemps.has(name) || /^@sc_(?:fc|co)_/.test(name);
   }
 
   /** Record that a temp holds an immortal value (a choice between interned
@@ -5330,7 +5364,7 @@ export class LlEmitter {
       if (this.movedSlotBlock.get(e.slot) === this.B.currentLabel()) continue;
       const t = this.B.tmp();
       this.B.line(`${t} = load ptr, ptr ${e.slot}`);
-      if (e.boxed && e.lazy) {
+      if (e.lazy) {
         // Unreachable code after a terminator emits nothing; a new block
         // here would revive it.
         if (this.B.isTerminated()) continue;
@@ -5340,7 +5374,8 @@ export class LlEmitter {
           join = this.B.newLabel("lazy.release.j");
         this.B.condBr(created, release, join);
         this.B.startBlock(release);
-        this.B.line(`call void ${boxReleaseSym(this.shapeHost)}(ptr ${t})`);
+        if (e.boxed) this.B.line(`call void ${boxReleaseSym(this.shapeHost)}(ptr ${t})`);
+        else this.releaseFrame(t, e.type);
         this.B.br(join);
         this.B.startBlock(join);
       } else if (e.boxed) {
@@ -7865,7 +7900,7 @@ export class LlEmitter {
   }
   emitFunction(fn: IrFunction): string {
     try {
-      return emitFunction(this, fn);
+      return emitFunction(this, withConstructorTable(this, fn));
     } catch (error) {
       // A refusal raised outside the function's statements (its signature,
       // locals and frame) takes the function's span.
@@ -8314,6 +8349,7 @@ export class LlEmitter {
     fn: IrFunction,
     borrowed: ReadonlySet<number>,
     kept: ReadonlySet<number> = NO_BORROWED,
+    outOfLine = false,
   ): string {
     const B = new BlockBuilder();
     this.B = B;
@@ -8321,7 +8357,7 @@ export class LlEmitter {
     // Lifted bodies receive their closure first (the callValue ABI).
     if (fn.captures !== undefined) params.unshift("ptr %sc_env");
     const ret = this.llType(fn.returnType);
-    const call = `call ${ret} @${mangleBorrowedFunction(fn.name)}(${params.join(", ")})`;
+    const call = `call ${ret} @${mangleBorrowedFunction(fn.name)}(${params.join(", ")})${outOfLine ? " noinline" : ""}`;
     // The owned entry of an unwinding-ABI body releases the borrowed
     // parameters on the unwind too, then resumes it to its caller.
     const unwinding = this.unwindAbi.has(fn.name) && kept.size === 0;
@@ -8809,7 +8845,7 @@ export class LlEmitter {
           this.deferredPromiseAllEntries.set((stmts[i] as { localId: string }).localId, deferred);
           continue;
         }
-        const run = emitKeyRun(this, stmts, i);
+        const run = emitFieldArms(this, stmts, i) || emitKeyRun(this, stmts, i) || emitClassValueRun(this, stmts, i);
         if (run > 0) {
           i += run - 1;
           continue;
@@ -10961,6 +10997,9 @@ function registerJournalReplays(): void {
   registerExprCallsReplays();
   registerClassCapsuleReplays();
   registerFieldTableReplays();
+  registerKeyFieldReplays();
+  registerRecordTableReplays();
+  registerConstructorTableReplays();
   registerExprContainersReplays();
   registerLibDispatchReplays();
   registerReplay("jsIcSite", (emitter) => emitter.jsIcSite());

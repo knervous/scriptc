@@ -12,9 +12,13 @@
 //                                        --list-domains names them), matches and fixtures, in the level's lanes
 //   --lanes a,b         the browser lanes to run instead of the level's
 //   --no-cache          read no cached result: every Node run and every compiled run happens (results are still recorded)
-//   --jobs N            parallel workers (default: every core)
+//   --jobs N            parallel workers (default: every core); under a GNU make jobserver in MAKEFLAGS (make, cargo, a
+//                       machine-wide pool: scripts/jobserver.mjs) the most at once, each worker's task taking a job slot
 //   --only a,b          run only these suites; --skip a,b: run all but these (suite names below)
 //   --electron=<path>   the Electron binary the Electron suites compare against
+//   --react-node-modules=<dir>
+//                       a node_modules with react 19.2.4, react-dom 19.2.4 and scheduler 0.27.0 for the React-DOM ladder
+//                       (REACT_NODE_MODULES also works); the repository ships no React
 //
 // Suites, by level:
 //   browser         quick + full   tests/wasmgc-browser/domain-gate.mjs: every fixture, each lane's verdicts as gate.mjs
@@ -26,7 +30,12 @@
 //   untyped-page, webgpu-page, electron-native
 //                   full           macOS (webgpu-page and electron-native with --electron=<binary>); elsewhere listed as
 //                                  not run, with the command for the Mac
+//   react-ladder    full           macOS, with --electron=<binary> and --react-node-modules=<dir>: tests/untyped-page/react.mjs,
+//                                  npm React DOM with the typed scheduler, rung by rung against Electron
 //   electron-gen    full           with --electron=<binary> (under xvfb-run on Linux)
+//
+// A jobserver reaches every suite through the environment: the browser suite takes a slot per task; the vitest suites,
+// whose runner cannot ask for slots, run with the slots free when they start (at least one), held until they end.
 //
 // Every suite's output is kept in the run directory (tests/.gate-runs/<time>/), with summary.json. The exit status is 1
 // when any suite that ran failed, 2 when the command could not start. A suite that was not run is never a pass: the
@@ -36,6 +45,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requirePinnedNode } from "./node-pin.mjs";
+import { jobserver } from "./jobserver.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
@@ -45,6 +56,7 @@ const full = flag("--full"), noCache = flag("--no-cache");
 const jobs = Number(option("--jobs") ?? os.availableParallelism());
 const only = option("--only")?.split(","), skip = option("--skip")?.split(",") ?? [];
 const electron = option("--electron");
+const reactModules = option("--react-node-modules") ?? process.env.REACT_NODE_MODULES ?? null;
 const domain = option("--domain"), grep = option("--grep"), lanes = option("--lanes");
 const fixtures = argv.filter((a) => !a.startsWith("--"));
 argv.splice(0, argv.length, ...argv.filter((a) => a.startsWith("--")));
@@ -58,6 +70,8 @@ if (process.arch !== "arm64" && process.env.GATE_ANY_ARCH !== "1") {
   console.error(`gate: the browser gate runs on arm64; this machine is ${process.arch}. Set GATE_ANY_ARCH=1 to run it here anyway.`);
   process.exit(2);
 }
+// The Node .node-version pins, as CI runs it (scripts/node-pin.mjs): another major is refused, another release warned of.
+requirePinnedNode("gate");
 const level = full ? "full" : "quick", kind = selection.length ? `${level}-slice` : level;
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const runDir = path.join(root, "tests", ".gate-runs", `${stamp}-${kind}`);
@@ -86,9 +100,16 @@ const suites = [
   },
   {
     name: "gate-self", levels: ["quick", "full"],
-    command: [nodeBin, "--test", "--test-reporter=tap", ...["known-defect", "node-flags", "gate-cache", "domain-plan", "domain-hits"].map((t) => `tests/wasmgc-browser/${t}.test.mjs`)],
+    command: [nodeBin, "--test", "--test-reporter=tap", ...["known-defect", "node-flags", "gate-cache", "domain-plan", "domain-hits", "stale-dist"].map((t) => `tests/wasmgc-browser/${t}.test.mjs`), "tests/jobserver/jobserver.test.mjs", "tests/gate-select/gate-select.test.mjs", "tests/gate-select/node-pin.test.mjs", "tests/gate-select/release-candidate.test.mjs", "tests/electron-gen/notes.test.mjs"],
     blocked: () => null,
     parse: (out) => nodeTestSummary(out),
+  },
+  {
+    // The Electron host's method lists against its dispatchers (reads the Rust source; nothing to build).
+    name: "host-methods", levels: ["quick", "full"],
+    command: [nodeBin, "tests/electron-gen/host-methods.mjs"],
+    blocked: () => null,
+    parse: (out, code) => ({ ok: code === 0, detail: out.trim().split("\n").slice(-3).join(" | ") }),
   },
   {
     name: "units", levels: ["full"],
@@ -105,7 +126,7 @@ const suites = [
       const helper = `packages/llvm-${hostTag}/bin/scriptc-llvm-codegen${process.platform === "win32" ? ".exe" : ""}`;
       const pack = `packages/runtime-${hostTag}`;
       if (!exists(helper)) return `the LLVM helper for this host is not built (${helper}: pnpm --filter @scriptc/llvm-${hostTag} build:native, with LLVM 22)`;
-      if (!exists(pack) || !fs.readdirSync(path.join(root, pack)).some((f) => /^(lib|include|dist)$/.test(f))) return `the runtime pack for this host is not built (${pack}: pnpm --filter @scriptc/runtime-${hostTag} build:native, with Zig 0.16.0)`;
+      if (!exists(`${pack}/artifacts`)) return `the runtime pack for this host is not built (${pack}: pnpm --filter @scriptc/runtime-${hostTag} build:native, with Zig 0.16.0)`;
       return null;
     },
     parse: () => vitestSummary(path.join(runDir, "corpus.json")),
@@ -113,15 +134,19 @@ const suites = [
   // Suites that need a native window or Electron. `mac`: macOS only so far (the native host's window); `electron`: the
   // Electron binary they compare against (--electron); `xvfb`: on Linux, run under xvfb-run.
   ...[
-    { name: "untyped-page", script: "tests/untyped-page/run.mjs", what: "the DOM as untyped JavaScript uses it, on the native page", mac: true, electron: false, prep: "pnpm build && node native/host/scripts/build-electron-host.mjs" },
+    { name: "untyped-page", script: "tests/untyped-page/run.mjs", what: "the DOM as untyped JavaScript uses it, on the native page", mac: true, electron: true, prep: "pnpm build && node native/host/scripts/build-electron-host.mjs" },
     { name: "webgpu-page", script: "tests/webgpu-page/run.mjs", what: "WebGPU pixels on the native page against Electron", mac: true, electron: true, prep: "pnpm build && node native/host/scripts/build-electron-host.mjs" },
     { name: "electron-native", script: "tests/electron-gen/run-native.mjs", what: "an Electron app as one native executable", mac: true, electron: true, prep: "pnpm build && node native/host/scripts/build-electron-host.mjs" },
     { name: "electron-gen", script: "tests/electron-gen/run.mjs", what: "an Electron app compiled and run in Electron", mac: false, electron: true, prep: "pnpm build" },
-  ].map(({ name, script, what, mac, electron: needsElectron, prep }) => ({
+    // npm React DOM and its scheduler come from outside the repository (no lockfile entry ships them).
+    { name: "react-ladder", script: "tests/untyped-page/react.mjs", what: "the React-DOM ladder on the native page against Electron", mac: true, electron: true, prep: "pnpm build && node native/host/scripts/build-electron-host.mjs",
+      args: [`--node-modules=${reactModules ?? "<dir>"}`], needs: () => (reactModules ? null : "needs --react-node-modules=<dir> (react 19.2.4, react-dom 19.2.4, scheduler 0.27.0) or REACT_NODE_MODULES") },
+  ].map(({ name, script, what, mac, electron: needsElectron, prep, args = [], needs = () => null }) => ({
     name, levels: ["full"], what,
-    command: [...(!mac && process.platform === "linux" ? ["xvfb-run", "-a"] : []), nodeBin, script, ...(needsElectron ? [`--electron=${electron ?? "<electron binary>"}`] : [])],
-    blocked: () => (mac && process.platform !== "darwin" ? `needs macOS (${what}); on the Mac: ${prep} && node ${script}${needsElectron ? " --electron=<electron binary>" : ""}`
+    command: [...(!mac && process.platform === "linux" ? ["xvfb-run", "-a"] : []), nodeBin, script, ...(needsElectron ? [`--electron=${electron ?? "<electron binary>"}`] : []), ...args],
+    blocked: () => (mac && process.platform !== "darwin" ? `needs macOS (${what}); on the Mac: ${prep} && node ${script}${needsElectron ? " --electron=<electron binary>" : ""}${args.length ? ` ${args.join(" ")}` : ""}`
       : needsElectron && !electron ? `needs --electron=<electron binary> (${what})`
+      : needs() ? `${needs()} (${what})`
       : !mac && process.platform === "linux" && !onPath("xvfb-run") ? "needs xvfb-run on Linux" : null),
     parse: (out, code) => ({ ok: code === 0, detail: out.trim().split("\n").slice(-3).join(" | ") }),
   })),
@@ -129,7 +154,8 @@ const suites = [
 
 const selected = suites.filter((s) => s.levels.includes(level) && (!selection.length || s.name === "browser") && (!only || only.includes(s.name)) && !skip.includes(s.name));
 for (const n of [...(only ?? []), ...skip]) if (!suites.some((s) => s.name === n)) { console.error(`gate: unknown suite ${n} (suites: ${suites.map((s) => s.name).join(", ")})`); process.exit(2); }
-console.log(`gate (${kind}): ${selected.map((s) => s.name).join(", ")}; ${jobs} jobs on ${os.availableParallelism()} cores (${os.cpus()[0]?.model ?? "unknown cpu"}), Node ${process.version}, ${process.platform}-${process.arch}${noCache ? ", no cache" : ""}`);
+const slots = jobserver();
+console.log(`gate (${kind}): ${selected.map((s) => s.name).join(", ")}; ${jobs} jobs${slots ? ` under the jobserver ${slots.auth}` : ""} on ${os.availableParallelism()} cores (${os.cpus()[0]?.model ?? "unknown cpu"}), Node ${process.version}, ${process.platform}-${process.arch}${noCache ? ", no cache" : ""}`);
 console.log(`gate: output in ${path.relative(root, runDir)}`);
 
 const results = [];
@@ -138,8 +164,14 @@ for (const s of selected) {
   const why = s.blocked();
   if (why) { results.push({ suite: s.name, ran: false, why }); console.log(`\n── ${s.name}: not run: ${why}`); continue; }
   console.log(`\n── ${s.name}: ${s.command.map((a) => path.isAbsolute(a) && a.startsWith(root) ? path.relative(root, a) : a === nodeBin ? "node" : a).join(" ")}`);
+  // Under a jobserver a vitest suite gets the slots free now, up to --jobs (the first is this process's own).
+  const lease = [];
+  for (let slot; slots && s.env?.SCRIPTC_TEST_WORKERS !== undefined && lease.length < jobs && (slot = slots.tryAcquire()); ) lease.push(slot);
+  const suiteEnv = lease.length ? { ...s.env, SCRIPTC_TEST_WORKERS: String(lease.length) } : s.env;
+  if (lease.length) console.log(`── ${s.name}: ${lease.length} of ${jobs} workers (the job slots free now)`);
   const t0 = performance.now();
-  const { code, out } = await run(s.command, { ...env, ...(s.env ?? {}) }, path.join(runDir, `${s.name}.log`), s.name === "browser");
+  const { code, out } = await run(s.command, { ...env, ...(suiteEnv ?? {}) }, path.join(runDir, `${s.name}.log`), s.name === "browser");
+  for (const slot of lease) slots.release(slot);
   const ms = Math.round(performance.now() - t0);
   let parsed;
   try { parsed = s.parse(out, code); } catch (e) { parsed = { ok: false, detail: `no result to read (${e.message})` }; }
@@ -158,7 +190,7 @@ for (const r of results) {
 }
 const failed = results.filter((r) => r.ran && !r.ok);
 console.log(`wall ${(wallMs / 1000).toFixed(1)} s; ${results.filter((r) => r.ran).length} suites ran, ${results.filter((r) => !r.ran).length} not run, ${failed.length} failed`);
-fs.writeFileSync(path.join(runDir, "summary.json"), JSON.stringify({ level, ...(selection.length ? { selection } : {}), jobs, cores: os.availableParallelism(), node: process.version, platform: `${process.platform}-${process.arch}`, noCache, wallMs, results }, null, 2) + "\n");
+fs.writeFileSync(path.join(runDir, "summary.json"), JSON.stringify({ level, ...(selection.length ? { selection } : {}), jobs, jobserver: slots?.auth ?? null, cores: os.availableParallelism(), node: process.version, platform: `${process.platform}-${process.arch}`, noCache, wallMs, results }, null, 2) + "\n");
 process.exit(failed.length ? 1 : 0);
 
 /** Runs a command, its output to `log` (and to the console when `echo`), and resolves its exit status and output. */

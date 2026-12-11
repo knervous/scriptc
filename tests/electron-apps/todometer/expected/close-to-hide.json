@@ -1,0 +1,9 @@
+{
+ "items": [],
+ "events": [
+  "window hide",
+  "window show"
+ ],
+ "db": [],
+ "config": null
+}

@@ -39,7 +39,7 @@ const STORED = '0 2 kv+notes true 1 2 7 8 ConstraintError "root" complete {"path
 // With --scheme-page the page is loaded from egen://app/ (loadURL), served by the same handler, stylesheet included.
 function checkHost(host, schemePage, userData) {
   const location = schemePage ? "egen://app/out/renderer/index.html" : String(host?.location).startsWith("file:///") && String(host?.location).endsWith("/out/renderer/index.html") ? host.location : "file:///.../out/renderer/index.html";
-  const want = { ua: true, answer: `201 served ${JSON.stringify({ host: "echo", path: "/path", method: "POST", n: 42 })}`, popup: true, opened: ["https://example.invalid/popup"], frame: schemePage ? "egen egen://app true" : "file file:// true", styled: "16px", untyped: '3 1|0||x|null|7 1|0|0|NaN|0|7 5432 5432 true true {"x-key":"k","accept":"a/b"} {"accept":"a/b"} 3,4 ac undefined 7 1112 function,function,object,true,true a0[{"kind":"cost","by":2},{"kind":"add","effect":{"type":"song","radius":3,"loud":true,"each":[]}}]bc1[{"kind":"add","effect":{"type":"song","radius":4,"loud":true,"each":[{"type":"stop"}]}}]-,none,top,none,TypeError: C is not a constructor main 6', schema: "5 long ok 1 failure f 1 bad TypeError 8 true late late plain later", handled: HANDLED, location, navigated: schemePage ? "egen://app egen://app egen://app other?q=1#top other?q=1#part SecurityError popstate popstate true kept" : "file:// file:// https://example.invalid:8443 other?q=1#top other?q=1#part elsewhere popstate popstate popstate true kept", stored: STORED, copied: 's1231,t456dark {"id":7,"name":null,"tags":["x"],"deep":{"a":[9,{"b":2}]}} {"id":7,"name":null,"tags":["x"],"deep":{"a":[1,{"b":2}]}} 089789 li8li722 li813', reflected: "369 properties", helped: "", userData };
+  const want = { ua: true, answer: `201 served ${JSON.stringify({ host: "echo", path: "/path", method: "POST", n: 42 })}`, popup: true, opened: ["https://example.invalid/popup"], frame: schemePage ? "egen egen://app true" : "file file:// true", styled: "16px 16px", untyped: '3 1|0||x|null|7 1|0|0|NaN|0|7 5432 5432 true true {"x-key":"k","accept":"a/b"} {"accept":"a/b"} 3,4 ac undefined 7 1112 function,function,object,true,true a0[{"kind":"cost","by":2},{"kind":"add","effect":{"type":"song","radius":3,"loud":true,"each":[]}}]bc1[{"kind":"add","effect":{"type":"song","radius":4,"loud":true,"each":[{"type":"stop"}]}}]-,none,top,none,TypeError: C is not a constructor main 6', schema: "5 long ok 1 failure f 1 bad TypeError 8 true late late plain later", handled: HANDLED, location, navigated: schemePage ? "egen://app egen://app egen://app other?q=1#top other?q=1#part SecurityError popstate popstate true kept" : "file:// file:// https://example.invalid:8443 other?q=1#top other?q=1#part elsewhere popstate popstate popstate true kept", stored: STORED, copied: 's1231,t456dark {"id":7,"name":null,"tags":["x"],"deep":{"a":[9,{"b":2}]}} {"id":7,"name":null,"tags":["x"],"deep":{"a":[1,{"b":2}]}} 089789 li8li722 li813', reflected: "369 properties", helped: "", userData, ticks: "tick 1, tick 1 then, tick 2, tick 2 then" };
   if (JSON.stringify(host) !== JSON.stringify(want)) fail(`the host services${schemePage ? " (page served by its scheme)" : ""} printed ${JSON.stringify(host)}, want ${JSON.stringify(want)}`);
 }
 
@@ -89,8 +89,9 @@ try {
       const line = stdout.split("\n").find((l) => l.startsWith("@@SMOKE "));
       const files = stdout.split("\n").find((l) => l.startsWith("@@FILES "))?.slice(8);
       const pool = stdout.split("\n").find((l) => l.startsWith("@@POOL "))?.slice(7);
+      const world = stdout.split("\n").find((l) => l.startsWith("@@WORLD "))?.slice(8);
       const host = stdout.split("\n").find((l) => l.startsWith("@@HOST "))?.slice(7);
-      resolve(line ? { ...JSON.parse(line.slice(8)), files, pool, host: host && JSON.parse(host) } : { error: `exited ${code ?? signal} without a result: ${(stderr || stdout).trim().slice(-800)}` });
+      resolve(line ? { ...JSON.parse(line.slice(8)), files, pool, world, host: host && JSON.parse(host) } : { error: `exited ${code ?? signal} without a result: ${(stderr || stdout).trim().slice(-800)}` });
     });
   });
   const got = await launch([]);
@@ -102,7 +103,9 @@ try {
     const digest = crypto.createHash("sha256").update(expected).digest("hex");
     if (got.files !== digest) fail(`the main process's file round trip printed ${JSON.stringify(got.files)}, want ${digest}`);
     // An npm package's values through Object.values over a partial record (Node lists the two keys set).
-    if (got.pool !== "2 first,third") fail(`the main process's package values printed ${JSON.stringify(got.pool)}, want "2 first,third"`);
+    if (got.pool !== "2 first,third true true:ENOENT true:ENOENT") fail(`the main process's package values printed ${JSON.stringify(got.pool)}, want "2 first,third true true:ENOENT true:ENOENT"`);
+    // The main process is Node: no window, no document (typeof, and a read's ReferenceError).
+    if (got.world !== "undefined undefined ReferenceError") fail(`the main process's window and document printed ${JSON.stringify(got.world)}, want "undefined undefined ReferenceError"`);
     if (!/^electron \d/.test(got.versions)) fail(`the preload's versions read ${JSON.stringify(got.versions)}`);
     checkHost(got.host, false, userData);
   }

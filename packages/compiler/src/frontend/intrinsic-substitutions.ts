@@ -60,8 +60,20 @@ export interface SubstitutionEntry {
   body?: string;
   check?: { cases: CheckCase[]; rounds?: number };
 }
+/** A class the build leaves out (a renderer's WebGL fallback in a program that only runs on WebGPU): `new` of it throws,
+ * and whatever only its members use is not compiled. */
+export interface LeaveOutEntry {
+  package: string;
+  /** A semver range, as a substitution's. */
+  version: string;
+  /** The module file, relative to the package root. */
+  module: string;
+  /** A class declared at the module's top level. */
+  class: string;
+}
 export interface IntrinsicsManifest {
   substitutions?: SubstitutionEntry[];
+  leaveOut?: LeaveOutEntry[];
   /** Upload kernels (upload-kernels.ts): the packages, or the program, whose upload loops the build finds and lowers. */
   uploadKernels?: UploadKernelsEntry[];
 }
@@ -90,8 +102,11 @@ export interface ActiveSubstitution {
   method: boolean;
   params: string[];
 }
+/** A class the build leaves out, with its module file (a real path with forward slashes). */
+export interface ActiveLeaveOut extends LeaveOutEntry { file: string }
 export interface SubstitutionPlan {
   active: ActiveSubstitution[];
+  leftOut: ActiveLeaveOut[];
   warnings: string[];
   errors: { message: string; hint?: string }[];
 }
@@ -102,12 +117,15 @@ const norm = (p: string): string => p.split("\\").join("/");
 
 let current: ActiveSubstitution[] = [];
 let currentByFile = new Map<string, ActiveSubstitution[]>();
-export function setIntrinsicSubstitutions(active: readonly ActiveSubstitution[]): void {
+let leftOut: readonly ActiveLeaveOut[] = [];
+export function setIntrinsicSubstitutions(active: readonly ActiveSubstitution[], leave: readonly ActiveLeaveOut[] = []): void {
+  leftOut = leave;
   current = [...active];
   currentByFile = new Map();
   for (const s of current) currentByFile.set(s.file, [...currentByFile.get(s.file) ?? [], s]);
 }
 export function intrinsicSubstitutions(): readonly ActiveSubstitution[] { return current; }
+export function classesLeftOut(): readonly ActiveLeaveOut[] { return leftOut; }
 /** Whether `file` is the replacement module of an active substitution (a package file's import of it resolves). */
 export function isSubstitutionReplacement(file: string): boolean {
   // A generated upload-kernel module stands where a replacement does: a package file imports it (upload-kernels.ts).
@@ -117,7 +135,20 @@ export function isSubstitutionReplacement(file: string): boolean {
   return current.some(s => s.replacementFile === f);
 }
 /** Files the npm-static shadow rewrites (none: no manifest). */
-export function hasIntrinsicSubstitutions(): boolean { return current.length > 0; }
+export function hasIntrinsicSubstitutions(): boolean { return current.length > 0 || leftOut.length > 0; }
+
+/** `text` without the members of the classes left out of `file`; every line keeps its number. */
+function withoutClasses(file: string, text: string): string {
+  const t = typescript(), names = leftOut.filter((e) => e.file === file).map((e) => e.class);
+  if (names.length === 0) return text;
+  const sf = parse(file, text);
+  for (const decl of sf.statements.filter((s): s is ts.ClassDeclaration => t.isClassDeclaration(s) && names.includes(s.name?.text ?? "")).reverse()) {
+    const open = text.indexOf("{", decl.heritageClauses?.end ?? decl.name!.end), breaks = text.slice(open, decl.end).replace(/[^\n]/g, "");
+    const base = decl.heritageClauses?.some((h) => h.token === t.SyntaxKind.ExtendsKeyword) ? "super(); " : "";
+    text = `${text.slice(0, open)}{ constructor() { ${base}throw new Error(${JSON.stringify(`${decl.name!.text} is left out of this build`)}); }${breaks} }${text.slice(decl.end)}`;
+  }
+  return text;
+}
 
 /** The module's text with each substituted function's body replaced by a call of its replacement, or `text` itself.
  * Offsets before and inside the function are kept (the new body is padded to the old one's length and keeps its line
@@ -125,9 +156,10 @@ export function hasIntrinsicSubstitutions(): boolean { return current.length > 0
 export function substituteSource(path: string, text: string): string {
   // Upload kernels first: their offsets are the file's own, and the substitutions below re-parse what they get.
   text = uploadKernelSource(path, text);
-  if (current.length === 0) return text;
+  if (!hasIntrinsicSubstitutions()) return text;
   let file: string;
   try { file = norm(realpathSync(path)); } catch { file = norm(path); }
+  text = withoutClasses(file, text);
   const subs = currentByFile.get(file);
   if (!subs) return text;
   const sf = parse(file, text);
@@ -319,7 +351,7 @@ export function readIntrinsicsManifest(manifest: string | IntrinsicsManifest): I
  * another package does nothing and warns. */
 export async function planSubstitutions(manifest: string | IntrinsicsManifest, entryPath: string, compiled: readonly string[],
   options: { strictMath?: boolean } = {}): Promise<SubstitutionPlan> {
-  const plan: SubstitutionPlan = { active: [], warnings: [], errors: [] };
+  const plan: SubstitutionPlan = { active: [], leftOut: [], warnings: [], errors: [] };
   let data: IntrinsicsManifest, baseDir: string, where: string;
   if (typeof manifest === "string") {
     const file = resolve(manifest);
@@ -330,9 +362,25 @@ export async function planSubstitutions(manifest: string | IntrinsicsManifest, e
       return plan;
     }
   } else { data = manifest; baseDir = dirname(resolve(entryPath)); where = "the intrinsics option"; }
-  if (!data || (!Array.isArray(data.substitutions) && !Array.isArray(data.uploadKernels))) {
-    plan.errors.push({ message: `intrinsics: ${where} has neither a "substitutions" nor an "uploadKernels" array` });
+  if (!data || ![data.substitutions, data.uploadKernels, data.leaveOut].some(Array.isArray)) {
+    plan.errors.push({ message: `intrinsics: ${where} has no "substitutions", "uploadKernels" or "leaveOut" array` });
     return plan;
+  }
+  for (const [index, e] of (data.leaveOut ?? []).entries()) {
+    const label = `leaveOut[${index}] (${e.package} ${e.module} ${e.class})`;
+    const refuse = (message: string) => plan.errors.push({ message: `intrinsics ${label}: ${message}`, hint: `manifest: ${where}` });
+    const keep = (message: string) => plan.warnings.push(`intrinsics ${label}: ${message}; the class stays`);
+    if ([e.package, e.version, e.module, e.class].some((x) => typeof x !== "string")) { refuse("an entry needs package, version, module and class"); continue; }
+    if (!compiled.includes(e.package)) { keep(`${e.package} is not compiled into the module (--compile-packages)`); continue; }
+    const pkgDir = packageDir(dirname(resolve(entryPath)), e.package);
+    if (!pkgDir) { keep(`${e.package} is not installed`); continue; }
+    const version = (JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { version?: string }).version ?? "";
+    if (!versionSatisfies(version, e.version)) { keep(`the installed version ${version} is outside ${e.version}`); continue; }
+    const file = join(pkgDir, e.module);
+    if (!existsSync(file)) { refuse(`${e.module} does not exist in ${e.package}@${version}`); continue; }
+    const t = typescript();
+    if (!parse(file, readFileSync(file, "utf8")).statements.some((s) => t.isClassDeclaration(s) && s.name?.text === e.class)) { refuse(`the module declares no class ${e.class} at its top level`); continue; }
+    plan.leftOut.push({ ...e, file: norm(realpathSync(file)) });
   }
   for (const [index, e] of (data.substitutions ?? []).entries()) {
     const target = e.export ?? e.member;

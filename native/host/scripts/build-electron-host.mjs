@@ -25,11 +25,15 @@
 // The archives are one crate built with several feature sets: cargo keeps each set's objects apart and shares every
 // other crate's, so a rebuild of any is incremental. All land at the crate's one output name, so the wasm ones build
 // first and are copied aside.
+//
+// Under a GNU make jobserver (MAKEFLAGS: make, or a machine-wide pool; scripts/jobserver.mjs) cargo and its rustc
+// processes take their job slots from it instead of running one rustc per core.
 import { execFileSync } from "node:child_process";
 import { copyFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { remapRustflags } from "./rust-remap.mjs";
+import { cargoJobserverEnv, jobserverAuth } from "../../../scripts/jobserver.mjs";
 
 const hostRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -44,7 +48,8 @@ const small = args.includes("--small");
 const unknown = args.filter((a) => a !== "--small" && a !== "--locked" && a !== "--no-net" && !a.startsWith("--wasm="));
 if (unknown.length > 0) throw new Error(`unknown arguments: ${unknown.join(" ")}`);
 
-const env = remapRustflags();
+const env = cargoJobserverEnv(remapRustflags());
+if (jobserverAuth(env) !== null) console.log(`build-electron-host: cargo takes its job slots from the jobserver ${jobserverAuth(env)}`);
 const cargo = (cargoArgs, profile = small ? "small" : "release") => execFileSync("cargo", ["build", "--profile", profile, ...extra, ...cargoArgs], { cwd: hostRoot, env, stdio: "inherit" });
 const release = join(hostRoot, "target", small ? "small" : "release");
 const lib = (stem) => (process.platform === "win32" ? `${stem}.lib` : `lib${stem}.a`);

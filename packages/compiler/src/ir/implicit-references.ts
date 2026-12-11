@@ -33,6 +33,8 @@ export function implicitReferences(node: { kind?: unknown; className?: unknown }
 export function backendRoots(opts: { hostHandles?: boolean }): readonly string[] {
   return [
     "%dyn.class.properties", "%dyn.class.fieldCreated",
+    // The page reflection helpers a program that reflects carries (WasmGC native dyn: exported for the host's class values).
+    "%dyn.class.ownDescriptor", "%dyn.class.ownNames",
     ...(opts.hostHandles ? HOST_CONSTRUCTOR_VALUES.map((name) => `%builtin.${name}.ctorValue`) : []),
   ];
 }

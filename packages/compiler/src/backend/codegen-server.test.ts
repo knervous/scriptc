@@ -29,6 +29,21 @@ test("SCRIPTC_CODEGEN_SERVER=0 leaves the server off", () => {
   ).toBe(null);
 });
 
+test("a GNU make jobserver leaves the server off unless a build turns it on", () => {
+  const jobserver = " -j4 --jobserver-auth=fifo:/tmp/jobserver";
+  expect(codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", { MAKEFLAGS: jobserver })).toBe(null);
+  expect(codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", { CARGO_MAKEFLAGS: jobserver })).toBe(null);
+  const name = codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", {
+    MAKEFLAGS: jobserver,
+    SCRIPTC_CODEGEN_SERVER: "1",
+  });
+  if (hasSockets) expect(name).toMatch(/^[0-9a-f]{32}$/);
+  else expect(name).toBe(null);
+  // MAKEFLAGS without a jobserver changes nothing.
+  const plain = codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", { MAKEFLAGS: "-k" });
+  if (hasSockets) expect(plain).toMatch(/^[0-9a-f]{32}$/);
+});
+
 test("CI leaves the server off unless a build turns it on", () => {
   expect(codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", { CI: "1" })).toBe(null);
   const name = codegenServerName(process.execPath, "0.4.7", "x86_64-linux-gnu", {

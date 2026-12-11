@@ -60,6 +60,8 @@ export function dynIndexFastpath(env: NodeJS.ProcessEnv = process.env): boolean 
 export const DYN_INDEX_FASTPATH: boolean = dynIndexFastpath();
 
 const CAPSULE_TESTS = new Set<IrLibFn>([
+  // True only for a compiled class instance's capsule (class-dynamic-dispatch.ts instanceBagBranch).
+  "dyn.isClassInstance",
   "dyn.typedRefIs",
   "dyn.typedRefBrandIs",
   "dyn.typedRefKeyIs",

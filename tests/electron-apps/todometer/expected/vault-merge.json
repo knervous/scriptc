@@ -1,0 +1,14 @@
+{
+ "items": [
+  "Old pending"
+ ],
+ "db": [],
+ "db vault": [
+  "Old pending: pending",
+  "Old paused: paused",
+  "Old done: completed"
+ ],
+ "config": {
+  "vaultPath": "<dir>/vault"
+ }
+}

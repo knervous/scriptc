@@ -1,10 +1,13 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { collectProgramGlobals } from "./program-globals.js";
 import { importCallSpecifier, importsBuiltinsNatively } from "./import-call.js";
-import { browserTarget, checkedJsdocEnabled, isBundlerSpecifier, isHostModule, llvmLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, nodeFetchModules, processModules, sourceSitePath } from "../browser-target.js";
+import { browserTarget, checkedJsdocEnabled, isAssetSpecifier, isBundlerSpecifier, isHostModule, llvmLaneTarget, nativeAnyEnabled, nativePageWithoutEngine, bundledCjsModules, nodeFetchModules, nodeHost, nodeResolutionModules, nodeWorld, processModules, sourceSitePath, tsUntyped, pageWorkerRoots } from "../browser-target.js";
+import { isUntypedDeclaration } from "./untyped-slots.js";
 import { recordProgramAsset } from "../program-assets.js";
 import { jsSpeculativeBindingIsDyn, surelyKindsFor } from "./js-speculative-types.js";
 import { boundaryDecidedGlobals } from "./checked-jsdoc.js";
+import { numberBindingTainted } from "./js-number-taint.js";
+import { untypedVariable } from "./js-untyped-results.js";
 import { everyStmtList, everyTypeChild } from "../../ir/traverse.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Module-graph lowering: splitting each source file into its parts, the
@@ -22,16 +25,17 @@ import { NpmGraphBuilder, packageNameOfPath, probeNodeImportRefusal, probeNodeRe
 import { isNpmStaticPackage, npmStaticFallbackReason } from "../npm-static.js";
 import { isJsSourceFileName } from "../tsc-codes.js";
 import { isRelativeSpecifier, packageNameOfSpecifier } from "../workspace-registry.js";
-import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, entryPackageFilePredicate, isCjsJsFile, defersRefusals, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, orderedImportsOf, resolveImport, resolveNpmImport } from "../program.js";
+import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, entryPackageFilePredicate, isCjsJsFile, defersRefusals, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, npmStaticDepSf7, orderedImportsOf, requireSpecOf, resolveImport, resolveNpmImport } from "../program.js";
 import type { CycleEdge } from "../program.js";
 import { invalidJsonModuleDiag, nativePageNeedsEngineDiag, npmEmbedFailedDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
 import { BOOL, CAUGHT, DYN, F64, type IrClassDef, type IrExpr, type IrFunction, type IrGlobal, type IrRecordShape, type IrStmt, type IrType, type IrUnionDef, JSVAL, RUNTIME_ERROR_CLASSES, STRING, type SrcLoc, VOID, arrayOf, canBoxFuncIntoDyn, canConvertToDyn, isUnitType } from "../../ir/ir.js";
 import { ENTRY_NAME, PoisonError, boundIdentifiersOf, dynFallbackType, dynUndefinedExpr, importCallHandleType, newFnCtx, staticImportNamespaceType, uncheckedOverloadHandleCall } from "./lowerer.js";
 import { isNativeFfiRequire, builtinMemberRequireDecl, builtinNamespaceDestructureModuleOf, createRequireBindingDecl, createRequireNamespaceDecl, createRequireProgramModuleDecl, createRequireSpecOf, isPromisifyCall, registerBuiltinCallableAlias, stripTypeCasts } from "./lower-builtins.js";
 import { bindingContextualGenericFnNodeOf, bindingGenericFnAliasInfoOf, bindingGenericFnInfoOf, bindingGenericFnNodeOf, bindingNeverReassigned, deadUnmappableBinding, funcTypeFromParamShapes, implicitLocalFnInfoOf, implicitLocalFnNodeOf, nullishGenericBindingUnitOf, registerOverloadedCallableAlias } from "./lower-calls.js";
-import { jsBindingHasOpenWrites, hasJsTypeAnnotation, isVarDeclared, numericIteratorSourceOf, provenanceElidedConstDecl } from "./lower-stmts.js";
+import { jsBindingHasOpenWrites, jsDescribedUntyped, hasJsTypeAnnotation, isVarDeclared, numericIteratorSourceOf, provenanceElidedConstDecl } from "./lower-stmts.js";
 import { objectFactoryGlobalType } from "./object-factory-new.js";
 import { streamClassAliasDecl } from "./lower-stream.js";
+import { hostSuppliedGlobalName } from "./lower-exprs.js";
 import { stdlibGlobalAliasDecl, stdlibGlobalAliasNameOf, stdlibGlobalNameOf } from "./surfaces.js";
 import { isNativeBuiltinValueInitializer } from "./lower-builtin-values.js";
 import { collectNamespaceStmt, nsMemberIdentOf, nsPathPrefix, trapDeclRootOf } from "./lower-namespaces.js";
@@ -83,6 +87,17 @@ export function appendWorkerModules(
   onCycle: (cycle: string, reason: string) => void,
 ): void {
   appendEntryModules(program, order, targets, workerTargetPaths(program, order), onCycle);
+}
+
+/** A worker piece's further page workers (CompileBaseOptions.pageWorkers) join the graph the same way: each is a root
+ * whose %init runs only on a thread entered by its own symbol (buildMain's pageWorkerRoot dispatch). */
+export function appendPageWorkerModules(
+  program: ts.Program,
+  order: ts.SourceFile[],
+  targets: ts.SourceFile[],
+  onCycle: (cycle: string, reason: string) => void,
+): void {
+  appendEntryModules(program, order, targets, pageWorkerRoots(), onCycle);
 }
 
 function appendEntryModules(
@@ -218,16 +233,47 @@ function appendEntryModules(
 const processSees = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
 
 /** The program's modules the files reach, themselves included. */
-function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet<ts.SourceFile> {
+function reachedFrom(program: ts.Program, files: readonly string[], stopAt: ReadonlySet<ts.SourceFile> = new Set()): ReadonlySet<ts.SourceFile> {
   const seen = new Set<ts.SourceFile>();
   const queue = files.map((file) => program.getSourceFile(file)).filter((file) => file !== undefined);
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
-    if (seen.has(file) || file.isDeclarationFile) continue;
+    if (seen.has(file) || file.isDeclarationFile || stopAt.has(file)) continue;
     seen.add(file);
     for (const { dep } of orderedImportsOf(program, file)) if (dep !== null) queue.push(dep);
     queue.push(...dynamicProgramImportsOf(program, file), ...requiredModulesOf(program, file));
   }
   return seen;
+}
+
+const nodeOnlySees = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/** A module that only the main process and the child layers reach (CompileBaseOptions.nodeResolutionModules), which
+ * Electron runs in Node: it has no `window` or `document` (`typeof` is "undefined", a read throws its ReferenceError),
+ * so a package that looks for them takes its Node path. A module that a page or a preload also reaches (the program's
+ * entry, past the option's files) keeps them. In a program that runs in Node only (CompileBaseOptions.nodeWorld: a
+ * main process compiled as its own layer), every module. */
+export function nodeWorldOnly(lowerer: Lowerer, sf: ts.SourceFile): boolean {
+  if (!browserTarget()) return false;
+  if (nodeWorld()) return true;
+  const roots = nodeResolutionModules();
+  if (roots === null) return false;
+  let only = nodeOnlySees.get(lowerer.program);
+  if (only === undefined) {
+    const node = reachedFrom(lowerer.program, roots);
+    const starts = new Set(roots.map((file) => lowerer.program.getSourceFile(file)).filter((file) => file !== undefined));
+    const page = reachedFrom(lowerer.program, [lowerer.entry.fileName, ...pageWorkerRoots()], starts);
+    nodeOnlySees.set(lowerer.program, only = new Set([...node].filter((file) => !page.has(file))));
+  }
+  return only.has(sf);
+}
+
+/** The global a Node-world module reads that Electron's main process lacks (`window`, `document`: nodeWorldOnly), or
+ * null. Only the page's own globals (declared by the DOM library, not by the program). */
+export function nodeWorldAbsentGlobal(lowerer: Lowerer, expr: ts.Expression): string | null {
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (!ts.isIdentifier(expr) || (expr.text !== "window" && expr.text !== "document")) return null;
+  if ((nodeResolutionModules() === null && !nodeWorld()) || hostSuppliedGlobalName(lowerer, expr) === null) return null;
+  return nodeWorldOnly(lowerer, expr.getSourceFile()) ? expr.text : null;
 }
 
 /** A module where `process` is a page's, so not there (CompileBaseOptions.processModules): none of the option's files
@@ -239,6 +285,25 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
     if (sees === undefined) processSees.set(lowerer.program, sees = reachedFrom(lowerer.program, roots));
     return !sees.has(sf);
   }
+
+const bundledSees = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/** One of the app's own modules (not a package's) that its bundler ships as CommonJS (CompileBaseOptions.bundledCjsModules):
+ * `__dirname` and `__filename` are defined there, written as an ES module or not. */
+export function bundledAsCjs(lowerer: Lowerer, sf: ts.SourceFile): boolean {
+  const roots = bundledCjsModules();
+  if (roots === null || /[\\/]node_modules[\\/]/.test(sf.fileName)) return false;
+  let sees = bundledSees.get(lowerer.program);
+  if (sees === undefined) bundledSees.set(lowerer.program, sees = reachedFrom(lowerer.program, roots));
+  return sees.has(sf);
+}
+
+/** Browser target: a module with no Node `process` (page semantics), so `process.x` throws its ReferenceError and
+ * `typeof process` is "undefined". A Node host's module has one (an Electron program's main process, a preload, a
+ * utility process: nodeHost), unless processModules leaves it to a page. */
+export function moduleLacksProcess(lowerer: Lowerer, sf: ts.SourceFile): boolean {
+  return browserTarget() && (!nodeHost() || pageWithoutProcess(lowerer, sf));
+}
 
 /** Names Node's fetch where CompileBaseOptions.nodeFetchModules puts it: every read of the global `fetch` in those
    * modules' code becomes the host's `scriptcNodeFetch`. */
@@ -261,14 +326,15 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
     }
   }
 
-/** The program modules a file's `require("literal")` calls name. */
+/** The program modules a file's `require("literal")` calls name, resolved as a require site resolves them
+   * (Lowerer.requireInitStmt): a project file, or an --npm-static package's program entry. */
   function requiredModulesOf(program: ts.Program, sf: ts.SourceFile): ts.SourceFile[] {
     const out: ts.SourceFile[] = [];
     ts.walkPreorder(sf, (node) => {
       const spec = ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" ? node.arguments[0] : undefined;
       if (spec === undefined || !ts.isStringLiteralLike(spec)) return;
-      const dep = resolveImport(program, sf, spec.text);
-      if (dep) out.push(dep);
+      const dep = resolveImport(program, sf, spec.text, "require") ?? npmStaticDepSf7(program, sf, spec.text, "require");
+      if (dep && !dep.fileName.endsWith(".json") && !out.includes(dep)) out.push(dep);
     });
     return out;
   }
@@ -349,12 +415,17 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
     for (const sf of order) state.set(sf, "done");
     const added: ts.SourceFile[] = [];
     const stack: string[] = [];
-    const staticEdgesOf = (sf: ts.SourceFile): CycleEdge[] =>
-      orderedImportsOf(program, sf).flatMap(({ stmt, dep }) =>
+    // A module's import statements, then the modules its `require("literal")` calls load (a CommonJS package reached
+    // only through import(): React's entry requiring its build). A required module joins the graph as an imported one
+    // does; its require site calls its guarded %init. A require edge carries no statement, as preflight's do.
+    const staticEdgesOf = (sf: ts.SourceFile): CycleEdge[] => [
+      ...orderedImportsOf(program, sf).flatMap(({ stmt, dep }) =>
         dep !== null && dep !== sf
           ? [{ dep, stmt: stmt as ts.ImportDeclaration | ts.ExportDeclaration }]
           : [],
-      );
+      ),
+      ...(isJsSourceFile(sf) ? requiredModulesOf(program, sf).filter((dep) => dep !== sf).map((dep) => ({ dep })) : []),
+    ];
     const cycleAdmissionReason = makeCycleAdmission(program, staticEdgesOf);
     const visit = (sf: ts.SourceFile): void => {
       if (state.get(sf) !== undefined) return;
@@ -588,11 +659,12 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
         // `import url from "./x.wasm?url"` (the bundler's asset-URL import) on a native page program: the asset's URL,
         // as `new URL("./x.wasm", import.meta.url).href` gives it there (the file's URL through the source path map), a
         // string constant. The native host has no bundler to answer the import, so it was undefined.
-        const query = spec.endsWith("?raw") ? "raw" : spec.endsWith("?url") && llvmLaneTarget() ? "url" : null;
+        // `import logo from "./logo.svg"` (an asset a bundler answers with its URL) on a native page program: as `?url`.
+        const query = spec.endsWith("?raw") ? "raw" : (spec.endsWith("?url") || isAssetSpecifier(spec)) && llvmLaneTarget() ? "url" : null;
         if (browserTarget() && query !== null && reexport === null && isRelativeSpecifier(spec) &&
             clause !== undefined && clause.name !== undefined && clause.namedBindings === undefined) {
           const loc = locOf(stmt);
-          const file = resolvePath(dirnamePath(fp.sf.fileName), spec.slice(0, -"?raw".length));
+          const file = resolvePath(dirnamePath(fp.sf.fileName), spec.replace(/\?(?:raw|url)$/, ""));
           let text: string | null;
           try {
             text = query === "raw"
@@ -778,6 +850,7 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
         }
       }
     }
+    for (const fp of parts) collectNestedHostRequires(lowerer, fp.sf);
     for (const fp of parts) collectDynamicImports(lowerer, builder, fp.sf);
     if (builder) {
       for (const fp of parts) collectCreateRequires(lowerer, builder, fp.sf);
@@ -787,6 +860,51 @@ function reachedFrom(program: ts.Program, files: readonly string[]): ReadonlySet
       }
       if (graph.builtins.length > 0) lowerer.npmBuiltins = graph.builtins;
       if (graph.lazyTraps.length > 0) lowerer.npmLazyTraps = graph.lazyTraps;
+    }
+  }
+
+/** A JavaScript file's `require` of a module the host serves, at its top (`const { contextBridge } =
+   * require("electron")`, a CommonJS preload) or inside a function (`const { clipboard } = require("electron")` in an
+   * IPC handler, todometer's token copy): the host's module loads nothing in the program, so each binding is an import
+   * binding as a top-level `import` makes one (a page-value global, set at the top of the module's %init from the host's
+   * module), and the declaration itself lowers to nothing (lower-stmts.ts). Simple forms only: an identifier (the
+   * module), or an object pattern of plain names. */
+  function collectNestedHostRequires(lowerer: Lowerer, sf: ts.SourceFile): void {
+    if (!browserTarget() || !isJsSourceFile(sf) || sf.statements.length === 0) return;
+    const found: { decl: ts.VariableDeclaration; spec: string }[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+        const spec = requireSpecOf(node.initializer);
+        if (spec !== null && isHostModule(spec) && canonicalBuiltinModule(spec) === null) found.push({ decl: node, spec });
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const stmt of sf.statements) visit(stmt);
+    if (found.length === 0) return;
+    const actions = lowerer.hostRequireActions.get(sf) ?? [];
+    lowerer.hostRequireActions.set(sf, actions);
+    for (const { decl, spec } of found) {
+      const loc = locOf(decl);
+      const bind = (nameNode: ts.Identifier, exportName: string): void => {
+        const symbol = lowerer.checker.getSymbolAtLocation(nameNode);
+        if (!symbol || lowerer.globalsBySymbol.has(symbol)) return;
+        const g = { id: importBindingGlobalId(lowerer, "npm", symbol, `${spec}:${exportName}`), name: nameNode.text, type: JSVAL, mutable: false };
+        lowerer.globalsBySymbol.set(symbol, g);
+        lowerer.globalsList.push(g);
+        const value: IrExpr = {
+          kind: "libCall", fn: "island.import", type: JSVAL, loc,
+          args: [{ kind: "strLit", value: spec, type: STRING, loc }, { kind: "strLit", value: exportName, type: STRING, loc }, { kind: "strLit", value: spec, type: STRING, loc }],
+        };
+        actions.push({ kind: "assign", localId: g.id, value, loc });
+      };
+      if (ts.isIdentifier(decl.name)) bind(decl.name, "*");
+      else if (ts.isObjectBindingPattern(decl.name)) {
+        for (const el of decl.name.elements) {
+          const key = el.propertyName === undefined ? el.name : el.propertyName;
+          if (el.dotDotDotToken || el.initializer || !ts.isIdentifier(el.name) || !ts.isIdentifier(key)) continue;
+          bind(el.name, key.text);
+        }
+      }
     }
   }
 
@@ -1413,7 +1531,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
             const symType = lowerer.checker.getTypeOfSymbol(symbol);
             if (!(symType.flags & ts.TypeFlags.Any)) tsType = symType;
           }
-          let type = lowerer.mapTypeOf(tsType) ?? dynFallbackType(lowerer, stmt.expression, tsType);
+          let type = tsUntyped() && isUntypedDeclaration(lowerer, stmt) ? DYN : lowerer.mapTypeOf(tsType) ?? dynFallbackType(lowerer, stmt.expression, tsType);
           if (type === null) lowerer.badType(stmt.expression, tsType);
           // Inferred JavaScript factory exports keep their original value,
           // including callable objects decorated with Object.assign.
@@ -1828,12 +1946,14 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
         // bad promisify target reports here (recorded once; the statement
         // lowering poisons too, like every collectGlobals failure).
         if (ts.isIdentifier(decl.name) && decl.initializer && isPromisifyCall(lowerer, decl.initializer)) {
+          // A target with no projection is an ordinary global holding the runtime value (util.promisifyDyn).
+          let projected = true;
           try {
-            lowerer.registerPromisifiedBuiltinDecl(decl.name, decl.initializer);
+            projected = lowerer.registerPromisifiedBuiltinDecl(decl.name, decl.initializer);
           } catch (e) {
             if (!(e instanceof PoisonError)) throw e;
           }
-          continue;
+          if (projected) continue;
         }
         // `const inspect = require("util").inspect` at file scope: a
         // named import in const clothing (builtinImportOf resolves uses)
@@ -1910,7 +2030,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
             const initializer = decl.initializer ? stripTypeCasts(decl.initializer) : undefined;
             if (
               isJsSourceFile(sf) && nameNode === decl.name && initializer &&
-              (isNativeBuiltinValueInitializer(lowerer, initializer) ||
+              (isNativeBuiltinValueInitializer(lowerer, initializer) || jsDescribedUntyped(lowerer, decl) ||
                 (!decl.type && !hasJsTypeAnnotation(decl) && lowerer.mapTypeOf(lowerer.typeOf(nameNode))?.kind === "date") ||
                 (!decl.type && !hasJsTypeAnnotation(decl) && checkedGlobalReference(lowerer, initializer)) ||
                 (!lowerer.dynamic && stdlibGlobalNameOf(lowerer, initializer) === "globalThis"))
@@ -2285,6 +2405,17 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
             // check, lowerVarDecl's module-global path, may not widen it after them).
             const boundaryDecided = checkedJsdocEnabled() && nameNode === decl.name;
             if (boundaryDecided && jsSpeculativeBindingIsDyn(surelyKindsFor(lowerer.checker), nameNode, type, null, (id) => lowerer.unions.get(id)?.arms)) type = DYN;
+            // An unannotated JavaScript module binding whose writes can give it a value its checker type leaves out
+            // (an element read, an untyped call's result) or a maybe-BigInt is dyn: decided here, as its declaration
+            // statement decides it (lowerVarDecl's module-global path), before any body reads or writes the global.
+            // Decided only there, the bodies lowered first (and the optional-read prepass's `T | undefined`) would
+            // disagree with the binding the declaration then made dyn.
+            let untypedDecided = false;
+            if (isJsSourceFile(sf) && nameNode === decl.name && ts.isIdentifier(nameNode) && decl.initializer !== undefined && !hasJsTypeAnnotation(decl) && type.kind !== "dyn") {
+              const arms = (id: string): readonly IrType[] | undefined => lowerer.unions.get(id)?.arms;
+              const decided = numberBindingTainted(lowerer.checker, nameNode, type, arms) ? DYN : untypedVariable(lowerer.checker, nameNode, type, arms);
+              if (decided.kind === "dyn") { type = DYN; untypedDecided = true; }
+            }
             // Codec records keep that state in the ordinary optional union;
             // lexical codec declarations retain their separate TDZ guard.
             const codec = type.kind === "record" && recordTextCodecClass(lowerer.shapes.get(type.shapeId)!) !== null;
@@ -2311,7 +2442,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
               ...(((codec || type.kind === "func") && !isVarDeclared(decl)) ? { tdz: true as const } : {}),
               ...(lowerer.earlyTdz.lexical.has(symbol) ? { tdzFlag: true as const } : {}),
             };
-            if (boundaryDecided) boundaryDecidedGlobals.add(g);
+            if (boundaryDecided || untypedDecided) boundaryDecidedGlobals.add(g);
             lowerer.globalsBySymbol.set(symbol, g);
             lowerer.globalsList.push(g);
             // Mutable checked-dynamic LET globals ride the same entry
@@ -2576,6 +2707,7 @@ export function collectGlobals(lowerer: Lowerer, sf: ts.SourceFile, topStmts: ts
           header.push({ kind: "assign", localId: g.id, value: wrapped, loc: loc0 });
         }
       }
+      header.push(...lowerer.hostRequireActions.get(sf) ?? []);
       for (const { stmt, dep } of orderedImportsOf(lowerer.program, sf)) {
         const npm = lowerer.npmInitActions.get(sf)?.get(stmt);
         if (npm !== undefined && npm.length > 0) {
@@ -2892,7 +3024,7 @@ export function ensureMemberReaders(lowerer: Lowerer): void {
       body.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.setConversionReaders", args: [reader(TEXT_READER), reader(VALUE_READER),
         lowerer.liftedFns.some((fn) => fn.name === PRIMITIVE_READER) ? reader(PRIMITIVE_READER) : dynUndefinedExpr(loc)], type: VOID, loc }, loc });
     }
-    const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets];
+    const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets, ...lowerer.pageWorkerTargets];
     const isAsync = roots.some((root) => lowerer.asyncInitFiles.has(root));
     const callRoot = (root: ts.SourceFile): IrStmt[] => {
       const init = lowerer.initNameOf.get(root);
@@ -2962,6 +3094,29 @@ export function ensureMemberReaders(lowerer: Lowerer): void {
         loc,
       });
     }
+    // A worker piece that holds several page workers: a thread runs the module its entry symbol names, the program's
+    // entry module on root 0 (emit-module.ts pageWorkerEntries). The other modules' %init never runs on it, so their
+    // state stays unmade there, as in a program of its own.
+    if (lowerer.pageWorkerTargets.length > 0) {
+      let chosen: IrStmt[] = body.splice(0);
+      for (let id = lowerer.pageWorkerTargets.length; id >= 1; id--) {
+        chosen = [{
+          kind: "if",
+          cond: {
+            kind: "bin",
+            op: "===",
+            left: { kind: "libCall", fn: "process.pageWorkerRoot", args: [], type: F64, loc },
+            right: { kind: "numLit", value: id, type: F64, loc },
+            type: BOOL,
+            loc,
+          },
+          then: callRoot(lowerer.pageWorkerTargets[id - 1]!),
+          else_: chosen,
+          loc,
+        }];
+      }
+      body.push(...chosen);
+    }
     // Node's startup refusal (a resolution the graph carries that Node
     // rejects — preflight's Node-order resolution walk — or a module-LINK
     // SyntaxError from either named-import checker): the graph is refused
@@ -3002,6 +3157,7 @@ export function ensureMemberReaders(lowerer: Lowerer): void {
         loc,
       });
     }
+    body.unshift(...lowerer.entryPrelude);
     if (lowerer.startupCrash !== null) {
       const crashLoc: SrcLoc = lowerer.startupCrash.loc;
       body.unshift({

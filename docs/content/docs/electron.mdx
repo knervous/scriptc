@@ -1,0 +1,37 @@
+---
+title: "Electron Apps"
+---
+
+The `scriptw` package's `project-gen --electron` compiles an Electron app. It reads the app's layers from the main process's source: the main process, its `utilityProcess.fork` and `worker_threads` targets, each window's preload, and each page's scripts. It then builds them one of two ways:
+
+- **In Electron** (the default): each layer compiles to a WasmGC module behind a small loader, and the output is the app to package and run with Electron as before.
+- **Native** (`--native`): the whole app compiles into one executable on scriptw's own host. Electron, Chromium and Node are not in it. With `--bundle` (macOS), the executable is a `.app`, which is what macOS needs to show the app's notifications.
+
+```console
+$ scriptw project-gen --electron                              # in the app's folder: the app for Electron
+$ scriptw project-gen --electron --native --bundle .          # one native .app
+$ open .scriptw/electron-native/<productName>.app
+```
+
+Both builds are partial by default. A construct the compiler refuses is fenced where it is written, so it throws if it runs, and the rest of the app builds. The log names each fence and `scriptw-electron.json` beside the output lists them. `--no-partial` fails on the first refusal instead.
+
+The flags are in the [CLI reference](/docs/cli#scriptw-project-gen---electron), and `scriptw project-gen --electron --help` prints them.
+
+## Building natively
+
+A native build needs scriptw's native parts: the LLVM code generator, the C runtime, and the native Electron host. The npm package carries the WasmGC compiler only, so a native build runs from a source checkout of scriptw that has built them. The todometer example (`examples/electron-todometer` in the scriptw repository) lists the prerequisites for a Mac, the build steps, and what to do when the linker is older than the SDK.
+
+## Example: todometer
+
+[todometer](https://github.com/cassidoo/todometer) is an electron-vite app with a React page. The example builds its release v3.0.3 into a `.app` with the one command above. The executable is about 36 MB. A first build of a fresh copy takes 2 to 3 minutes, and a build with nothing changed takes seconds. The native app matches Electron on todometer's 16 scenarios: adding, completing, pausing, editing and deleting items, keyboard control, resetting progress, settings and reminders, moving and merging the data folder, copying the list, its local API and its URL scheme, hiding the window on close, and opening its documentation link.
+
+## What a native app gives up
+
+- **One process.** The main process, preloads, pages, utility processes and worker threads run in one process. Child layers are threads with heaps of their own, and a crash in any layer ends the app.
+- **Context isolation and the sandbox.** The preload, the page and the main process share one program.
+- **One page per process.** A second window that loads a different page is refused. `loadURL` serves `file:` URLs and the app's own schemes, not remote pages, though the app's own requests do reach servers.
+- **The web platform the host serves.** Pages render with layout, CSS, the DOM, canvas and WebGPU through scriptw's host, not Chromium. There are no DevTools, printing, `webview` or extensions.
+- **No JavaScript engine.** There is no `eval` or `new Function`, and no npm package loaded at run time: every module compiles into the program.
+- **Electron's desktop APIs, in part.** Dialogs, the application menu, notifications, power events, `shell`, the clipboard's text and `protocol.handle` are served. Tray, context menus, auto-update, crash reporting and sessions are not.
+
+The full reference, with the API mapping, packaging and signing, the known gaps and the measurements, is `docs/electron-native.md` in the scriptw repository in the source repository.

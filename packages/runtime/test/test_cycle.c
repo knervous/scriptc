@@ -1652,6 +1652,56 @@ static void check_allocation_growth_runs_passes(void) {
   check(freed - before == dropped, "dead rings survived a full collection");
 }
 
+/* Once the thread's event loop runs, a nursery pass that the allocation
+ * counter asks for from a release waits for the loop's next turn, unless the
+ * heap grows another quarter first. The candidate counter does not wait. */
+static size_t watched_freed; /* (check_death_waits_for_idle) */
+static void watched_free(void *obj);
+void scr_cyc_forget_event_loop_at(void);
+static void check_allocation_pass_waits_for_turn(void) {
+  enum { LIVE = 40000, FRESH = 4200, RING = 16 };
+  static ScrCycType watched_type = { &node_trace, &watched_free, 0 };
+  size_t threshold = configured_nursery_threshold();
+  if (threshold < 2) return; /* every buffering release is due by count */
+  size_t cap = 2 * LIVE + 4 * FRESH;
+  Node **keep = calloc(cap, sizeof(*keep));
+  if (!keep) scr_trap("cycle test: out of memory\n");
+  size_t kept = 0;
+  for (size_t i = 0; i < LIVE; i++) keep[kept++] = make_leaf();
+  scr_collect_cycles(); /* the levels' growth bases are this live heap */
+  scr_cyc_note_event_loop();
+  watched_freed = 0;
+  for (size_t i = 0; i < FRESH; i++) keep[kept++] = make_leaf(); /* past the counter, no candidates */
+  release_live(make_ring_of(RING, &watched_type));             /* the release that asks */
+  check(watched_freed == 0, "an allocation-counter nursery pass ran while the event loop was busy");
+  scr_cyc_collect_scheduled();
+  check(watched_freed == RING, "the next turn did not run the waiting nursery pass");
+
+  /* Waiting again, then the heap grows past the cap. */
+  watched_freed = 0;
+  for (size_t i = 0; i < FRESH; i++) keep[kept++] = make_leaf();
+  release_live(make_ring_of(RING, &watched_type));
+  check(watched_freed == 0, "a second allocation-counter nursery pass did not wait");
+  while (watched_freed == 0 && kept + 1 < cap) {
+    keep[kept++] = make_leaf();
+    if (kept % 64 == 0) release_live(make_ring(1));
+  }
+  check(watched_freed == RING, "the waiting nursery pass did not run once the heap grew a quarter");
+  check(kept < LIVE + 2 * FRESH + (LIVE + 2 * FRESH) / 4 + 2 * threshold + 128,
+        "the waiting nursery pass ran later than a quarter of growth");
+
+  /* The candidate counter: a pass runs at the release that reaches it. */
+  scr_cyc_collect_scheduled();
+  watched_freed = 0;
+  for (size_t i = 0; i < threshold && watched_freed == 0; i++) release_live(make_ring_of(1, &watched_type));
+  check(watched_freed > 0, "a nursery pass the candidate counter asked for waited for a turn");
+
+  drop_leaves(keep, kept);
+  scr_collect_cycles();
+  scr_cyc_forget_event_loop_at();
+  free(keep);
+}
+
 /* Publication takes its objects out of the candidate buffers while it
  * walks them (scr_cyc_pub_take) and closes the slots when it ends
  * (scr_cyc_pub_fill); a refused publish puts its objects back first
@@ -2077,6 +2127,7 @@ int main(void) {
   check_probe_sees_candidate_rings();
   check_rebuffer_past_mature();
   check_allocation_growth_runs_passes();
+  check_allocation_pass_waits_for_turn();
   check_publication_takes_candidates();
   check_limited_pass();
   check_limited_pass_keeps_untaken_generation();

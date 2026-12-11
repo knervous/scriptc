@@ -1991,6 +1991,21 @@ export const BUILTIN_MODULE_FENCE_HINTS: Record<string, Record<string, string | 
     return ["Promise", "WeakMap", "WeakSet", "Symbol", "Date", "Object"].includes(typeofSide.expression.text) ? typeofSide.expression.text : null;
   }
 
+  /** The read a stdlibGlobalAliasDecl binding snapshots: `performance` in `const localPerformance = performance`, the probed
+   * global of `typeof G === 'function' ? G : …`, the left of `process || {}`. Null for a require spelling or a destructured
+   * alias. The binding has no storage, so a bare read of it lowers this read (nothing reassigns a stdlib global). */
+  export function stdlibGlobalAliasSourceOf(lowerer: Lowerer, symbol: ts.Symbol): ts.Expression | null {
+    const name = lowerer.stdlibGlobalAliases.get(symbol);
+    const decl = lowerer.checker.declarationsOf(symbol)[0];
+    if (name === undefined || decl === undefined || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || decl.initializer === undefined) return null;
+    let source: ts.Expression = decl.initializer;
+    while (ts.isParenthesizedExpression(source)) source = source.expression;
+    if (ts.isConditionalExpression(source)) source = source.whenTrue;
+    else if (ts.isBinaryExpression(source) && source.operatorToken.kind === ts.SyntaxKind.BarBarToken) source = source.left;
+    while (ts.isParenthesizedExpression(source)) source = source.expression;
+    return (ts.isIdentifier(source) || ts.isPropertyAccessExpression(source)) && stdlibGlobalNameOf(lowerer, source) === name ? source : null;
+  }
+
   export function stdlibGlobalAliasDecl(lowerer: Lowerer, nameNode: ts.Node, init: ts.Expression | undefined): boolean {
     if (!ts.isIdentifier(nameNode)) return false;
     const name = stdlibGlobalAliasNameOf(lowerer, init);

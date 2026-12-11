@@ -55,6 +55,13 @@ test("a class's async method runs its body in an async arrow", () => {
   expect(rewrite("const o = { async run() {} }; class B {}")).toBeNull();
 });
 
+test("in typed source only a class inside a function that extends another does, with the method's result type", () => {
+  const rewrite = (text: string) => rewriteAsyncMethodBodies("/v/a.ts", text, parseSourceFile, "ts");
+  expect(rewrite("function f() { return new class extends A { protected override async run(x: number): Promise<\n  void> { await x; } }; }"))
+    .toBe("function f() { return new class extends A { protected override       run(x: number): Promise<\n  void> { return (async (): Promise< void> => { await x; })(); } }; }");
+  expect(rewrite("class B extends A { async run() {} } function f() { return class { async run() {} }; } const g = () => class extends A { static async run() {} };")).toBeNull();
+});
+
 test("a class inside a function, used by a function above it, becomes a constant", () => {
   const rewrite = (text: string) => rewriteStaticBlockFields("/v/a.js", text, parseSourceFile);
   expect(rewrite("((E) => {\n  function make() { return new Later(); }\n  class Later { }\n  E.make = make;\n})({});"))

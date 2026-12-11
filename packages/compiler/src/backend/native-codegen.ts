@@ -353,6 +353,14 @@ function updateHashFromFile(hash: Hash, file: string): void {
   }
 }
 
+/** The helper's experiment switch that picks the pre-link optimization level
+ * of optimized partitions (emit.cpp). It changes the objects without any
+ * argument changing, so it keys both caches; unset, the keys are unchanged. */
+function preLinkLevel(): string | undefined {
+  const level = process.env["SCRIPTC_PRELINK_LEVEL"];
+  return level === undefined || level === "" ? undefined : level;
+}
+
 function cacheKey(
   options: NativeCodegenOptions,
   target: NativeTargetSpec,
@@ -385,6 +393,7 @@ function cacheKey(
       .update(options.profile === undefined ? "" : `\0${nativeProfileKey(options.profile)}`)
       .update(options.addressSignificance === true ? "\0addrsig" : "")
       .update(options.preserveSymbols === undefined ? "" : `\0preserve:${JSON.stringify(options.preserveSymbols)}`)
+      .update(preLinkLevel() === undefined ? "" : `\0prelink:${preLinkLevel()}`)
       .digest("hex")
   );
 }
@@ -522,7 +531,13 @@ export async function emitNativeArtifact(
           root,
           "native-partitions-v1",
           createHash("sha256")
-            .update(JSON.stringify({ helper: helper.identity, target }))
+            .update(
+              JSON.stringify({
+                helper: helper.identity,
+                target,
+                ...(preLinkLevel() === undefined ? {} : { preLink: preLinkLevel() }),
+              }),
+            )
             .digest("hex")
             .slice(0, 32),
         );
@@ -532,11 +547,11 @@ export async function emitNativeArtifact(
     privateSiblingPath(output, `native-${options.outputKind}`),
   );
   // The helper reads a private copy: the caller's .ll may be shared with a
-  // concurrent build of another entry that has the same output stem.
+  // concurrent build of another entry that has the same output stem. A large program's is gigabytes, so clone it if possible.
   const input = privateSiblingPath(options.outputPath, "native-input");
   const matchStage = privateSiblingPath(options.outputPath, "native-profile-match");
   try {
-    if (isLlvmFile(options.llvm)) await copyFile(options.llvm.file, input);
+    if (isLlvmFile(options.llvm)) await copyFile(options.llvm.file, input, constants.COPYFILE_FICLONE);
     else await writeLlvmSource(input, options.llvm, 0o600);
     const { stdout } = await invoke(helper.binaryPath, [
       "emit",

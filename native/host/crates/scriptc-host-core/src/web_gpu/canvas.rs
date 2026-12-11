@@ -254,6 +254,11 @@ pub fn call(c: &Context, name: &str, args: &[Value]) -> Result<Value, String> {
 
 /// The window's frame: what the page drew in each canvas is converted for the document's painter, and its texture is
 /// no longer the page's.
+/// Whether the page has a WebGPU canvas context (an idle window keeps its display link running for it).
+pub fn any() -> bool {
+    CONTEXTS.with(|c| !c.borrow().is_empty())
+}
+
 pub fn present() -> Presented {
     let frame = FRAME.with(|f| {
         f.set(f.get() + 1);

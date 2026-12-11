@@ -17,7 +17,6 @@ import {
   isDirentShape,
   isPerfEntryShape,
   isPerfNodeTimingShape,
-  KEY_ORDER_FIELD,
   shapeKeyOrders,
   isDynTypedRefType,
   textCodecRecordClass,
@@ -28,6 +27,7 @@ import {
 } from "../../ir/ir.js";
 import { mangleFunction, mangleGlobal, mangleRecordStruct } from "../mangle.js";
 import { boxedUndefined, DYN_KIND, skipIfUnsetUntyped, unsetIsUndefined } from "./dyn.js";
+import { missingNumberStays, undefinedNumber } from "./missing-numbers.js";
 import { BlockBuilder } from "./blocks.js";
 import {
   type LlClassMeta,
@@ -51,11 +51,13 @@ import {
   type ShapeHost,
 } from "./shapes.js";
 import type { LlvmEmitterContext, LlStreamTypedRefAdapter } from "./expr-context.js";
+import { keyedFieldEntries } from "./key-fields.js";
 import { fieldEntries, plainSlot, tableRef } from "./field-tables.js";
+import { fieldsInOrder, mayBeAbsent, recordSpan, recordTable } from "./record-tables.js";
 import { inlineFieldTail } from "./inline-arrays.js";
 import type { NullableRefField } from "./nullable-fields.js";
 import { emitUnionPeek, emitUnionTag } from "./union-repr.js";
-import { inlineUnionCopyLines, storeInlineUnion, unionBoxBits } from "./inline-unions.js";
+import { inlineUnionCopyLines } from "./inline-unions.js";
 import { nativeDyn } from "../../frontend/browser-target.js";
 import { recordMayKeepSource } from "./record-sources.js";
 import { emitPerKeyOrder } from "./key-orders.js";
@@ -201,6 +203,18 @@ export function streamTypedRefCommitAdapter(
     const check = host.mayHoldForeign(t.elem)
       ? host.dyn.dynViewArrayHelper(t)
       : host.dyn.dynCheckHelper(t);
+    if (nativeDyn()) {
+      host.declare(`declare void @scr_array_commit(ptr, ptr, ptr)`);
+      host.resolveThunkDefs.push(
+        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+        `entry:`,
+        `  tail call void @scr_array_commit(ptr %target, ptr %d, ptr @${check})`,
+        `  ret void`,
+        `}`,
+        ``,
+      );
+      return `@${commit}`;
+    }
     host.declare(`declare void @scr_arr_release(ptr)`);
     host.declare(`declare void @scr_arr_outline(ptr)`);
     host.declare(`declare void @scr_arr_adopt_view_properties(ptr, ptr, ptr)`);
@@ -598,6 +612,23 @@ export function streamTypedRefCommitAdapter(
   }
   const commit = `${snapshot}_commit`;
   const check = host.dyn.dynCheckHelper(t);
+  const base = host.nullableUnions.fieldBase(t.shapeId);
+  // The conversion kept the view's undeclared properties for the new record.
+  // Shapes with accessor slots keep their accessors in the view instead.
+  const keepsSource = recordMayKeepSource(shape) && !shapeHasAccessorSlots(shape);
+  if (nativeDyn()) {
+    const { at, end } = recordSpan(host, shape);
+    host.declare(`declare void @scr_record_commit(ptr, ptr, ptr, ptr, i32, i32, i1 zeroext)`);
+    host.resolveThunkDefs.push(
+      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+      `entry:`,
+      `  tail call void @scr_record_commit(ptr %target, ptr %d, ptr @${check}, ptr ${releaseSym(host.shapeHost, t)}, ${at}, ${end}, i1 zeroext ${keepsSource})`,
+      `  ret void`,
+      `}`,
+      ``,
+    );
+    return `@${commit}`;
+  }
   const lines = [
     `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
     `entry:`,
@@ -606,7 +637,6 @@ export function streamTypedRefCommitAdapter(
     `  br i1 %missing, label %done, label %swap`,
     `swap:`,
   ];
-  const base = host.nullableUnions.fieldBase(t.shapeId);
   const members = [
     ...shape.fields.map((field, index) => ({
       index: index + base,
@@ -633,9 +663,7 @@ export function streamTypedRefCommitAdapter(
       `  store ${member.type} %old${index}, ptr %np${index}`,
     );
   });
-  // The conversion kept the view's undeclared properties for %next. Shapes
-  // with accessor slots keep their accessors in the view instead.
-  if (recordMayKeepSource(shape) && !shapeHasAccessorSlots(shape)) {
+  if (keepsSource) {
     host.declare(`declare void @scr_record_source_move(ptr, ptr)`);
     lines.push(`  call void @scr_record_source_move(ptr %next, ptr %target)`);
   }
@@ -1299,23 +1327,9 @@ export function streamTypedRefMaterializeAdapter(
         B.line(`${merged} = call ptr @scr_record_source_apply(ptr ${view}, ptr ${composed})`);
         return `ret ptr ${merged}`;
       });
-      host.declare(`declare ptr @scr_dyn_new_obj()`);
-      host.declare(`declare void @scr_dyn_obj_set(ptr, ptr, ${host.sizeType}, ptr)`);
-      const out = B.tmp();
-      B.line(`${out} = call ptr @scr_dyn_new_obj()`);
-      const byName = new Map(shape.fields.map((field) => [field.name, field]));
-      // A shape with orderVariants has one field list per key order; its
-      // order index is no key.
+      // A shape with orderVariants has one field list per key order.
       const orders = shapeKeyOrders(shape);
-      const fieldsOf = (order: readonly string[]): IrRecordShape["fields"][number][] => {
-        const inOrder = new Set(order);
-        return [
-          ...order.map((name) => byName.get(name)).filter((field) => field !== undefined),
-          ...shape.fields.filter(
-            (field) => !inOrder.has(field.name) && field.name !== KEY_ORDER_FIELD,
-          ),
-        ];
-      };
+      const fieldsOf = (order: readonly string[]): IrRecordShape["fields"][number][] => fieldsInOrder(shape, order);
       // Published before the field converters, like the array hooks below.
       // A Dirent row reads through its finished view (the prototype and
       // the non-enumerable %dtype), and so does a perf_hooks entry row: an
@@ -1324,6 +1338,16 @@ export function streamTypedRefMaterializeAdapter(
       // carries the entry class's prototype.
       const dirent = isDirentShape(shape);
       const perfEntry = isPerfEntryShape(shape) || isPerfNodeTimingShape(shape);
+      const tables = nativeDyn() ? orders.map((_, i) => recordTable(host, t.shapeId, "view", i)) : null;
+      const operations = (name: string, order: readonly string[], i: number): void => {
+        if (tables === null) liveRecordOps(host, t, name, fieldsOf(order));
+        else
+          host.resolveThunkDefs.push(
+            // Mutable: the runtime fills the key-array slot on first use.
+            `@${name}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fieldsOf(order).length}, ptr null, ptr null, ptr null, i8 ${shape.fields.some((field) => mayBeAbsent(host, field)) ? 0 : 1}, ptr null, ptr null, ptr null, i8 1, ptr ${tables[i]!} }`,
+            ``,
+          );
+      };
       if (
         !dirent &&
         !perfEntry &&
@@ -1331,16 +1355,32 @@ export function streamTypedRefMaterializeAdapter(
       ) {
         if (orders.length === 1) {
           adapter.recordOps = `@${snapshot}_rops`;
-          liveRecordOps(host, t, snapshot, fieldsOf(orders[0]!));
+          operations(snapshot, orders[0]!, 0);
         } else {
-          orders.forEach((order, i) =>
-            liveRecordOps(host, t, `${snapshot}_o${i}`, fieldsOf(order)),
-          );
+          orders.forEach((order, i) => operations(`${snapshot}_o${i}`, order, i));
           adapter.recordOps = `@${snapshot}_rops`;
           liveRecordOrderSelect(host, shape, snapshot);
         }
       }
-      emitPerKeyOrder(B, shape, host.nullableUnions.fieldBase(t.shapeId), "%p", (order) => {
+      let out = B.tmp();
+      if (tables === null) {
+        host.declare(`declare ptr @scr_dyn_new_obj()`);
+        host.declare(`declare void @scr_dyn_obj_set(ptr, ptr, ${host.sizeType}, ptr)`);
+        B.line(`${out} = call ptr @scr_dyn_new_obj()`);
+      } else {
+        host.declare(`declare ptr @scr_record_view(ptr, ptr)`);
+        let table = tables[0]!;
+        if (tables.length > 1) {
+          const chosen = B.slot();
+          B.entryAllocas.push(`${chosen} = alloca ptr`);
+          emitPerKeyOrder(B, shape, host.nullableUnions.fieldBase(t.shapeId), "%p", (_, i) => B.line(`store ptr ${tables[i]!}, ptr ${chosen}`));
+          table = out;
+          B.line(`${table} = load ptr, ptr ${chosen}`);
+          out = B.tmp();
+        }
+        B.line(`${out} = call ptr @scr_record_view(ptr %p, ptr ${table})`);
+      }
+      if (tables === null) emitPerKeyOrder(B, shape, host.nullableUnions.fieldBase(t.shapeId), "%p", (order) => {
         for (const field of fieldsOf(order)) {
           const index = shape.fields.indexOf(field) + host.nullableUnions.fieldBase(t.shapeId);
           const fieldPtr = B.tmp();
@@ -1649,6 +1689,9 @@ function liveRecordOpsEligible(fields: readonly { name: string }[]): boolean {
   );
 }
 
+/** ScrDynTypedRecordOps. */
+const RECORD_OPS_TYPE = (size: "i32" | "i64"): string => `{ ${size}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8, ptr }`;
+
 /** Per-field hooks for a live record capsule (ScrDynTypedRecordOps). The
  * runtime answers keyed reads, presence and key walks of a capsule whose
  * checked view was never created from the native record: `has` applies the
@@ -1703,6 +1746,8 @@ function liveRecordOps(
     let absent: string;
     if (field.type.kind === "union") {
       absent = host.fieldAbsentTestIn(H, value, field.type.unionId, true);
+    } else if (missingNumberStays(field.type)) {
+      absent = undefinedNumber(H, value);
     } else if (unsetIsUndefined(field.type)) {
       const boxed = host.streamTypedRefBoxValue(H, field.type, value);
       absent = boxedUndefined(host.sizeType, H, boxed);
@@ -1752,7 +1797,7 @@ function liveRecordOps(
     ...setDefs,
     `@${names} = internal constant [${fields.length} x ptr] [${literals.join(", ")}]`,
     // Mutable: the runtime fills the key-array slot on first use.
-    `@${ops} = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8 } { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"}, i8 ${nativeDyn() ? 1 : 0} }`,
+    `@${ops} = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"}, i8 0, ptr null }`,
     ``,
   );
 }
@@ -1780,8 +1825,7 @@ function liveRecordSet(
   );
   fields.forEach((field, position) => {
     S.startBlock(labels[position]!);
-    const inline = host.inlineUnions.record(field.type);
-    if (inline && !nativeDyn()) {
+    if (host.inlineUnions.record(field.type)) {
       S.br(refuse);
       return;
     }
@@ -1820,11 +1864,7 @@ function liveRecordSet(
       stored = S.tmp();
       S.line(`${stored} = zext i1 ${next} to i8`);
     }
-    if (inline) {
-      const { tag, bits } = unionBoxBits(S, next, next);
-      storeInlineUnion(S, fieldPtr, tag, bits);
-      S.line(`call void ${releaseSym(host.shapeHost, field.type)}(ptr ${next})`);
-    } else if (isRefCounted(field.type)) {
+    if (isRefCounted(field.type)) {
       const old = S.tmp();
       S.line(`${old} = load ptr, ptr ${fieldPtr}`);
       S.line(`store ptr ${stored}, ptr ${fieldPtr} ; takes ownership`);
@@ -1869,7 +1909,7 @@ function liveRecordOrderSelect(
     B.render(),
     `}`,
     ``,
-    `@${snapshot}_rops = internal global { ${host.sizeType}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8 } { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null, i8 0 }`,
+    `@${snapshot}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null, i8 0, ptr null }`,
     ``,
   );
 }
@@ -2069,7 +2109,7 @@ function classFieldDynValue(
 
 /** The fields an instance's view takes from their native slots, in order:
  * its own enumerable fields, except an Error's message and name. */
-function classViewFields(meta: LlClassMeta): LlClassMeta["def"]["fields"] {
+export function classViewFields(meta: LlClassMeta): LlClassMeta["def"]["fields"] {
   return meta.def.fields.filter(
     (f) =>
       isClassOwnEnumerableFieldName(f.name) &&
@@ -2170,27 +2210,61 @@ function liveBagClassOps(
     }
   }
   const prototype = meta.def.instancePrototypeHelper ?? meta.def.prototypeDataHelper!;
-  const entries = fieldEntries(host, table, meta, classViewFields(meta), (B, field) => {
-    const { boxed, nullable, fieldValue } = classFieldDynValue(host, B, meta, t, field);
-    if (nullable) {
-      host.declare(`declare void @scr_union_release(ptr)`);
-      B.line(`call void @scr_union_release(ptr ${fieldValue})`);
-    }
-    B.terminate(`ret ptr ${boxed}`);
-  });
+  const { entries, bag } = classFieldEntries(host, table, meta, t);
   const header = [
     tableRef(host, table, box),
     tableRef(host, table, box === null ? null : `@${mangleFunction("%dyn.class.properties")}`),
     tableRef(host, table, meta.def.instancePrototypeHelper ? vAdapters(host.shapeHost, t).retain : null),
     tableRef(host, table, `@${mangleFunction(prototype)}`),
-    `i32 ptrtoint (ptr getelementptr (%${classStructSym(t.className)}, ptr null, i64 0, i32 ${classFieldIndex(meta, DYN_CLASS_PROPERTIES).index}) to i32)`,
-    `i32 ${entries.length}`,
   ];
+  pushFieldTable(host, table, meta, [...header, bag], entries);
+}
+
+type ClassType = Extract<IrType, { kind: "object" }>;
+
+/** The body of a function that answers the untyped value of a field with a layout of its own from the instance `%p`. */
+export function classFieldValueBody(host: LlvmEmitterContext, B: BlockBuilder, meta: LlClassMeta, field: LlClassMeta["def"]["fields"][number]): void {
+  const { boxed, nullable, fieldValue } = classFieldDynValue(host, B, meta, { kind: "object", className: meta.def.name }, field);
+  if (nullable) {
+    host.declare(`declare void @scr_union_release(ptr)`);
+    B.line(`call void @scr_union_release(ptr ${fieldValue})`);
+  }
+  B.terminate(`ret ptr ${boxed}`);
+}
+
+/** The entries of the class's fields for the table `@table`, and the offset of an instance's bag (0: it has none). */
+function classFieldEntries(host: LlvmEmitterContext, table: string, meta: LlClassMeta, t: ClassType): { entries: string[]; bag: string } {
+  const entries = fieldEntries(host, table, meta, classViewFields(meta), (B, field) => classFieldValueBody(host, B, meta, field));
+  const bag = meta.def.fields.some((field) => field.name === DYN_CLASS_PROPERTIES)
+    ? `i32 ptrtoint (ptr getelementptr (%${classStructSym(t.className)}, ptr null, i64 0, i32 ${classFieldIndex(meta, DYN_CLASS_PROPERTIES).index}) to i32)`
+    : "i32 0";
+  return { entries, bag };
+}
+
+/** SCR_FIELDS_BY_LENGTH, in a table's count. */
+const BY_LENGTH = 0x80000000;
+
+function pushFieldTable(host: LlvmEmitterContext, table: string, meta: LlClassMeta, header: readonly string[], entries: readonly string[], flags = 0): void {
   const list = `[${entries.length} x { i32, i32, i32 }]`;
   host.resolveThunkDefs.push(
-    `@${table} = internal constant { i32, i32, i32, i32, i32, i32, ${list} } { ${header.join(", ")}, ${list} ${entries.length ? `[${entries.join(", ")}]` : "zeroinitializer"} }, align 4 ; ${llvmCommentText(meta.def.name)}`,
+    `@${table} = internal constant { i32, i32, i32, i32, i32, i32, ${list} } { ${header.join(", ")}, i32 ${entries.length | flags}, ${list} ${entries.length ? `[${entries.join(", ")}]` : "zeroinitializer"} }, align 4 ; ${llvmCommentText(meta.def.name)}`,
     ``,
   );
+}
+
+/** `@table`: the fields of a TypeScript class, for its members by a computed key; null when nothing asks for them. */
+export function keyedClassTable(host: LlvmEmitterContext, table: string, meta: LlClassMeta): string | null {
+  const entries = keyedFieldEntries(host, table, meta, classViewFields(meta));
+  if (entries === null) return null;
+  pushFieldTable(host, table, meta, ["i32 0", "i32 0", "i32 0", "i32 0", "i32 0"], entries, BY_LENGTH);
+  return `@${table}`;
+}
+
+/** `@table`: the fields of a class whose view has no table (ScrDynTypedBagClassOps without its functions). */
+export function classFieldTable(host: LlvmEmitterContext, table: string, meta: LlClassMeta, t: ClassType): string {
+  const { entries, bag } = classFieldEntries(host, table, meta, t);
+  pushFieldTable(host, table, meta, ["i32 0", "i32 0", "i32 0", "i32 0", bag], entries);
+  return `@${table}`;
 }
 
 /** The live view a capsule of this adapter binds: the runtime bind call

@@ -1,4 +1,3 @@
-// @native-only: class values (a class chosen at run time) need the native dyn model
 // Methods of a class no reachable code constructs are not compiled (rapid type analysis, closed world): the call sits behind a
 // null receiver, so the body can never run. A class constructed by `new`, through a subclass, or through a class value keeps
 // every method; statics of a never-constructed class still run.

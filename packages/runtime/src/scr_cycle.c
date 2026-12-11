@@ -169,6 +169,7 @@ void scr_weak_dispose(void *object) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* Every heap object's first member is `size_t rc`; the collector works on
  * its count (SCR_RC_COUNT), and tests it without a frozen record's bit
@@ -506,6 +507,14 @@ static SCR_TL unsigned scr_gen_limit = SCR_CYC_OLD;
 #endif
 
 static size_t scr_cyc_pass(unsigned gen_limit, bool routed);
+/* SCR_CYCLE_LOG (scr_cyc_scheduled_pass): -1 until read, 0 off, 1 a line per
+ * larger pass, 2 also what a long walk reached (scr_cyc_log_walk). */
+static SCR_TL signed char scr_cyc_log_on = -1;
+static SCR_TL const char *scr_cyc_log_at = NULL;
+/* SCR_CYCLE_LOG=2: when scr_cyc_pass reached its phases (ms): entered, the
+ * pass hook done, candidates taken, walk done. */
+static SCR_TL double scr_cyc_log_phase[4];
+static double scr_cyc_log_ms(void);
 #ifdef SCR_YIN
 /* The young-in nursery's state (see "young-in nursery" below): the nursery
  * itself (scr_rc.h), every live young object at the index its header
@@ -659,6 +668,20 @@ static SCR_TL size_t scr_cyc_death_due_live = 0;
  * the mature level instead. */
 static SCR_TL bool scr_cyc_probe_due = false;
 #endif
+
+/* A nursery pass that the allocation counter asks for from a release waits,
+ * once the thread's event loop runs, for the loop's next turn
+ * (scr_cyc_collect_scheduled), with the death rule's cap: if the heap grows
+ * the base fraction past `alloc_due_live`, the live count when the counter
+ * first asked, the pass runs where it is due. The counter exists to collect
+ * young dead structures before they pile up, which a turn's pass does as
+ * well; a nursery pass can still walk far more than its candidates (young
+ * objects stay young until a pass reaches them), and a long one in the
+ * middle of a task the program is blocked on (a page loading a scene) is
+ * time the page does not draw. The candidate counter does not wait. 0: none
+ * waits. `at_turn`: the decision runs at a turn, where nothing waits. */
+static SCR_TL size_t scr_cyc_alloc_due_live = 0;
+static SCR_TL bool scr_cyc_at_turn = false;
 
 /* The nursery trigger a program sets for itself
  * (scr_cyc_set_nursery_threshold), 0 for the default; SCR_CYCLE_THRESHOLD
@@ -992,6 +1015,20 @@ static SCR_CYC_SCHEDULING bool scr_cyc_died(void) {
   return scr_cyc_fallen >= need && scr_cyc_live > base + base / SCR_CYC_GROWTH_DIV;
 }
 
+/* SCR_CYCLE_LOG=1 (measurement): a line on stderr for every mature or full
+ * pass, and for a nursery pass of 1 ms or more, with the rule that asked for
+ * it, where it ran (a release in program code, a turn of the event loop, an
+ * idle moment), its time and the heap around it. A nursery pass names the
+ * counter that fired: candidates buffered, or cycle-capable objects made
+ * (SCR_CYC_NURSERY_ALLOCATIONS) since the last pass. Each thread collects its
+ * own heap, so the line names the thread by a number taken from the address
+ * of its collector state. Read once per thread, and only when a pass runs. */
+static double scr_cyc_log_ms(void) {
+  struct timespec now;
+  timespec_get(&now, TIME_UTC);
+  return (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
+}
+
 /* One scheduled pass at `gen`. A mature or old pass adapts that level's
  * backlog threshold to its yield; the explicit sweep (scr_collect_cycles) is
  * not a scheduling decision and leaves the thresholds alone. Productive means
@@ -1008,8 +1045,29 @@ static SCR_CYC_SCHEDULING void scr_cyc_scheduled_pass(unsigned gen, bool by_grow
   size_t fallen = scr_cyc_fallen;
   size_t old_freed_before = scr_cyc_old_freed;
   scr_cyc_keep_base = gen == SCR_CYC_OLD && !by_growth;
+  if (scr_cyc_log_on < 0) {
+    const char *env = scr_getenv("SCR_CYCLE_LOG");
+    scr_cyc_log_on = env && (env[0] == '1' || env[0] == '2') ? (signed char)(env[0] - '0') : 0;
+  }
+  size_t live_before = scr_cyc_live, roots_before = scr_roots[gen].n;
+  bool by_allocations = scr_cyc_live >= scr_cyc_alloc_trigger;
+  double started = scr_cyc_log_on ? scr_cyc_log_ms() : 0;
   size_t freed = scr_cyc_pass(gen, routed);
   scr_cyc_keep_base = false;
+  if (scr_cyc_log_on) {
+    double took = scr_cyc_log_ms() - started;
+    if (gen != SCR_CYC_NURSERY || took >= 1.0)
+      fprintf(stderr, "scriptw collector %04x: %s pass (%s, at %s) %.1f ms: %zu live before, %zu after, %zu candidates at the level, %zu freed\n",
+              (unsigned)(((uintptr_t)&scr_cyc_log_on >> 4) & 0xffff),
+              gen == SCR_CYC_OLD ? "full" : gen == SCR_CYC_MATURE ? "mature" : "nursery",
+              by_growth ? "growth" : by_death ? "death" : gen != SCR_CYC_NURSERY ? "backlog or age"
+              : by_allocations ? "allocations" : "candidates",
+              scr_cyc_log_at ? scr_cyc_log_at : "a release", took, live_before, scr_cyc_live, roots_before, freed);
+    if (scr_cyc_log_on > 1 && took >= 10.0 && scr_cyc_log_phase[3] >= scr_cyc_log_phase[0])
+      fprintf(stderr, "  %04x time: pass hook %.1f ms, candidates %.1f ms, walk %.1f ms, the rest %.1f ms\n",
+              (unsigned)(((uintptr_t)&scr_cyc_log_on >> 4) & 0xffff), scr_cyc_log_phase[1] - scr_cyc_log_phase[0], scr_cyc_log_phase[2] - scr_cyc_log_phase[1],
+              scr_cyc_log_phase[3] - scr_cyc_log_phase[2], started + took - scr_cyc_log_phase[3]);
+  }
   size_t old_reclaimed = scr_cyc_old_freed - old_freed_before + scr_cyc_mature_dead;
   /* A pass that reclaimed nothing after walking candidates says the heap is
    * not producing garbage; at the nursery it widens the window, and any
@@ -1073,6 +1131,7 @@ static inline __attribute__((always_inline)) bool scr_cyc_growth_due(void) {
 static SCR_CYC_SCHEDULING void scr_cyc_rearm_over_buffered(void) {
   scr_cyc_trigger = scr_cyc_buffered() + scr_cyc_nursery_threshold();
   scr_cyc_alloc_trigger = scr_cyc_live + SCR_CYC_NURSERY_ALLOCATIONS;
+  scr_cyc_alloc_due_live = 0;
   scr_cyc_window_update();
 }
 
@@ -1110,6 +1169,16 @@ static SCR_CYC_SCHEDULING void scr_cyc_collect_due(bool routed) {
     scr_cyc_rearm_over_buffered();
     return;
   }
+  if (gen == SCR_CYC_NURSERY && scr_cyc_idle_points && !scr_cyc_at_turn && scr_cyc_live >= scr_cyc_alloc_trigger &&
+      scr_cyc_buffered() < scr_cyc_trigger) {
+    if (!scr_cyc_alloc_due_live) scr_cyc_alloc_due_live = scr_cyc_live;
+    size_t cap = scr_cyc_alloc_due_live + scr_cyc_alloc_due_live / SCR_CYC_GROWTH_DIV;
+    if (scr_cyc_live <= cap) {
+      /* The release path asks again only past the cap, or for candidates. */
+      scr_cyc_alloc_trigger = cap + 1;
+      return;
+    }
+  }
   scr_cyc_probe_due = false;
   scr_cyc_scheduled_pass(gen, by_growth, by_death, true);
 }
@@ -1119,7 +1188,17 @@ static SCR_CYC_SCHEDULING void scr_cyc_collect_due(bool routed) {
  * scr_collect_cycles: that one is the exit-time full sweep, and running it
  * per turn would walk the whole live heap every turn — which is exactly the
  * cost the generations exist to avoid. */
+static void scr_cyc_collect_scheduled_at_turn(void);
 void scr_cyc_collect_scheduled(void) {
+  const char *at = scr_cyc_log_at;
+  bool at_turn = scr_cyc_at_turn;
+  scr_cyc_log_at = "a turn";
+  scr_cyc_at_turn = true;
+  scr_cyc_collect_scheduled_at_turn();
+  scr_cyc_log_at = at;
+  scr_cyc_at_turn = at_turn;
+}
+static void scr_cyc_collect_scheduled_at_turn(void) {
 #ifdef SCR_YIN
   /* A collection point also collects the nursery when anything entered it
    * since its last collection, so young garbage does not wait for the
@@ -1166,7 +1245,10 @@ void scr_cyc_note_event_loop(void) { scr_cyc_idle_points = true; }
 bool scr_cyc_collect_idle(void) {
   if (!scr_cyc_death_due_live || scr_collecting) return false;
   scr_cyc_note_fall();
+  const char *at = scr_cyc_log_at;
+  scr_cyc_log_at = "an idle moment";
   scr_cyc_scheduled_pass(SCR_CYC_OLD, false, true, false);
+  scr_cyc_log_at = at;
   return true;
 }
 
@@ -2358,6 +2440,7 @@ static SCR_CYC_COMPACT size_t scr_cyc_settle(unsigned gen_limit, bool doomed) {
    * resync from the buffers themselves and re-arm. */
   scr_cyc_trigger = scr_cyc_buffered() + scr_cyc_nursery_threshold();
   scr_cyc_alloc_trigger = scr_cyc_live + SCR_CYC_NURSERY_ALLOCATIONS;
+  scr_cyc_alloc_due_live = 0;
   scr_collecting = false;
   scr_cyc_window_update();
   return freed;
@@ -2395,9 +2478,101 @@ static SCR_CYC_COMPACT void scr_cyc_doom_components(void) {
 
 SCR_TL void (*scr_cyc_pass_hook)(void) = NULL;
 
+/* SCR_CYCLE_LOG=2: for a walk that grays SCR_CYC_LOG_WALK_MIN objects or
+ * more, the candidates whose own walks grayed the most, and what the first
+ * SCR_CYC_GRAY_LIST_MAX gray objects are, by collector kind (an untyped
+ * value by its kind, a list by its element kind). Read while every gray
+ * object is still alive: nothing is freed before scan. Measurement only. */
+#define SCR_CYC_LOG_WALK_MIN 10000
+#define SCR_CYC_LOG_TOP 4
+typedef struct {
+  void *obj[SCR_CYC_LOG_TOP];
+  size_t reached[SCR_CYC_LOG_TOP];
+  size_t candidates;
+} ScrCycLogWalk;
+static void scr_cyc_log_candidate(ScrCycLogWalk *w, void *obj, size_t reached) {
+  w->candidates++;
+  for (int i = 0; i < SCR_CYC_LOG_TOP; i++) {
+    if (reached <= w->reached[i]) continue;
+    memmove(&w->obj[i + 1], &w->obj[i], (SCR_CYC_LOG_TOP - 1 - i) * sizeof w->obj[0]);
+    memmove(&w->reached[i + 1], &w->reached[i], (SCR_CYC_LOG_TOP - 1 - i) * sizeof w->reached[0]);
+    w->obj[i] = obj;
+    w->reached[i] = reached;
+    return;
+  }
+}
+/* A short name for what `obj` is: 0..255 a runtime family's kind with a
+ * detail, else an emitted class's kind. */
+static unsigned scr_cyc_log_kind(void *obj, unsigned *detail) {
+  const ScrCycType *type = scr_cyc_type(scr_cyc_hdr(obj));
+  *detail = 0;
+  if (type->kind == SCR_CYC_KIND_DYN) *detail = (unsigned)((ScrDyn *)obj)->kind;
+  else if (type->kind == SCR_CYC_KIND_ARRAY) *detail = ((ScrArr *)obj)->elem;
+  return type->kind;
+}
+static const char *scr_cyc_log_family(unsigned kind) {
+  switch (kind) {
+    case SCR_CYC_KIND_ARRAY: return "list, element kind";
+    case SCR_CYC_KIND_PROMISE: return "promise";
+    case SCR_CYC_KIND_BOX: return "box";
+    case SCR_CYC_KIND_CLOSURE: return "closure";
+    case SCR_CYC_KIND_DYN: return "untyped, dyn kind";
+    case SCR_CYC_KIND_MAP: return "map";
+    case SCR_CYC_KIND_WEAK_MAP: return "weak map";
+    case SCR_CYC_KIND_CLASS_OBJECT: return "class object";
+    default: return kind >= SCR_CYC_KIND_EMITTED ? "class, kind" : "runtime, kind";
+  }
+}
+static void scr_cyc_log_walk(const ScrCycLogWalk *w) {
+  if (scr_white.n < SCR_CYC_LOG_WALK_MIN) return;
+  /* One write, so another thread's lines do not land inside it. */
+  char out[2048];
+  size_t at = 0;
+#define SCR_CYC_LOG_PUT(...) \
+  (at += (size_t)snprintf(out + at, at < sizeof out ? sizeof out - at : 0, __VA_ARGS__))
+  unsigned thread = (unsigned)(((uintptr_t)&scr_cyc_log_on >> 4) & 0xffff);
+  SCR_CYC_LOG_PUT("scriptw collector %04x: walk grayed %zu%s objects from %zu candidates\n", thread, scr_white.n,
+                  scr_white.n >= SCR_CYC_GRAY_LIST_MAX ? " or more" : "", w->candidates);
+  for (int i = 0; i < SCR_CYC_LOG_TOP && w->obj[i]; i++) {
+    unsigned detail, kind = scr_cyc_log_kind(w->obj[i], &detail);
+    SCR_CYC_LOG_PUT("  %04x candidate %s %u: its walk grayed %zu\n", thread, scr_cyc_log_family(kind),
+                    kind == SCR_CYC_KIND_DYN || kind == SCR_CYC_KIND_ARRAY ? detail : kind, w->reached[i]);
+  }
+  enum { BINS = 64, SHOWN = 8 };
+  unsigned bin_kind[BINS], bin_detail[BINS];
+  size_t bin_n[BINS], bins = 0, other = 0;
+  for (size_t j = 0; j < scr_white.n; j++) {
+    unsigned detail, kind = scr_cyc_log_kind(scr_white.v[j], &detail);
+    size_t b = 0;
+    while (b < bins && (bin_kind[b] != kind || bin_detail[b] != detail)) b++;
+    if (b == bins) {
+      if (bins == BINS) { other++; continue; }
+      bin_kind[b] = kind, bin_detail[b] = detail, bin_n[b] = 0, bins++;
+    }
+    bin_n[b]++;
+  }
+  for (size_t shown = 0; shown < SHOWN; shown++) {
+    size_t top = bins;
+    for (size_t b = 0; b < bins; b++)
+      if (bin_n[b] && (top == bins || bin_n[b] > bin_n[top])) top = b;
+    if (top == bins) break;
+    SCR_CYC_LOG_PUT("  %04x gray: %zu %s %u\n", thread, bin_n[top], scr_cyc_log_family(bin_kind[top]),
+                    bin_kind[top] == SCR_CYC_KIND_DYN || bin_kind[top] == SCR_CYC_KIND_ARRAY ? bin_detail[top]
+                                                                                       : bin_kind[top]);
+    bin_n[top] = 0;
+  }
+  size_t rest = other;
+  for (size_t b = 0; b < bins; b++) rest += bin_n[b];
+  if (rest) SCR_CYC_LOG_PUT("  %04x gray: %zu of other kinds\n", thread, rest);
+#undef SCR_CYC_LOG_PUT
+  fputs(out, stderr);
+}
+
 static size_t scr_cyc_pass(unsigned gen_limit, bool routed) {
   if (scr_collecting) return 0;
+  if (scr_cyc_log_on > 1) scr_cyc_log_phase[0] = scr_cyc_log_ms();
   if (scr_cyc_pass_hook) scr_cyc_pass_hook();
+  if (scr_cyc_log_on > 1) scr_cyc_log_phase[1] = scr_cyc_log_ms();
   if (!routed) scr_cyc_route_bypassed();
   scr_collecting = true;
   scr_cyc_window_update();
@@ -2466,6 +2641,7 @@ static size_t scr_cyc_pass(unsigned gen_limit, bool routed) {
   scr_white.n = 0;
   scr_gray_referenced = 0;
   scr_live_ranges.n = 0;
+  if (scr_cyc_log_on > 1) scr_cyc_log_phase[2] = scr_cyc_log_ms();
   /* Components. Each candidate that no earlier walk reached starts a walk
    * of its own, and the objects that walk grays first form its component.
    * A component whose objects all end the walk at count zero is garbage:
@@ -2487,6 +2663,7 @@ static size_t scr_cyc_pass(unsigned gen_limit, bool routed) {
    * carry the component number). */
   bool split = scr_cyc_take == NULL;
   uint32_t comp = 0;
+  ScrCycLogWalk log_walk = {0};
   for (size_t i = 0; i < scr_cands.n; i++) {
     void *obj = scr_cands.v[i];
     if (scr_cyc_color(scr_cyc_hdr(obj)) != SCR_CYC_BLACK) continue; /* walked already */
@@ -2494,6 +2671,7 @@ static size_t scr_cyc_pass(unsigned gen_limit, bool routed) {
     scr_gray_comp = split ? ++comp : 0;
     scr_comp_referenced = 0;
     scr_mark_gray_from(obj);
+    if (scr_cyc_log_on > 1) scr_cyc_log_candidate(&log_walk, obj, scr_white.n - start);
     if (!split) continue;
     size_t end = scr_white.n;
     if (scr_comp_referenced == 0 && end < SCR_CYC_GRAY_LIST_MAX) {
@@ -2509,6 +2687,10 @@ static size_t scr_cyc_pass(unsigned gen_limit, bool routed) {
     }
   }
   scr_cyc_note_used(&scr_white);
+  if (scr_cyc_log_on > 1) {
+    scr_cyc_log_phase[3] = scr_cyc_log_ms();
+    scr_cyc_log_walk(&log_walk);
+  }
   /* Nothing externally referenced at all: every gray object is garbage,
    * including components that looked referenced only because a later
    * component held them. settle dooms the recorded set. */
@@ -2618,6 +2800,7 @@ void scr_cyc_forget_per_body_at(void) {
 void scr_cyc_forget_event_loop_at(void) {
   scr_cyc_idle_points = false;
   scr_cyc_death_due_live = 0;
+  scr_cyc_alloc_due_live = 0;
 }
 #endif
 

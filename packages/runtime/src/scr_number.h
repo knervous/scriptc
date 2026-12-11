@@ -255,6 +255,9 @@ ScrJsval *scr_jsval_get_prop(ScrJsval *o, const ScrStr *name);
 ScrJsval *scr_jsval_global_get(const ScrStr *name);
 /* A compiled value into the island by reference (host island: SCR_HV_PROGRAM). Borrows. */
 ScrJsval *scr_jsval_from_program(ScrDyn *d);
+/* A program value as the page holds it: an object or array by reference (scr_jsval_from_program), anything else as
+ * scr_jsval_from_dyn makes it. */
+ScrJsval *scr_jsval_from_dyn_ref(const ScrDyn *d);
 /* A postMessage argument: an array, object or instance by reference, for the host to read the message itself; anything else
  * as scr_jsval_from_dyn. Borrows. */
 ScrJsval *scr_jsval_from_posted(const ScrDyn *d);

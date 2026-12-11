@@ -74,6 +74,7 @@ function countRefs(stmts: IrStmt[], id: string): number {
 }
 
 const keyIndex = (e: IrExpr, pack: string): number => {
+  if (e.kind === "libCall" && e.fn === "dyn.arrAt" && e.args[0]!.kind === "varRef" && e.args[0]!.localId === pack && e.args[1]!.kind === "numLit") return e.args[1]!.value;
   if (e.kind !== "dynKeyGet" || e.key.kind !== "strLit" || e.value.kind !== "varRef" || e.value.localId !== pack) return -1;
   const k = e.key.value;
   return /^(0|[1-9][0-9]?)$/.test(k) ? Number(k) : -1;

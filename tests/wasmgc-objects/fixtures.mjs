@@ -88,7 +88,8 @@ for (const name of names) {
   // Fixtures the gate runs with host-supplied modules or lane gates are left to the gate.
   // Fixtures with their own options or refusals, or gated to another lane, are left to the gate.
   const gated = /^\/\/ @(options|refuse|native-refuses|native-sim|profile)/m.test(src) || (/^\/\/ @native-only/m.test(src) && lane === "engine") ||
-    (/^\/\/ @native-any-only/m.test(src) && lane !== "native-any") || (/^\/\/ @plain-native-only/m.test(src) && lane !== "native");
+    (/^\/\/ @native-any-only/m.test(src) && lane !== "native-any") || (/^\/\/ @plain-native-only/m.test(src) && lane !== "native") ||
+    (/^\/\/ @not-plain-native/m.test(src) && lane === "native");
   if (gated) { results.push({ name, status: "skipped", reason: `lane-gated fixture (${/^\/\/ @([a-z-]+)/m.exec(src)?.[1]})` }); continue; }
   const dir = path.join(out, name.replace(/\.ts$/, ""));
   fs.mkdirSync(dir, { recursive: true });

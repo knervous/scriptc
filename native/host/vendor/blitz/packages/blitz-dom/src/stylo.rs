@@ -879,7 +879,10 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn has_animations(&self, context: &SharedStyleContext) -> bool {
-        self.has_css_animations(context, None) || self.has_css_transitions(context, None)
+        // [fork] A script animation's values too: such an element shares no style with another.
+        self.has_css_animations(context, None)
+            || self.has_css_transitions(context, None)
+            || self.element_data().is_some_and(|e| e.script_animation_style.is_some())
     }
 
     fn has_css_animations(
@@ -905,11 +908,22 @@ impl<'a> TElement for BlitzNode<'a> {
         context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
         let opaque = TNode::opaque(&TElement::as_node(self));
-        context.animations.get_animation_declarations(
+        let css = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
             self.guard(),
-        )
+        );
+        // [fork] The embedder's script animations come after the CSS animations (Web Animations' composite order),
+        // so where both set a property the script's value is the one that holds.
+        let Some(script) = self.element_data().and_then(|e| e.script_animation_style.clone()) else { return css };
+        let Some(css) = css else { return Some(script) };
+        let guard = self.guard().read();
+        let mut block = css.read_with(&guard).clone();
+        for declaration in script.read_with(&guard).declarations() {
+            block.push(declaration.clone(), Importance::Normal);
+        }
+        drop(guard);
+        Some(Arc::new(self.guard().wrap(block)))
     }
 
     fn transition_rule(

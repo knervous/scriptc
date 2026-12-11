@@ -8,7 +8,7 @@ import type { IrModule } from "../ir/ir.js";
 import { IR_VERSION } from "../ir/serialize.js";
 import { frontendInputsSemanticallyMatch, frontendInputsStillMatch, validFrontendInputSnapshot, type FrontendInputSnapshot } from "../frontend/input-tracker.js";
 import { rebaseSourceLocations, semanticallyEqualSource } from "./semantic-source.js";
-import { compilerImplementationIdentity } from "./compiler-self-identity.js";
+import { compilerIdentity } from "./compiler-self-identity.js";
 import {
   cacheKey as sharedCacheKey,
   digest,
@@ -179,7 +179,7 @@ function cacheKey(options: EarlyLibraryCacheOptions): string {
  * mixed installs without hashing the TypeScript source tree beside it.
  */
 export async function libraryFrontendImplementationFingerprint(): Promise<string> {
-  return (await compilerImplementationIdentity(false)).digest;
+  return (await compilerIdentity(false)).digest;
 }
 
 function stampPath(root: string, options: EarlyLibraryCacheOptions): string {

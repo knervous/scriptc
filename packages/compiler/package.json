@@ -29,13 +29,14 @@
   "files": [
     "dist",
     "ambient",
+    "ports",
     "surface-manifest.json"
   ],
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json && node scripts/electron-host.mjs"
+    "build": "node scripts/source-fingerprint.mjs --start && node node_modules/typescript/bin/tsc -p tsconfig.json && node scripts/electron-host.mjs && node scripts/source-fingerprint.mjs --finish"
   },
   "dependencies": {
     "@scriptc/runtime": "workspace:*",

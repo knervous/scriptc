@@ -1,0 +1,3 @@
+copy: record became a separate record: a typed value has one layout
+copy: record became a separate record: a typed value has one layout
+copy: array<record> became a separate array<union:u240441dac61e>: a typed value has one layout

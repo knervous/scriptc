@@ -4,7 +4,8 @@
 //   program itself in one result, so a partial build can fence them all in one round;
 // - a worker module whose own directory has another config: it compiles under the page program's config;
 // - a worker module in another package: it reads the declaration twins the page program reads (its realm);
-// - with a worker piece refused, the page program is checked on the LLVM lane the executable builds on.
+// - with a worker piece refused, the page program is checked on the LLVM lane the executable builds on;
+// - module workers that do not compile as one program compile one piece each, and the build's notes say why.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,4 +82,22 @@ test("with a worker piece refused, the page program is checked on the LLVM lane 
   const r = await compile(join(dir, "main.ts"), { outDir, outPath: join(outDir, "main"), outputKind: "exe", backend: "llvm", browser: true, conditions: ["wasmgc"], optimization: "dev" });
   const where = (r.ok ? [] : r.diagnostics).map((d) => `${d.code} ${(d.loc?.file ?? "").slice(dir.length + 1)}`).sort();
   expect(where).toEqual(["SC1042 w.worker.ts"]);
+}, 600_000);
+
+test("module workers that don't compile as one program compile one piece each, and the build says why", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "page-worker-joint-note-"));
+  const outDir = join(dir, "out");
+  mkdirSync(outDir);
+  // Each worker module declares the global `tag`, with types that disagree: alone, each compiles; as one program the
+  // two declarations conflict (TS2403), so the workers compile one piece each. Before, nothing said so: the build only
+  // came out larger and slower, as when a package only a later worker imports was left out of the joint program.
+  // The two share no code, so the build is asked for one program (pageWorkersTogether).
+  writeFileSync(join(dir, "a.worker.ts"), 'declare global { var tag: number }\nexport {};\nconsole.log("a");\n');
+  writeFileSync(join(dir, "b.worker.ts"), 'declare global { var tag: string }\nexport {};\nconsole.log("b");\n');
+  // The page refuses (SC1042), so the build stops before the link.
+  writeFileSync(join(dir, "main.ts"), 'new Worker(new URL("./a.worker.ts", import.meta.url), { type: "module" });\nnew Worker(new URL("./b.worker.ts", import.meta.url), { type: "module" });\nconst off = false;\nconsole.log(off && "x");\n');
+  const r = await compile(join(dir, "main.ts"), { outDir, outPath: join(outDir, "main"), outputKind: "exe", backend: "llvm", browser: true, conditions: ["wasmgc"], optimization: "dev", pageWorkersTogether: true });
+  const where = (r.ok ? [] : r.diagnostics).map((d) => `${d.code} ${(d.loc?.file ?? "").slice(dir.length + 1)}`);
+  expect(where).toEqual(["SC1042 main.ts"]);
+  expect(r.notes ?? []).toEqual([expect.stringMatching(/^the module workers a\.worker\.ts, b\.worker\.ts compiled one piece each, so the modules they share compile once per worker: as one program they did not compile: SC0001 .*\btag\b.*\(b\.worker\.ts\)$/)]);
 }, 600_000);

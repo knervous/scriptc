@@ -10,8 +10,9 @@
  * rest or `?`, no `arguments`, `this` (a method's receiver is its own), `super` or `new.target`, no nested function or
  * class, and a bounded size. A method is an instance method of a class declaration; its receiver is the first
  * parameter of both versions. A parameter of a verified F
- * is TRUSTED when its JSDoc type is number, string or boolean (a type with an exact run-time test that converts
- * nothing and runs no user code) and the body never writes it.
+ * is TRUSTED when its JSDoc type is number, string or boolean, or one class the program's JavaScript declares (each a
+ * type with an exact run-time test that converts nothing and runs no user code: for a class, that the value is a
+ * compiled instance of it or of a subclass, so its fields and methods are the class's) and the body never writes it.
  *
  * A verified F with a trusted parameter gets a typed clone F%t: the same declaration lowered a second time with the
  * trusted parameters at their JSDoc types, which also root the surely-kind proof (a binding initialized from them,
@@ -31,31 +32,48 @@ import { checkedJsdocEnabled } from "../browser-target.js";
 import { isJsSourceFile } from "../program.js";
 import { bodyReadsArguments } from "../arguments-usage.js";
 import { withRootedProof, type ScalarKind } from "./js-speculative-types.js";
-import { BOOL, DYN, type IrExpr, type IrFunction, type IrStmt, type IrType } from "../../ir/ir.js";
+import { BOOL, DYN, STRING, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType } from "../../ir/ir.js";
 import { PoisonError, type Lowerer } from "./lowerer.js";
 import type { ParamShape } from "./lower-calls.js";
 import { transformStmtList } from "../../ir/traverse.js";
 
 export const TYPED_CLONE_SUFFIX = "%t";
 
-/** Module globals whose type the JavaScript boundary rule decided at registration (lower-modules.ts collectGlobals),
- * before any body read them; their declaration statement does not decide again. */
+/** What a trusted parameter is: a scalar kind, or "class" (one JavaScript class, instances of its subclasses included). */
+export type TrustedKind = ScalarKind | "class";
+
+/** Module globals whose type was decided at registration (lower-modules.ts collectGlobals), before any body read them:
+ * by the JavaScript boundary rule, or made dyn as an untyped JavaScript binding. Their declaration statement does not
+ * decide again. */
 export const boundaryDecidedGlobals = new WeakSet<object>();
 /** Small and medium bodies: a clone of a large one costs more code than its types save. */
 const MAX_NODES = 1500;
 
-/** The trusted parameters of the typed clone lowering now (paramShape reads them). */
-let typedPass: ReadonlySet<ts.ParameterDeclaration> | null = null;
+/** The trusted parameters of the typed clone lowering now, by kind (paramShape reads them). */
+let typedPass: ReadonlyMap<ts.ParameterDeclaration, TrustedKind> | null = null;
 
 /** Whether `param` is a trusted parameter of the typed clone lowering now: its JSDoc type is its type. */
 export function checkedJsdocTrustedParam(param: ts.ParameterDeclaration): boolean {
   return typedPass !== null && typedPass.has(param);
 }
 
+/** A trusted class parameter's type in the typed clone: an instance of its class, which the entry check proved (the
+ * browser target's rule that JavaScript objects stay untyped is for values no check has seen). Null for any other
+ * parameter. */
+export function checkedJsdocClassParamType(lowerer: Lowerer, param: ts.ParameterDeclaration): IrType | null {
+  if (typedPass?.get(param) !== "class") return null;
+  // A JavaScript class has no static mapping of its checker type: its compiled class is the declaration's own.
+  const symbol = lowerer.typeOf(param.name).getSymbol();
+  const decl = symbol ? lowerer.checker.declarationsOf(symbol).find((d) => ts.isClassDeclaration(d)) as ts.ClassDeclaration | undefined : undefined;
+  if (!decl) return null;
+  const className = lowerer.classNamer(decl);
+  return lowerer.classes.has(className) ? { kind: "object", className } : null;
+}
+
 /** Per program: each checked file's diagnostics by start, and each declaration's plan. */
 interface State {
   diagStarts: Map<ts.SourceFile, number[] | null>;
-  plans: Map<ts.Node, Map<ts.ParameterDeclaration, ScalarKind> | null>;
+  plans: Map<ts.Node, Map<ts.ParameterDeclaration, TrustedKind> | null>;
 }
 const states = new WeakMap<ts.Program, State>();
 const stateOf = (program: ts.Program): State => {
@@ -83,7 +101,7 @@ const KIND_OF_FLAGS: [number, ScalarKind][] = [
 ];
 
 /** The trusted parameters of `decl` by kind, or null when it is not verified (or trusts nothing). */
-export function checkedJsdocPlan(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclaration): Map<ts.ParameterDeclaration, ScalarKind> | null {
+export function checkedJsdocPlan(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclaration): Map<ts.ParameterDeclaration, TrustedKind> | null {
   if (!checkedJsdocEnabled()) return null;
   const state = stateOf(lowerer.program);
   if (state.plans.has(decl)) return state.plans.get(decl)!;
@@ -92,7 +110,17 @@ export function checkedJsdocPlan(lowerer: Lowerer, decl: ts.FunctionDeclaration 
   return plan;
 }
 
-function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclaration): Map<ts.ParameterDeclaration, ScalarKind> | null {
+/** Whether `t` is the instance type of one non-generic class a JavaScript file of the program declares. */
+function jsClassInstanceType(lowerer: Lowerer, t: ts.Type): boolean {
+  if (t.isUnionType() || (t.flags & ts.TypeFlags.Object) === 0) return false;
+  const symbol = t.getSymbol();
+  if (!symbol) return false;
+  const classes = lowerer.checker.declarationsOf(symbol).filter((d) => ts.isClassDeclaration(d));
+  if (classes.length !== 1 || !isJsSourceFile(classes[0]!.getSourceFile()) || (classes[0] as ts.ClassDeclaration).typeParameters) return false;
+  return lowerer.checker.getDeclaredTypeOfSymbol(symbol) === t;
+}
+
+function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclaration): Map<ts.ParameterDeclaration, TrustedKind> | null {
   const sf = decl.getSourceFile();
   if (!isJsSourceFile(sf) || !decl.body || !decl.name || decl.typeParameters || decl.asteriskToken) return null;
   // A method: an instance method of a class declaration, whose receiver both versions take as their first parameter.
@@ -131,14 +159,17 @@ function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclar
   // Zero diagnostics in the span, from a file checkJs checks.
   const starts = diagnosticStarts(lowerer.program, sf);
   if (starts === null || starts.some((pos) => pos >= start && pos < end)) return null;
-  const out = new Map<ts.ParameterDeclaration, ScalarKind>();
+  const out = new Map<ts.ParameterDeclaration, TrustedKind>();
   for (const p of decl.parameters) {
     if (!p.type) continue; // no JSDoc type (tsgo reparses a @param type into the parameter's type)
     const sym = lowerer.checker.getSymbolAtLocation(p.name);
     if (!sym || written.has(sym)) continue;
     const t = lowerer.checker.getTypeOfSymbol(sym);
     const kind = KIND_OF_FLAGS.find(([flag]) => (t.flags & flag) !== 0 && (t.flags & ~flag & ~ts.TypeFlags.Union) === 0)?.[1];
-    if (kind === undefined) continue;
+    if (kind === undefined) {
+      if (jsClassInstanceType(lowerer, t)) out.set(p, "class");
+      continue;
+    }
     if (kind === "boolean" ? lowerer.checker.typeToString(t) !== "boolean" : (t.flags & ts.TypeFlags.Union) !== 0) continue;
     out.set(p, kind);
   }
@@ -146,35 +177,40 @@ function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclar
 }
 
 /** Runs `body` as the typed clone's lowering of `decl`: its trusted parameters take their JSDoc types and root the proof. */
-export function withTypedPass<T>(lowerer: Lowerer, plan: Map<ts.ParameterDeclaration, ScalarKind>, body: () => T): T {
+export function withTypedPass<T>(lowerer: Lowerer, plan: Map<ts.ParameterDeclaration, TrustedKind>, body: () => T): T {
   const was = typedPass;
-  typedPass = new Set(plan.keys());
+  typedPass = plan;
+  // A class parameter roots no scalar proof: its type is its own.
   const roots = new Map<ts.Symbol, ScalarKind>();
-  for (const [p, kind] of plan) { const s = lowerer.checker.getSymbolAtLocation(p.name); if (s) roots.set(s, kind); }
+  for (const [p, kind] of plan) { const s = lowerer.checker.getSymbolAtLocation(p.name); if (s && kind !== "class") roots.set(s, kind); }
   try { return withRootedProof(lowerer.checker, roots, body); } finally { typedPass = was; }
 }
 
 const TEST_OF: Record<ScalarKind, "number" | "string" | "boolean" | "undefined"> = { number: "number", string: "string", boolean: "boolean", unit: "undefined" };
 
 /** Whether the typed clone's parameter and return types are ones the entry check and the call rewrite handle: each
- * trusted parameter at its scalar type, every other parameter as F takes it, and a return F's return holds. */
-export function typedCloneFits(fn: IrFunction, clone: IrFunction, trustedAt: readonly number[]): boolean {
+ * trusted parameter at its scalar type or as an instance of its class, every other parameter as F takes it, and a
+ * return F's return holds. `kinds`: the trusted parameters' kinds, in `trustedAt`'s order. */
+export function typedCloneFits(fn: IrFunction, clone: IrFunction, trustedAt: readonly number[], kinds: readonly TrustedKind[]): boolean {
   if (fn.params.length !== clone.params.length) return false;
   const scalar = (t: IrType): boolean => t.kind === "f64" || t.kind === "string" || t.kind === "bool";
   for (let i = 0; i < fn.params.length; i++) {
-    const a = fn.params[i]!.type, b = clone.params[i]!.type;
-    if (trustedAt.includes(i)) { if (a.kind !== "dyn" || !scalar(b)) return false; }
+    const a = fn.params[i]!.type, b = clone.params[i]!.type, at = trustedAt.indexOf(i);
+    if (at >= 0) { if (a.kind !== "dyn" || !(kinds[at] === "class" ? b.kind === "object" : scalar(b))) return false; }
     else if (JSON.stringify(a) !== JSON.stringify(b)) return false;
   }
   const r = fn.returnType, rc = clone.returnType;
-  return JSON.stringify(r) === JSON.stringify(rc) || r.kind === "dyn" && scalar(rc);
+  return JSON.stringify(r) === JSON.stringify(rc) || r.kind === "dyn" && (scalar(rc) || rc.kind === "object");
 }
 
 /** F's entry check, put before its body: when every trusted argument has its type, the typed clone's result. */
-export function entryCheck(fn: IrFunction, clone: IrFunction, trustedAt: readonly number[], kinds: readonly ScalarKind[]): IrStmt {
+export function entryCheck(fn: IrFunction, clone: IrFunction, trustedAt: readonly number[], kinds: readonly TrustedKind[]): IrStmt {
   const loc = fn.loc;
   const ref = (i: number): IrExpr => ({ kind: "varRef", localId: fn.params[i]!.localId, type: fn.params[i]!.type, loc });
-  const tests = trustedAt.map((i, k) => ({ kind: "dynTest", test: TEST_OF[kinds[k]!], value: ref(i), type: BOOL, loc }) as IrExpr);
+  // A class parameter: a compiled instance of the class or of a subclass (one subtype test).
+  const tests = trustedAt.map((i, k) => (kinds[k] === "class"
+    ? { kind: "libCall", fn: "dyn.classInstanceOf", args: [ref(i), { kind: "strLit", value: typeKey(clone.params[i]!.type), type: STRING, loc }], type: BOOL, loc }
+    : { kind: "dynTest", test: TEST_OF[kinds[k] as ScalarKind], value: ref(i), type: BOOL, loc }) as IrExpr);
   const cond = tests.reduce((acc, t) => ({ kind: "logical", op: "&&", left: acc, right: t, type: BOOL, loc }) as IrExpr);
   const args = fn.params.map((_, i) => trustedAt.includes(i) ? { kind: "dynCheck", value: ref(i), type: clone.params[i]!.type, loc } as IrExpr : ref(i));
   const call: IrExpr = { kind: "call", callee: clone.name, args, type: clone.returnType, loc };
@@ -197,7 +233,7 @@ export interface TypedClone { fn: string; clone: string; trustedAt: number[]; cl
  * list (a method's `this`). Nothing changes when the clone does not lower cleanly or its signature is not one the
  * entry check takes. */
 export function addTypedClone(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclaration, fn: IrFunction,
-    plan: Map<ts.ParameterDeclaration, ScalarKind>, receiver: boolean,
+    plan: Map<ts.ParameterDeclaration, TrustedKind>, receiver: boolean,
     lowerTyped: (params: ParamShape[], returnType: IrType) => IrFunction | null): void {
   const diagsBefore = lowerer.diags.length, fencesBefore = lowerer.runtimeFences.length;
   let clone: IrFunction | null = null;
@@ -218,10 +254,11 @@ export function addTypedClone(lowerer: Lowerer, decl: ts.FunctionDeclaration | t
   if (!clone || !clean) return;
   const offset = receiver ? 1 : 0;
   const trustedAt = decl.parameters.flatMap((p, i) => plan.has(p) ? [i + offset] : []);
-  if (!typedCloneFits(fn, clone, trustedAt)) return;
+  const kinds = trustedAt.map((i) => plan.get(decl.parameters[i - offset]!)!);
+  if (!typedCloneFits(fn, clone, trustedAt, kinds)) return;
   delete (clone as { ownsPrototype?: unknown }).ownsPrototype;
   if (fn.sourceName !== undefined) clone.sourceName = fn.sourceName;
-  fn.body = [entryCheck(fn, clone, trustedAt, trustedAt.map((i) => plan.get(decl.parameters[i - offset]!)!)), ...fn.body];
+  fn.body = [entryCheck(fn, clone, trustedAt, kinds), ...fn.body];
   lowerer.liftedFns.push(clone);
   typedClonesOf(lowerer).set(fn.name, {
     fn: fn.name, clone: clone.name, trustedAt, cloneParams: clone.params.map((p) => p.type), fnReturn: fn.returnType, cloneReturn: clone.returnType,

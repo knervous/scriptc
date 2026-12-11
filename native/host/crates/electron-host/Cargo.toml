@@ -22,6 +22,8 @@ wasm-jit = ["scriptc-host/wasm-jit"]
 [dependencies]
 scriptc-host = { path = "../scriptc-host", default-features = false }
 
-# dialog's panels (dialogs.rs: NSOpenPanel, NSSavePanel, NSAlert), through the Objective-C runtime as the host's window is.
+# dialog's panels (dialogs.rs: NSOpenPanel, NSSavePanel, NSAlert), through the Objective-C runtime as the host's window is;
+# Notification's completion handler (desktop.rs) is a block.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.2"
+block2 = "0.6.2"

@@ -22,6 +22,8 @@ const I8: u32 = 5;
 const U16: u32 = 6;
 const I16: u32 = 7;
 const U8C: u32 = 8;
+/// Not an element kind: an ArrayBuffer's bytes in a structured clone (channels.rs), rebuilt as an ArrayBuffer.
+pub const BUFFER: u32 = 9;
 
 pub fn elem_size(elem: u32) -> usize {
     match elem {
@@ -432,7 +434,50 @@ pub fn typed_array_elem(name: &str) -> Option<u32> {
 pub fn typed_array_construct(name: &str, args: &[Value]) -> Result<Value, String> {
     let elem = typed_array_elem(name).ok_or_else(|| format!("{name} is not a constructor"))?;
     let size = elem_size(elem);
+    if name == "ArrayBuffer" {
+        return match args.first() {
+            None => Ok(new_array_buffer(Vec::new())),
+            // ToIndex: NaN is 0, fractions are cut.
+            Some(v) => match to_number(v) {
+                n if n.is_nan() => Ok(new_array_buffer(Vec::new())),
+                n if n.trunc() >= 0.0 && n.trunc() <= u32::MAX as f64 => Ok(new_array_buffer(vec![0u8; n.trunc() as usize])),
+                _ => Err(abi::throw(new_error("RangeError", "Array buffer allocation failed"))),
+            },
+        };
+    }
     let data = match args.first() {
+        // The program's ArrayBuffer (the host's own are made as such): its bytes from `byteOffset`, `length` elements
+        // or the rest, read as this element kind. A copy, where the page's would be a view.
+        Some(Value::Program(p)) => match program_bytes(*p) {
+            Some((at, len)) => {
+                // SAFETY: the program's storage, read before the program runs again.
+                let all = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(at, len) } };
+                let index = |v: Option<&Value>| match v {
+                    None | Some(Value::Undefined) => Ok(None),
+                    Some(Value::Number(n)) if *n >= 0.0 && n.is_finite() => Ok(Some(n.trunc() as usize)),
+                    Some(_) => Err(abi::throw(new_error("RangeError", &format!("Invalid typed array length: {}", objects::to_display(v.unwrap()))))),
+                };
+                let offset = index(args.get(1))?.unwrap_or(0);
+                if offset % size != 0 {
+                    return Err(abi::throw(new_error("RangeError", &format!("start offset of {name} should be a multiple of {size}"))));
+                }
+                if offset > len {
+                    return Err(abi::throw(new_error("RangeError", &format!("Start offset {offset} is outside the bounds of the buffer"))));
+                }
+                let bytes = match index(args.get(2))? {
+                    Some(count) if offset + count * size > len => {
+                        return Err(abi::throw(new_error("RangeError", &format!("Invalid typed array length: {count}"))));
+                    }
+                    Some(count) => count * size,
+                    None if (len - offset) % size != 0 => {
+                        return Err(abi::throw(new_error("RangeError", &format!("byte length of {name} should be a multiple of {size}"))));
+                    }
+                    None => len - offset,
+                };
+                all[offset..offset + bytes].to_vec()
+            }
+            None => return Err(format!("{name}: the native host island cannot make one from this value")),
+        },
         None | Some(Value::Undefined) => Vec::new(),
         Some(Value::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => vec![0u8; *n as usize * size],
         Some(Value::Number(_)) => return Err(abi::throw(new_error("RangeError", "Invalid typed array length"))),
@@ -562,6 +607,20 @@ pub fn bytes_view(r: u64) -> Option<(u32, *const u8, usize)> {
 
 unsafe extern "C" {
     fn scr_host_program_bytes(program: u64, data: *mut *const u8, len: *mut usize) -> i32;
+    fn scr_host_program_buffer(data: *const u8, len: usize, out: *mut HostVal) -> i32;
+}
+
+/// An ArrayBuffer the host makes (a body's or a Blob's bytes, a digest): the program's own ArrayBuffer with a copy of
+/// them, so the program's views and DataViews read them in place, at their offsets, and `instanceof ArrayBuffer` holds.
+/// A host typed array of bytes would be read as a list of numbers. The count is the current operation's, like a fresh
+/// object's.
+pub fn new_array_buffer(data: Vec<u8>) -> Value {
+    let mut out = HostVal::UNDEFINED;
+    // SAFETY: the runtime copies `data` before it returns.
+    unsafe { scr_host_program_buffer(data.as_ptr(), data.len(), &mut out) };
+    let buffer = Value::Program(out.r#ref);
+    objects::release_value_after_return(buffer.clone());
+    buffer
 }
 
 /// A compiled ArrayBuffer the program handed over: its bytes in place, valid until the program runs again. None for the
@@ -865,7 +924,12 @@ pub fn has_method(r: u64, name: &str) -> bool {
 /// Calls a function value: a compiled closure (Err(""): its exception is pending in the program) or a host function.
 pub fn call_value(f: &Value, this: Option<u64>, args: &[Value]) -> Result<Value, String> {
     match f {
-        Value::Closure(c) => abi::call_closure(*c, args).map_err(|()| String::new()),
+        // `this` is the receiver the host names (an accessor's object, a method's): a `function` reads it.
+        Value::Closure(c) => match this {
+            Some(receiver) => abi::call_closure_this(*c, receiver, args),
+            None => abi::call_closure(*c, args),
+        }
+        .map_err(|()| String::new()),
         Value::Object(r) if objects::is_callable(*r) => objects::call(*r, this, args),
         _ => Err("not a function".into()),
     }
@@ -1495,6 +1559,8 @@ pub fn jobs_pending() -> bool {
 /// handed the program work (a compiled promise it fulfilled, a closure it called) that the loop should run before it
 /// sleeps.
 pub fn run_jobs() -> bool {
+    // Each reaction is a microtask: a callback it runs performs no checkpoint of its own (abi.rs after_callback).
+    let _draining = abi::Draining::enter();
     let mut ran = false;
     while let Some((reaction, rejected, value)) = JOBS.with(|j| j.borrow_mut().pop_front()) {
         ran = true;
@@ -1915,9 +1981,18 @@ pub fn builtin_call(object: &str, name: &str, args: &[Value]) -> Result<Value, S
         // Freezing is not modelled: the value comes back as is.
         ("Object", "freeze" | "seal" | "preventExtensions") => Ok(arg(0)),
         ("Object", "getPrototypeOf") => crate::prototypes::prototype_of(&arg(0)),
-        ("Object", "defineProperty") => crate::prototypes::define(&arg(0), &objects::to_display(&arg(1)), [arg(2), arg(3), arg(4)]),
+        // The runtime's form (scr_host_island.c hi_dynjs_define): the descriptor's parts as arguments, then which it holds.
+        ("Object", "defineProperty") => {
+            let parts = match arg(5) { Value::Number(n) => Some(n as u32), _ => None };
+            crate::prototypes::define(&arg(0), &objects::to_display(&arg(1)), [arg(2), arg(3), arg(4)], parts)
+        }
         ("Object", "getOwnPropertyDescriptor") => crate::prototypes::own_descriptor(&arg(0), &objects::to_display(&arg(1))),
-        ("Object", "hasOwn") => Ok(Value::Bool(has_own(target(&arg(0))?, &objects::to_display(&arg(1))))),
+        // The runtime's Object.prototype.toString over a host object (scr_host_island.c hi_dynjs_object_tag).
+        ("Object", "prototype.toString") => Ok(Value::Str(match arg(0) {
+            Value::Object(r) => format!("[object {}]", objects::object_tag(r)),
+            _ => "[object Object]".into(),
+        })),
+        ("Object", "hasOwn") => Ok(Value::Bool(objects::has_own(target(&arg(0))?, &objects::to_display(&arg(1))))),
         ("Reflect", "deleteProperty") => Ok(Value::Bool(objects::remove(target(&arg(0))?, &objects::to_display(&arg(1))))),
         ("Array", "isArray") => Ok(Value::Bool(matches!(arg(0), Value::Object(r) if is_array(r)))),
         ("Promise", "all" | "allSettled" | "race" | "any") => promise_join(match name { "all" => "all", "allSettled" => "allSettled", "race" => "race", _ => "any" }, &arg(0)),

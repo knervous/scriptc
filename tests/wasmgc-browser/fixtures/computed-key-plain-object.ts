@@ -1,5 +1,3 @@
-// @known-defect(engine): engine dyn cannot marshal a compiled class value to JavaScript (%dyn.class.keys)
-// @known-defect-expect: compile: marshalling classval to JavaScript
 // @native-only
 // Computed keys on plain objects next to class instances that also reach the same `o[k]` sites: reads, writes, probes,
 // numeric keys, a getter on a plain object and Reflect with a receiver all keep their meaning.

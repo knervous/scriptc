@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { arrayOf, BOOL, BYTES_U8, DYN, F64, PROCSTREAM_T, STRING, VOID, setOf } from "../ir.js";
 import { defineLibFnSignatures } from "./shared.js";
 
@@ -116,6 +117,9 @@ export const processSignatures = defineLibFnSignatures({
    * re-executed child's inherited channel and returns its embedded target id
    * (-1 in the parent). The remaining entries mirror Node's JSON channel. */
   "process.forkTarget": { argTypes: [F64], result: F64 },
+  /** Which of a worker piece's page workers this thread runs (CompileBaseOptions.pageWorkers): 0 for the program's
+   * entry module, else the further module's place in the list. The thread's entry symbol sets it. */
+  "process.pageWorkerRoot": { argTypes: [], result: F64 },
   "process.connected": { argTypes: [], result: BOOL },
   /** process.channel: the fork IPC channel (undefined without one, null
    * once disconnected, else the cached Control object with ref()/

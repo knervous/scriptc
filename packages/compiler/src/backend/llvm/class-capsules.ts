@@ -13,9 +13,11 @@ import { exactClassCapsules } from "../../frontend/browser-target.js";
 import { isDynTypedRefType, typeKey, type IrType } from "../../ir/ir.js";
 import { classMembershipIntervals, classPreLines, classStructSym, type LlClassMeta } from "./classes.js";
 import { BlockBuilder } from "./blocks.js";
+import { DYN_KIND } from "./dyn.js";
 import { registerContentReplay } from "./emit-journal.js";
 import type { LlvmEmitterContext } from "./expr-context.js";
-import { bindLiveArrayOps } from "./expr-stream-bridges.js";
+import { bindLiveArrayOps, classFieldTable, keyedClassTable } from "./expr-stream-bridges.js";
+import { tableRef } from "./field-tables.js";
 import { FN_ATTRS, releaseSym, typedRefConstructor, vAdapters } from "./shapes.js";
 
 type ClassHost = { readonly classMeta: LlvmEmitterContext["classMeta"] };
@@ -30,6 +32,14 @@ export function numberedClass(host: ClassHost, type: IrType): LlClassMeta | null
 /** The class a capsule key names, as numberedClass answers it. */
 export function numberedClassOfKey(host: ClassHost, key: string): LlClassMeta | null {
   return key.startsWith("object:") ? numberedClass(host, { kind: "object", className: key.slice("object:".length) }) : null;
+}
+
+/** The class number that stands before the constant of the type key `key`, or null for a key with none: a numbered class's, and
+ * every class value's (0 for a class the module does not have). */
+export function keyNumber(host: ClassHost, key: string): number | null {
+  if (key.startsWith("classval:") && exactClassCapsules()) return (host.classMeta.get(key.slice("classval:".length))?.pre ?? -1) + 1;
+  const meta = numberedClassOfKey(host, key);
+  return meta && meta.pre + 1;
 }
 
 /** The capsule's `numbered` bit, above the key length in the same word (scr_dyn.h). */
@@ -68,9 +78,11 @@ export function classRefTest(host: ClassHost, B: BlockBuilder, value: string, me
 
 /** Each emitter's boxing functions, by the preorder number of the class they box. */
 const boxers = new WeakMap<object, Map<number, string>>();
-const boxersOf = (host: LlvmEmitterContext): Map<number, string> => {
-  let known = boxers.get(host);
-  if (!known) boxers.set(host, (known = new Map()));
+/** Each emitter's field tables (field-tables.ts), by the preorder number of the class. */
+const fieldTables = new WeakMap<object, Map<number, string>>();
+const byNumber = (maps: WeakMap<object, Map<number, string>>, host: LlvmEmitterContext): Map<number, string> => {
+  let known = maps.get(host);
+  if (!known) maps.set(host, (known = new Map()));
   return known;
 };
 
@@ -80,7 +92,9 @@ export function classCapsuleBoxer(host: LlvmEmitterContext, t: IrType): string |
   const meta = numberedClass(host, t);
   if (!meta) return null;
   const exact = exactBoxer(host, meta);
-  if (!meta.hierarchy || meta.children.length === 0) return exact;
+  // (A generic class whose instantiations have bases of their own, generic-bases.ts, has them beside it rather than below.)
+  const beside = classMembershipIntervals(host.classMeta, meta.def.name).some(({ pre, post }) => pre < meta.pre || post > meta.post);
+  if (!meta.hierarchy || meta.children.length === 0 && !beside) return exact;
   const key = `cbd:${meta.def.name}`;
   const known = host.resolveThunks.get(key);
   if (known !== undefined) return `@${known}`;
@@ -90,6 +104,10 @@ export function classCapsuleBoxer(host: LlvmEmitterContext, t: IrType): string |
   host.journal?.allocated(sym, "classCapsuleBoxer", [plain]);
   const below = (current: LlClassMeta): void => current.children.forEach((child) => { exactBoxer(host, child); below(child); });
   below(meta);
+  if (beside) {
+    const ranges = classMembershipIntervals(host.classMeta, meta.def.name);
+    for (const member of host.classMeta.values()) if (ranges.some(({ pre, post }) => member.pre >= pre && member.pre <= post)) exactBoxer(host, member);
+  }
   const B = new BlockBuilder();
   for (const line of classPreLines(meta, classStructSym(meta.def.name), "%v", "%pre", host.sizeType)) B.line(line.trimStart());
   B.line(`%slot = getelementptr inbounds ptr, ptr @sc_class_boxers, ${host.sizeType} %pre`);
@@ -123,14 +141,16 @@ export function owningBoxer(host: LlvmEmitterContext, t: IrType, boxer: string):
 }
 
 function exactBoxer(host: LlvmEmitterContext, meta: LlClassMeta): string {
-  const known = boxersOf(host).get(meta.pre);
+  const known = byNumber(boxers, host).get(meta.pre);
   if (known !== undefined) return known;
   const t: IrType = { kind: "object", className: meta.def.name };
   const key = typeKey(t);
   const sym = host.contentSymbol("sc_cbx_", key);
-  boxersOf(host).set(meta.pre, `@${sym}`);
+  byNumber(boxers, host).set(meta.pre, `@${sym}`);
   host.journal?.allocated(sym, "classCapsuleExactBoxer", [t]);
   const adapter = host.liveDynRefAdapter(t);
+  const fields = meta.def.tracksOwnFields ? adapter.bagClassOps ?? classFieldTable(host, `${sym}_fields`, meta, t) : keyedClassTable(host, `${sym}_fields`, meta);
+  if (fields !== null) byNumber(fieldTables, host).set(meta.pre, fields);
   const rc = vAdapters(host.shapeHost, t);
   const ctor = typedRefConstructor(host.shapeHost, t);
   const mode = ctor.endsWith("_traced") ? 2 : ctor.endsWith("_observed") ? 1 : 0;
@@ -149,7 +169,13 @@ function exactBoxer(host: LlvmEmitterContext, meta: LlClassMeta): string {
   return `@${sym}`;
 }
 
-/** The module's class numbers: the tests' two readers and the table of boxing functions by preorder number. */
+/** The field table of a class boxed under its own number (its boxing function registers it), or null. */
+export function classFieldTableOf(host: LlvmEmitterContext, meta: LlClassMeta): string | null {
+  exactBoxer(host, meta);
+  return byNumber(fieldTables, host).get(meta.pre) ?? null;
+}
+
+/** The module's class numbers: the tests' readers and the table of boxing functions by preorder number. */
 export function renderClassCapsules(host: LlvmEmitterContext): string[] {
   if (!exactClassCapsules()) return [];
   const read = (name: string, back: number): string[] => [
@@ -179,16 +205,45 @@ export function renderClassCapsules(host: LlvmEmitterContext): string[] {
     `}`,
     ``,
   ];
-  const table = boxersOf(host);
+  // The number before the key of a class value (keyNumber), 0 for any other value.
+  const classValue = [
+    `define internal i32 @sc_class_value_number(ptr %d) memory(read) nounwind willreturn {`,
+    `entry:`,
+    `  %present = icmp ne ptr %d, null`,
+    `  br i1 %present, label %inspect, label %none`,
+    `inspect:`,
+    `  %kindp = getelementptr inbounds i8, ptr %d, i64 ${host.abiOffset(8, 4)}`,
+    `  %kind = load i32, ptr %kindp`,
+    `  %function = icmp eq i32 %kind, ${DYN_KIND.FUNC}`,
+    `  br i1 %function, label %of, label %none`,
+    `of:`,
+    `  %classp = getelementptr inbounds i8, ptr %d, i64 ${host.abiOffset(56, 36)}`,
+    `  %class = load ptr, ptr %classp`,
+    `  %compiled = icmp ne ptr %class, null`,
+    `  br i1 %compiled, label %number, label %none`,
+    `number:`,
+    `  %keyp = getelementptr inbounds i8, ptr %d, i64 ${host.abiOffset(32, 24)}`,
+    `  %key = load ptr, ptr %keyp`,
+    `  %at = getelementptr inbounds i8, ptr %key, i64 -4`,
+    `  %n = load i32, ptr %at`,
+    `  ret i32 %n`,
+    `none:`,
+    `  ret i32 0`,
+    `}`,
+    ``,
+  ];
+  const table = byNumber(boxers, host), fields = byNumber(fieldTables, host);
   const size = Math.max(0, ...[...host.classMeta.values()].map((meta) => meta.pre + 1));
   const slots = Array.from({ length: size }, (_, pre) => `ptr ${table.get(pre) ?? "null"}`);
-  return [...read("sc_class_ref_exact", 8), ...read("sc_class_ref_brand", 4),
-    `@sc_class_boxers = internal constant [${size} x ptr] [${slots.join(", ")}]`, ``];
+  return [...read("sc_class_ref_exact", 8), ...read("sc_class_ref_brand", 4), ...classValue,
+    `@sc_class_boxers = internal constant [${size} x ptr] [${slots.join(", ")}]`, ``,
+    // The classes' field tables, for the runtime's reads and writes of a field by its name (dyn.classFieldGet).
+    `@sc_class_fields = internal constant [${size} x i32] [${slots.map((_, pre) => tableRef(host, "sc_class_fields", fields.get(pre) ?? null)).join(", ")}]`, ``];
 }
 
-/** A class key's constant: the two numbers, then the key's bytes. */
-export const numberedKeyConstant = (sym: string, meta: LlClassMeta, len: number, bytes: string): string =>
-  `@${sym} = internal constant { i32, i32, [${len + 1} x i8] } { i32 ${meta.pre + 1}, i32 ${meta.pre + 1}, [${len + 1} x i8] c"${bytes}" }, align 8`;
+/** The constant of a key with a number (keyNumber): the number twice, then the key's bytes. */
+export const numberedKeyConstant = (sym: string, number: number, len: number, bytes: string): string =>
+  `@${sym} = internal constant { i32, i32, [${len + 1} x i8] } { i32 ${number}, i32 ${number}, [${len + 1} x i8] c"${bytes}" }, align 8`;
 
 export function registerClassCapsuleReplays(): void {
   registerContentReplay("classCapsuleBoxer", (host, args) => classCapsuleBoxer(host, args[0] as IrType)!);

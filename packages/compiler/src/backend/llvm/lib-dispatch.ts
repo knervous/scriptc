@@ -27,6 +27,7 @@ import type { IrLibFn } from "../../ir/builtin-signatures.js";
 import { LlvmUnsupportedError } from "./unsupported.js";
 import { emitJsLibCall } from "./jsword.js";
 import { classCaseEntries } from "../../ir/class-case.js";
+import { classValueNumber, emitClassValueNumber } from "./class-value-runs.js";
 import type { LlvmEmitterContext, LibCallExpr, LibCallPrefix, LlValue } from "./expr-context.js";
 import {
   ASSERT_VERDICT_LIB_FNS,
@@ -748,6 +749,12 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     return { name: result, type: e.type };
   }
   if (e.fn === "dyn.classIs") {
+    const number = classValueNumber(host, e.args[1]!);
+    if (number !== null) {
+      const actual = emitClassValueNumber(host, e.args[0]!), is = B.tmp();
+      B.line(`${is} = icmp eq i32 ${actual}, ${number}`);
+      return { name: is, type: e.type };
+    }
     // Only a class constructor's function value can match. Expose the
     // function tag to LLVM so a chain of constructor probes (a static
     // property bag's dispatch) costs one test for every other value, and
@@ -1394,6 +1401,14 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
   if (e.fn === "assert.sameValue")
     return { name: emitSameValueF64(host, args[0]!.name, args[1]!.name), type: e.type };
   const callArgs = args;
+  // An untyped Date where a Date object is needed (a setter's receiver, a typed Date slot) is that Date itself, so a setter
+  // changes it. A reader takes its time value without an object (emitDateTimeArg).
+  if (e.fn === "date.checkedValue" && e.type.kind === "date") {
+    host.declare(`declare ptr @scr_dyn_native_date_check(ptr, ptr)`);
+    const date = B.tmp();
+    B.line(`${date} = call ptr @scr_dyn_native_date_check(ptr ${args[0]!.name}, ptr null)`);
+    return host.own({ name: date, type: e.type });
+  }
   if (e.type.kind === "date") {
     const ms = emitSymbolLibCall(host, { ...e, type: F64 }, sym, callArgs);
     host.declare(`declare ptr @scr_date_new(double)`);
@@ -1655,9 +1670,10 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     return { name: "", type: e.type };
   }
   if (USES_TIMERS_LIB_FNS.has(e.fn)) host.usesTimers = true;
-  // A Promise static with a foreign constructor creates promises whose
-  // jobs and unhandled-rejection accounting need the event loop.
-  if (e.fn === "promise.genericStatic") host.usesPromises = true;
+  // A Promise static with a foreign constructor, or over untyped values,
+  // creates promises whose jobs and unhandled-rejection accounting need the
+  // event loop.
+  if (e.fn === "promise.genericStatic" || e.fn.startsWith("dyn.promise")) host.usesPromises = true;
   if (e.fn === "regex.replaceCallback") {
     const typed = emitTypedRegexReplace(host, e);
     if (typed) return typed;
@@ -1873,6 +1889,8 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     case "global":
       return host.emitDynamicLibCall(e);
     case "js":
+      // A JavaScript class over a page constructor (page-class-base.ts): the host island's class value, not a jsword op.
+      if (e.fn === "js.pageSubclass" || e.fn === "js.pageSuper" || e.fn === "js.builtinSubclass" || e.fn === "js.builtinSuper") return emitGenericLibCall(host, e);
       return emitJsLibCall(host, e);
     case "fs":
     case "fsp":

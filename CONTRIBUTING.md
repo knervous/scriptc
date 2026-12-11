@@ -42,6 +42,8 @@ See the [test harness guide](./tests/harness/README.md) for focused checks, plat
 
 When changing native assembly or object emission, runtime-pack selection, or the C runtime, rebuild the relevant native artifacts explicitly. Install CMake, Ninja, the pinned LLVM 22 development package, and Zig 0.16.0 on the target host. Run the matching `@scriptc/llvm-<platform>` and `@scriptc/runtime-<platform>` packages' `build:native` scripts. The macOS full test suite also needs those generated artifacts.
 
+A runtime pack build reuses the objects of compiles it has seen before, from this checkout or another. Each compile is keyed by the compiler's identity (its version and the bytes of its driver and LLVM libraries), the frontend job its driver runs (`clang -###`, which reflects the environment, such as `SDKROOT`), and the preprocessed source; a unit the LLVM helper emits is also keyed by the helper's bytes, arguments and profile. A rebuild after an edit compiles only the units whose preprocessed text changed. The cache lives in `~/Library/Caches/scriptc/runtime-pack` on macOS (`$XDG_CACHE_HOME/scriptc/runtime-pack` or `~/.cache/scriptc/runtime-pack` elsewhere). `SCRIPTC_RUNTIME_PACK_CACHE_DIR` moves it, and an empty value turns it off, as `SCRIPTC_NO_CACHE=1` does. `SCRIPTC_RUNTIME_PACK_CACHE_MAX_MB` caps it (2048 by default; the least recently used entries go first). The build prints its hits and misses.
+
 ## Documentation
 
 The docs site is a standalone pnpm workspace under `docs/`. Install its dependencies with `pnpm --dir docs install` and start it with `pnpm --dir docs dev`. Reuse an existing dev server when one is running.

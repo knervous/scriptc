@@ -23,6 +23,23 @@ function box(x: number, y: number, w: number, h: number, color: string): void {
   document.body.append(b);
 }
 
+class PooledExtent {
+  width: number;
+  height: number;
+  constructor(width: number, height: number) {
+    this.width = width;
+    this.height = height;
+  }
+}
+class PooledTexture {
+  format = "rgba8unorm";
+  usage = TEXTURE.BINDING;
+  size: PooledExtent;
+  constructor(width: number, height: number) {
+    this.size = new PooledExtent(width, height);
+  }
+}
+
 async function main(): Promise<void> {
   const gpu = (navigator as unknown as { gpu?: Gpu }).gpu;
   if (!gpu) return say("no navigator.gpu");
@@ -259,6 +276,9 @@ async function main(): Promise<void> {
     d.queue.submit([e.finish()]);
     const like = d.createTexture({ size: c, format: "rgba8unorm", usage: TEXTURE.BINDING });
     say("as large as its canvas", like.width, like.height);
+    // Descriptors that are class instances, as rendering engines pool them, read like plain ones.
+    const pooled = d.createTexture(new PooledTexture(3, 5));
+    say("from an instance", pooled.width, pooled.height);
     const copy = document.createElement("canvas").getContext("2d")!;
     copy.drawImage(c, 0, 0);
     say("read back", text(copy, 79, 59, 2, 2), copy.canvas.toDataURL().slice(0, 30));

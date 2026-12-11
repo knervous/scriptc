@@ -24,17 +24,25 @@ export function functionCanFallThrough(declaration: ts.Node): boolean {
   return sequence(body.statements);
 }
 
+function hasEmptyReturn(body: ts.Node): boolean {
+  let found = false;
+  ts.walkPreorder(body, (node) => {
+    if (node !== body && ts.isFunctionLike(node)) return "skip";
+    if (ts.isReturnStatement(node) && (!node.expression || ts.isVoidExpression(node.expression))) found = true;
+  });
+  return found;
+}
+
 /** A documented JavaScript result must also represent explicit empty returns. */
 export function functionCanReturnUndefined(declaration: ts.Node): boolean {
   if (functionCanFallThrough(declaration)) return true;
   if (!ts.isFunctionLike(declaration) || declaration.asteriskToken ||
       declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false;
-  const body = declaration.body;
-  if (!body) return false;
-  let emptyReturn = false;
-  ts.walkPreorder(body, (node) => {
-    if (node !== body && ts.isFunctionLike(node)) return "skip";
-    if (ts.isReturnStatement(node) && (!node.expression || ts.isVoidExpression(node.expression))) emptyReturn = true;
-  });
-  return emptyReturn;
+  return declaration.body !== undefined && hasEmptyReturn(declaration.body);
+}
+
+/** An async JavaScript function documented as `Promise<number>` with a `return;`: that promise answers undefined. */
+export function asyncReturnsEmpty(declaration: ts.Node): boolean {
+  return ts.isFunctionLike(declaration) && !declaration.asteriskToken && declaration.body !== undefined &&
+    declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword) === true && hasEmptyReturn(declaration.body);
 }

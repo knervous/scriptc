@@ -1,4 +1,3 @@
-// @native-only: engine dyn cannot marshal the class values the helper reads
 // @known-defect(native): instances of a helper's JavaScript class that TypeScript constructs and hands back untyped read their getter as undefined in the helper
 // @known-defect-expect: stdout: undefined:undefined
 // TypeScript constructs instances of a JavaScript class from a helper and passes them back in an untyped array: the

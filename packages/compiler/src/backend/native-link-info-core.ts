@@ -293,6 +293,8 @@ export interface NativeLinkFeatures {
   utilPromisify: boolean;
   dynBuiltinClass: boolean;
   dynBuiltinStream: boolean;
+  /** A JavaScript class over a page constructor on a native page: scr_page_subclass.c. */
+  pageSubclass?: boolean;
   /** An Array.prototype method runs over an array-like receiver:
    * scr_dyn_array_like.c. Absent (false) otherwise, so programs that never
    * call one over an array-like keep their exact link line. */

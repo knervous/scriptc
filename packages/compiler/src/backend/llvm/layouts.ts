@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import type { ThreadBlock } from "./thread-block.js";
 import type { IrFunction, IrModule, IrType } from "../../ir/ir.js";
 import { emitClassObjDefs, emitClassShapes, type ClassHost, type LlClassMeta } from "./classes.js";
 import { emitRecordShapes } from "./shapes.js";
@@ -24,6 +25,7 @@ export function emitLlvmLayouts(
   llType: (type: IrType) => string,
   nullable?: NullableRefFields,
   int32?: Int32Slots,
+  block: ThreadBlock | null = null,
 ): LlvmLayouts {
   const records = emitRecordShapes(host, mod);
   const classShapes = emitClassShapes(host, mod, classes, nullable, int32);
@@ -34,6 +36,7 @@ export function emitLlvmLayouts(
     functions,
     llType,
     mod.workers === true || mod.lib?.threadInstances === true || host.threadLocalState === true,
+    block,
   );
   // This stage's definitions are spliced into the full module by
   // self-hosting consumers, so they carry the same entry alignment the

@@ -20,3 +20,13 @@ console.log(part.scheme.length, part.scheme !== undefined, Object.keys(part).joi
 function finish(full: Full): Full { full.note = "done"; return full; }
 part.id = 4;
 console.log(finish(part) === part, part.note, part.id);
+// One assigned later, through `unknown`.
+interface Product { version: string; name: string; links: { site: string }; quality?: string }
+let product: Product;
+if (Object.keys(globalThis).includes("no such global")) product = { version: "0", name: "n", links: { site: "s" } };
+else {
+  product = { } as unknown as Product;
+  if (Object.keys(product).length === 0) Object.assign(product, { version: "1-dev", links: { site: "x" } });
+}
+const show = (value: unknown): string => String(value);
+console.log(product.version, show(product.name), `${product.name}`, product.links.site, product.quality, Object.keys(product).join());

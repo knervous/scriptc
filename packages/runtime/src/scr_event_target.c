@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* EventTarget, Event and CustomEvent over checked-dynamic values — Node's
  * lib/internal/event_target.js, step for step (scr_runtime.h has the
  * layout contract).
@@ -296,6 +297,11 @@ static int scr_et_listener_check(const ScrDyn *listener) {
   case SCR_DYN_TYPED_REF:
     if (scr_dyn_ref_typeof_is(listener, "function") || scr_dyn_ref_typeof_is(listener, "object"))
       return 1;
+    break;
+  case SCR_DYN_JSVAL:
+    /* A function that crossed the island (a compiled closure called through a host value's method, on a native
+     * program whose EventTarget is this runtime's): it is called like any other. */
+    if (scr_dyn_is_callable(listener)) return 1;
     break;
   default:
     break;
@@ -739,7 +745,8 @@ static void scr_et_invoke(ScrEtListener *l, ScrDyn *self, ScrDyn *event) {
   ScrDyn *listener = l->listener;
   ScrDyn *args[1] = {event};
   if (listener->kind == SCR_DYN_FUNC ||
-      (listener->kind == SCR_DYN_TYPED_REF && scr_dyn_ref_typeof_is(listener, "function"))) {
+      (listener->kind == SCR_DYN_TYPED_REF && scr_dyn_ref_typeof_is(listener, "function")) ||
+      (listener->kind == SCR_DYN_JSVAL && scr_dyn_is_callable(listener))) {
     scr_dyn_this_push_dyn(self);
     ScrDyn *result = scr_dyn_call(listener, args, 1, "listener");
     scr_dyn_this_pop();

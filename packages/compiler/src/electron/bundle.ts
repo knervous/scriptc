@@ -7,6 +7,9 @@
  *   Contents/Resources/app/      the app's files (pages, assets, scriptw-wasm/): the host's app root and document root,
  *                                as a packaged Electron app's resources/app is (scriptc-host-core's exe_dir)
  *   Contents/Resources/<n>.icns  the icon, when the config or package.json names one
+ *   Contents/Resources/<to>      the app's extra resources (electron-builder's build.extraResources, Electron Forge's
+ *                                packagerConfig.extraResource), beside the app's folder: process.resourcesPath, as
+ *                                in a packaged Electron app
  *
  * The bundled executable is stripped of its symbols; <out>/<productName>.unstripped, beside the bundle, is the same
  * build with them, which names a crash report's addresses (docs/electron-native.md, "Packaging").
@@ -16,7 +19,7 @@
  * notarytool takes; notarizing and stapling stay the developer's (docs/electron-native.md, "Packaging"). The report
  * (scriptw-electron.json) stays beside the bundle, outside it. */
 import { spawnSync } from "node:child_process";
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { ELECTRON_REPORT } from "./electron-gen.js";
 
@@ -30,7 +33,58 @@ export interface MacBundleInput {
   entitlements?: string | undefined;
   /** False keeps the symbols in the bundled executable. */
   strip?: boolean | undefined;
+  /** The top-level names under <out> that are extra resources (copyExtraResources): they go to Contents/Resources. */
+  resources?: readonly string[] | undefined;
   notes: string[];
+}
+
+/** One of the app's extra resources: a file or folder of the app (`from`, relative to it) shipped at `to` under the
+ * resources folder (process.resourcesPath). */
+export interface ExtraResource {
+  from: string;
+  to: string;
+}
+
+/** The app's extra resources, as its packager lists them: electron-builder's `build.extraResources` (and
+ * `build.mac.extraResources`): a path, or `{ from, to }`; Electron Forge's `config.forge.packagerConfig.extraResource`:
+ * a path or a list of them, each shipped under its own name. A glob or a `filter` is not followed (a note says so). */
+export function extraResourcesOf(pkg: Record<string, unknown>, notes: string[]): ExtraResource[] {
+  const out: ExtraResource[] = [];
+  const build = (pkg["build"] ?? {}) as Record<string, unknown>;
+  const mac = (build["mac"] ?? {}) as Record<string, unknown>;
+  const list = (v: unknown): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
+  const glob = /[*?{}[\]!]/;
+  for (const entry of [...list(build["extraResources"]), ...list(mac["extraResources"])]) {
+    const from = typeof entry === "string" ? entry : str((entry as Record<string, unknown> | null)?.["from"]);
+    if (from === undefined) continue;
+    const to = typeof entry === "string" ? entry : str((entry as Record<string, unknown>)["to"]) ?? from;
+    if (glob.test(from) || (typeof entry === "object" && entry !== null && "filter" in entry)) {
+      notes.push(`extraResources: ${JSON.stringify(entry)} names a pattern, which is not followed: ship that resource by its path`);
+      continue;
+    }
+    out.push({ from, to });
+  }
+  const forge = (((pkg["config"] as Record<string, unknown> | undefined)?.["forge"] ?? {}) as Record<string, unknown>)["packagerConfig"] as Record<string, unknown> | undefined;
+  for (const from of list(forge?.["extraResource"])) {
+    if (typeof from === "string") out.push({ from, to: basename(from) });
+  }
+  return out;
+}
+
+/** Copies the app's extra resources to `<out>/<to>`: beside a bare executable its folder is process.resourcesPath, and
+ * writeMacBundle moves them to Contents/Resources. The top-level names written. */
+export function copyExtraResources(app: string, out: string, resources: readonly ExtraResource[], notes: string[]): string[] {
+  const names = new Set<string>();
+  for (const { from, to } of resources) {
+    const source = resolve(app, from), target = resolve(out, to);
+    if (!existsSync(source)) { notes.push(`extraResources: ${from} is not in the app`); continue; }
+    if (relative(out, target).startsWith("..")) { notes.push(`extraResources: ${to} is outside the resources folder`); continue; }
+    mkdirSync(join(target, ".."), { recursive: true });
+    if (statSync(source).isDirectory()) cpSync(source, target, { recursive: true });
+    else copyFileSync(source, target);
+    names.add(relative(out, target).split(sep)[0]!);
+  }
+  return [...names];
 }
 
 export interface MacBundle {
@@ -94,6 +148,7 @@ export function writeMacBundle(input: MacBundleInput): MacBundle {
   const bundle = join(out, `${fileName}.app`);
   const contents = join(bundle, "Contents");
   const resources = join(contents, "Resources", "app");
+  const extras = new Set(input.resources ?? []);
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   mkdirSync(resources, { recursive: true });
   const exe = join(contents, "MacOS", fileName);
@@ -104,7 +159,8 @@ export function writeMacBundle(input: MacBundleInput): MacBundle {
   for (const e of readdirSync(out)) {
     const from = join(out, e);
     if (e === ELECTRON_REPORT || resolve(from) === resolve(bundle) || resolve(from) === resolve(symbols)) continue;
-    const to = join(resources, e);
+    // The app's extra resources sit beside its folder, in Contents/Resources (process.resourcesPath).
+    const to = extras.has(e) ? join(contents, "Resources", e) : join(resources, e);
     renameSync(from, to);
     moves.set(resolve(from), to);
   }

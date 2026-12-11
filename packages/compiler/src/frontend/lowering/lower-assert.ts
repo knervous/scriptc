@@ -108,6 +108,10 @@ export function lowerAssertModuleCall(
       return lowerAssertEqual(lowerer, expr, loc, false, false);
     case "notStrictEqual":
       return lowerAssertEqual(lowerer, expr, loc, true, false);
+    case "deepEqual":
+      return lowerAssertLooseDeepEqual(lowerer, expr, loc, false);
+    case "notDeepEqual":
+      return lowerAssertLooseDeepEqual(lowerer, expr, loc, true);
     case "deepStrictEqual":
       return lowerAssertEqual(lowerer, expr, loc, false, true);
     case "notDeepStrictEqual":
@@ -150,6 +154,22 @@ function looseAssertTypeSupported(lowerer: Lowerer, type: IrType): boolean {
  * Node v24's legacy NaN-equals-NaN exception and the exact one-line
  * generated message. Both values stabilize first so comparison and
  * inspection never re-evaluate user expressions. */
+/** assert.deepEqual / notDeepEqual (the legacy loose comparison, Node's isDeepEqual in loose mode): both operands
+ * cross as checked-dynamic values and the runtime compares them (scr_assert_loose_deep_dyn), as Node does whatever
+ * their types: loose mode compares no prototypes and primitives with ==. conf checks its stored settings against the
+ * defaults this way. */
+function lowerAssertLooseDeepEqual(lowerer: Lowerer, expr: ts.CallExpression, loc: SrcLoc, negated: boolean): IrExpr {
+  const surface = negated ? "assert.notDeepEqual" : "assert.deepEqual";
+  requireStatementPosition(lowerer, expr, surface);
+  if (expr.arguments.length < 2 || expr.arguments.length > 3 || expr.arguments.some(ts.isSpreadElement)) {
+    lowerer.noLowering(`${surface} with ${expr.arguments.length} arguments`, expr);
+  }
+  const a = lowerer.lowerExprExpecting(expr.arguments[0]!, DYN);
+  const b = lowerer.lowerExprExpecting(expr.arguments[1]!, DYN);
+  const { msg, hasMsg } = lowerMessageArg(lowerer, expr.arguments[2], loc);
+  return { kind: "libCall", fn: "assert.looseDeepDyn", args: [a, b, boolLit(negated, loc), msg, hasMsg], type: VOID, loc };
+}
+
 function lowerAssertLooseEqual(
   lowerer: Lowerer,
   expr: ts.CallExpression,

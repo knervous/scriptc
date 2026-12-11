@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { pageWorkerPieceName, pageWorkerPieces } from "./page-worker-pieces.js";
+import { pageWorkerIsModule, pageWorkerPieceName, pageWorkerPieces } from "./page-worker-pieces.js";
 
 function program(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "page-workers-"));
@@ -79,4 +79,19 @@ test("modules imported through the tsconfig's paths map are scanned, and package
 test("a worker's URL needs no ./ to name the file beside its module", () => {
   const dir = program({ "main.ts": `new Worker(new URL("w.js", import.meta.url));\nnew Worker(new URL("https://x.example/w.js", import.meta.url));\n`, "w.js": "" });
   expect(pageWorkerPieces(join(dir, "main.ts")).map((p) => p.source)).toEqual([join(dir, "w.js")]);
+});
+
+test("a worker is an ES module by an import or export statement or import.meta; a classic script is not", () => {
+  const dir = program({
+    "imports.js": `import { a } from "./a.js";\nself.onmessage = () => a;\n`,
+    "bare.js": `import "./setup.js";\n`,
+    "exports.ts": `export {};\nself.onmessage = () => {};\n`,
+    "meta.js": `const here = import.meta.url;\n`,
+    "classic.js": `importScripts("a.js");\nlet seen = 0;\nself.onmessage = () => seen++;\n`,
+    "dynamic.js": `self.onmessage = async () => (await import("./a.js")).a;\n`,
+    "commented.js": `// import { a } from "./a.js";\n/* export const b = 1; */\nself.onmessage = () => {};\n`,
+  });
+  const modules = ["imports.js", "bare.js", "exports.ts", "meta.js", "classic.js", "dynamic.js", "commented.js"].filter((f) => pageWorkerIsModule(join(dir, f)));
+  expect(modules).toEqual(["imports.js", "bare.js", "exports.ts", "meta.js"]);
+  expect(pageWorkerIsModule(join(dir, "missing.js"))).toBe(false);
 });

@@ -17,6 +17,7 @@ All notable changes to scriptc will be documented in this file.
 
 ### Performance
 
+- **WasmGC: WeakMap and WeakSet entries of more class instances stay on the key.** A class instance whose property bag is an empty object, or is made over a prototype chosen among its subclasses' (three.js's meshes, materials, geometries, scenes and cameras, which define an `id` when constructed), now carries its weak entries in that bag, as plain objects do. Before, each lookup converted the key to its page value and asked a page WeakMap. In three.js's WebGPU renderer this removes the key conversions from its per-object caches.
 - **Native: upstream backend and runtime speedups through 2026-12-07.** Stackless coroutine frames allocate on the small-block fast path (a chain of awaited async calls about 5% faster), record fields carry alias metadata, small closures called from sibling closures are inlined, returned parameters and stored references move through union conversions without retain and release pairs, `s = s + x` builders take growth room on their first copy, console calls with only string arguments skip the value formatter, and the main heap moves to huge pages from 8 MiB.
 
 ## 0.2.4

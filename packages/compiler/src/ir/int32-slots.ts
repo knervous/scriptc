@@ -560,6 +560,8 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   "dyn.bagGet",
   "dyn.bitwise",
   "dyn.classCase",
+  "dyn.classFieldGet",
+  "dyn.classFieldHas",
   "dyn.classHash",
   "dyn.classValueHash",
   "dyn.compare",

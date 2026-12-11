@@ -2,7 +2,7 @@
 import * as ts from "../ts7/adapter.js";
 import { BOOL, DYN, STRING, SYMBOL_T, isUnitType, type IrExpr, type IrFunction, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { varRef } from "../../ir/build.js";
-import { locOf } from "../program.js";
+import { isJsSourceFile, locOf } from "../program.js";
 import { classMemberNameOf, classValueRef, exactClassOfReceiver, storedClassValueType, findGenericMethodOn, findMethodOn, type ClassInfo } from "./lower-classes.js";
 import type { Lowerer } from "./lowerer.js";
 import { PoisonError, dynUndefinedExpr, newFnCtx } from "./lowerer.js";
@@ -86,6 +86,19 @@ export function classPrototypeData(lowerer: Lowerer, info: ClassInfo, loc: SrcLo
     // Materialize only observed method slots. Own declarations stop lookup
     // at the correct prototype even if an ancestor is replaced later.
     for (const [method, access] of lowerer.prototypeMethodAccesses) {
+      // An accessor the class declares under the observed name (`get 0b10()` read as `C.prototype["2"]`): its getter and
+      // setter, as the complete view defines them, so the read runs the getter and a write the setter.
+      for (const kind of ["get", "set"] as const) {
+        const accessor = `${kind}:${method}`;
+        if (method.startsWith("get:") || method.startsWith("set:") || !info.methods.has(accessor) || findMethodOn(lowerer, info, accessor)?.sig.abstract) continue;
+        let compiled: ReturnType<typeof classMethodValue>;
+        try { compiled = classMethodValue(lowerer, access, info, accessor, locOf(access)); }
+        catch (e) { if (e instanceof PoisonError) continue; throw e; }
+        if (!compiled) continue;
+        const init = helper.body[0]!;
+        if (init.kind === "if") init.then.push({ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.defineProperty", args: [value,
+          lowerer.coerceToExpected({ kind: "strLit", value: method, type: STRING, loc }, DYN), memberDescriptor(lowerer, kind, compiled, loc)], type: DYN, loc }, loc });
+      }
       if (!info.methods.has(method) || method.startsWith("get:") || method.startsWith("set:")) continue;
       // An abstract declaration has no runtime slot: the prototype has no such property (JS erases it).
       if (findMethodOn(lowerer, info, method)?.sig.abstract) continue;
@@ -163,7 +176,10 @@ export function reflectClassPrototype(lowerer: Lowerer, info: ClassInfo, loc: Sr
       if (!value || !lowerer.dynConvertible(value.type)) return refuse(`prototype reflection with a member that cannot cross a checked value boundary is not supported yet (${info.def.name}.${method}${value ? `: ${lowerer.fmt(value.type)}` : ""})`);
       const key: IrExpr = ts.isComputedPropertyName(member.name) ? lowerer.lowerExpr(member.name.expression)
         : { kind: "strLit", value: member.name.text, type: STRING, loc };
-      initialization.then.push(define(key, ts.isMethodDeclaration(member) ? "value" : ts.isGetAccessor(member) ? "get" : "set", value));
+      const kind = ts.isMethodDeclaration(member) ? "value" : ts.isGetAccessor(member) ? "get" : "set";
+      initialization.then.push(define(key, kind, value));
+      if (key.kind === "strLit") (info.reflectedMembers ??= []).push({ method, key: key.value, kind,
+        ...(value.kind === "closure" && value.fnName.startsWith("%method.value:") ? { thunk: value.fnName } : {}) });
     }
   } finally {
     helper.locals.push(...context.locals);
@@ -200,7 +216,11 @@ export function lowerClassPrototypeData(lowerer: Lowerer, expr: ts.PropertyAcces
   if (name === "constructor" || name === null && !info.localClass) {
     return reflectClassPrototype(lowerer, info, locOf(expr), classValueRef(lowerer, info, expr));
   }
-  if (name === null || isCompiledPrototypeMember(lowerer, info, name) && !method) {
+  // A function-local JavaScript class keeps its prototype members on a run-time prototype object (runtimePrototypeMembers):
+  // that object is the whole view, so the bare prototype is it (esbuild's es2016 `__superGet(_this.prototype, this, "m")`
+  // for a `super.m()` in a lowered async method).
+  const wholeLocalPrototype = name === null && info.localClass && info.runtimePrototypeMembers !== undefined && isJsSourceFile(expr.getSourceFile());
+  if (!wholeLocalPrototype && (name === null || isCompiledPrototypeMember(lowerer, info, name) && !method)) {
     lowerer.unsupported("SC1090", expr, "class prototype reflection and accessor replacement (named prototype data and methods compile)");
   }
   const value = classPrototypeData(lowerer, info, locOf(expr), info.localClass
@@ -274,6 +294,20 @@ export function lowerClassPrototypeComputedAssignment(lowerer: Lowerer, expr: ts
     : isUnitType(raw.type) ? lowerer.coerceInto(expr.right, raw, DYN) : raw;
   const assigned = lowerer.declareHiddenLocal("%prototypeValue", value.type);
   const result = varRef(assigned.id, value.type, loc);
+  // A literal key naming an accessor with a setter the class declares or inherits (`C.prototype["2"] = v` over
+  // `set 0b10(v)`): the assignment runs the setter, as in JavaScript, through the data view that holds the accessor
+  // (classPrototypeData installs observed accessors); it replaces nothing.
+  const argument = target.argumentExpression;
+  const literalKey = ts.isStringLiteralLike(argument) ? argument.text : ts.isNumericLiteral(argument) ? String(Number(argument.text)) : null;
+  if (literalKey !== null && findMethodOn(lowerer, info, `set:${literalKey}`)) {
+    return { kind: "seqExpr", stmts: [
+      { kind: "varDecl", localId: receiver.id, init: prototype, loc },
+      { kind: "varDecl", localId: key.id, init: lowerer.lowerExprExpecting(argument, DYN), loc },
+      { kind: "varDecl", localId: assigned.id, init: value, loc },
+      { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.keySetComputed", args: [varRef(receiver.id, DYN, loc), varRef(key.id, DYN, loc),
+        lowerer.coerceInto(expr.right, result, DYN)], type: { kind: "void" }, loc }, loc },
+    ], result, type: result.type, loc };
+  }
   return { kind: "seqExpr", stmts: [
     { kind: "varDecl", localId: receiver.id, init: prototype, loc },
     { kind: "varDecl", localId: key.id, init: lowerer.lowerExprExpecting(target.argumentExpression, DYN), loc },

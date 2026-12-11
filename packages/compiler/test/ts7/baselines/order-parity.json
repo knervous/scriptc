@@ -14943,12 +14943,6 @@
    ],
    "diags": []
   },
-  "<repo>/tests/diagnostics/generator-method-overrides.ts": {
-   "order": [
-    "<repo>/tests/diagnostics/generator-method-overrides.ts"
-   ],
-   "diags": []
-  },
   "<repo>/tests/diagnostics/generic-methods.ts": {
    "order": [
     "<repo>/tests/diagnostics/generic-methods.ts"

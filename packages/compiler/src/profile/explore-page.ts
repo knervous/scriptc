@@ -104,7 +104,11 @@ const PAGE_SCRIPT = String.raw`(() => {
     if (keys.size) out.push({ el: null, kind: "key", family: "key", desc: "keys " + [...keys].join(",") });
     return out;
   }
-  const mouse = (el, type) => el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: type.endsWith("down") ? 1 : 0 }));
+  // Pointer events come from the mouse, the pointer the page always has (id 1, primary): a program that captures the
+  // pointer on pointerdown (setPointerCapture(event.pointerId), as orbit cameras do) finds it active, as with a real one.
+  const mouse = (el, type) => el.dispatchEvent(type.startsWith("pointer")
+    ? new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: type.endsWith("down") ? 1 : 0, pointerId: 1, pointerType: "mouse", isPrimary: true })
+    : new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: type.endsWith("down") ? 1 : 0 }));
   const setValue = (el, v) => {
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);

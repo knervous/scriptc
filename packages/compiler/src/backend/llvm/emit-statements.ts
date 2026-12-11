@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* LlEmitter's statement emission: the statement switch, try/catch, switch, loop copies, speculative writes and string self-concatenation. */
+import { emitNumberRow, storeNumberLocal } from "./dyn-numbers.js";
 import { emitFrozenRecordGuard } from "./frozen-records.js";
 import { isDeferredDiagnosticFence } from "../../ir/deferred-fence.js";
 import { emitInlineArrayInit, inlineFieldTail } from "./inline-arrays.js";
@@ -131,12 +132,29 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
     emitter.statementFrames.add(emitter.frames[emitter.frames.length - 1]!);
   switch (s.kind) {
     case "varDecl": {
+      if (emitter.numberRowRest.has(s)) break;
+      const row = emitter.numberRows.get(s);
+      if (row) {
+        emitNumberRow(emitter, row, () => {
+          emitter.numberRows.delete(s);
+          for (const r of row.rest) emitter.numberRowRest.delete(r);
+          for (const r of [s, ...row.rest]) emitter.emitStmt(r);
+          emitter.numberRows.set(s, row);
+          for (const r of row.rest) emitter.numberRowRest.add(r);
+        });
+        break;
+      }
       emitter.ownArenasOf(s.localId);
       if (s.init && emitter.int32Locals.has(s.localId)) {
         emitter.storeInt32Local(s.localId, emitter.emitExpr(s.init), s.init);
         break;
       }
       const b = emitter.binding(s.localId);
+      if (s.init && emitter.numberLocals.has(s.localId)) {
+        storeNumberLocal(emitter, s.localId, b.slot, s.init, true);
+        emitter.scopes[emitter.scopes.length - 1]!.push({ slot: b.slot, type: b.type, lazy: true });
+        break;
+      }
       // A binding whose captures copy its value (value-captures.ts) owns
       // that value like the box it replaces did: closures created later
       // read the slot, so it takes none of the borrowed forms below.
@@ -424,6 +442,10 @@ export function emitStmtBody(emitter: LlEmitter, s: IrStmt): void {
       }
       if (emitter.int32Locals.has(s.localId)) {
         emitter.storeInt32Local(s.localId, emitter.emitExpr(s.value), s.value);
+        break;
+      }
+      if (emitter.numberLocals.has(s.localId)) {
+        storeNumberLocal(emitter, s.localId, emitter.binding(s.localId).slot, s.value, false);
         break;
       }
       const owner = emitter.reboundOwnerSlots.get(s.localId);

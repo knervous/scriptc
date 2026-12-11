@@ -322,7 +322,10 @@ function unstable_getCurrentPriorityLevel(): PriorityLevel {
     return currentPriorityLevel;
 }
 let isMessageLoopRunning = false;
-let taskTimeoutID: number = ((-1));
+// A timer's id is whatever setTimeout answers in the program's types: a number with the DOM's, a Timeout where
+// @types/node is in the program too (an Electron app's own tsconfig). No timer is undefined (React's -1).
+const startHostTimer = (callback: () => void, ms: number) => localSetTimeout!(callback, ms);
+let taskTimeoutID: ReturnType<typeof startHostTimer> | undefined = undefined;
 // Scheduler periodically yields in case there is other work on the main
 // thread, like user events. By default, it yields multiple times per frame.
 // It does not attempt to align with frame boundaries, since most tasks don't
@@ -434,12 +437,12 @@ function requestHostCallback() {
     }
 }
 function requestHostTimeout(callback: (currentTime: number) => void, ms: number) {
-    taskTimeoutID = localSetTimeout!(() => {
+    taskTimeoutID = startHostTimer(() => {
         callback(getCurrentTime());
     }, ms);
 }
 function cancelHostTimeout() {
     localClearTimeout!(taskTimeoutID);
-    taskTimeoutID = (-1 as number);
+    taskTimeoutID = undefined;
 }
 export { ImmediatePriority as unstable_ImmediatePriority, UserBlockingPriority as unstable_UserBlockingPriority, NormalPriority as unstable_NormalPriority, IdlePriority as unstable_IdlePriority, LowPriority as unstable_LowPriority, unstable_runWithPriority, unstable_next, unstable_scheduleCallback, unstable_cancelCallback, unstable_wrapCallback, unstable_getCurrentPriorityLevel, shouldYieldToHost as unstable_shouldYield, requestPaint as unstable_requestPaint, getCurrentTime as unstable_now, forceFrameRate as unstable_forceFrameRate, };

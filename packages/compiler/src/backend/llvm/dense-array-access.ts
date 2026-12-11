@@ -401,7 +401,8 @@ export function emitDenseArrayRead(
   indexExpr: IrExpr | undefined,
   acc: ArrayAccess,
   element: IrType,
-  getter: string,
+  /** The runtime getter, or what emits the read of an index the dense path has no element for. */
+  getter: string | (() => string),
   retain: boolean,
   proven = false,
   inexact?: string,
@@ -410,8 +411,8 @@ export function emitDenseArrayRead(
   const ty = valueType(acc);
   const ret = acc === "bool" ? "zeroext i1" : ty;
   const kind = slotKind(host, acc, element);
-  host.declare(`declare ${ret} @${getter}(ptr, double)`);
-  if (acc === "ref" && retain && !isRefCounted(element)) {
+  if (typeof getter === "string") host.declare(`declare ${ret} @${getter}(ptr, double)`);
+  if (typeof getter === "string" && acc === "ref" && retain && !isRefCounted(element)) {
     const t = B.tmp();
     B.line(`${t} = call ${ty} @${getter}(ptr ${array}, double ${index.name})`);
     return { value: t, int32: null };
@@ -474,15 +475,16 @@ export function emitDenseArrayRead(
   }
   B.br(join);
   B.startBlock(slow);
-  const slowValue = B.tmp();
+  const slowValue = typeof getter === "string" ? B.tmp() : getter();
   // ToNumber of a foreign element (SCR_ARR_FOREIGN) can run user code.
   const attrs =
     (acc === "ref" && retain) || (getter === "scr_arr_get_number" && host.mayHoldForeign(element))
       ? " cold"
       : READ_FALLBACK;
-  B.line(`${slowValue} = call ${ty} @${getter}(ptr ${array}, double ${index.name})${attrs}`);
+  if (typeof getter === "string")
+    B.line(`${slowValue} = call ${ty} @${getter}(ptr ${array}, double ${index.name})${attrs}`);
   let slowInt: string | null = null;
-  let slowLabel = slow;
+  let slowLabel = typeof getter === "string" ? slow : B.currentLabel();
   if (fastInt !== null && inexact !== undefined) {
     // An int32 that is not -0, or the inexact branch.
     host.declare("declare i32 @llvm.fptosi.sat.i32.f64(double)");

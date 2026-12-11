@@ -174,7 +174,7 @@ fn response(x: &Xhr) -> Value {
     let body = x.body.borrow().clone();
     let v = match kind.as_str() {
         "json" => values::json_parse(&[Value::Str(String::from_utf8_lossy(&body).into_owned())]).unwrap_or(Value::Null),
-        "arraybuffer" => values::new_bytes(values::U8, body),
+        "arraybuffer" => values::new_array_buffer(body),
         "blob" => {
             let kind = x.response_headers.borrow().iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
             objects::new_blob(crate::streams::Blob { bytes: Rc::new(body), kind, file: None })

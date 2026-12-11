@@ -126,6 +126,46 @@ test("property helpers whose class branches only test capsules are cache sites",
   expect(sites.site("%dyn.class.property.1")).toEqual({ kind: "set", key: "y" });
 });
 
+test("a class instance's bag branch keeps a write helper a site", () => {
+  // `if (dyn.isClassInstance(p.0)) { bag = BAG(p.0); if (bag !== p.0) { dyn.bagSet(bag, K, p.1, p.0); return } }`
+  // (class-dynamic-dispatch.ts instanceBagBranch): taken only for a class instance's capsule, whose inherited setter runs
+  // with the instance as `this`. An ordinary object still takes the site's own write.
+  const branch = (key: IrExpr): IrStmt => ({
+    kind: "if",
+    cond: { kind: "libCall", fn: "dyn.isClassInstance", args: [ref("p.0")], type: BOOL, loc },
+    then: [
+      { kind: "varDecl", localId: "receiver.bag", init: call("%dyn.class.properties", ref("p.0")), loc },
+      {
+        kind: "if",
+        cond: {
+          kind: "unary",
+          op: "!",
+          operand: { kind: "dynScalarEq", left: ref("receiver.bag"), right: ref("p.0"), identity: true, type: BOOL, loc },
+          type: BOOL,
+          loc,
+        },
+        then: [
+          {
+            kind: "exprStmt",
+            expr: { kind: "libCall", fn: "dyn.bagSet", args: [ref("receiver.bag"), key, ref("p.1"), ref("p.0")], type: VOID, loc },
+            loc,
+          },
+          ret(null),
+        ],
+        else_: null,
+        loc,
+      },
+    ],
+    else_: null,
+    loc,
+  });
+  const named = namedSetHelper("%dyn.class.named.7", [branch(ref("p.key", STRING))]);
+  const set = setHelper("%dyn.class.property.8", "y", [capsuleBranch("p.0"), branch(str("y"))]);
+  const sites = sitesOf(named.fn, set);
+  expect(sites.site(named.fn.name)).toEqual({ kind: "namedSet", write: named.write });
+  expect(sites.site(set.name)).toEqual({ kind: "set", key: "y" });
+});
+
 test("a class table's indexed dispatch reads as the branches it selects", () => {
   // The lowering replaces a long run of capsule branches with a switch on the
   // receiver's class key; each case holds the branch it selects, still

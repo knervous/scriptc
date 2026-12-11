@@ -917,7 +917,7 @@ static ScrDyn *dyn_live_array_method(ScrDyn *recv, int mid, ScrDyn *const *args,
  * function that never received a property pays one pointer test and runs
  * the native lowering. */
 static bool dyn_fn_own_protocol_member(ScrDyn *recv, const char *method, ScrDyn **member) {
-  if (recv->kind != SCR_DYN_FUNC || scr_closure_identity(recv->v.fn.clo)->props == NULL)
+  if (recv->kind != SCR_DYN_FUNC || scr_dyn_fn_props(recv) == NULL)
     return false;
   int mid = dyn_method_of(method);
   if (mid != DYN_M_apply && mid != DYN_M_call && mid != DYN_M_bind) return false;
@@ -2573,6 +2573,22 @@ static ScrDyn *scr_dyn_invoke_impl(
 #ifdef SCR_LIB
     scr_trap("scriptc: promise dispatch is unavailable in library mode\n");
 #else
+    /* An own property JavaScript added to the promise (`promise.cancel = f`)
+     * is called with the promise as `this`; it shadows a prototype method. */
+    {
+      ScrDyn *own = scr_dyn_promise_own_get(recv, method, strlen(method));
+      if (own) {
+        ScrDyn *result = NULL;
+        if (!scr_dyn_is_callable(own)) dyn_throw_not_fn(what);
+        else {
+          scr_dyn_this_push_dyn(recv);
+          result = scr_dyn_call(own, args, argc, what);
+          scr_dyn_this_pop();
+        }
+        scr_dyn_release(own);
+        return result;
+      }
+    }
     if ((mid == DYN_M_then)) {
       return scr_dyn_promise_then(recv->v.promise, argc >= 1 ? args[0] : NULL,
                                   argc >= 2 ? args[1] : NULL, NULL);
@@ -2737,34 +2753,6 @@ static bool dyn_is_object_value(const ScrDyn *value) {
   }
 }
 
-/* Function.prototype as a value: the anonymous function every function's
- * prototype chain links to, which answers undefined when called and carries
- * Node's empty name and length 0. One per thread, so identity comparisons
- * in a chain walk agree with every read of the same value. */
-static SCR_TL ScrDyn *dyn_function_prototype_value;
-
-static ScrDyn *dyn_function_prototype_call(ScrClosure *closure, ScrDyn *const *args, size_t argc) {
-  (void)closure;
-  (void)args;
-  (void)argc;
-  return scr_dyn_undefined();
-}
-
-static void dyn_function_prototype_cleanup(void) {
-  scr_dyn_release(dyn_function_prototype_value);
-  dyn_function_prototype_value = NULL;
-}
-
-ScrDyn *scr_dyn_function_prototype(void) {
-  if (!dyn_function_prototype_value) {
-    ScrClosure *closure = scr_closure_new(NULL, 0);
-    dyn_function_prototype_value =
-        scr_dyn_new_func(closure, dyn_function_prototype_call, 0, "()", "");
-    scr_atexit(dyn_function_prototype_cleanup);
-  }
-  return scr_dyn_retain(dyn_function_prototype_value);
-}
-
 /* One link of Object.prototype.isPrototypeOf's walk. `builtin_tail` is set
  * when the rest of the chain holds only builtin prototypes this runtime
  * does not model as values — a native handle's class prototype, a promise's
@@ -2888,6 +2876,8 @@ bool scr_dyn_is_prototype_of_bool(ScrDyn *receiver, ScrDyn *argument) {
   return found;
 }
 
+static void dyn_incompatible_receiver(const ScrStr *prototype, const ScrStr *method, const ScrDyn *receiver);
+
 static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args, size_t argc) {
   ScrStr *prototype = scr_box_get_ref(closure->caps[0]);
   ScrStr *method = scr_box_get_ref(closure->caps[1]);
@@ -2928,8 +2918,7 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
       compatible = !strcmp(ops->cls, prototype->data);
     }
     if (!compatible) {
-      static const char message[] = "Builtin prototype method called on incompatible receiver";
-      scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
+      dyn_incompatible_receiver(prototype, method, receiver);
     } else if (!strcmp(method->data, "valueOf") && receiver->kind != SCR_DYN_HANDLE && receiver->kind != SCR_DYN_STR) {
       result = scr_dyn_retain(receiver);
     } else if (!strcmp(method->data, "toString") && (receiver->kind == SCR_DYN_BOOL || receiver->kind == SCR_DYN_SYMBOL)) {
@@ -2953,6 +2942,12 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
           scr_dyn_release(string);
         }
       }
+#ifdef SCR_JS_OBJECT_MODEL
+    } else if (receiver->kind == SCR_DYN_HANDLE && scr_dyn_handle_props_hooks && scr_dyn_handle_props_hooks->base_invoke) {
+      /* The class's own method, which neither the handle's own property nor the prototype of a class over Map or Set
+       * replaces (`Map.prototype.set.call(dict, k, v)` with an overridden set; scr_dyn_handle_props.c). */
+      result = scr_dyn_handle_props_hooks->base_invoke(receiver, method->data, args, argc);
+#endif
     } else result = scr_dyn_invoke(receiver, method->data, args, argc, method->data);
   }
   scr_dyn_release(receiver);
@@ -2961,7 +2956,74 @@ static ScrDyn *dyn_builtin_method_call(ScrClosure *closure, ScrDyn *const *args,
   return result;
 }
 
-ScrDyn *scr_dyn_builtin_method(const ScrStr *prototype, const ScrStr *method) {
+/* V8's brand-check TypeError for a built-in method run on a receiver that is not its class's: `Method Map.prototype.get
+ * called on incompatible receiver <value>`, the value as V8 renders it there (an object `#<Class>` by its class, or
+ * `[object Object]` with no prototype; an array `[object Array]`; a native handle `#<Map>`; any other value its String()
+ * form, a symbol `Symbol(desc)`). */
+static void dyn_incompatible_receiver(const ScrStr *prototype, const ScrStr *method, const ScrDyn *receiver) {
+  ScrJsonBuf message;
+  scr_jb_init(&message);
+  scr_jb_puts(&message, "Method ");
+  scr_jb_put_str(&message, prototype);
+  scr_jb_puts(&message, ".prototype.");
+  scr_jb_put_str(&message, method);
+  scr_jb_puts(&message, " called on incompatible receiver ");
+  const char *cls = NULL;
+  if (receiver->kind == SCR_DYN_OBJ) {
+    if (receiver->null_proto) scr_jb_puts(&message, "[object Object]");
+    else {
+      cls = scr_dyn_class_name(receiver);
+      if (!cls) {
+        const ScrDyn *proto = scr_dyn_own_prototype(receiver);
+        const ScrDyn *ctor = proto && proto->kind == SCR_DYN_OBJ ? scr_dyn_obj_get(proto, "constructor", 11) : NULL;
+        cls = ctor && ctor->kind == SCR_DYN_FUNC && ctor->v.fn.name && ctor->v.fn.name[0] ? ctor->v.fn.name : "Object";
+      }
+    }
+  } else if (receiver->kind == SCR_DYN_HANDLE) {
+    const ScrDynHandleOps *ops = scr_dyn_handle_ops_of(receiver);
+    cls = ops && ops->cls ? ops->cls : "Object";
+  } else if (receiver->kind == SCR_DYN_ARR) {
+    scr_jb_puts(&message, "[object Array]");
+  } else if (receiver->kind == SCR_DYN_TYPED_REF) {
+    /* A compiled class instance: its type key names its class ("object:K", as util.inspect reads it); anything else, its
+     * checked view's class. */
+    const char *key = receiver->v.typed_ref.type_key;
+    const char *named = key && strncmp(key, "object:", 7) == 0 && key[7] && key[7] != '%' ? key + 7 : NULL;
+    ScrDyn *view = named ? NULL : scr_dyn_typed_ref_materialize(receiver);
+    const char *name = named ? named : view && view->kind == SCR_DYN_OBJ ? scr_dyn_class_name(view) : NULL;
+    scr_jb_puts(&message, "#<");
+    scr_jb_puts(&message, name ? name : "Object");
+    scr_jb_puts(&message, ">");
+    scr_dyn_release(view);
+    if (scr_exc_pending()) { scr_jb_abandon(&message); return; }
+  } else if (receiver->kind == SCR_DYN_SYMBOL && receiver->v.symbol.render) {
+    ScrStr *shown = receiver->v.symbol.render(receiver->v.symbol.value);
+    if (shown) { scr_jb_put_str(&message, shown); scr_str_release(shown); }
+  } else {
+    ScrStr *shown = scr_dyn_string_coerce_js(receiver);
+    if (shown) { scr_jb_put_str(&message, shown); scr_str_release(shown); }
+    else if (scr_exc_pending()) { scr_jb_abandon(&message); return; }
+  }
+  if (cls) {
+    scr_jb_puts(&message, "#<");
+    scr_jb_puts(&message, cls);
+    scr_jb_puts(&message, ">");
+  }
+  scr_throw_error(SCR_ERR_TYPE, scr_jb_finish(&message));
+}
+
+static ScrDyn *dyn_builtin_method_n(const ScrStr *prototype, const ScrStr *method, int length);
+
+ScrDyn *scr_dyn_builtin_method(const ScrStr *prototype, const ScrStr *method) { return dyn_builtin_method_n(prototype, method, -1); }
+
+/* A built-in prototype's method as a value, with the `length` its member table gives (scr_dyn_native.c), through
+ * scr_dyn_builtin_method_hook: the prototype objects reach this unit only when the program links it. */
+static ScrDyn *dyn_builtin_method_length(const ScrStr *prototype, const ScrStr *method, int length) {
+  return dyn_builtin_method_n(prototype, method, length);
+}
+__attribute__((constructor)) static void dyn_builtin_method_hook_install(void) { scr_dyn_builtin_method_hook = dyn_builtin_method_length; }
+
+static ScrDyn *dyn_builtin_method_n(const ScrStr *prototype, const ScrStr *method, int length) {
   if (!dyn_builtin_methods) {
     dyn_builtin_methods = scr_dyn_new_obj_null_proto();
     scr_atexit(dyn_builtin_methods_cleanup);
@@ -2979,7 +3041,7 @@ ScrDyn *scr_dyn_builtin_method(const ScrStr *prototype, const ScrStr *method) {
     closure->caps[1] = scr_box_new(SCR_BOX_STR);
     scr_box_set_ref(closure->caps[0], scr_str_retain((ScrStr *)prototype));
     scr_box_set_ref(closure->caps[1], scr_str_retain((ScrStr *)method));
-    size_t arity = (!strcmp(method->data, "set") || !strcmp(method->data, "substring") ||
+    size_t arity = length >= 0 ? (size_t)length : (!strcmp(method->data, "set") || !strcmp(method->data, "substring") ||
       !strcmp(method->data, "slice") ||
       !strcmp(method->data, "replace") || !strcmp(method->data, "split")) ? 2 :
       (!strcmp(method->data, "get") || !strcmp(method->data, "add") || !strcmp(method->data, "has") ||
@@ -2993,6 +3055,21 @@ ScrDyn *scr_dyn_builtin_method(const ScrStr *prototype, const ScrStr *method) {
   }
   scr_str_release(key);
   return scr_dyn_retain(value);
+}
+
+/* A native Set's or Map's method read as a value (scr_json.c's handle reads): the interned builtin method value, the
+ * one `Map.prototype.get` is, which invokes the method on the collection it is called with. */
+static ScrDyn *dyn_native_collection_method(const char *klass, const char *name) {
+  ScrStr *prototype = scr_str_new(klass, strlen(klass));
+  ScrStr *method = scr_str_new(name, strlen(name));
+  ScrDyn *value = scr_dyn_builtin_method(prototype, method);
+  scr_str_release(prototype);
+  scr_str_release(method);
+  return value;
+}
+
+__attribute__((constructor)) static void dyn_native_collection_method_install(void) {
+  scr_native_collection_method_hook = dyn_native_collection_method;
 }
 
 /* ── Builtin constructors, inherited Object.prototype members and builtin
@@ -3346,6 +3423,8 @@ static ScrDyn *dyn_global_ctor(const char *name) {
       /* `o.constructor.prototype` of a plain object is Object.prototype
        * (zod's isPlainObject). The other prototypes are not modeled. */
       if (i == 0) scr_dyn_fn_seed_prototype(dyn_global_ctors[i], scr_dyn_object_prototype());
+      else if (scr_dyn_builtin_prototype_hook)
+        scr_dyn_fn_seed_prototype(dyn_global_ctors[i], scr_dyn_builtin_prototype_hook(dyn_global_ctor_names[i]));
     }
     return scr_dyn_retain(dyn_global_ctors[i]);
   }

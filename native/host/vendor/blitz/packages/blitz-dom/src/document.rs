@@ -350,6 +350,9 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
+    /// [fork] Whether the embedder runs script animations (Web Animations): the document renders every frame as for
+    /// CSS ones.
+    pub script_animating: bool,
     /// [fork] Elements whose CSS animations were canceled because an ancestor had `display: none`: restyled with their
     /// animations started afresh once none has (stylo.rs `resolve_stylist`).
     pub(crate) suspended_animations: Vec<NodeId>,
@@ -550,6 +553,7 @@ impl BaseDocument {
             active_node_id: None,
             mousedown_node_id: None,
             has_active_animations: false,
+            script_animating: false,
             suspended_animations: Vec::new(),
             subdoc_is_animating: false,
             has_canvas: false,
@@ -811,6 +815,47 @@ impl BaseDocument {
         drop(mutator);
 
         self.shell_provider.request_redraw();
+    }
+
+    /// [fork] `value` for `property` as a declaration serializes it (its specified value: `0px 0px` for `translate` is
+    /// `0px`), as Web Animations' `getKeyframes()` reports a keyframe's values; None when the property is unknown or the
+    /// value does not parse.
+    pub fn serialize_declaration(&self, property: &str, value: &str) -> Option<String> {
+        use style::parser::ParserContext;
+        use style::properties::{Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId, SourcePropertyDeclaration};
+        use style::stylesheets::{CssRuleType, Origin};
+        let url = self.url.url_extra_data();
+        let context = ParserContext::new(
+            Origin::Author,
+            &url,
+            Some(CssRuleType::Style),
+            style_traits::ParsingMode::DEFAULT,
+            selectors::matching::QuirksMode::NoQuirks,
+            Default::default(),
+            None,
+            None,
+            Default::default(),
+        );
+        let id = PropertyId::parse(property, &context).ok()?;
+        let mut parsed = SourcePropertyDeclaration::default();
+        let mut parser = cssparser::Parser::new(value);
+        PropertyDeclaration::parse_into(&mut parsed, id.clone(), &context, &mut parser).ok()?;
+        let mut block = PropertyDeclarationBlock::new();
+        block.extend(parsed.drain(), Importance::Normal);
+        let mut out = String::new();
+        block.property_value_to_css(&id, &mut out).ok()?;
+        Some(out)
+    }
+
+    /// [fork] The values the embedder's script animations give `node_id` now (`ElementData::set_script_animation_style`;
+    /// none clears them): the element restyles with them at the animation origin.
+    pub fn set_script_animation_style(&mut self, node_id: NodeId, declarations: Option<&[(String, String)]>) {
+        let url = self.url.url_extra_data();
+        let node = &mut self.nodes[node_id];
+        let Some(element) = node.element_data_mut() else { return };
+        if element.set_script_animation_style(declarations, &self.guard, url) {
+            node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
     }
 
     pub fn set_style_property(&mut self, node_id: NodeId, name: &str, value: &str) {
@@ -1218,6 +1263,125 @@ impl BaseDocument {
             }
             false
         })
+    }
+
+    /// [fork] The CSS transitions and animations Stylo runs (not canceled) on `node_id` or, with `subtree`, on it and its
+    /// descendants, in tree order and, per element, transitions before animations (Web Animations' composite order):
+    /// what an embedder's `getAnimations()` answers with CSSTransition and CSSAnimation objects. Pseudo-elements'
+    /// are left out.
+    pub fn css_animations(&self, node_id: NodeId, subtree: bool) -> Vec<CssAnimationInfo> {
+        use style::animation::{AnimationState, KeyframesIterationState};
+        let state = |s: &AnimationState| match s {
+            AnimationState::Pending => CssAnimationState::Pending,
+            AnimationState::Running => CssAnimationState::Running,
+            AnimationState::Paused(progress) => CssAnimationState::Paused(*progress),
+            AnimationState::Finished => CssAnimationState::Finished,
+            AnimationState::Canceled => CssAnimationState::Canceled,
+        };
+        let sets = self.animations.sets.read();
+        let mut found: Vec<(NodeId, Vec<CssAnimationInfo>)> = Vec::new();
+        for (key, set) in sets.iter() {
+            if key.pseudo_element.is_some() {
+                continue;
+            }
+            let node = NodeId::from_u64(key.node.0 as u64);
+            let mut at = Some(node);
+            let mut inside = false;
+            while let Some(id) = at {
+                if id == node_id {
+                    inside = true;
+                    break;
+                }
+                if !subtree {
+                    break;
+                }
+                at = self.nodes.get(id).and_then(|n| n.parent);
+            }
+            if !inside {
+                continue;
+            }
+            let mut infos = Vec::new();
+            for (index, t) in set.transitions.iter().enumerate().filter(|(_, t)| t.state != AnimationState::Canceled) {
+                let (from, to, easing) = t.property_animation.css_from_to();
+                let property = t.property_animation.property_id().name().to_string();
+                infos.push(CssAnimationInfo {
+                    node,
+                    transition: true,
+                    index,
+                    keyframes: vec![(0.0, easing.clone(), vec![(property.clone(), from)]), (1.0, "linear".into(), vec![(property.clone(), to)])],
+                    name: property,
+                    start: t.start_time,
+                    delay: t.delay,
+                    duration: t.property_animation.duration,
+                    iterations: 1.0,
+                    state: state(&t.state),
+                    easing,
+                });
+            }
+            for (index, a) in set.animations.iter().enumerate().filter(|(_, a)| a.state != AnimationState::Canceled) {
+                let iterations = match &a.iteration_state {
+                    KeyframesIterationState::Infinite(_) => f64::INFINITY,
+                    KeyframesIterationState::Finite(_, max) => *max,
+                };
+                infos.push(CssAnimationInfo {
+                    node,
+                    transition: false,
+                    index,
+                    name: a.name.to_string(),
+                    start: a.started_at,
+                    delay: a.delay,
+                    duration: a.duration,
+                    iterations,
+                    state: state(&a.state),
+                    keyframes: a.css_keyframes(),
+                    easing: "linear".into(),
+                });
+            }
+            found.push((node, infos));
+        }
+        drop(sets);
+        // Tree order (a document position walk would be the exact one; ids follow creation, close enough for one list).
+        found.sort_by_key(|(node, _)| self.tree_order_key(*node));
+        found.into_iter().flat_map(|(_, infos)| infos).collect()
+    }
+
+    /// A node's place in tree order: the indices of it and its ancestors among their siblings, root first.
+    fn tree_order_key(&self, node_id: NodeId) -> Vec<usize> {
+        let mut key = Vec::new();
+        let mut at = node_id;
+        while let Some(parent) = self.nodes.get(at).and_then(|n| n.parent) {
+            key.push(self.nodes[parent].children.iter().position(|c| *c == at).unwrap_or(0));
+            at = parent;
+        }
+        key.reverse();
+        key
+    }
+
+    /// [fork] Cancels the CSS transition of `name` (a property) or the CSS animation of that `animation-name` on
+    /// `node_id` (Web Animations' `cancel()` on a CSSTransition or CSSAnimation): its effect ends now and the element
+    /// restyles without it.
+    pub fn cancel_css_animation(&mut self, node_id: NodeId, transition: bool, name: &str) {
+        use style::animation::{AnimationSetKey, AnimationState};
+        let key = AnimationSetKey::new_for_non_pseudo(style::dom::OpaqueNode(node_id.as_u64() as usize));
+        let mut sets = self.animations.sets.write();
+        let Some(set) = sets.get_mut(&key) else { return };
+        let mut changed = false;
+        if transition {
+            for t in set.transitions.iter_mut().filter(|t| t.state != AnimationState::Canceled && t.property_animation.property_id().name() == name) {
+                t.state = AnimationState::Canceled;
+                changed = true;
+            }
+        } else {
+            for a in set.animations.iter_mut().filter(|a| a.state != AnimationState::Canceled && &*a.name == name) {
+                a.state = AnimationState::Canceled;
+                changed = true;
+            }
+        }
+        if changed {
+            set.dirty = true;
+            drop(sets);
+            self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
     }
 
     /// [fork] Repaints `id` at the next paint though nothing of its style or layout changed: an embedder's content in
@@ -2411,6 +2575,13 @@ impl BaseDocument {
             .and_then(|el| el.sub_doc_data_mut())
     }
 
+    /// [fork] Whether a CSS animation or transition runs (as of the last resolve): a host that repaints only on change
+    /// still repaints every frame while one does. [`is_animating`](Self::is_animating) also answers true for any
+    /// document with a canvas, which would repaint a static page every frame.
+    pub fn css_animating(&self) -> bool {
+        self.has_active_animations
+    }
+
     pub fn is_animating(&self) -> bool {
         #[cfg(feature = "custom-widget")]
         let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
@@ -2424,6 +2595,7 @@ impl BaseDocument {
 
         self.has_canvas
             | self.has_active_animations
+            | self.script_animating
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
@@ -3395,6 +3567,29 @@ mod hover_invalidation_tests {
         )
     }
 
+    /// [fork] An author stylesheet added while an element holds a state-only snapshot (the pointer moved onto it since
+    /// the last restyle). Stylo's stylesheet invalidation reads the snapshot's old classes and id, and a state-only
+    /// snapshot keeps no attributes: it panicked (`Option::unwrap()` on `None`, stylo servo/selector_parser.rs) and the
+    /// app aborted, as Monaco's peek view did when it added its styles.
+    #[test]
+    fn stylesheet_added_over_a_state_only_snapshot() {
+        let (mut doc, div, span) = make_doc();
+        let initial_bg = bg_color(&doc, div);
+        let initial_color = text_color(&doc, span);
+        doc.set_hover_to(10.0, 10.0);
+        assert!(doc.nodes[div].is_hovered());
+        let body = doc.nodes[div].parent.unwrap();
+        let mut mutator = doc.mutate();
+        let style = mutator.create_element(qual_name!("style"), vec![]);
+        let css = mutator.create_text_node(".late { color: rgb(0, 0, 255); } #late { color: rgb(0, 0, 254); }");
+        mutator.append_children(style, &[css]);
+        mutator.append_children(body, &[style]);
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_ne!(bg_color(&doc, div), initial_bg, "the hover rule applies to the div");
+        assert_ne!(text_color(&doc, span), initial_color, "the hover rule applies to the span");
+    }
+
     #[test]
     fn hover_styles_apply_and_clear() {
         let (mut doc, div, span) = make_doc();
@@ -3773,4 +3968,37 @@ mod font_face_override_tests {
              not the font file's internal `name` table entry",
         );
     }
+}
+
+/// [fork] A CSS transition's or animation's state, as Stylo holds it (`BaseDocument::css_animations`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssAnimationState {
+    Pending,
+    Running,
+    /// Paused at this progress (0 to 1).
+    Paused(f64),
+    Finished,
+    Canceled,
+}
+
+/// [fork] A CSS transition or animation Stylo runs on an element (`BaseDocument::css_animations`). Times are seconds on
+/// the document's animation clock.
+#[derive(Clone, Debug)]
+pub struct CssAnimationInfo {
+    pub node: NodeId,
+    /// A CSS transition (`name` is its property's), else a CSS animation (`name` is its `animation-name`).
+    pub transition: bool,
+    /// Its place among the element's transitions or animations.
+    pub index: usize,
+    pub name: String,
+    /// When its active interval starts (its delay included), its delay and one iteration's duration.
+    pub start: f64,
+    pub delay: f64,
+    pub duration: f64,
+    pub iterations: f64,
+    pub state: CssAnimationState,
+    /// Each keyframe's offset, timing function and (property, value) pairs, serialized.
+    pub keyframes: Vec<(f64, String, Vec<(String, String)>)>,
+    /// A transition's timing function (an animation's are its keyframes').
+    pub easing: String,
 }

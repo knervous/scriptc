@@ -15,11 +15,14 @@ bool scr_dyn_native_needs_open(const ScrDyn *value) {
 }
 
 /* dyn.opened: the iterator a class instance's own [Symbol.iterator] returned, standing as an iterable for a native
- * consumer. LLVM's consumers (destructuring's dynIterN, new Map / new Set / WeakMap seeds) take arrays, strings,
- * typed arrays, typed capsules and host values, not a stepped iterator object, so this refuses loudly (a catchable
- * SC2020 Error) rather than read the iterator wrongly. NULL with the error pending. */
+ * consumer. A compiled generator (`*[Symbol.iterator]()`) and a built-in iterator are iterables themselves. LLVM's
+ * consumers (destructuring's dynIterN, new Map / new Set / WeakMap seeds) take no other iterator object, so this
+ * refuses the rest loudly (a catchable SC2020 Error) rather than read the iterator wrongly. NULL with the error
+ * pending. */
 ScrDyn *scr_dyn_native_opened(const ScrDyn *iterator) {
-  (void)iterator;
+  if (iterator && (scr_dyn_iterates_by_protocol(iterator) ||
+                   (iterator->kind == SCR_DYN_HANDLE && iterator->v.handle.tag == SCR_DYNH_ITERATOR)))
+    return scr_dyn_retain((ScrDyn *)iterator);
   static const char message[] = "a class instance iterated by a native consumer (array destructuring, new Map / new Set) has no LLVM lowering yet";
   scr_throw_error_msg_code(SCR_ERR_ERROR, message, sizeof message - 1, "SC2020");
   return NULL;

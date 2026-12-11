@@ -1,6 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /** Shared frontend orchestration. Hosts supply a program loader so Node
  * and native callers use the same npm selection, preflight and lowering. */
+import { join } from "node:path";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import type { SrcLoc } from "../ir/ir.js";
 import type { NpmStaticStatus } from "../coverage/report.js";
@@ -9,12 +10,13 @@ import { entryContractFacts, type ContractFacts } from "./lib-contract.js";
 import { canonicalBuiltinModule, checkPreflight, isNodeTypesPath, locOf, requiresOf, resolveImport, resolveNpmImport, type LoadResult } from "./program.js";
 import { clearNpmStaticOrigins, noteNpmStaticOrigin, npmStaticIneligibleReason, npmStaticOffenders, npmStaticPackageOfPath, setNpmStaticFallbacks } from "./npm-static.js";
 import { clearResolveCaches, resolveBareModule, resolveRelativeModule } from "./resolve.js";
+import { trackedAccessibleEntries, trackedReadFile } from "./input-tracker.js";
 import { isJsSourceFileName } from "./tsc-codes.js";
 import { isRelativeSpecifier, packageNameOfSpecifier } from "./workspace-registry.js";
 import { lowerToIr, type LowerOptions, type LowerResult } from "./lowering/lowerer.js";
 import type { FrontendServices } from "./services.js";
 import { isCallExpression, isImportDeclaration, isExportDeclaration, isStringLiteral, isStringLiteralLike, SyntaxKind, walkPreorder } from "./ts7/adapter.js";
-import { isHostModule, nativeAnyEnabled, nativePageWithoutEngine } from "./browser-target.js";
+import { isHostModule, nativeAnyEnabled, nativePageWithoutEngine, pageWorkerRoots } from "./browser-target.js";
 
 export interface ProgramLoadOptions {
   npmStatic?: readonly string[];
@@ -93,7 +95,10 @@ type ProgramFile = LoadResult["moduleOrder"][number];
  * reached only through a literal `import()` (a page script a host loads when its page opens), with their own imports.
  * The evaluation order alone left those out, and the packages they import went unjudged. */
 function reachedModules(load: LoadResult): ProgramFile[] {
-  const files: ProgramFile[] = [...load.moduleOrder, load.entry];
+  // A worker piece that holds several page workers (CompileBaseOptions.pageWorkers) runs each one's module graph: the
+  // packages they import are the program's as much as the entry's.
+  const workers = pageWorkerRoots().map((file) => load.program.getSourceFile(file)).filter((sf): sf is ProgramFile => sf !== undefined);
+  const files: ProgramFile[] = [...load.moduleOrder, load.entry, ...workers];
   const seen = new Set(files);
   for (let i = 0; i < files.length; i++) {
     const sf = files[i]!;
@@ -128,6 +133,8 @@ function detectAutoPackages(
   // monorepo's packages/*/node_modules, unreachable from the entry's own
   // walk-up) answers "no runtime JS" for perfectly ordinary installs.
   const seen = new Map<string, { typesFile: string; fromFile: string }>();
+  const installs = new Map<string, Map<string, string[]>>();
+
   // "deps": auto's closure over the opted-in packages' own edges (their files are program modules now), for a build
   // with no engine to serve a package it does not compile.
   for (const sf of mode === "lib" ? [...load.moduleOrder, load.entry] : reachedModules(load)) {
@@ -179,6 +186,17 @@ function detectAutoPackages(
         if (mode === "auto") continue;
         const js = resolveBareModule(sf.fileName, spec, "js-only");
         if (js === null || judged!.has(js.packageName)) continue;
+        // A page with no engine compiles a package with no declarations at all (a CommonJS dependency such as React
+        // DOM's scheduler) as untyped JavaScript, by the same bar as the rest. One whose import resolves outside
+        // node_modules (a typed port the tsconfig maps) is program source already.
+        if (nativePageWithoutEngine()) {
+          if (resolveBareModule(sf.fileName, spec) !== null) continue;
+          if (!seen.has(js.packageName)) {
+            seen.set(js.packageName, { typesFile: js.typesFile, fromFile: sf.fileName });
+            sites?.set(js.packageName, loc);
+          }
+          continue;
+        }
         judged!.add(js.packageName);
         sites!.set(js.packageName, loc);
         statuses.push({ package: js.packageName, status: "fallback", detail: "it ships no own .d.ts declaration surface" });
@@ -195,7 +213,7 @@ function detectAutoPackages(
   for (const [pkg, { typesFile, fromFile }] of seen) {
     judged?.add(pkg);
     const jsEntry = resolveBareModule(fromFile, pkg, "js-only");
-    const reason = npmStaticIneligibleReason(
+    const reason = (nativePageWithoutEngine() ? duplicateInstallReason(pkg, jsEntry?.typesFile ?? typesFile, installs) : null) ?? npmStaticIneligibleReason(
       pkg,
       typesFile,
       jsEntry !== null && isJsSourceFileName(jsEntry.typesFile) ? jsEntry.typesFile : null,
@@ -206,6 +224,46 @@ function detectAutoPackages(
     } else statuses.push({ package: pkg, status: "fallback", detail: mode === "lib" ? reason : `auto: ${reason}` });
   }
   return chosen;
+}
+
+/** Why a package installed in two folders at one version keeps out of the program: the checker reads the copies'
+ * identical declarations as one package (TypeScript's redirect of a duplicate package), while each copy's JavaScript is
+ * its own module with its own classes, so one copy's code would be typed by the other's. The copies looked at: the
+ * package at the top of the app's node_modules and inside each package there (npm's nesting). Null otherwise. */
+export function duplicateInstallReason(pkg: string, file: string, installs: Map<string, Map<string, string[]>>): string | null {
+  const top = /^(.*?[\\/]node_modules)[\\/]/.exec(file)?.[1];
+  if (top === undefined) return null;
+  // Every package nested one level down, by name: listed once per node_modules folder.
+  let nested = installs.get(top);
+  if (nested === undefined) {
+    installs.set(top, nested = new Map());
+    // Tracked: which copies there are decides whether the package compiles in, so an install that adds or removes one is
+    // another build (the executable cache's frontend inputs).
+    const list = (dir: string): string[] => trackedAccessibleEntries(dir)?.directories ?? [];
+    const names = (dir: string): string[] => list(dir).flatMap((e) => e.startsWith(".") ? [] : e.startsWith("@") ? list(join(dir, e)).map((s) => `${e}/${s}`) : [e]);
+    for (const owner of names(top)) {
+      for (const name of names(join(top, owner, "node_modules"))) nested.set(name, [...(nested.get(name) ?? []), join(top, owner, "node_modules", name)]);
+    }
+  }
+  const versionAt = (root: string): string | null => {
+    try {
+      const text = trackedReadFile(join(root, "package.json"));
+      if (text === null) return null;
+      const manifest = JSON.parse(text) as { name?: unknown; version?: unknown };
+      return manifest.name === pkg && typeof manifest.version === "string" ? manifest.version : null;
+    } catch {
+      return null;
+    }
+  };
+  const byVersion = new Map<string, string[]>();
+  for (const root of [join(top, pkg), ...(nested.get(pkg) ?? [])]) {
+    const version = versionAt(root);
+    if (version !== null) byVersion.set(version, [...(byVersion.get(version) ?? []), root]);
+  }
+  for (const [version, at] of byVersion) {
+    if (at.length > 1) return `it is installed twice at ${version} (${at.map((r) => r.slice(top.length + 1)).sort().join(", ")}), and the checker reads both copies' declarations as one package`;
+  }
+  return null;
 }
 
 /** The installed package a file belongs to, by its path. */
@@ -471,7 +529,11 @@ function loadFrontend(
       const probe = loadProgram(entryPath, { npmStatic: [p], externalTypes });
       const probeDiags = checkPreflight(probe);
       probe.dispose();
-      if (probeDiags.some((d) => d.code === "SC0001")) dropWithNote(p);
+      if (probeDiags.some((d) => d.code === "SC0001")) {
+        // SCRIPTC_DEBUG_NPM_STATIC=1: the type errors that sent the package to the island.
+        if (process.env.SCRIPTC_DEBUG_NPM_STATIC) for (const d of probeDiags.filter((d) => d.code === "SC0001").slice(0, 3)) process.stderr.write(`npm-static: ${p} breaks the program's types: ${d.message.slice(0, 300)}${d.loc?.file ? ` at ${d.loc.file}:${d.loc.start}` : ""}\n`);
+        dropWithNote(p);
+      }
     }
     load.dispose();
     load = loadProgram(entryPath, { npmStatic: [...effective], externalTypes });

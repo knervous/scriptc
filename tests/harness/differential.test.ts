@@ -2,7 +2,8 @@
  * native binary; stdout AND stderr must match byte-for-byte and exit codes
  * must agree (stderr only for exit-0 programs: the uncaught-throw report
  * format is a documented divergence, so `// @exit:` programs keep the
- * historical stdout-only contract).
+ * historical stdout-only contract; the value after "Uncaught " is what
+ * Node's report prints, tests/harness/uncaught-report.test.ts).
  * No golden files — Node IS the expected output, so tests can't drift.
  *
  * SCRIPTC_SAN=1 re-runs every program built with ASan + the runtime RC audit,

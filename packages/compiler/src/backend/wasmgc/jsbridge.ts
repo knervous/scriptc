@@ -198,6 +198,8 @@ export function jsBridge(ctx: JsBridgeContext) {
       case "promise": return ctx.promiseToJs(ctx.expr(value), t.inner);
       case "generator": if (ctx.valueToJs) return ctx.valueToJs(ctx.expr(value), t); return ctx.unsupported("marshalling generator to JavaScript", loc);
       case "bytes": if (ctx.valueToJs) return ctx.valueToJs(ctx.expr(value), t); return ctx.unsupported("marshalling bytes to JavaScript", loc);
+      // Engine dyn: a class value by reference, as the page function standing for it (identity kept), which unwraps back to it.
+      case "classval": if (ctx.engineDyn && ctx.valueToJs) return ctx.valueToJs(ctx.expr(value), t); return ctx.unsupported("marshalling classval to JavaScript", loc);
       // Engine dyn: compiled instances (caught errors, class objects) cross by reference.
       case "object": case "caught": case "map": case "set": if (t.kind === "map" || t.kind === "set") ctx.dynRef?.(t); if (ctx.browser) return t.kind === "object" && ctx.valueToJs ? ctx.valueToJs(ctx.expr(value), t) : ctx.externConvertAny(ctx.expr(value)); return ctx.unsupported(`marshalling ${t.kind} to JavaScript`, loc);
       default: return ctx.unsupported(`marshalling ${t.kind} to JavaScript`, loc);

@@ -89,15 +89,36 @@ export function decideFunctions(runs: readonly FunctionCounts[], share = HOT_SHA
   return [...all.values()].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.text < b.text ? -1 : 1));
 }
 
+/** A function the compiler wrote: a class helper, a method as a value, a namespace object. */
+const helper = (f: IrFunction): boolean => !fromSource(f) && f.name !== "%main" && !f.name.startsWith("%init.");
+
+/** The helpers that a hot function calls, itself or through other helpers: every name in their IR counts. */
+function helpersOf(mod: IrModule, hot: readonly IrFunction[]): Set<string> {
+  const helpers = new Map(mod.functions.filter(helper).map((f) => [f.name, f])), reached = new Set<string>(), pending = [...hot];
+  const walk = (value: unknown): void => {
+    if (typeof value === "string") {
+      const f = helpers.get(value);
+      if (f !== undefined && !reached.has(value)) { reached.add(value); pending.push(f); }
+    } else if (value !== null && typeof value === "object") for (const key in value) if (key !== "loc") walk((value as Record<string, unknown>)[key]);
+  };
+  for (let f = pending.pop(); f !== undefined; f = pending.pop()) walk(f);
+  return reached;
+}
+
 /** The IR functions to compile for size: the profile knows their source function and it is not hot. `small`: those it does
- * not know, too. */
+ * not know, too, and the helpers no hot function calls. */
 export function coldFunctions(mod: IrModule, profile: readonly FunctionDecision[], textOf: (file: string) => string | undefined, relative: (file: string) => string, small = false): Set<string> {
   const hot = new Map(profile.map((f) => [idKey(f), f.hot === true])), known = sourceFunctions(mod, textOf, relative);
-  return new Set(mod.functions.filter((f) => {
+  const cold = new Set(mod.functions.filter((f) => {
     if (!fromSource(f)) return false;
     const id = known.get(at(f.loc));
     return (id === undefined ? undefined : hot.get(idKey(id))) === undefined ? small : !hot.get(idKey(id!));
   }).map((f) => f.name));
+  if (small) {
+    const warm = helpersOf(mod, mod.functions.filter((f) => fromSource(f) && !cold.has(f.name)));
+    for (const f of mod.functions) if (helper(f) && !warm.has(f.name)) cold.add(f.name);
+  }
+  return cold;
 }
 
 /** Writes what some runs showed into the `functions` of <out>/profile.json (project-gen's profile, or a new one with nothing

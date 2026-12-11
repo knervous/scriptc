@@ -1,8 +1,8 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, F64, NULL_T, STRING, SYMBOL_T, UNDEFINED_T, arrayOf, type IrType, type IrExpr, type IrLibFn, type IrStmt, type SrcLoc } from "../../ir/ir.js";
+import { BOOL, DYN, F64, NULL_T, STRING, SYMBOL_T, UNDEFINED_T, arrayOf, canBoxFuncIntoDyn, type IrType, type IrExpr, type IrLibFn, type IrStmt, type SrcLoc } from "../../ir/ir.js";
 import { strLit, varRef } from "../../ir/build.js";
-import { nativeAnyEnabled, nativePageWithoutEngine } from "../browser-target.js";
+import { llvmLaneTarget, nativeAnyEnabled, nativePageWithoutEngine } from "../browser-target.js";
 import { isJsSourceFile } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
 import { lowerArrayFromValue } from "./lower-containers.js";
@@ -174,6 +174,50 @@ export function pathModuleValue(lowerer: Lowerer, module: string, loc: SrcLoc): 
   add("posix", moduleValue(lowerer, "path/posix", loc));
   add("win32", moduleValue(lowerer, "path/win32", loc));
   return { kind: "dynObjLit", fields, type: DYN, loc };
+}
+
+/** A builtin module as an untyped value: its exports object (`import os from "node:os"`, `require("node:path")`), or
+ * an ES module namespace over it (`import * as path from "node:path"` stored, passed, spread, its keys listed, its members
+ * read by name). Each is one plain object per module (process.builtinObject: built once and kept, so every use is the
+ * same object), holding each member the module has a value form for: its functions as closures over the native calls and
+ * its constants. The exports object keeps the module's order, and `path`'s `posix` and `win32` are the families' own
+ * exports objects (on posix `require("node:path").posix` is the object itself); the namespace has the export names in
+ * code-unit order and `default`, the exports object. `path` is the target platform's family, as in Node. Null for a
+ * module with no member table (the value then converts as it did). */
+export function builtinNamespaceValue(lowerer: Lowerer, specifier: string, form: "exports" | "namespace", loc: SrcLoc): IrExpr | null {
+  const module = specifier === "path" ? builtinModuleConstOf(lowerer, "path", "sep") === "\\" ? "path/win32" : "path/posix" : specifier;
+  // Each member with a value an untyped value can hold (a function whose parameters and result cross, a constant).
+  const values = new Map<string, () => IrExpr>();
+  for (const member of Object.keys(BUILTIN_MODULE_FNS[module] ?? {})) {
+    const callable = lowerer.lowerBuiltinCallableValue({ module, member }, loc);
+    if (callable && (callable.type.kind !== "func" || canBoxFuncIntoDyn(callable.type, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id)))) {
+      values.set(member, () => lowerer.lowerBuiltinCallableValue({ module, member }, loc)!);
+    }
+  }
+  for (const member of Object.keys(BUILTIN_MODULE_CONSTS[module] ?? {})) {
+    const value = builtinModuleConstOf(lowerer, module, member);
+    if (value !== undefined) values.set(member, () => builtinConstLit(value, loc));
+  }
+  if (module.startsWith("path/")) for (const family of ["posix", "win32"]) values.set(family, () => builtinNamespaceValue(lowerer, `path/${family}`, "exports", loc)!);
+  if (values.size === 0) return null;
+  if (form === "namespace") values.set("default", () => builtinNamespaceValue(lowerer, specifier, "exports", loc)!);
+  const keys = form === "exports" ? [...values.keys()] : [...values.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Ids of their own: process.builtinModule's lazy handles (getBuiltinModule's values) share the registry.
+  const id = `${module}#${form}`;
+  const name = `%builtin.module.${form}.${module}`;
+  if (!lowerer.builtinCallableValueFns.has(name)) {
+    lowerer.builtinCallableValueFns.set(name, name);
+    const key = varRef("key", STRING, loc);
+    const body: IrStmt[] = [...values].map(([member, value]): IrStmt => ({ kind: "if",
+      cond: { kind: "strEq", negated: false, left: key, right: strLit(member, loc), type: BOOL, loc },
+      then: [{ kind: "return", value: box(value()), loc }], else_: null, loc }));
+    body.push({ kind: "return", value: { kind: "libCall", fn: "process.builtinUnsupported", args: [strLit(module, loc), key], type: DYN, loc }, loc });
+    lowerer.liftedFns.push({ name, params: [{ localId: "key", name: "key", type: STRING }], returnType: DYN,
+      locals: [{ id: "key", name: "key", type: STRING, mutable: false }], body, loc });
+  }
+  const getter: IrExpr = box({ kind: "closure", fnName: name, captures: [], type: { kind: "func", params: [STRING], ret: DYN }, loc });
+  return { kind: "libCall", fn: "process.builtinObject", args: [strLit(id, loc), getter,
+    { kind: "arrayLit", elems: keys.map((member) => strLit(member, loc)), type: arrayOf(STRING), loc }], type: DYN, loc };
 }
 
 export function utilTypesModuleValue(lowerer: Lowerer, loc: SrcLoc): IrExpr {
@@ -487,7 +531,10 @@ export function ensurePrimitiveCtorValues(lowerer: Lowerer, loc: SrcLoc): void {
     if (lowerer.liftedFns.some((fn) => fn.name === fnName)) continue;
     let value: IrExpr;
     if (name === "Function") {
-      value = statics([], [], "Function", arrayVaryingFn(lowerer, "%builtin.Function.ctor", nodeThrowExpr(1, "", "The Function constructor (code from source text) is not supported", DYN, loc), "Function", loc));
+      // On the LLVM lane Function.prototype is the runtime's (scr_dyn_function_prototype), the one every function's chain
+      // links to (mimic-function reads its toString descriptor when it loads). WasmGC has no such object.
+      const prototype: IrExpr[] = llvmLaneTarget() ? [{ kind: "libCall", fn: "dyn.functionPrototype", args: [], type: DYN, loc }] : [];
+      value = statics(prototype.length > 0 ? ["prototype"] : [], prototype, "Function", arrayVaryingFn(lowerer, "%builtin.Function.ctor", nodeThrowExpr(1, "", "The Function constructor (code from source text) is not supported", DYN, loc), "Function", loc));
     } else {
       const ctor: IrExpr = { kind: "dynFrom", value: primitiveCtorClosure(lowerer, name, loc, true), fnName: name, type: DYN, loc };
       if (name === "Number") {
@@ -535,6 +582,18 @@ export function ensurePrimitiveCtorValues(lowerer: Lowerer, loc: SrcLoc): void {
         })();
         value = statics(["fromCharCode", "fromCodePoint", "raw"], [lowerStringCodesValue(lowerer, "fromCharCode", loc), lowerStringCodesValue(lowerer, "fromCodePoint", loc), raw], "String", ctor);
       } else value = ctor;
+    }
+    // String, Number and Boolean on the LLVM lane: the constructor's `prototype` is the wrapper unit's prototype object
+    // (scr_js_wrapper.c: its `constructor` and methods, which a wrapper's chain ends at), seeded once the value is built.
+    // Without it `String.prototype` read as undefined.
+    if (llvmLaneTarget() && (name === "String" || name === "Number" || name === "Boolean")) {
+      const built = `%builtin.${name}.ctorBuilt`;
+      lowerer.liftedFns.push({ name: fnName, params: [], returnType: DYN, locals: [{ id: built, name: built, type: DYN, mutable: false }], loc, body: [
+        { kind: "varDecl", localId: built, init: value, loc },
+        { kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.builtinPrototype", args: [strLit(name, loc), varRef(built, DYN, loc)], type: DYN, loc }, loc },
+        { kind: "return", value: varRef(built, DYN, loc), loc },
+      ] });
+      continue;
     }
     lowerer.liftedFns.push({ name: fnName, params: [], returnType: DYN, locals: [], body: [{ kind: "return", value, loc }], loc });
   }

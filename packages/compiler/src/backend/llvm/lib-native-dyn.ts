@@ -4,11 +4,13 @@
  * TYPED_REF capsules, records as ordinary dyn object copies, and host values as JSVAL nodes. The runtime half is
  * scr_dyn_native.c (and scr_dyn_native_symbol.c). */
 import { classRefTest, numberedClassOfKey } from "./class-capsules.js";
+import { constructorTable } from "./constructor-table.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import type { LibCallExpr, LlValue, LlvmEmitterContext } from "./expr-context.js";
 import { InternalCompilerError } from "../../errors.js";
 import { DYN, STRING, type IrExpr } from "../../ir/ir.js";
 import { DYN_KIND } from "./dyn.js";
+import { emitBorrowedInput } from "./borrowed-inputs.js";
 import { emitDateTimeArg } from "./lib-dispatch.js";
 import { LlvmUnsupportedError } from "./unsupported.js";
 
@@ -47,6 +49,8 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
     }
     // A number slot holding JS's undefined: the reserved undefined NaN an out-of-range typed-array read answers
     // (expr-bytes.ts UNDEF_NAN, WasmGC's UNDEF_NAN_BITS).
+    case "num.undefined":
+      return { name: UNDEF_NAN, type: e.type };
     case "num.isUndefined": {
       const value = host.emitExpr(e.args[0]!);
       const bits = host.B.tmp(), is = host.B.tmp();
@@ -74,6 +78,29 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       const numbered = e.args[1]!.kind === "strLit" ? numberedClassOfKey(host, e.args[1]!.value) : null;
       if (numbered === null) return { name: "false", type: e.type };
       return { name: classRefTest(host, host.B, host.emitReadReceiver(e.args[0]!).name, numbered, false), type: e.type };
+    }
+    // A declared field by its name, in the field table of the instance's class (class-capsules.ts renderClassCapsules).
+    case "dyn.classFieldGet":
+    case "dyn.classFieldHas":
+    case "dyn.classFieldSet": {
+      const [fn, type] = e.fn === "dyn.classFieldGet" ? ["scr_class_field_get", "ptr"] : e.fn === "dyn.classFieldHas" ? ["scr_class_field_has", "zeroext i1"] : ["scr_class_field_set", "double"];
+      const args = e.args.map((a) => host.emitExpr(a).name), result = host.B.tmp();
+      host.declare(`declare ${type} @${fn}(${[...args, ""].map(() => "ptr").join(", ")})`);
+      host.B.line(`${result} = call ${type} @${fn}(${[...args, "@sc_class_fields"].map((a) => `ptr ${a}`).join(", ")})`);
+      const value = { name: result, type: e.type };
+      return e.fn === "dyn.classFieldGet" ? host.own(value) : value;
+    }
+    // `new` of a class value the program's table has (constructor-table.ts).
+    case "dyn.constructorTabled":
+    case "dyn.constructTabled": {
+      const tests = e.fn === "dyn.constructorTabled", fn = tests ? "scr_class_constructs" : "scr_class_construct", type = tests ? "zeroext i1" : "ptr";
+      const args = [...e.args.map((a) => host.emitExpr(a).name), constructorTable(host)], result = host.B.tmp();
+      host.declare(`declare ${type} @${fn}(${args.map(() => "ptr").join(", ")})`);
+      host.B.line(`${result} = call ${type} @${fn}(${args.map((a) => `ptr ${a}`).join(", ")})`);
+      if (tests) return { name: result, type: e.type };
+      const made = host.own({ name: result, type: e.type });
+      host.emitPendingCheck();
+      return made;
     }
     // Whether a dyn value is a compiled class instance, or a class value. Every other value is its own property bag, and
     // the class property dispatch reads it directly, so both tests are exact: a live view of a compiled array is a
@@ -136,6 +163,25 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       B.line(`${set} = icmp ne i8 ${flag}, 0`);
       B.line(`${cold} = call i1 @llvm.expect.i1(i1 ${set}, i1 false)`);
       return { name: cold, type: e.type };
+    }
+    // Advanced whenever a member of a marked prototype view changes (scr_dyn_guard_prototype): a guarded member compares it
+    // with the epoch at which it last found itself unreplaced (redefined-members.ts).
+    case "dyn.prototypeEpoch": {
+      const epoch = host.B.tmp();
+      host.declare("@scr_dyn_prototype_epoch = external dso_local global double");
+      host.B.line(`${epoch} = load double, ptr @scr_dyn_prototype_epoch`);
+      return { name: epoch, type: e.type };
+    }
+    case "dyn.guardAsked": {
+      host.declare("declare void @scr_dyn_guard_asked()");
+      host.B.line("call void @scr_dyn_guard_asked()");
+      return { name: "", type: e.type };
+    }
+    case "dyn.guardPrototype": {
+      const view = host.emitExpr(e.args[0]!);
+      host.declare("declare void @scr_dyn_guard_prototype(ptr)");
+      host.B.line(`call void @scr_dyn_guard_prototype(ptr ${view.name})`);
+      return { name: "", type: e.type };
     }
     // WasmGC's flag for a redefined configurable property: true keeps the bag read on every path.
     case "dyn.definedChanged": {
@@ -371,8 +417,9 @@ const DATE_GETTERS: Record<string, string> = {
 
 /** The browser frontend's host-backed Date members (date.hostNum / date.hostStr: the page's own Date there). The
  * members are the runtime's own date functions over the Date's time value (an f64; a Date object's ScrDate.ms): the getters,
- * getTime / valueOf, getTimezoneOffset, Date.UTC, toISOString, toJSON and toString / toDateString / toTimeString. The setters (a time value has no identity
- * to mutate) and the locale and display formatters (no runtime formatter) have no lowering. */
+ * getTime / valueOf, getTimezoneOffset, Date.UTC, toISOString, toJSON and toString / toDateString / toTimeString, and the
+ * setters on a Date object (its ScrDate.ms rewritten; a time-value local has no identity to mutate, so a setter on one
+ * has no lowering). The locale and display formatters (no runtime formatter) have none either. */
 function emitDateHost(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
   const B = host.B;
   const methodArg = e.args[0];
@@ -389,6 +436,37 @@ function emitDateHost(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     const parts = e.args.slice(1).map((arg) => host.emitExpr(arg).name);
     const defaults = ["0.0", "0.0", "1.0", "0.0", "0.0", "0.0", "0.0"];
     return { name: call("scr_date_utc", defaults.map((d, i) => parts[i] ?? d), "double"), type: e.type };
+  }
+  // A setter on a Date object: the runtime's scr_date_set_fields (SCR_DATE_SET_* codes, | 8 for the UTC forms) over its
+  // time value, stored back into the object; setTime TimeClips its argument. The new time value is the call's result.
+  const setter = /^set(UTC)?(Milliseconds|Seconds|Minutes|Hours|Date|Month|FullYear)$/.exec(method);
+  if (setter !== null || method === "setTime") {
+    const receiver = e.args[1]!;
+    // A time value with no object: a temporary's setter answers the new value with nothing to store; a local's would
+    // have to rewrite the local, which this call cannot reach.
+    const timeOnly = receiver.kind === "libCall" && receiver.fn === "date.fromTime";
+    if (timeOnly && receiver.args[0]?.kind === "varRef") throw new LlvmUnsupportedError(`${e.fn}:${method} on a time-value local`, e.loc);
+    const date = timeOnly ? undefined : emitBorrowedInput(host, receiver).name;
+    const field = date === undefined ? undefined : B.tmp();
+    let time: string;
+    if (date === undefined || field === undefined) {
+      time = emitDateTimeArg(host, receiver);
+    } else {
+      time = B.tmp();
+      B.line(`${field} = getelementptr inbounds i8, ptr ${date}, i64 8 ; ->ms`);
+      B.line(`${time} = load double, ptr ${field}`);
+    }
+    const parts = e.args.slice(2).map((arg) => host.emitExpr(arg).name);
+    let next: string;
+    if (setter === null) {
+      next = call("scr_date_new_ms", [parts[0] ?? "0x7FF8000000000000"], "double");
+    } else {
+      const codes: Record<string, number> = { Milliseconds: 0, Seconds: 1, Minutes: 2, Hours: 3, Date: 4, Month: 5, FullYear: 6 };
+      const code = codes[setter[2]!]! | (setter[1] ? 8 : 0);
+      next = call("scr_date_set_fields", [time, `${code}.0`, `${parts.length}.0`, ...[0, 1, 2, 3].map((i) => parts[i] ?? "0x7FF8000000000000")], "double");
+    }
+    if (field !== undefined) B.line(`store double ${next}, ptr ${field}`);
+    return { name: next, type: e.type };
   }
   const getter = /^get(UTC)?(FullYear|Month|Date|Day|Hours|Minutes|Seconds|Milliseconds)$/.exec(method);
   const formats: Record<string, string> = { toString: "0.0", toDateString: "1.0", toTimeString: "2.0" };

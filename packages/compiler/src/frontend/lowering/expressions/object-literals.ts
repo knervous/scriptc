@@ -22,7 +22,7 @@ import {
 import type { IrExpr, IrLocal, IrRecordShape, IrStmt, IrType, SrcLoc } from "../../../ir/ir.js";
 import { isCjsExportTableLiteral, isJsSourceFile, locOf } from "../../program.js";
 import { NARROW_FIRST } from "../surfaces.js";
-import { browserTarget, nativeDyn, nativePageWithoutEngine, sharedUnionTagsKept, tsUntyped } from "../../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, sharedUnionTagsKept, tsUntyped } from "../../browser-target.js";
 import { lowerIslandObjectLiteral } from "../lower-island.js";
 import { recordShapeMismatchDiag } from "../../../diagnostics/diagnostic.js";
 import { PoisonError, dynUndefinedExpr, neverTaintedJsType } from "../lowerer.js";
@@ -35,7 +35,7 @@ import { isConstAssertionTypeNode, isGenericCallableMemberType, jsOpenObjectType
 import { numLit, strLit, varRef } from "../../../ir/build.js";
 import { isSafeToRepeat } from "./evaluation-safety.js";
 import { tryLowerExpression } from "./try-lower-expression.js";
-import { mayBeLeftOut, untypedFieldPresent } from "../object-assign.js";
+import { mayBeUnset, untypedFieldPresent } from "../object-assign.js";
 import { fenceSymbolFieldCopy } from "../symbol-fields.js";
 import { planUnionRetag } from "../union-retag.js";
 
@@ -298,7 +298,11 @@ export function lowerDynObjectLiteral(
     if (ts.isSpreadAssignment(prop)) {
       flushFields();
       const builtin = lowerer.builtinNamespaceModuleOf(prop.expression);
-      const raw = builtin === "path" || builtin === "path/posix" || builtin === "path/win32"
+      // A builtin module's binding in native untyped code: its object (exports or namespace), as the binding reads as a value.
+      const moduleObject = isJsSourceFile(expr.getSourceFile()) && ts.isIdentifier(prop.expression) && builtin !== null && llvmLaneTarget() && nativeDyn()
+        ? lowerer.lowerExprExpecting(prop.expression, DYN) : null;
+      const raw = moduleObject ? moduleObject
+        : builtin === "path" || builtin === "path/posix" || builtin === "path/win32"
         ? pathModuleValue(lowerer, builtin === "path" ? "path/posix" : builtin, locOf(prop))
         : isJsSourceFile(expr.getSourceFile())
           ? lowerer.lowerExprExpecting(prop.expression, DYN)
@@ -1069,7 +1073,15 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
     const own = armsBase(lowerer.mapTypeOf(lowerer.typeOf(expr)));
     return own?.kind === "record" && arms.some((arm) => arm.shapeId === own.shapeId) ? own : null;
   };
-  mapped = accessorArm(mapped) ?? memberArm(mapped) ?? armsBase(mapped);
+  // experimentalTsUntyped: a literal whose keys are all computed (`{ [keys.width]: {...} }`), where a record or a map by
+  // name is expected, is the map.
+  const mapArm = (t: IrType | null): IrType | null => {
+    if (!tsUntyped() || t?.kind !== "union" || expr.properties.length === 0 ||
+      !expr.properties.every((p) => p.name && ts.isComputedPropertyName(p.name) && !ts.isStringLiteralLike(p.name.expression))) return null;
+    const maps = (lowerer.unions.get(t.unionId)?.arms ?? []).filter((arm) => arm.kind === "record" && lowerer.shapes.get(arm.shapeId)?.indexValue && lowerer.shapes.get(arm.shapeId)?.fields.length === 0);
+    return maps.length === 1 ? maps[0]! : null;
+  };
+  mapped = accessorArm(mapped) ?? mapArm(mapped) ?? memberArm(mapped) ?? armsBase(mapped);
   if (mapped === null || mapped.kind === "union" || mapped.kind === "dyn" || mapped.kind === "object" || mapped.kind === "jsval" || mapped.kind === "func") {
     const ctxUnion = mapped?.kind === "union" ? mapped : null;
     mapped = armsBase(lowerer.mapTypeOf(lowerer.typeOf(expr))) ?? mapped;
@@ -1197,7 +1209,7 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
     if (!own.tuple && !target.tuple && !own.indexValue && !target.indexValue &&
         !shapeHasAccessorSlots(own) && !shapeHasAccessorSlots(target) &&
         target.fields.every((field) => own.fields.some((candidate) => candidate.name === field.name) ||
-          field.type.kind === "union" && lowerer.armTag(field.type.unionId, UNDEFINED_T) >= 0) &&
+          field.type.kind === "union" && lowerer.armTag(field.type.unionId, UNDEFINED_T) >= 0 || mayOmitNumber(expr, field.type)) &&
         own.fields.every((field) => target.fields.some((candidate) => candidate.name === field.name))) {
       type = { kind: "record", shapeId: expected.shapeId };
     }
@@ -1814,7 +1826,7 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
                   right: { kind: "unionIsTag", unionId: f.type.unionId, tag: undefTag, negated: true, value: fRead(), type: BOOL, loc: locOf(prop) },
                   type: BOOL, loc: locOf(prop) };
               }
-              const untypedPresent = recArm.kind === "record" && contributedBefore.has(f.name) && nativePageWithoutEngine() && mayBeLeftOut(lowerer, srcNode, f.name)
+              const untypedPresent = recArm.kind === "record" && contributedBefore.has(f.name) && mayBeUnset(lowerer, srcNode, f)
                 ? untypedFieldPresent(fRead(), locOf(prop)) : null;
               if (untypedPresent) cond = { kind: "logical", op: "&&", left: cond, right: untypedPresent, type: BOOL, loc: locOf(prop) };
             } else if (
@@ -1926,11 +1938,13 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
       // narrows an optional source field into a required target slot
       // exactly like Node does. Conditional spreads don't count (their
       // empty arm defines nothing) — their own collision fences hold.
+      // On a native page a later spread's number may be missing from the data, and then this one stays.
+      const laterSpreads = new Set<string>();
       const laterNames = new Set<string>();
       for (const later of expr.properties.slice(expr.properties.indexOf(prop) + 1)) {
         if (ts.isSpreadAssignment(later)) {
           if (conditionalSpreadArms(later.expression)) continue;
-          for (const name of laterSpreadNames(lowerer, later.expression)) laterNames.add(name);
+          for (const name of laterSpreadNames(lowerer, later.expression)) (nativePageWithoutEngine() ? laterSpreads : laterNames).add(name);
           continue;
         }
         if (
@@ -1944,7 +1958,7 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
         }
       }
       for (const f of srcFieldList) {
-        if (laterNames.has(f.name)) continue;
+        if (laterNames.has(f.name) || laterSpreads.has(f.name) && (f.type.kind !== "f64" || fieldTypes.get(f.name)?.kind !== "f64")) continue;
         const targetType = fieldTypes.get(f.name);
         // A source field with NO slot on the target shape: the copy
         // DROPS it — a spread of a wider record into a narrower literal
@@ -2024,7 +2038,7 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
         }
         // The same for an optional field held untyped or as a page value, whose unset slot is plain undefined. Native pages
         // only for now: WasmGC still copies it (the known defect in unset-untyped-fields).
-        const untypedPresent = at >= 0 && !fields[at]!.drop && fields[at]!.value && srcType.kind === "record" && nativePageWithoutEngine() && mayBeLeftOut(lowerer, srcNode, f.name)
+        const untypedPresent = at >= 0 && !fields[at]!.drop && fields[at]!.value && srcType.kind === "record" && mayBeUnset(lowerer, srcNode, f)
           ? untypedFieldPresent(read, locOf(prop)) : null;
         if (untypedPresent) value = { kind: "ternary", cond: untypedPresent, then: value, else_: fields[at]!.value!, type: targetType, loc: locOf(prop) };
         if (at >= 0) fields[at] = { name: f.name, value };
@@ -2285,7 +2299,9 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
         : null;
       const absent = lowerer.wrappedUndefined(f.type, loc) ??
         (f.type.kind === "dyn" ? dynUndefinedExpr(loc) : null) ??
-        absentHandle;
+        absentHandle ??
+        // Behind an assertion a native page's literal may lack a number: it reads as undefined (missing-numbers.ts).
+        (mayOmitNumber(expr, f.type) ? { kind: "libCall", fn: "num.undefined", args: [], type: F64, loc } satisfies IrExpr : null);
       if (!absent) shapeMismatch(expr); // only optional and 'unknown' fields may be omitted
       fields.push({ name: f.name, value: absent });
     }
@@ -2295,6 +2311,14 @@ export function lowerObjectLiteral(lowerer: Lowerer, expr: ts.ObjectLiteralExpre
   const result: IrExpr = carrySources.length > 0 && nativeDyn() && !shape.tuple && !shape.indexValue
     ? { kind: "libCall", fn: "record.carry", args: [literal, ...carrySources], type, loc } : literal;
   return spreadStmts.length === 0 ? result : { kind: "seqExpr", stmts: spreadStmts, result, type, loc };
+}
+
+/** `{ id, at } as Spawn` without Spawn's required number `level`: on a native page the field holds undefined, as in JS. */
+function mayOmitNumber(literal: ts.Expression, field: IrType): boolean {
+  if (field.kind !== "f64" || !nativePageWithoutEngine()) return false;
+  let at: ts.Node | undefined = literal.parent;
+  while (at && ts.isParenthesizedExpression(at)) at = at.parent;
+  return at !== undefined && (ts.isAsExpression(at) || ts.isTypeAssertion(at));
 }
 
 /** An override asserted to a type the checker reduces to never, or to an intersection with no representation
@@ -2366,6 +2390,12 @@ function lowerUnionRecordClone(lowerer: Lowerer, expr: ts.ObjectLiteralExpressio
   const asserted = outer !== undefined && (ts.isAsExpression(outer) || ts.isTypeAssertion(outer));
   const def = lowerer.unions.get(sourceType.unionId);
   if (!def || def.arms.length < 2 || !def.arms.every((arm) => arm.kind === "record")) return null;
+  // (experimentalTsUntyped: `{ ...options, shown: true }` where `shown` is optional in a member of `options`: a copy of that
+  // member is no member of the result, whose `shown` is always there.)
+  if (tsUntyped()) {
+    const made = lowerer.mapTypeOf(lowerer.typeOf(expr)), lift = made && lowerer.widthLiftPlan(sourceType, made);
+    if (made && (!lift || lift.how === "narrow")) return null;
+  }
   const props: (ts.PropertyAssignment | ts.ShorthandPropertyAssignment)[] = [];
   const names: string[] = [];
   for (const prop of expr.properties.slice(1)) {

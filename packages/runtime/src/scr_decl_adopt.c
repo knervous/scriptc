@@ -219,12 +219,12 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
     const ScrDynTypedRecordOps *ops = (const ScrDynTypedRecordOps *)(const void *)capsule->v.typed_ref.array;
     size_t paired = 0;
     for (size_t i = 0; i < ops->count; i++) {
-      if (!ops->has(ptr, i)) continue;
-      const ScrStr *name = ops->names[i];
+      if (!scr_record_has(ops, ptr, i)) continue;
+      const ScrStr *name = scr_record_name(ops, i);
       ScrDyn *child = scr_dyn_obj_get(n, name->data, name->len);
       if (!scr_decl_adopt_follows(child)) {
         if (!list->whole || !scr_decl_adopt_identity(child)) continue;
-        if (!scr_decl_adopt_kept(list, child, ops->get(ptr, i))) {
+        if (!scr_decl_adopt_kept(list, child, scr_record_get(ops, ptr, i))) {
           if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
           return false;
         }
@@ -233,7 +233,7 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
       }
       paired++;
       ScrDynPath p = { path, name->data, 0 };
-      if (!scr_decl_adopt_walk(list, child, ops->get(ptr, i), &p, depth + 1)) {
+      if (!scr_decl_adopt_walk(list, child, scr_record_get(ops, ptr, i), &p, depth + 1)) {
         if (!(n->rc > 1 && n->rc != SIZE_MAX)) scr_dyn_release(capsule);
         return false;
       }
@@ -356,6 +356,19 @@ void scr_dyn_adopt_shared(ScrDyn *source, ScrDyn *capsule) {
  * Nothing throws here. */
 void scr_dyn_adopt_whole(ScrDyn *source, ScrDyn *capsule) {
   scr_decl_adopt_run(source, capsule, true, true);
+}
+
+void *scr_dyn_check_adopting(ScrDyn *d, const ScrDynPath *path, void *(*check)(ScrDyn *, const ScrDynPath *),
+                             ScrDyn *(*box)(void *), bool borrowed) {
+  if (d->kind != SCR_DYN_ARR && d->kind != SCR_DYN_OBJ) return check(d, path);
+  void *built = check(d, path);
+  if (scr_exc_pending()) return built;
+  ScrDyn *capsule = box(built);
+  if (borrowed) scr_dyn_retain(d);
+  scr_dyn_adopt_whole(d, capsule);
+  if (borrowed) scr_dyn_release(d);
+  scr_dyn_release(capsule);
+  return built;
 }
 
 /* Whether either adoption above can change anything for `source`: the walk

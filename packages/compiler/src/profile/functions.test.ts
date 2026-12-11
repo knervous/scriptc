@@ -45,7 +45,14 @@ describe("coldFunctions", () => {
   it("leaves a function it does not know as it is", () => expect(coldFunctions(program, [], textOf, relative).size).toBe(0));
   it("takes every function but the hot ones when the build is for size", () => {
     const hot = functions.filter((f) => f.fn === "a").map((f) => ({ ...f, hot: true as const }));
-    expect([...coldFunctions(program, hot, textOf, relative, true)]).toEqual(["b", "b.1"]);
-    expect([...coldFunctions(program, [], textOf, relative, true)]).toEqual(["a", "b", "b.1", "a%copy"]);
+    expect([...coldFunctions(program, hot, textOf, relative, true)]).toEqual(["b", "b.1", "%dyn.class.call.x"]);
+    expect([...coldFunctions(program, [], textOf, relative, true)]).toEqual(["a", "b", "b.1", "a%copy", "%dyn.class.call.x"]);
+  });
+  it("takes the helpers no hot function calls when the build is for size", () => {
+    const calls = (name: string, ...callees: string[]) => ({ name, body: callees.map((callee) => ({ kind: "exprStmt", expr: { kind: "call", callee, args: [] } })) }) as unknown as IrFunction;
+    const helpers = [calls("%dyn.class.call.1", "%dyn.class.call.2"), calls("%dyn.class.call.2", "b"), calls("%dyn.class.call.3"), calls("%init.4"), calls("%main", "%dyn.class.call.3")];
+    const hot = functions.filter((f) => f.fn === "a").map((f) => ({ ...f, hot: true as const }));
+    const a = { ...fn("a", 0), body: calls("", "%dyn.class.call.1").body } as IrFunction;
+    expect([...coldFunctions(mod([a, fn("b", second), ...helpers]), hot, textOf, relative, true)]).toEqual(["b", "%dyn.class.call.3"]);
   });
 });

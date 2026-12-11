@@ -1184,7 +1184,7 @@ pub fn static_call(builtin: &str, name: &str, args: &[Value]) -> Result<Value, S
                 return Err(type_error("WebAssembly.Module.customSections(): Argument 1 is required"));
             };
             let want = objects::to_display(want);
-            let items: Vec<Value> = custom_sections(&bytes, &want).into_iter().map(|d| values::new_bytes(values::U8, d)).collect();
+            let items: Vec<Value> = custom_sections(&bytes, &want).into_iter().map(values::new_array_buffer).collect();
             Ok(values::new_array(&items))
         }
         _ => Err(format!("{builtin}.{name} is not a function")),

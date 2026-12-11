@@ -1,4 +1,3 @@
-// @native-only: the engine lane cannot marshal a class value to JavaScript (a class's `constructor` read through dyn), before and after this dispatch
 // Dynamic access dispatched by type index (docs-draft/DESCRIPTOR_DISPATCH.md): a record's shape and a class instance's class
 // select their arm through a table. Each value below must answer as it would through the type-test chains: a subclass instance
 // takes its own class's members (the chain's exact-class arms), a sibling class and a record shape that never meet are kept

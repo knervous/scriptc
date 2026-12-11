@@ -23,6 +23,7 @@
 import * as ts from "../ts7/adapter.js";
 import { isJsSourceFile } from "../program.js";
 import type { IrType } from "../../ir/ir.js";
+import { documentedParameterDoubted } from "./js-untyped-results.js";
 
 /** Whether a slot of this type holds numbers unboxed (an f64, or a union with an f64 arm). */
 export function hasNumberArm(t: IrType, arms: (unionId: string) => readonly IrType[] | undefined): boolean {
@@ -58,6 +59,8 @@ const jsDocTyped = (node: ts.Node, tag: RegExp): boolean => {
 const LOG = typeof process !== "undefined" && process.env?.["SCRIPTC_JS_NUMBER_TAINT_LOG"] === "1";
 /** SCRIPTC_JS_NO_NUMBER_TAINT=1: the proof answers "trusted" everywhere (to measure what it costs). */
 const OFF = typeof process !== "undefined" && process.env?.["SCRIPTC_JS_NO_NUMBER_TAINT"] === "1";
+const COMPARISONS = new Set<ts.SyntaxKind>([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+const BUILT_IN: readonly object[] = [Map.prototype, Set.prototype, Array.prototype, String.prototype, Number.prototype, Function.prototype, Promise.prototype, RegExp.prototype, Date.prototype, Float32Array.prototype, DataView.prototype];
 const logged = new Set<ts.Node>();
 const note = (what: string, node: ts.Node, out: boolean): boolean => {
   if (LOG && out && !logged.has(node)) {
@@ -133,9 +136,91 @@ export class NumberTaint {
   /** Whether a JavaScript function's parameter (one the checker types as a number, by JSDoc or otherwise) is passed such
    * a value by some JavaScript call that resolves to the function. Needs the program (setProgram); false without it. */
   paramMaybe(param: ts.ParameterDeclaration): boolean {
+    if (!OFF && documentedParameterDoubted(this.checker, param)) return note("parameter of another kind", param, true);
     if (OFF || !ts.isIdentifier(param.name) || (this.checker.getTypeAtLocation(param).flags & ts.TypeFlags.NumberLike) === 0) return false;
     const sym = this.checker.getSymbolAtLocation(param.name);
     return note("parameter", param, !!sym && this.cached(sym, () => this.binding(sym)));
+  }
+  /** Whether the compile's files are known (setProgram): the calls below are all of them. */
+  get scoped(): boolean { return !OFF && this.program !== null; }
+  private untypedCalls: Map<string, ts.CallExpression[]> | null = null;
+  private valueMethods: Set<ts.Node> | null = null;
+  private methodNames = new Map<string, number>();
+  untypedCallsOf(name: string): readonly ts.CallExpression[] { this.readMethodUses(); return this.untypedCalls!.get(name) ?? []; }
+  readAsValue(method: ts.Node): boolean { this.readMethodUses(); return this.valueMethods!.has(method); }
+  /** Whether one class method in the program has this name, and no built-in does: an untyped call of it is a call of that method. */
+  onlyMethod(name: string): boolean { this.readMethodUses(); return this.methodNames.get(name) === 1 && !BUILT_IN.some((p) => name in p); }
+  /** The JavaScript calls on receivers the checker does not type, by method name, and the class methods read as values. */
+  private readMethodUses(): void {
+    if (this.valueMethods) return;
+    const calls = new Map<string, ts.CallExpression[]>(), values = new Set<ts.Node>(), reads: ts.PropertyAccessExpression[] = [], methods = this.methodNames;
+    for (const sf of this.files) {
+      if (sf.isDeclarationFile || !isJsSourceFile(sf)) continue;
+      const visit = (n: ts.Node): void => {
+        if (ts.isMethodDeclaration(n) && ts.isIdentifier(n.name)) methods.set(n.name.text, (methods.get(n.name.text) ?? 0) + 1);
+        else if (ts.isPropertyAccessExpression(n)) {
+          const p = n.parent;
+          if (p && ts.isCallExpression(p) && p.expression === n) {
+            if (this.checker.getTypeAtLocation(n.expression).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) { const l = calls.get(n.name.text); if (l) l.push(p); else calls.set(n.name.text, [p]); }
+          } else if (!(p && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === n) &&
+              !(p && ts.isBinaryExpression(p) && (p.left === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken || COMPARISONS.has(p.operatorToken.kind)))) reads.push(n);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    for (const read of reads) {
+      if (!methods.has(read.name.text)) continue;
+      const sym = this.checker.getSymbolAtLocation(read.name), decl = sym && this.checker.valueDeclarationOf(sym);
+      if (decl && ts.isMethodDeclaration(decl)) values.add(decl);
+    }
+    this.untypedCalls = calls;
+    this.valueMethods = values;
+  }
+  /** Whether a JavaScript function (not a method), or a constructor's class, is used other than by calling its name: passed,
+   * stored, or returned. By the name alone, over the files compiled: a like-named value elsewhere counts too. */
+  usedAsValue(fn: ts.Node): boolean {
+    let name: ts.Node | undefined;
+    if (ts.isConstructorDeclaration(fn)) {
+      const c = fn.parent as ts.ClassLikeDeclaration;
+      name = c.name ?? (c.parent && ts.isVariableDeclaration(c.parent) ? c.parent.name : undefined);
+      if (!name) return true;
+      this.valueNamesOf();
+      return ts.isIdentifier(name) && this.classValueNames.has(name.text);
+    }
+    if (ts.isFunctionDeclaration(fn)) name = fn.name;
+    else if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+      let at: ts.Node = fn;
+      while (at.parent && ts.isParenthesizedExpression(at.parent)) at = at.parent;
+      if (at.parent && ts.isCallExpression(at.parent) && at.parent.expression === at) return false;
+      if (!at.parent || !ts.isVariableDeclaration(at.parent)) return true;
+      name = at.parent.name;
+    } else return false;
+    return !!name && ts.isIdentifier(name) && this.valueNamesOf().has(name.text);
+  }
+  private valueNames: Set<string> | null = null;
+  /** The same without `extends X`, `x instanceof X` and `X.member`, which make no instance. */
+  private readonly classValueNames = new Set<string>();
+  private valueNamesOf(): Set<string> {
+    if (this.valueNames) return this.valueNames;
+    const names = new Set<string>();
+    for (const sf of this.files) {
+      if (sf.isDeclarationFile || !isJsSourceFile(sf)) continue;
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n)) {
+          const p: ts.Node = n.parent ?? sf;
+          const naming = (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === n || ts.isPropertyAccessExpression(p) && p.name === n ||
+            ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || "name" in p && p.name === n && !ts.isShorthandPropertyAssignment(p);
+          if (!naming) names.add(n.text);
+          if (!naming && !ts.isExpressionWithTypeArguments(p) && !(ts.isPropertyAccessExpression(p) && p.expression === n) &&
+              !(ts.isBinaryExpression(p) && p.right === n && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword)) this.classValueNames.add(n.text);
+          return;
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    return this.valueNames = names;
   }
   /** A JavaScript parameter: its default, the arguments the JavaScript calls resolving to its function pass it, and
    * every write to it in its file. A call through a function value the checker cannot resolve is not seen. */
@@ -159,7 +244,7 @@ export class NumberTaint {
   /** The program and the compile's own files whose JavaScript calls and writes the analysis looks at (set once,
    * before any type is mapped). */
   setProgram(program: ts.Program, files: readonly ts.SourceFile[]): void { if (!this.program) { this.program = program; this.files = files; } }
-  private callsOf(fn: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
+  callsOf(fn: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
     if (!this.calls) {
       const index = new Map<ts.Node, (ts.CallExpression | ts.NewExpression)[]>();
       for (const sf of this.files) {

@@ -439,6 +439,144 @@ static void weak_collection_freed_by_drain(ScrDyn *witness) {
   assert(witness->rc == idle);
 }
 
+size_t scr_weak_probe_entries(size_t budget, size_t *judged, size_t *walked);
+
+/* A sample of the weak entries walks at most about a budget of objects
+ * (scr_weak_probe). A value that leads into a large structure the program
+ * holds stops the sample: the entry stays, and every count and color is as
+ * it was. The entries walked before it are judged, the next sample starts
+ * after it, and a look at every entry still ends the entry once only its
+ * value keeps the structure. */
+enum { BUDGET_BRANCHES = 400, BUDGET_LEAVES = 500 };
+enum { BUDGET_OBJECTS = 1 + BUDGET_BRANCHES * (1 + BUDGET_LEAVES) };
+static void weak_probe_budget(ScrDyn *witness) {
+  size_t idle = witness->rc;
+  /* The structure: a root, branches of leaves (one trace pushes at most
+   * BUDGET_LEAVES objects, and releasing it recurses three deep), one leaf
+   * holding the entry's key and one the witness. */
+  ScrDyn **all = malloc(BUDGET_OBJECTS * sizeof *all);
+  size_t *counts = malloc(BUDGET_OBJECTS * sizeof *counts);
+  assert(all && counts);
+  size_t n = 0;
+  char name[16];
+  ScrDyn *root = scr_dyn_new_obj();
+  all[n++] = root;
+  for (int b = 0; b < BUDGET_BRANCHES; b++) {
+    ScrDyn *branch = scr_dyn_new_obj();
+    all[n++] = branch;
+    for (int l = 0; l < BUDGET_LEAVES; l++) {
+      ScrDyn *leaf = scr_dyn_new_obj();
+      all[n++] = leaf;
+      scr_dyn_obj_set(branch, name, (size_t)snprintf(name, sizeof name, "l%d", l), leaf);
+    }
+    scr_dyn_obj_set(root, name, (size_t)snprintf(name, sizeof name, "b%d", b), branch);
+  }
+  assert(n == BUDGET_OBJECTS);
+  ScrDyn *key = scr_dyn_new_obj();
+  scr_dyn_obj_set(all[n - 1], "key", 3, scr_dyn_retain(key));
+  scr_dyn_obj_set(all[2], "witness", 7, scr_dyn_retain(witness));
+  ScrDyn *map = scr_weak_map_new(scr_dyn_undefined());
+  ScrDyn *value = holder(root, witness);
+  put(map, key, value);
+  scr_dyn_release(value); /* the map's now */
+  scr_dyn_release(key);   /* the structure's now */
+  assert(witness->rc == idle + 2 && holds(map, key));
+  for (size_t i = 0; i < n; i++) counts[i] = all[i]->rc;
+  size_t key_count = key->rc, value_count = value->rc;
+#define BUDGET_COUNTS_AS_THEY_WERE()                                                     \
+  do {                                                                                   \
+    for (size_t i = 0; i < n; i++) assert(all[i]->rc == counts[i]);                      \
+    assert(key->rc == key_count && value->rc == value_count && witness->rc == idle + 2); \
+    assert(holds(map, key));                                                             \
+  } while (0)
+
+  /* Without a limit the sample walks the whole structure; with one it stops
+   * near the limit, ends nothing and keeps the entry. */
+  size_t judged, walked;
+  assert(scr_weak_probe_entries(SIZE_MAX, &judged, &walked) == 0 && walked >= BUDGET_OBJECTS);
+  BUDGET_COUNTS_AS_THEY_WERE();
+  assert(scr_weak_probe_entries(0, &judged, &walked) == 0 && walked > 0 && walked < BUDGET_OBJECTS / 2);
+  BUDGET_COUNTS_AS_THEY_WERE();
+  assert(scr_weak_probe_entries(3000, &judged, &walked) == 0 && walked > 3000 && walked <= 3000 + BUDGET_LEAVES + 64);
+  BUDGET_COUNTS_AS_THEY_WERE();
+  /* Every object is black again: a collector pass frees none of it. */
+  scr_collect_cycles();
+  BUDGET_COUNTS_AS_THEY_WERE();
+
+  /* An entry only its own value keeps, in the same samples: it ends within
+   * two, whichever of the two entries a sample comes to first. */
+  for (int round = 0; round < 16; round++) {
+    ScrDyn *dead = scr_dyn_new_obj();
+    ScrDyn *held = holder(dead, witness);
+    put(map, dead, held);
+    scr_dyn_release(held);
+    scr_dyn_release(dead);
+    assert(witness->rc == idle + 3);
+    for (int k = 0; k < 2 && witness->rc > idle + 2; k++) scr_weak_probe_entries(3000, &judged, &walked);
+    BUDGET_COUNTS_AS_THEY_WERE();
+  }
+#undef BUDGET_COUNTS_AS_THEY_WERE
+
+  /* The program lets go of the structure: only the entry's value holds it,
+   * and it holds the key. A sample stops and keeps the entry; a look at
+   * every entry ends it, and the structure goes. */
+  scr_dyn_release(root);
+  assert(scr_weak_probe_entries(0, &judged, &walked) == 0 && walked < BUDGET_OBJECTS / 2);
+  assert(witness->rc == idle + 2);
+  assert(scr_weak_collect_entries() == 1 && witness->rc == idle);
+  scr_dyn_release(map);
+  free(counts);
+  free(all);
+}
+
+/* An island value whose "engine" is a plain checked-dynamic object: the
+ * walk of its own members is all an object rest needs of the engine. */
+static ScrDyn *island_walk(ScrJsval *cell, int mode) {
+  assert(mode == 2); /* [key, value] pairs, as Object.entries */
+  const ScrDyn *backing = (const ScrDyn *)cell;
+  ScrDyn *keys = scr_dyn_obj_own_keys(backing), *out = scr_dyn_new_arr();
+  for (size_t i = 0; i < keys->v.arr.len; i++) {
+    const ScrStr *key = keys->v.arr.items[i]->v.str;
+    ScrDyn *pair = scr_dyn_new_arr();
+    scr_dyn_arr_push(pair, scr_dyn_retain(keys->v.arr.items[i]));
+    scr_dyn_arr_push(pair, scr_dyn_retain(scr_dyn_obj_get(backing, key->data, key->len)));
+    scr_dyn_arr_push(out, pair);
+  }
+  scr_dyn_release(keys);
+  return out;
+}
+static void island_release(ScrJsval *cell) { scr_dyn_release((ScrDyn *)cell); }
+static const ScrDynJsvalOps island_ops = { .release = island_release, .obj_walk = island_walk };
+
+/* `const { treeKit, ...inherited } = metadata` where metadata is an engine
+ * object (a host object, a message's data): the rest holds the engine's
+ * own members less the named ones. Before, the rest asked for the value's
+ * own property names, which an island value has no answer for, and threw
+ * "Object.getOwnPropertyNames on this value is not supported yet". */
+static void object_rest_of_island_value(void) {
+  ScrDyn *backing = scr_dyn_new_obj();
+  scr_dyn_obj_set(backing, "treeKit", 7, scr_dyn_new_num(1));
+  scr_dyn_obj_set(backing, "kept", 4, scr_dyn_new_num(2));
+  scr_dyn_obj_set(backing, "other", 5, scr_dyn_new_num(3));
+  ScrDyn *island = scr_dyn_alloc_jsval((ScrJsval *)backing, &island_ops);
+  ScrDyn *excluded = scr_dyn_new_arr();
+  ScrStr *name = scr_str_new("treeKit", 7);
+  scr_dyn_arr_push(excluded, scr_dyn_new_str(name));
+  scr_str_release(name);
+  ScrDyn *rest = scr_dyn_object_rest(island, excluded);
+  assert(rest && !scr_exc_pending());
+  ScrDyn *keys = scr_dyn_obj_own_keys(rest);
+  assert(keys->v.arr.len == 2);
+  assert(keys->v.arr.items[0]->v.str->len == 4 && memcmp(keys->v.arr.items[0]->v.str->data, "kept", 4) == 0);
+  assert(keys->v.arr.items[1]->v.str->len == 5 && memcmp(keys->v.arr.items[1]->v.str->data, "other", 5) == 0);
+  assert(scr_dyn_obj_get(rest, "kept", 4)->v.num == 2 && scr_dyn_obj_get(rest, "other", 5)->v.num == 3);
+  assert(!scr_dyn_obj_get(rest, "treeKit", 7));
+  scr_dyn_release(keys);
+  scr_dyn_release(rest);
+  scr_dyn_release(excluded);
+  scr_dyn_release(island); /* releases the backing object through the ops */
+}
+
 static void json_string_boundaries(void) {
   /* Every escape/control at every word alignment, followed by raw UTF-8.
    * ASan also checks short tails that cannot supply a complete word. */
@@ -1893,6 +2031,26 @@ static void stream_ref_member_questions(void) {
   assert(!scr_exc_pending());
 }
 
+/* A live structure that grows past the collector's growth fraction, each
+ * member a cycle (its "self" key), so the growth rule asks for a full pass
+ * from a release. With SCR_CYCLE_LOG=1 that pass leaves one line on stderr
+ * (scr_json.test.ts reads it); without it, nothing. */
+static void growing_cyclic_structure(void) {
+  enum { MEMBERS = 20000 };
+  ScrDyn *root = scr_dyn_new_obj();
+  ScrDyn *last = scr_dyn_retain(root);
+  for (int i = 0; i < MEMBERS; i++) {
+    ScrDyn *member = scr_dyn_new_obj();
+    scr_dyn_obj_set(member, "self", 4, scr_dyn_retain(member));
+    scr_dyn_obj_set(last, "next", 4, scr_dyn_retain(member));
+    scr_dyn_release(last); /* the member is held by the chain and itself: a candidate */
+    last = member;
+  }
+  scr_dyn_release(last);
+  scr_dyn_release(root);
+  scr_collect_cycles();
+}
+
 int main(void) {
   json_string_boundaries();
   record_frozen_bit();
@@ -1908,6 +2066,7 @@ int main(void) {
   json_intact_regions();
   parked_capsules();
   candidate_window_after_deaths();
+  growing_cyclic_structure();
   json_schema_parse();
   json_schema_special_names();
   json_schema_union_members();
@@ -2071,6 +2230,8 @@ int main(void) {
   scr_dyn_release(key);
   weak_entries_held_by_their_values(first);
   weak_collection_freed_by_drain(first);
+  weak_probe_budget(first);
+  object_rest_of_island_value();
   scr_dyn_release(first);
   assert(!scr_exc_pending());
   puts("checked storage and weak metadata lifetime checks passed");

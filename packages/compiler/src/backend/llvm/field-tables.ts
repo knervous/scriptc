@@ -1,9 +1,10 @@
 /* Field tables: the constants a class's views are built from (ScrDynTypedBagClassOps, ScrField and ScrFieldOps in
- * scr_fields.h), in place of a function per class that names every field.
+ * scr_fields.h), in place of a function per class that names every field. record-tables.ts has the records'.
  *
  * A field is its name, its offset and its type's operations, and the operations are one constant per type however many
  * fields have it. Everything a table points at is a distance from the table's own start (tableRef), so a table has no
  * addresses for the loader to fix and lies in the program's read-only part. */
+import { InternalCompilerError } from "../../errors.js";
 import { isRefCounted, type IrType } from "../../ir/ir.js";
 import { BlockBuilder } from "./blocks.js";
 import { classFieldIndex, classStructSym, type LlClassMeta } from "./classes.js";
@@ -21,8 +22,8 @@ export function tableRef(host: Pick<LlvmEmitterContext, "sizeType">, table: stri
   return `i32 trunc (i64 sub (i64 ptrtoint (ptr ${target.startsWith("@scr_") ? `dso_local_equivalent ${target}` : target} to i64), i64 ptrtoint (ptr @${table} to i64)) to i32)`;
 }
 
-/** SCR_SLOT_*: how a field's native slot holds its value. */
-const SLOT = { ptr: 0, double: 1, i8: 2, own: 3 } as const;
+/** SCR_SLOT_*: how a field's native slot holds its value. An untyped field's is SCR_SLOT_DYN. */
+export const SLOT = { ptr: 0, double: 1, i8: 2, own: 3, dyn: 4, union: 5 } as const;
 
 /** The slot of a field that holds its type's plain native value, or null for one with a layout of its own: an int32, a
  * 32-bit reference, an inline union, a nullable instance or an inline array. */
@@ -40,6 +41,22 @@ export function plainSlot(host: LlvmEmitterContext, meta: LlClassMeta, field: Ll
   return type === "ptr" || type === "double" || type === "i8" ? type : null;
 }
 
+/** The function that answers the untyped value of a field's plain `t`. */
+export function fieldBox(host: LlvmEmitterContext, t: IrType): string {
+  const key = checkedConversionKey(t);
+  const known = host.resolveThunks.get(`fbox:${key}`);
+  if (known !== undefined) return `@${known}`;
+  const sym = host.contentSymbol("sc_fbox_", key);
+  host.resolveThunks.set(`fbox:${key}`, sym);
+  host.journal?.allocated(sym, "fieldBox", [t]);
+  const slot = llFieldType(t, false);
+  const B = new BlockBuilder();
+  B.terminate(`ret ptr ${host.streamTypedRefBoxValue(B, t, "%v")}`);
+  host.resolveThunkDefs.push(`define internal ptr @${sym}(${slot === "i8" ? "i1 zeroext" : slot} %v) unnamed_addr ${FN_ATTRS} { ; a field's value`, B.render(), `}`, ``);
+  host.journal?.built();
+  return `@${sym}`;
+}
+
 /** `@constant`: the ScrFieldOps of the fields that hold a plain `t`. */
 function fieldOps(host: LlvmEmitterContext, t: IrType): string {
   const key = checkedConversionKey(t);
@@ -49,18 +66,12 @@ function fieldOps(host: LlvmEmitterContext, t: IrType): string {
   host.resolveThunks.set(`fops:${key}`, sym);
   host.journal?.allocated(sym, "fieldOps", [t]);
   const slot = llFieldType(t, false) as "ptr" | "double" | "i8";
-  const B = new BlockBuilder();
-  B.terminate(`ret ptr ${host.streamTypedRefBoxValue(B, t, "%v")}`);
   // Nothing stores through the views of a program that only reads them.
   const stores = !host.liveViewsReadOnly;
   const check = stores ? `@${host.dyn.dynCheckHelper(t)}` : null;
   const release = stores && isRefCounted(t) ? releaseSym(host.shapeHost, t) : null;
   host.resolveThunkDefs.push(
-    `define internal ptr @${sym}_box(${slot === "i8" ? "i1 zeroext" : slot} %v) unnamed_addr ${FN_ATTRS} { ; a field's value`,
-    B.render(),
-    `}`,
-    ``,
-    `@${sym} = internal constant { i32, i32, i32, i32 } { ${tableRef(host, sym, `@${sym}_box`)}, ${tableRef(host, sym, check)}, ${tableRef(host, sym, release)}, i32 ${SLOT[slot]} }, align 4`,
+    `@${sym} = internal constant { i32, i32, i32, i32 } { ${tableRef(host, sym, fieldBox(host, t))}, ${tableRef(host, sym, check)}, ${tableRef(host, sym, release)}, i32 ${SLOT[t.kind === "dyn" ? "dyn" : slot]} }, align 4`,
     ``,
   );
   host.journal?.built();
@@ -81,6 +92,8 @@ export function fieldEntries(
     const slot = plainSlot(host, meta, field);
     let ops: string, offset = "i32 0";
     if (slot === null) {
+      // The untyped members' tables count on finding every untyped field here (frontend/lowering/class-key-tables.ts).
+      if (field.type.kind === "dyn") throw new InternalCompilerError(`the untyped field ${meta.def.name}.${field.name} has a layout of its own`);
       ops = `@${table}_f${i}`;
       const B = new BlockBuilder();
       own(B, field);
@@ -102,5 +115,6 @@ export function fieldEntries(
 }
 
 export function registerFieldTableReplays(): void {
+  registerContentReplay("fieldBox", (host, args) => fieldBox(host, args[0] as IrType).slice(1));
   registerContentReplay("fieldOps", (host, args) => fieldOps(host, args[0] as IrType).slice(1));
 }

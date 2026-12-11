@@ -376,6 +376,8 @@ export const OPTIONAL_RUNTIME_SOURCES = [
   ["scr_dyn_native_symbol.c", "hostIsland"],
   ["scr_dyn_native_regex.c", "hostIsland"],
   ["scr_host_island.c", "hostIsland"],
+  // A JavaScript class over a page constructor (js.pageSubclass): its page objects' program prototypes.
+  ["scr_page_subclass.c", all("hostIsland", "pageSubclass")],
   ["scr_host_lre.c", "hostIsland"],
   // Android's half of the host island (libmain.so's main thread, the host's
   // uncaught hook); empty on every other target.
@@ -471,6 +473,7 @@ export function variantsFor(source) {
     "scr_dyn_native_symbol.c",
     "scr_dyn_native_regex.c",
     "scr_host_island.c",
+    "scr_page_subclass.c",
     "scr_host_lre.c",
     "scr_host_android.c",
   ]);

@@ -106,6 +106,7 @@ pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
 };
 pub use document::DrawableHit; // [fork]
+pub use document::{CssAnimationInfo, CssAnimationState}; // [fork]
 pub use markup5ever::{
     LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,
     namespace_prefix, namespace_url, ns,

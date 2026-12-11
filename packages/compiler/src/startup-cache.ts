@@ -11,6 +11,8 @@ export {
   targetPlatform,
 } from "./backend/external-c.js";
 export { prepareBuildCacheRoot, resolveBuildCacheRoot } from "./backend/build-cache.js";
+export { executableLaneIdentity } from "./executable/cache-identity.js";
+export { ts7Executable } from "./frontend/ts7/executable.js";
 export {
   executableLinkerEnvironmentFingerprint,
   resolvePlatformLinker,

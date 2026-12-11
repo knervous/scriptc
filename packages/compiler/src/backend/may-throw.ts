@@ -1015,6 +1015,9 @@ export function boundedNode(rec: IrExpr | IrStmt): boolean {
       // `new Error(message, options)` stays bounded while its message cannot
       // reach a user toString and no options object is passed.
       if (rec.fn === "error.newOptions") return rec.args.every(primitiveDynArgument);
+      // The redefined-members guard's epoch read, the mark on a prototype view and the question count (redefined-members.ts) run
+      // no program code.
+      if (rec.fn === "dyn.prototypeEpoch" || rec.fn === "dyn.guardPrototype" || rec.fn === "dyn.guardAsked") return true;
       // String and number library calls over primitives cannot reach a user
       // callback or conversion.
       if (rec.fn.startsWith("string.") || rec.fn.startsWith("num."))

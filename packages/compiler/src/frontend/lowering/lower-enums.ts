@@ -67,6 +67,14 @@ function effectFreeReceiver(e: ts.Expression): boolean {
   return ts.isIdentifier(cur);
 }
 
+/** Whether a receiver starts at a variable, parameter or import of the program. */
+function isProgramValue(lowerer: Lowerer, receiver: ts.Expression): boolean {
+  let root = receiver;
+  while (ts.isParenthesizedExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+  const symbol = ts.isIdentifier(root) ? lowerer.resolveValueSymbol(root) : undefined;
+  return symbol !== undefined && symbol !== null && lowerer.checker.declarationsOf(symbol).some((d) => ts.isSourceFile(d) ? !d.isDeclarationFile : !d.getSourceFile().isDeclarationFile && !ts.isEnumDeclaration(d));
+}
+
 /** The access-site chokepoint, tried FIRST by both the property- and
  * element-access lowerings: claims enum member reads (fold to the constant)
  * and enum reverse-mapping reads. Null when the access is not enum-shaped
@@ -132,6 +140,8 @@ function lowerEnumMemberRead(
     // `declare const __VERSION__` stance: ReferenceError at the access.
     const sf = enumDecl.getSourceFile();
     if (lowerer.isStdlibFile(sf) || (lowerer.dynamic && lowerer.isNpmFile(sf))) return null;
+    // experimentalTsUntyped: `api.Severity.Error`, where the program's own `api` has the type a declaration file gives it.
+    if (tsUntyped() && isProgramValue(lowerer, expr.expression)) return null;
     const declared = lowerer.mapTypeOf(lowerer.typeOf(expr));
     if (!declared || declared.kind === "void") return null;
     return {

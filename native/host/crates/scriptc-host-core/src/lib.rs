@@ -11,6 +11,17 @@
 
 #![allow(clippy::all)]
 
+/// How the host was built, as a symbol of the archive: the generator tells an app compiled for size when its host is not
+/// the small one (packages/compiler/src/electron/host-archive.ts), wherever the archive lies.
+#[cfg(scriptc_host_small)]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static scriptc_host_build_small: u8 = 1;
+#[cfg(not(scriptc_host_small))]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static scriptc_host_build_release: u8 = 1;
+
 pub mod abi;
 pub mod abort;
 // AudioContext and its nodes on the native Web Audio graph (audio-engine, audio-decode; Windows for now).
@@ -47,7 +58,10 @@ pub mod log_cap;
 pub mod modules;
 pub mod net;
 pub mod objects;
+// SCRIPTC_HOST_TRACE_PAINT: frames, inputs and injections on the wall clock (the macOS window).
+pub mod paint_trace;
 pub mod observers;
+pub mod intersections;
 pub mod opfs;
 pub mod idb;
 pub mod images;
@@ -70,6 +84,7 @@ pub mod values;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 pub mod web;
+pub mod app_menu;
 pub mod window;
 pub mod workers;
 pub mod xhr;

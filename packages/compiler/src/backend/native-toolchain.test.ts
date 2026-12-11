@@ -2933,8 +2933,10 @@ test.skipIf(process.platform === "win32")(
       .find((candidate) => existsSync(candidate));
     expect(realClang).toBeDefined();
 
+    // The final compile comes after the runtime objects' compile into the empty cache, which takes tens of seconds
+    // on a loaded machine: the wait bounds a build that never gets there, within the test's own timeout.
     const waitForSignal = async (): Promise<void> => {
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 120_000;
       while (!existsSync(signal)) {
         if (Date.now() > deadline) throw new Error("timed out waiting for final compilation");
         await new Promise((resolveWait) => setTimeout(resolveWait, 10));

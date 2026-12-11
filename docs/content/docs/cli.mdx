@@ -131,13 +131,13 @@ Verifies and reads the installed precompiled runtime objects and vendor archives
 
 <dl>
   <dt><code>SCRIPTC_CACHE_DIR</code></dt>
-  <dd>Override the persistent build-cache root. By default it is <code>$XDG_CACHE_HOME/scriptc/build</code> when set, <code>$HOME/Library/Caches/scriptc/build</code> on macOS, <code>%LOCALAPPDATA%\scriptc\cache\build</code> on Windows, and <code>$HOME/.cache/scriptc/build</code> elsewhere. Cached frontend results and LLVM artifacts are verified against their source, helper, target, and compilation settings. Native outputs also depend on the selected runtime pack and linker inputs. FFI objects, archives, and system libraries relink against their current dependencies. Sanitizer development builds additionally cache instrumented runtime objects and verify external compiler and header inputs. An existing POSIX override must already be private; otherwise caching is bypassed without changing the directory's permissions.</dd>
+  <dd>Override the persistent build-cache root. By default it is <code>$XDG_CACHE_HOME/scriptc/build</code> when set, <code>$HOME/Library/Caches/scriptc/build</code> on macOS, <code>%LOCALAPPDATA%\scriptc\cache\build</code> on Windows, and <code>$HOME/.cache/scriptc/build</code> elsewhere. Cached frontend results and LLVM artifacts are verified against their source, helper, target, and compilation settings. Native outputs also depend on the selected runtime pack and linker inputs. FFI objects, archives, and system libraries relink against their current dependencies. Sanitizer development builds additionally cache instrumented runtime objects and verify external compiler and header inputs. An existing POSIX override must already be private; otherwise caching is bypassed without changing the directory's permissions. The API's <code>compile()</code> takes the same setting for one compile as its <code>cacheDir</code> option.</dd>
 
   <dt><code>SCRIPTC_NO_CACHE</code></dt>
   <dd>Set to <code>1</code> to bypass all build-cache reads and writes. An explicitly empty <code>SCRIPTC_CACHE_DIR</code> has the same effect.</dd>
 
   <dt><code>SCRIPTC_CACHE_MAX_MB</code></dt>
-  <dd>Maximum build-cache size in megabytes. The default is <code>4096</code>; the default cache is swept periodically, while an explicitly configured cap is checked after every successful cache write. Least-recently-used entries are removed when the cache exceeds the cap.</dd>
+  <dd>Maximum build-cache size in megabytes. The default is <code>4096</code>; the default cache is swept periodically, while an explicitly configured cap is checked after every successful cache write. Least-recently-used entries are removed when the cache exceeds the cap. <code>compile()</code>'s <code>cacheMaxMb</code> option sets it for one compile.</dd>
 
   <dt><code>SCRIPTC_CC</code></dt>
   <dd>The external compiler for runtime development with AddressSanitizer and native FFI build tooling. <code>zigcc</code> selects Zig's <code>cc</code> subcommand.</dd>
@@ -146,7 +146,7 @@ Verifies and reads the installed precompiled runtime objects and vendor archives
   <dd>Platform linker driver for ordinary LLVM executables. The driver receives only the helper-produced program object, precompiled runtime objects/archives, FFI inputs, and system libraries; it locates the platform SDK and CRT inputs but does not compile scriptc-generated or runtime C.</dd>
 
   <dt><code>SCRIPTC_CODEGEN_JOBS</code></dt>
-  <dd>The most threads native code generation uses at once; by default every hardware thread that memory allows. It does not change the executable.</dd>
+  <dd>The most threads native code generation uses at once; by default every hardware thread that memory allows. It does not change the executable. Under a GNU make jobserver (<code>MAKEFLAGS</code> naming <code>--jobserver-auth=fifo:PATH</code>, as <code>make -jN</code> and cargo pass it), each part of the program also waits for a job slot, so a build shares the machine with the jobserver's other work; such a build runs code generation as its own process rather than on the resident server, unless <code>SCRIPTC_CODEGEN_SERVER=1</code>.</dd>
 
   <dt><code>SCRIPTC_TARGET</code></dt>
   <dd>Target triple for cross-compilation, e.g. <code>aarch64-linux-gnu.2.36</code>, <code>x86_64-windows-gnu</code>, or <code>wasm32-wasi</code>. WASI builds default to a <code>.wasm</code> output name. See <a href="/platforms">Platform Support</a>.</dd>
@@ -202,3 +202,66 @@ For source breakpoints in Xcode or LLDB, build with <code>--optimization=dev</co
     </tr>
   </tbody>
 </table>
+
+## scriptw project-gen --electron
+
+The `scriptw` package (the WasmGC compiler on npm, built from this repository's `npm/wasmgc`) adds `project-gen --electron`, which compiles an Electron app: every layer to a WasmGC module that Electron runs, or with `--native` the whole app into one native executable on scriptw's own host, with no Electron, Chromium or Node in it. [Electron Apps](/docs/electron) explains both and what a native app gives up.
+
+```console
+$ scriptw project-gen --electron [<app dir>] [--config <file>] [--out <dir>] [--main <source>]
+                  [--electron-version <major>] [--compile-packages <list>] [--host-modules <list>] [--no-partial]
+                  [--native [--host-lib <archive>] [--host-link-args <args>] [--name <executable>] [--wasm-jit]
+                            [--bundle [--no-strip] [--icon <file>] [--sign-identity <identity> [--entitlements <plist>]]]
+                            [--package-workers <list>] [--small] [--record] [--profile <dir>]
+                            [--migrate exact | assume | --no-migrate]]
+$ scriptw project-gen --electron --native --bundle .      # in the app's folder: one native .app (macOS)
+```
+
+`scriptw project-gen --electron --help` prints these lines and what each flag does. The build is partial by default: a construct the compiler refuses is fenced where it is written (it throws if it runs), the log names each fence, and `scriptw-electron.json` beside the output lists them. `--no-partial` fails on the first refusal instead. A native build needs scriptw's native parts, built from a source checkout; the npm package carries the WasmGC compiler only.
+
+<dl>
+  <dt><code>&lt;app dir&gt;</code>, <code>--config &lt;file&gt;</code></dt>
+  <dd>The app's folder (default: the working directory), and a JSON file whose <code>"electron"</code> object holds the same settings (default: <code>scriptw.project-gen.json</code> in the working directory, when there is one). Flags override the file.</dd>
+
+  <dt><code>--out &lt;dir&gt;</code></dt>
+  <dd>Where the output goes: by default <code>&lt;app&gt;/.scriptw/electron</code>, or <code>&lt;app&gt;/.scriptw/electron-native</code> with <code>--native</code>.</dd>
+
+  <dt><code>--main &lt;source&gt;</code>, <code>--electron-version &lt;major&gt;</code></dt>
+  <dd>The main process's source (default: package.json's <code>main</code> when it is TypeScript, else <code>src/main.ts</code>, <code>src/main/index.ts</code> or <code>electron/main.ts</code>), and the Electron major (default: the app's installed <code>electron</code>).</dd>
+
+  <dt><code>--compile-packages &lt;list&gt;</code>, <code>--host-modules &lt;list&gt;</code></dt>
+  <dd>npm packages to compile into the layers rather than leave as JavaScript, and modules to leave to Node's <code>require</code>.</dd>
+
+  <dt><code>--no-partial</code></dt>
+  <dd>Fail on the first construct the compiler refuses instead of fencing it.</dd>
+
+  <dt><code>--native</code></dt>
+  <dd>Compile the whole app into one native executable on scriptw's host.</dd>
+
+  <dt><code>--host-lib &lt;archive&gt;</code>, <code>--host-link-args &lt;args&gt;</code></dt>
+  <dd>The native Electron host's archive (default: <code>SCRIPTW_ELECTRON_HOST_LIB</code>, else the host pack's, else a source checkout's build) and its link arguments (default on macOS: the frameworks it needs).</dd>
+
+  <dt><code>--name &lt;executable&gt;</code></dt>
+  <dd>The executable's file name.</dd>
+
+  <dt><code>--wasm-jit</code></dt>
+  <dd>Link the host with wasmtime's JIT, so WebAssembly made or downloaded at run time compiles; by default only modules precompiled at build time run.</dd>
+
+  <dt><code>--bundle</code>, <code>--no-strip</code>, <code>--icon &lt;file&gt;</code></dt>
+  <dd>macOS: write <code>&lt;out&gt;/&lt;productName&gt;.app</code> with an Info.plist from package.json and an ad-hoc signature, instead of a bare executable. The bundled executable is stripped, and a copy with its symbols stays beside the bundle (<code>--no-strip</code> keeps them in). <code>--icon</code> names the icon (default: electron-builder's <code>build.mac.icon</code> or <code>build.icon</code>).</dd>
+
+  <dt><code>--sign-identity &lt;identity&gt;</code>, <code>--entitlements &lt;plist&gt;</code></dt>
+  <dd>Sign the bundle with a Developer ID identity (hardened runtime and a timestamp, ready to notarize), with that plist's entitlements.</dd>
+
+  <dt><code>--package-workers &lt;list&gt;</code></dt>
+  <dd>The workers that packages start themselves that the app uses, by file name without the extension; the report lists the ones left out.</dd>
+
+  <dt><code>--small</code></dt>
+  <dd>A smaller executable, with slower hot loops.</dd>
+
+  <dt><code>--record</code>, <code>--profile &lt;dir&gt;</code></dt>
+  <dd><code>--record</code> builds the app with a counter per function, opens it for you to use and quit, and writes which functions are hot. A later build with <code>--profile</code> compiles the others for size.</dd>
+
+  <dt><code>--migrate exact|assume</code>, <code>--no-migrate</code></dt>
+  <dd>The migration rules that run first on every native build: <code>exact</code> by default (edits that change no behavior), <code>assume</code> adding the ones that rest on a stated assumption. The edits apply to the build's copy, never the app's files, and <code>&lt;out&gt;/migrate.json</code> lists them. <code>--no-migrate</code> builds the source as written.</dd>
+</dl>

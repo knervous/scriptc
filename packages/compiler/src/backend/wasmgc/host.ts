@@ -518,9 +518,34 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   host["js.promisePageHandled"] = (struct: object) => { const page = promisePages.get(struct); if (page) reflectApply(promiseThen, page, [undefined, ignoreRejection]); };
   // A page ArrayBuffer copied in at the crossing (the module's bytesAdoptPage export allocates, then copies here).
   host["bytes.pageLength"] = (b: ArrayBuffer) => b.byteLength;
+  /** Where each page buffer's compiled copy stands in module memory. */
+  const adoptedAt = new WeakMap<ArrayBuffer, number>();
   host["bytes.copyInPage"] = (b: ArrayBuffer, base: number) => {
     const at = span(base, b.byteLength);
     new Uint8Array(at.buffer, at.start, b.byteLength).set(new Uint8Array(b));
+    adoptedAt.set(b, base);
+  };
+  // WebGPU reads a mapped range when the buffer is unmapped, not when it is handed over, so compiled writes to the
+  // range's compiled copy are written back first. Typed and untyped code take the same copy (adoptPageBuffer).
+  // The program's Proxies: each one's target and handler.
+  const proxies = new WeakMap<object, any[]>();
+  const mappedRanges = new WeakMap<object, ArrayBuffer[]>();
+  const mappedRange = (o: object, r: unknown): unknown => {
+    if (r instanceof ArrayBuffer) { const held = mappedRanges.get(o); if (held) held.push(r); else mappedRanges.set(o, [r]); }
+    return r;
+  };
+  const unmap = (o: any): unknown => {
+    const held = mappedRanges.get(o);
+    if (held) {
+      mappedRanges.delete(o);
+      for (let i = 0; i < held.length; i++) {
+        const b = held[i]!, n = b.byteLength, base = n === 0 ? undefined : adoptedAt.get(b);
+        if (base === undefined) continue;
+        const at = span(base, n);
+        new Uint8Array(b).set(new Uint8Array(at.buffer, at.start, n));
+      }
+    }
+    return o.unmap();
   };
   // `new Uint32Array(pageView)` (a page typed array held untyped: glTF accessor data): its element count, or -1 for
   // anything else (a DataView, a non-view); then its elements written in one TypedArray set, converting each by the
@@ -669,10 +694,60 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     if (length !== 0) Object.defineProperty(f, "length", { value: length, configurable: true });
     return f;
   };
+  /** A class value's page function (flags & 4) in a module that reflects (it exports dynFnOwnDescriptor): its static members
+   * are its own properties for page code, as the compiled program answers them (Object.getOwnPropertyDescriptor,
+   * getOwnPropertyNames, `in`, reads). The page function's own properties (length, name, prototype, and any the page
+   * defines on it) come first; definitions, writes and deletions stay the page function's. */
+  const withStatics = (f: Function, closure: object): Function => {
+    const x = state.exports as any;
+    const compiled = (k: string | symbol): PropertyDescriptor | undefined => {
+      if (typeof k !== "string") return undefined;
+      const d = x.dynFnOwnDescriptor(closure, k) as Record<string, unknown> | null | undefined;
+      if (d == null) return undefined;
+      const out: PropertyDescriptor = {};
+      for (const field of ["value", "writable", "get", "set", "enumerable", "configurable"] as const) if (field in d) (out as Record<string, unknown>)[field] = d[field];
+      return out;
+    };
+    return new Proxy(f, {
+      getOwnPropertyDescriptor: (t, k) => {
+        const own = Reflect.getOwnPropertyDescriptor(t, k);
+        if (own) return own;
+        const d = compiled(k);
+        // (Proxy invariant: a non-configurable property reported is the target's own.)
+        if (d && d.configurable === false) Reflect.defineProperty(t, k, d);
+        return d;
+      },
+      ownKeys: (t) => {
+        const own = Reflect.ownKeys(t), names = joined(x.dynFnOwnNames(closure) as ArrayLike<unknown>) as string[];
+        return [...own.filter((k) => typeof k === "string"), ...names.filter((k) => !own.includes(k)), ...own.filter((k) => typeof k === "symbol")];
+      },
+      has: (t, k) => Reflect.has(t, k) || compiled(k) !== undefined,
+      get: (t, k, r) => {
+        if (Reflect.getOwnPropertyDescriptor(t, k)) return Reflect.get(t, k, r);
+        const d = compiled(k);
+        if (!d) return Reflect.get(t, k, r);
+        return d.get ? Reflect.apply(d.get, r, []) : d.set ? undefined : d.value;
+      },
+    });
+  };
   const BUILTIN_ERRORS = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError"]);
   // A compiled generator's page facade inherits %IteratorPrototype% (Symbol.iterator answers the iterator itself).
   const generatorFacadeProto = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), { [Symbol.toStringTag]: { value: "Generator" } });
   const facades = new WeakMap<object, object>(), facadeStructs = new WeakMap<object, object>(), errorObjects = new WeakMap<object, Error>(), errorStructs = new WeakMap<object, object>();
+  // Engine dyn's class values on the page (js.classValueFacade): the page function to its class value. A page
+  // prototype's constructor (classCtors; ctorLevels names its level) finds its class value through the level's
+  // `<b>Cls` export the first time it comes back.
+  const classValueStructs = new WeakMap<Function, object>(), classCtors = new WeakMap<object, Function>(), ctorLevels = new WeakMap<Function, string>();
+  const classValueOf = (f: Function): object | null => {
+    let s = classValueStructs.get(f);
+    if (s) return s;
+    const level = ctorLevels.get(f), get = level === undefined ? undefined : (state.exports as any)?.[`${level}Cls`] as (() => object) | undefined;
+    if (!get) return null;
+    s = get();
+    classValueStructs.set(f, s);
+    facades.set(s, f);
+    return s;
+  };
   const isFacade = (v: object): boolean => FacadeBrand.structOf(v) !== undefined || facadeStructs.has(v);
   // The traps of every native-dyn facade of one kind (0 object, 1 array):
   // built on first use, when the module's dynFacade* exports exist. Each trap
@@ -998,7 +1073,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       } else for (const e of index) Reflect.defineProperty(t, e[0], { value: get(struct, e[1]), writable: true, enumerable: true, configurable: true });
       for (const k of accessors.keys()) {
         const g = accessorFn(t, k, "get"), st = accessorFn(t, k, "set"), self = () => RecordTarget.proxy(t);
-        Reflect.defineProperty(t, k, { ...(g ? { get: () => g.call(self()) } : {}), ...(st ? { set: (v: unknown) => { st.call(self(), v); } } : {}), enumerable: true, configurable: true } as PropertyDescriptor);
+        Reflect.defineProperty(t, k, { ...(g ? { get: () => Reflect.apply(g, self(), []) } : {}), ...(st ? { set: (v: unknown) => { Reflect.apply(st, self(), [v]); } } : {}), enumerable: true, configurable: true } as PropertyDescriptor);
       }
       for (const e of each(added)) Reflect.defineProperty(t, e[0], e[1]);
       adoptExport(struct, RecordTarget.proxy(t)!);
@@ -1009,7 +1084,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const present = (t: object, k: string): boolean => { const i = index.get(k); return tuple !== 0 || i === undefined || get(RecordTarget.struct(t), i) !== undefined; };
     return {
       get: (t, k, r) => {
-        if (typeof k === "string" && accessors.has(k) && !RecordTarget.adopted(t)) return accessorFn(t, k, "get")?.call(r);
+        if (typeof k === "string" && accessors.has(k) && !RecordTarget.adopted(t)) { const fn = accessorFn(t, k, "get"); return fn && Reflect.apply(fn, r, []); }
         const i = field(t, k); if (i !== undefined) return get(RecordTarget.struct(t), i);
         if (tuple && k === "length" && !RecordTarget.adopted(t)) return keys.length;
         if (readExport !== undefined && typeof k === "string" && !RecordTarget.adopted(t)) { const v = readExport(RecordTarget.struct(t), k); if (v !== undefined) return v; }
@@ -1018,7 +1093,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       // A new string key reshapes the record: adopt first, so compiled code
       // (which reads an adopted record through this object) sees it too.
       set: (t, k, v, r) => {
-        if (typeof k === "string" && accessors.has(k) && !RecordTarget.adopted(t)) { const fn = accessorFn(t, k, "set"); if (!fn) return false; fn.call(r, v); return true; }
+        if (typeof k === "string" && accessors.has(k) && !RecordTarget.adopted(t)) { const fn = accessorFn(t, k, "set"); if (!fn) return false; Reflect.apply(fn, r, [v]); return true; }
         const i = field(t, k); if (i !== undefined) { set(RecordTarget.struct(t), i, v); return true; }
         if (typeof k === "string" && !RecordTarget.adopted(t) && !Object.prototype.hasOwnProperty.call(t, k)) adopt(t);
         return Reflect.set(t, k, v, r);
@@ -1083,9 +1158,29 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const ex = state.exports as any, cls = level.n;
     const ctor = { [cls]: function () { throw new TypeError(`Class constructor ${cls} cannot be invoked from JavaScript (a compiled class)`); } }[cls]!;
     Object.defineProperty(ctor, "prototype", { value: proto, writable: false, enumerable: false, configurable: false });
-    // The constructor stands for the compiled class only by name: its statics are not available to JavaScript (a read says so, never undefined).
-    const ctorFacade = new Proxy(ctor, { get: (t, k, r) => (Reflect.has(t, k) ? Reflect.get(t, k, r) : (() => { throw new TypeError(`static member '${String(k)}' of the compiled class ${cls} is not available to JavaScript`); })()) });
+    // A derived class's constructor inherits from its base class's (Object.getPrototypeOf(B) === A), an Error-rooted one from Error.
+    const baseCtor = classCtors.get(Object.getPrototypeOf(proto) as object) ?? (errorBase && at === levels.length - 1 ? Error : undefined);
+    if (baseCtor) Object.setPrototypeOf(ctor, baseCtor);
+    // The constructor stands for the compiled class only by name and chain: its statics are not available to JavaScript
+    // (a read or an `in` test says so, never undefined or false), and page code cannot change the class (its statics,
+    // its [[Prototype]]): it stays as compiled, so a change would be a page-only copy compiled code never sees.
+    const absent = (k: string | symbol): never => { throw new TypeError(`static member '${String(k)}' of the compiled class ${cls} is not available to JavaScript`); };
+    const fixed = (what: string): never => { throw new TypeError(`Cannot ${what} the compiled class ${cls} from JavaScript`); };
+    const ctorFacade = new Proxy(ctor, {
+      get: (t, k, r) => (Reflect.has(t, k) ? Reflect.get(t, k, r) : absent(k)),
+      has: (t, k) => Reflect.has(t, k) || absent(k),
+      getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k) ?? (Reflect.has(t, k) ? undefined : absent(k)),
+      ownKeys: () => fixed("list the static members of"),
+      set: (_t, k) => fixed(`set static member '${String(k)}' of`),
+      defineProperty: (_t, k) => fixed(`define static member '${String(k)}' of`),
+      deleteProperty: (_t, k) => fixed(`delete static member '${String(k)}' of`),
+      preventExtensions: () => fixed("freeze or seal"),
+      // (the native model's refusal, word for word)
+      setPrototypeOf: (t, p) => p === Reflect.getPrototypeOf(t) || (() => { throw new TypeError("Object.setPrototypeOf on this compiled value is not supported yet"); })(),
+    });
     Object.defineProperty(proto, "constructor", { value: ctorFacade, writable: true, enumerable: false, configurable: true });
+    classCtors.set(proto, ctorFacade);
+    ctorLevels.set(ctorFacade, level.b);
     const accessors = new Map<string, { get?: () => unknown; set?: (v: unknown) => void }>();
     for (const [kind, name, exp] of level.m) {
       const key = classMemberKey(name), label = typeof key === "symbol" ? `[${String(key.description)}]` : key;
@@ -1111,19 +1206,28 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   /** The facade traps of a tracked JavaScript class: its property bag (a dyn
    * facade, from `${base}Bag`) holds every created field's presence and order
    * and every other own property; field values stay in the struct. */
+  /** A compiled instance whose own fields are tracked (the class desc's `x`): a field is an own property once created
+   * (its bag records it). `engine` (the desc's `y: 2`, the engine model, where compiled code reaches its instances
+   * through this facade too): a `#` key is a private name the facade cannot hold, and is refused, not added. */
   const trackedClassHandler = (base: string, fields: string[], field: (k: string | symbol) => number | undefined, proto: object,
-    refuse: (what: string, k: string | symbol) => never, cls: string): ProxyHandler<object> => {
+    refuse: (what: string, k: string | symbol) => never, cls: string, engine: boolean): ProxyHandler<object> => {
     const ex = state.exports as any, get = ex[`${base}Get`] as (s: object, i: number) => unknown, set = ex[`${base}Set`] as (s: object, i: number, v: unknown) => void;
     const bagOf = ex[`${base}Bag`] as (s: object) => object | null;
     const bag = (t: object) => bagOf(RecordTarget.struct(t));
     const own = (b: object | null, k: string | symbol): b is object => b !== null && Object.prototype.hasOwnProperty.call(b, k);
+    const addable = (k: string | symbol): boolean => !engine || typeof k !== "string" || !k.startsWith("#");
+    // A field written through the facade is created, as the compiled write's %dyn.class.fieldCreated records it.
+    const created = (t: object, k: string | symbol): void => {
+      const b = bag(t);
+      if (b !== null && !own(b, k)) Reflect.defineProperty(b, k, { value: undefined, writable: true, enumerable: true, configurable: true });
+    };
     // Proxy invariant: a non-configurable property must exist so on the target.
     const mirror = (t: object, k: string | symbol, d: PropertyDescriptor | undefined) => { if (d && d.configurable === false) Reflect.defineProperty(t, k, d); return d; };
     return {
       get: (t, k, r) => { const i = field(k); if (i !== undefined) return get(RecordTarget.struct(t), i); const b = bag(t); return own(b, k) ? Reflect.get(b, k) : Reflect.get(t, k, r); },
       set: (t, k, v, r) => {
         const i = field(k);
-        if (i !== undefined && r === RecordTarget.proxy(t)) { set(RecordTarget.struct(t), i, v); return true; }
+        if (i !== undefined && r === RecordTarget.proxy(t)) { set(RecordTarget.struct(t), i, v); created(t, k); return true; }
         if (i !== undefined || r !== RecordTarget.proxy(t)) return Reflect.set(t, k, v, r);
         const b = bag(t);
         if (own(b, k)) return Reflect.set(b, k, v);
@@ -1132,9 +1236,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
           const d = Reflect.getOwnPropertyDescriptor(o, k);
           if (d) { if (d.set || d.get) return Reflect.set(t, k, v, r); break; }
         }
-        return b !== null ? Reflect.set(b, k, v) : refuse("add", k);
+        return b !== null && addable(k) ? Reflect.set(b, k, v) : refuse("add", k);
       },
-      has: (t, k) => field(k) !== undefined || own(bag(t), k) || Reflect.has(t, k),
+      // A field is own once created (as getOwnPropertyDescriptor answers); before that, `in` asks the prototype chain.
+      has: (t, k) => { const b = bag(t); return (field(k) !== undefined && b === null) || own(b, k) || Reflect.has(t, k); },
       ownKeys: (t) => {
         const b = bag(t), keys: (string | symbol)[] = b === null ? joined(fields) : Reflect.ownKeys(b);
         return joined(keys, Reflect.ownKeys(t).filter((k) => !keys.includes(k)));
@@ -1148,11 +1253,17 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         const i = field(k);
         if (i !== undefined) {
           if ("get" in d || "set" in d || d.writable === false || d.enumerable === false || d.configurable === false) return refuse("redefine", k);
+          // A field not yet created takes an attribute the descriptor leaves out as false, which a field cannot be.
+          const b = bag(t);
+          if (b !== null && !own(b, k) && !("writable" in d && "enumerable" in d && "configurable" in d)) {
+            return refuse("define a non-writable, non-enumerable or non-configurable", k);
+          }
           if ("value" in d) set(RecordTarget.struct(t), i, d.value);
+          created(t, k);
           return true;
         }
         const b = bag(t);
-        if (b === null || typeof k !== "string") return refuse("add", k);
+        if (b === null || typeof k !== "string" || !addable(k)) return refuse("add", k);
         if (!Reflect.defineProperty(b, k, d)) return false;
         mirror(t, k, Reflect.getOwnPropertyDescriptor(b, k));
         return true;
@@ -1165,7 +1276,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const classDesc = (desc: string) => {
     let d = classDescs.get(desc);
     if (d) return d;
-    const parsed = JSON.parse(desc) as { b: string; f: string[]; l: ClassLevel[]; x?: 1; y?: 1; e?: 1 };
+    const parsed = JSON.parse(desc) as { b: string; f: string[]; l: ClassLevel[]; x?: 1; y?: 1 | 2; e?: 1 };
     const ex = state.exports as any, get = ex[`${parsed.b}Get`] as (s: object, i: number) => unknown, set = ex[`${parsed.b}Set`] as (s: object, i: number, v: unknown) => void;
     // A symbol-keyed field (`%symbol:<description>`) answers a symbol key with that description; string keys never reach it.
     const index = new Map(parsed.f.flatMap((name, i): [string, number][] => name.startsWith("%symbol:") ? [] : [[name, i]])), cls = parsed.l[0]?.n ?? "class";
@@ -1175,7 +1286,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const refuse = (what: string, k: string | symbol): never => { throw new TypeError(`Cannot ${what} property ${String(k)} of a compiled ${cls} instance (its shape is fixed)`); };
     const proto = classProto(parsed.l, 0, parsed.e === 1);
     if (parsed.x) {
-      d = { proto, handler: trackedClassHandler(parsed.b, stringFields, field, proto, refuse, cls) };
+      d = { proto, handler: trackedClassHandler(parsed.b, stringFields, field, proto, refuse, cls, parsed.y === 2) };
       classDescs.set(desc, d);
       return d;
     }
@@ -1252,10 +1363,28 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         }
         return baseDesc!(t, k);
       };
-      // A key the page adds stays refused (the shape is fixed); only an existing bag entry takes a write.
+      // Native dyn: a key the page adds stays refused (the shape is fixed); only an existing bag entry takes a write.
+      // Engine dyn (y: 2): the compiled program's own untyped writes reach its instances here too, so a key that is
+      // no field and nothing on the prototype chain (`this._x = v` in a setter) goes into the bag, as on native. A
+      // `#name` key stays refused: the engine model sends a private member written through an untyped receiver here
+      // as that string, and the bag would take it as a public property in place of the private field.
+      const adds = parsed.y === 2, addable = (k: string | symbol): boolean => typeof k !== "string" || !k.startsWith("#");
+      const inChain = (k: string | symbol): boolean => {
+        for (let o: object | null = proto; o; o = Object.getPrototypeOf(o)) if (Reflect.getOwnPropertyDescriptor(o, k)) return true;
+        return false;
+      };
       handler.set = (t, k, v, r) => {
-        if (field(k) === undefined && r === RecordTarget.proxy(t)) { const b = bagFor(t); if (ownIn(b, k)) return Reflect.set(b, k, v); }
+        if (field(k) === undefined && r === RecordTarget.proxy(t)) {
+          const b = bagFor(t);
+          if (ownIn(b, k) || (adds && b !== null && addable(k) && !inChain(k))) return Reflect.set(b!, k, v);
+        }
         return baseSet!(t, k, v, r);
+      };
+      // A bag entry deletes from the bag.
+      const baseDelete = handler.deleteProperty!;
+      handler.deleteProperty = (t, k) => {
+        if (field(k) === undefined) { const b = bagFor(t); if (ownIn(b, k)) return Reflect.deleteProperty(b, k); }
+        return baseDelete(t, k);
       };
     }
     d = { proto, handler };
@@ -1451,7 +1580,18 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       Object.defineProperty(C, "name", { value: name, configurable: true });
       return C;
     },
-    "js.construct": (C: any, args: any) => { const a = joined(args); return constructViews(a) ? viewConstruct(C, a) : Reflect.construct(C, a); },
+    // `super.name(...args)` in a method of such a class: the base's member, called on `this`.
+    "js.pageSuper": (base: any, self: any, name: any, args: any) => Reflect.apply(Reflect.get(base.prototype, K(name), self), self, joined(args)),
+    "js.construct": (C: any, args: any) => {
+      const a = joined(args);
+      if (C === Proxy) { const made = Reflect.construct(C, a) as object; proxies.set(made, a); return made; }
+      return constructViews(a) ? viewConstruct(C, a) : Reflect.construct(C, a);
+    },
+    // What a program's Proxy of a Proxy … stands for, up to one whose handler has `trap` ("": all of them).
+    "js.unproxied": (v: any, trap: string) => {
+      for (let of: any[] | undefined; (of = proxies.get(v)) !== undefined && (trap === "" || of[1][K(trap)] == null);) v = of[0];
+      return v;
+    },
     "js.keys": (o: any) => Object.keys(o),
     "js.forInKeys": (o: any) => { const keys: string[] = []; for (const k in o) keys.push(k); return keys; },
     "js.builtinMethod": (ctor: string, name: string) => G[ctor].prototype[K(name)],
@@ -1623,6 +1763,11 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.gpu.draw.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.draw, o, [a, b]) : o.draw(a, b), "js.gpu.draw.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.draw, o, [a, b]) : o.draw(a, b)),
     "js.gpu.setPipeline.1": (o: any, a: any) => rv(a) ? viewCall(o.setPipeline, o, [a]) : o.setPipeline(a), "js.gpu.setPipeline.1@d2": (o: any, a: any) => toDyn(rv(a) ? viewCall(o.setPipeline, o, [a]) : o.setPipeline(a)),
     "js.gpu.setVertexBuffer.2": (o: any, a: any, b: any) => rv(a) || rv(b) ? viewCall(o.setVertexBuffer, o, [a, b]) : o.setVertexBuffer(a, b), "js.gpu.setVertexBuffer.2@d3": (o: any, a: any, b: any) => toDyn(rv(a) || rv(b) ? viewCall(o.setVertexBuffer, o, [a, b]) : o.setVertexBuffer(a, b)),
+    // A mapped range's compiled copy is written back at unmap (mappedRange, unmap above).
+    "js.gpu.getMappedRange.0": (o: any) => mappedRange(o, o.getMappedRange()), "js.gpu.getMappedRange.0@d1": (o: any) => toDyn(mappedRange(o, o.getMappedRange())),
+    "js.gpu.getMappedRange.1": (o: any, a: any) => mappedRange(o, o.getMappedRange(a)), "js.gpu.getMappedRange.1@d2": (o: any, a: any) => toDyn(mappedRange(o, o.getMappedRange(a))),
+    "js.gpu.getMappedRange.2": (o: any, a: any, b: any) => mappedRange(o, o.getMappedRange(a, b)), "js.gpu.getMappedRange.2@d3": (o: any, a: any, b: any) => toDyn(mappedRange(o, o.getMappedRange(a, b))),
+    "js.gpu.unmap.0": unmap, "js.gpu.unmap.0@d1": (o: any) => toDyn(unmap(o)),
     "js.dom.get.ownerDocument": (o: any) => o.ownerDocument, "js.dom.get.ownerDocument@d1": (o: any) => toDyn(o.ownerDocument),
     "js.dom.get.nodeType": (o: any) => o.nodeType, "js.dom.get.nodeType@d1": (o: any) => toDyn(o.nodeType),
     "js.dom.get.nodeName": (o: any) => o.nodeName, "js.dom.get.nodeName@d1": (o: any) => toDyn(o.nodeName),
@@ -1668,14 +1813,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.dom.set.tabIndex": (o: any, v: any) => { o.tabIndex = v; },
     "js.dom.set.dir": (o: any, v: any) => { o.dir = v; },
     "js.dom.set.lang": (o: any, v: any) => { o.lang = v; },
-    "js.dcall.0@d2": (f: any, t: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(f.apply(t, [])); },
-    "js.dcall.1@d3": (f: any, t: any, a: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a])); },
-    "js.dcall.2@d4": (f: any, t: any, a: any, b: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b])); },
+    "js.dcall.0@d2": (f: any, t: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(Reflect.apply(f, t, [])); },
+    "js.dcall.1@d3": (f: any, t: any, a: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) ? viewCall(f, t, [a]) : Reflect.apply(f, t, [a])); },
+    "js.dcall.2@d4": (f: any, t: any, a: any, b: any) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return toDyn(rv(a) || rv(b) ? viewCall(f, t, [a, b]) : Reflect.apply(f, t, [a, b])); },
     // GetIterator / the step-result check, with V8's TypeError texts.
     "js.iterator": (v: any, msg: string) => {
       const f = v == null ? undefined : v[Symbol.iterator];
       if (typeof f !== "function") throw new TypeError(msg || `${v === null ? "null" : typeof v === "object" ? "object" : typeof v + " " + String(v)} is not iterable`);
-      return f.call(v);
+      return Reflect.apply(f, v, []);
     },
     // Array destructuring's first `n` steps (GetIterator, IteratorStep,
     // IteratorClose when the pattern stops early), as a fresh array.
@@ -1685,7 +1830,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         const desc = v === undefined ? "undefined" : v === null ? "null" : typeof v === "function" ? "function" : typeof v === "object" ? "object" : `${typeof v} ${String(v)}`;
         throw new TypeError(msg || `${desc} is not iterable (cannot read property Symbol(Symbol.iterator))`);
       }
-      const it = f.call(v), out: unknown[] = new Array(n).fill(undefined);
+      const it: any = Reflect.apply(f, v, []), out: unknown[] = new Array(n).fill(undefined);
       let done = false;
       for (let i = 0; i < n; i++) {
         const r = it.next();
@@ -1701,7 +1846,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.arrayFromIterator": (v: any) => {
       if (v == null) Array.from(v);
       const method = v[Symbol.iterator];
-      if (method != null) return method.call(v);
+      if (method != null) return Reflect.apply(method, v, []);
       const o = Object(v), n = Math.min(Math.max(Math.trunc(Number(o.length)) || 0, 0), Number.MAX_SAFE_INTEGER);
       let i = 0;
       return { next: () => (i < n ? { value: o[i++], done: false } : { value: undefined, done: true }) };
@@ -1859,6 +2004,26 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       FacadeBrand.stamp(p, struct);
       return p;
     },
+    // A compiled class value by reference (engine dyn, where a class value is no function): one page function per
+    // class, that js.unwrapFacade takes back to it. A class with instance facades (desc) has its page prototype's
+    // constructor; any other a function named as the class. Page code cannot call or construct either.
+    "js.classValueFacade": (struct: object, name: string, length: number, desc: string) => {
+      if (NATIVE_SIM) return struct;
+      let f = facades.get(struct) as Function | undefined;
+      if (f) return f;
+      f = desc ? classCtors.get(classDesc(desc).proto) : undefined;
+      if (!f) {
+        f = function (this: unknown) {
+          throw new TypeError(new.target === undefined ? `Class constructor ${name} cannot be invoked without 'new'`
+            : `Class constructor ${name} cannot be invoked from JavaScript (a compiled class)`);
+        };
+        Object.defineProperty(f, "name", { value: name, configurable: true });
+        Object.defineProperty(f, "length", { value: length, configurable: true });
+      }
+      facades.set(struct, f);
+      classValueStructs.set(f, struct);
+      return f;
+    },
     // A compiled sync generator by reference: an iterator object over the module's per-type step export.
     "js.genFacade": (g: object, base: string) => {
       if (NATIVE_SIM) return g;
@@ -1958,7 +2123,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.arrayIterPristine": () => (arrayIteration !== null && arrayIteration.pristine() ? 1 : 0),
     // dyn.arrayIteratorAt: the engine's array iterator over v, advanced n steps by its own next.
     "js.arrayIterAt": (v: any, n: number) => arrayIteration!.at(v, n),
-    "js.unwrapFacade": (v: any) => (v !== null && typeof v === "object" ? FacadeBrand.structOf(v) ?? facadeStructs.get(v) ?? errorStructs.get(v) ?? null : null),
+    "js.unwrapFacade": (v: any) => (v !== null && typeof v === "object" ? FacadeBrand.structOf(v) ?? facadeStructs.get(v) ?? errorStructs.get(v) ?? null
+      : typeof v === "function" ? classValueOf(v) : null),
     // Any of our page-side wrappers (record/array/dyn facades, function wrappers) → the compiled value.
     "js.unwrapAny": (v: any) => (typeof v === "object" ? (v !== null && (ourObject(v) || errorStructs.get(v) || adoptPageBuffer(v))) || null : typeof v === "function" ? ourFunction(v) ?? null : null),
     // A compiled native-dyn object or array as a live page object. Traps call
@@ -2021,7 +2187,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // issued here unwraps (a Proxy of it or a copy of its properties is a
     // different page function); its brand is a private field (ClosureBrand).
     "js.fromDynFn": (closure: object, invoker: string, name: string, length: number, flags: number) => {
-      const f = pageWrapper(name, length, flags, dynInvoker(closure, invoker));
+      let f = pageWrapper(name, length, flags, dynInvoker(closure, invoker));
+      if (flags & 4 && (state.exports as any)?.dynFnOwnDescriptor) f = withStatics(f, closure);
       ClosureBrand.stamp(f, closure);
       return f;
     },
@@ -2156,13 +2323,13 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const exotic = v[Symbol.toPrimitive];
     const isPrimitive = (r: any) => r === null || (typeof r !== "object" && typeof r !== "function");
     if (exotic !== undefined && exotic !== null) {
-      const r = exotic.call(v, hint === 1 ? "number" : hint === 2 ? "string" : "default");
+      const r = Reflect.apply(exotic, v, [hint === 1 ? "number" : hint === 2 ? "string" : "default"]);
       if (isPrimitive(r)) return r;
       throw new TypeError("Cannot convert object to primitive value");
     }
     for (const k of hint === 2 ? ["toString", "valueOf"] : ["valueOf", "toString"]) {
       const f = v[k];
-      if (typeof f === "function") { const r = f.call(v); if (isPrimitive(r)) return r; }
+      if (typeof f === "function") { const r = Reflect.apply(f, v, []); if (isPrimitive(r)) return r; }
     }
     throw new TypeError("Cannot convert object to primitive value");
   };
@@ -2619,11 +2786,11 @@ const AB_DETACHED = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "deta
 const PAGE_LOOP_KINDS = ["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array"];
 const ARITY_OPS: Record<string, (...a: any[]) => unknown> = {
   callMethod: (o, k, ...a) => (a.some(rv) ? viewCall(o[k], o, a) : callList(o[k], o, a, "o[k]")), callFn: (f, ...a) => (a.some(rv) ? viewCall(f, undefined, a) : callList(f, undefined, a, "f")),
-  callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : f.apply(t, a)),
+  callFnThis: (f, t, ...a) => (a.some(rv) ? viewCall(f, t, a) : Reflect.apply(f, t, a)),
   construct: (C, ...a) => (constructViews(a) ? viewConstruct(C, a) : constructList(C, a, "C")),
   objLit: (...kv) => { const o: Record<string, unknown> = {}; for (let i = 0; i < kv.length; i += 2) o[kv[i]] = kv[i + 1]; return o; },
   arrLit: (...a) => a,
-  dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return a.some(rv) ? viewCall(f, t, a) : f.apply(t, a); },
+  dcall: (f, t, ...a) => { if (typeof f !== "function") throw new TypeError(`${String(f)} is not a function`); return a.some(rv) ? viewCall(f, t, a) : Reflect.apply(f, t, a); },
 };
 const notCallable = (f: unknown) => new TypeError(`${String(f)} is not a function`);
 /** The same operations at a fixed arity (index = argument count): an import's
@@ -2649,10 +2816,10 @@ const FIXED_ARITY_OPS: Record<string, ((...a: any[]) => unknown)[]> = {
     (f, a, b, c, d, e, g) => (rv(a) || rv(b) || rv(c) || rv(d) || rv(e) || rv(g) ? viewCall(f, undefined, [a, b, c, d, e, g]) : f(a, b, c, d, e, g)),
   ],
   callFnThis: [
-    (f, t) => f.apply(t, []), (f, t, a) => (rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a])),
-    (f, t, a, b) => (rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b])),
-    (f, t, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : f.apply(t, [a, b, c])),
-    (f, t, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : f.apply(t, [a, b, c, d])),
+    (f, t) => Reflect.apply(f, t, []), (f, t, a) => (rv(a) ? viewCall(f, t, [a]) : Reflect.apply(f, t, [a])),
+    (f, t, a, b) => (rv(a) || rv(b) ? viewCall(f, t, [a, b]) : Reflect.apply(f, t, [a, b])),
+    (f, t, a, b, c) => (rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : Reflect.apply(f, t, [a, b, c])),
+    (f, t, a, b, c, d) => (rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : Reflect.apply(f, t, [a, b, c, d])),
   ],
   construct: [
     (C) => new C(), (C, a) => (rv(a) || nestedRv(a) ? viewConstruct(C, [a]) : new C(a)),
@@ -2661,13 +2828,13 @@ const FIXED_ARITY_OPS: Record<string, ((...a: any[]) => unknown)[]> = {
     (C, a, b, c, d) => (constructViews([a, b, c, d]) ? viewConstruct(C, [a, b, c, d]) : new C(a, b, c, d)),
   ],
   dcall: [
-    (f, t) => { if (typeof f !== "function") throw notCallable(f); return f.apply(t, []); },
-    (f, t, a) => { if (typeof f !== "function") throw notCallable(f); return rv(a) ? viewCall(f, t, [a]) : f.apply(t, [a]); },
-    (f, t, a, b) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) ? viewCall(f, t, [a, b]) : f.apply(t, [a, b]); },
-    (f, t, a, b, c) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : f.apply(t, [a, b, c]); },
-    (f, t, a, b, c, d) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : f.apply(t, [a, b, c, d]); },
-    (f, t, a, b, c, d, e) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e]; return x.some(rv) ? viewCall(f, t, x) : f.apply(t, x); },
-    (f, t, a, b, c, d, e, g) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e, g]; return x.some(rv) ? viewCall(f, t, x) : f.apply(t, x); },
+    (f, t) => { if (typeof f !== "function") throw notCallable(f); return Reflect.apply(f, t, []); },
+    (f, t, a) => { if (typeof f !== "function") throw notCallable(f); return rv(a) ? viewCall(f, t, [a]) : Reflect.apply(f, t, [a]); },
+    (f, t, a, b) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) ? viewCall(f, t, [a, b]) : Reflect.apply(f, t, [a, b]); },
+    (f, t, a, b, c) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) ? viewCall(f, t, [a, b, c]) : Reflect.apply(f, t, [a, b, c]); },
+    (f, t, a, b, c, d) => { if (typeof f !== "function") throw notCallable(f); return rv(a) || rv(b) || rv(c) || rv(d) ? viewCall(f, t, [a, b, c, d]) : Reflect.apply(f, t, [a, b, c, d]); },
+    (f, t, a, b, c, d, e) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e]; return x.some(rv) ? viewCall(f, t, x) : Reflect.apply(f, t, x); },
+    (f, t, a, b, c, d, e, g) => { if (typeof f !== "function") throw notCallable(f); const x = [a, b, c, d, e, g]; return x.some(rv) ? viewCall(f, t, x) : Reflect.apply(f, t, x); },
   ],
 };
 
@@ -2698,6 +2865,12 @@ export const GPU_DIRECT: Readonly<Record<string, readonly number[]>> = {
   uniformMatrix4fv: [3], uniformMatrix3fv: [3], uniform4fv: [2], uniform3fv: [2], drawElements: [4], drawArrays: [3],
   setBindGroup: [2, 3], writeBuffer: [3, 4, 5], drawIndexed: [1, 2], draw: [1, 2], setPipeline: [1], setVertexBuffer: [2],
 };
+/** The WebGPU mapping methods, whose host imports write a mapped range's compiled copy back at unmap. Typed code's page
+ * calls take them too, and the measurement switch leaves them on. */
+const GPU_MAPPED: Readonly<Record<string, readonly number[]>> = { getMappedRange: [0, 1, 2], unmap: [0] };
+export function gpuMappedImport(name: string, argc: number): string | null {
+  return Object.prototype.hasOwnProperty.call(GPU_MAPPED, name) && GPU_MAPPED[name]!.includes(argc) ? `js.gpu.${name}.${argc}` : null;
+}
 export function gpuDirectImport(name: string, argc: number): string | null {
   if (GPU_DIRECT_OFF) return null;
   return Object.prototype.hasOwnProperty.call(GPU_DIRECT, name) && GPU_DIRECT[name]!.includes(argc) ? `js.gpu.${name}.${argc}` : null;
@@ -3052,12 +3225,12 @@ async function hostStringModel(): Promise<HostStringModel> {
     fromCharCode: (c: number) => fromJs(String.fromCharCode(c)),
   };
   const wrapFn = (f: Function) => function (this: unknown, ...args: unknown[]) {
-    const r = f.apply(this, args.map(norm));
+    const r = Reflect.apply(f, this, args.map(norm));
     return typeof r === "string" ? fromJs(r) : r;
   };
   return { fromJs, toJs, isHost, builtins,
     wrapHost(host) { for (const k of Object.keys(host)) if (typeof host[k] === "function") host[k] = wrapFn(host[k] as Function); },
-    wrapExports(view) { for (const k of Object.keys(view)) { const f = view[k]; if (typeof f === "function") view[k] = function (this: unknown, ...a: unknown[]) { return norm(f.apply(this, a)); }; } } };
+    wrapExports(view) { for (const k of Object.keys(view)) { const f = view[k]; if (typeof f === "function") view[k] = function (this: unknown, ...a: unknown[]) { return norm(Reflect.apply(f, this, a)); }; } } };
 }
 
 export async function instantiateWasmGc(binary: Uint8Array | object, opts: WasmGcHostOptions = {}): Promise<WasmGcInstance> {

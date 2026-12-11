@@ -22,9 +22,23 @@ pnpm gate                              # quick: every browser fixture, engine, n
 pnpm gate --domain records,classes     # a slice while iterating: whole domains, --grep REGEX and fixture names add up
 pnpm gate my-fixture --full            # named fixtures in every lane, dev and release builds
 pnpm gate:full                         # before a release: every lane and build, compiler units, corpus, Mac suites
+node scripts/release-candidate.mjs --electron=<binary> --worktree --prepare=<command>   # the release candidate, in a new
+                                       # worktree of HEAD: gate:full, the native suites and the Electron recordings with
+                                       # an empty cache, one summary (its header lists the steps and options)
 ```
 
 `node tests/wasmgc-browser/domain-gate.mjs --list-domains` names the domains. Run a slice per change, `pnpm gate` before a change reaches the main branch, and `pnpm gate:full` before a release. A fixture whose known defect is gone fails the gate until its `@known-defect` directive is removed, so the gate stays green on the main branch. `tests/wasmgc-browser/gate.mjs`, the fixture-by-fixture gate, judges the same cases each in its own program; use it only to compare against the domain gate. `tests/wasmgc-browser/GATE-SPEED.md` describes both.
+
+### Sharing a machine: the GNU make jobserver
+
+The parallel tools are clients of the GNU make jobserver, so several builds on one machine can share its cores instead of each sizing itself to all of them. A jobserver is a fifo of one-byte tokens that `MAKEFLAGS` names (`--jobserver-auth=fifo:PATH`, as GNU make 4.4 and cargo pass it); a process may always run one job, and each further job at once takes a byte first and writes it back when it ends. Run a command under `make -jN`, or under a machine-wide pool that sets `MAKEFLAGS` (and `CARGO_MAKEFLAGS`) for it, and:
+
+- the gate (`scripts/gate.mjs`, `tests/wasmgc-browser/domain-gate.mjs`) takes a slot for each oracle run and each worker's task, so `--jobs` is the most at once and the jobserver may allow fewer; its summary says how many ran at once and how long tasks waited; the vitest suites of `--full` get the slots free when they start;
+- the runtime pack build (`parallelMap`, `packages/runtime-pack-common/scripts/parallel-map.mjs`) takes a slot per compile;
+- the LLVM helper takes a slot per partition it assembles or compiles (`native/llvm-codegen/src/jobserver.h`), keeping its `--jobs` threads (the memory cap) and taking up slots that free up while it runs; `SCRIPTC_LLVM_TRACE_LANES=<file>` records each pool's most partitions at once;
+- `native/host/scripts/build-electron-host.mjs` hands cargo the jobserver, and cargo shares it with rustc.
+
+Without a jobserver every tool runs as before. One that names a form these clients cannot use (the descriptor pair of make 4.3 and older, Windows semaphores, a missing fifo) is reported once and ignored. `scripts/jobserver.mjs` is the client the JavaScript tools share; `tests/jobserver/` tests it, the helper's pools and the gate under a two-slot jobserver (`tests/wasmgc-browser/gate-jobserver.test.mjs`). A process gives back the slots it holds when it exits, normally or by an exception; one killed outright loses them until whoever made the fifo ends its run. A process that gives a slot back takes none for 5 ms, so another process waiting for one gets it: otherwise a pool whose jobs end and start again would keep its slots until its work runs out. Cargo reads the first of `CARGO_MAKEFLAGS`, `MAKEFLAGS` and `MFLAGS` that is set, even one that names no jobserver, so a pool sets both.
 
 Use focused local tests while iterating, then use `pnpm test:sandbox` whenever a
 full validation gate is required. It loads Sandbox configuration from the

@@ -5,6 +5,7 @@ import module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import {
   NATIVE_PLATFORMS,
@@ -15,6 +16,7 @@ import {
   requiredCompanions,
 } from "./native.mjs";
 import { compile, formatDiagnostic, projectGenCheck } from "../lib/compile.mjs";
+import { compilerDist, compilerPackage, fromCheckout } from "../lib/compiler-dist.mjs";
 import { unsupportedRuntimeMessage } from "../lib/runtime-check.mjs";
 
 const USAGE = `usage:
@@ -41,7 +43,8 @@ const USAGE = `usage:
                   [--electron-version <major>] [--compile-packages <list>] [--host-modules <list>] [--no-partial]
                   [--native [--host-lib <archive>] [--host-link-args <args>] [--name <executable>] [--wasm-jit]
                             [--bundle [--no-strip] [--icon <file>] [--sign-identity <identity> [--entitlements <plist>]]]
-                            [--package-workers <list>] [--small] [--record] [--profile <dir>]]
+                            [--package-workers <list>] [--small] [--record] [--profile <dir>]
+                            [--migrate exact | assume | --no-migrate]]
   scriptw install-browser [--shell] [--version <v>] [--dry-run]
 
 project-gen: run the program and write what it saw: a record build of it, explored in the installed Chrome (or
@@ -94,6 +97,8 @@ project-gen --electron: an Electron app whose own code ships compiled. Every lay
   the host's Blitz document. <out> (default <app>/.scriptw/electron-native) holds the executable, the pages and
   scriptw-electron.json. --host-lib names the host archive (default SCRIPTW_ELECTRON_HOST_LIB, else a checkout's
   native/host release build); --host-link-args its link arguments (default on macOS: the frameworks it needs).
+  The build is a partial build: a construct the compiler refuses is fenced where it is written (it throws if it runs),
+  the log names each fence and the report lists them; --no-partial (config "partial": false) fails on the first.
   --wasm-jit (config "wasmJit": true): an app that reaches WebAssembly links the host with wasmtime's JIT (about 8 MB
   more), so modules made or downloaded at run time compile; by default only modules precompiled at build time run.
   --bundle (config "bundle": true; macOS): <out>/<productName>.app instead of a bare executable, with an Info.plist
@@ -108,6 +113,10 @@ project-gen --electron: an Electron app whose own code ships compiled. Every lay
   --record: builds the app with a counter per function, opens it for you to use and quit, and writes which functions
   are hot into <app>/.scriptw/gen/profile.json (or --profile's directory). A later build with --profile <dir> compiles
   the others for size. A config's "record": { "sessions": [{ "env", "args", "ms" }] } runs the app by itself.
+  --migrate (config "migrate"): the migration rules run first on every native build, "exact" by default (only edits
+  that change no behavior), "assume" adding the ones that rest on a stated assumption; the edits apply to the build's
+  copy, never the app's files, and <out>/migrate.json lists them. --no-migrate (config "migrate": false) builds the
+  source as written.
   What an app gives up natively is in docs/electron-native.md.
 
 install-browser: download Chrome for Testing for this platform (Stable, or --version) into ~/.cache/scriptw/browsers
@@ -186,6 +195,16 @@ scriptw --version prints the package and compiler versions and the source commit
 // modules, and a cached start skips compiling them again. NODE_DISABLE_COMPILE_CACHE=1 turns it off.
 module.enableCompileCache?.();
 
+/** USAGE's lines for project-gen --electron (its usage lines, then its paragraph), for project-gen --electron --help. */
+function electronUsage() {
+  const lines = USAGE.split("\n");
+  const first = lines.findIndex((l) => l.startsWith("  scriptw project-gen --electron"));
+  let last = first + 1;
+  while (last < lines.length && lines[last].startsWith("    ")) last++;
+  const paragraph = USAGE.slice(USAGE.indexOf("\nproject-gen --electron:") + 1).split("\n\n")[0];
+  return ["usage:", ...lines.slice(first, last), "", paragraph].join("\n");
+}
+
 const argv = process.argv.slice(2);
 const command = argv.shift();
 if (command === "--version" || command === "-v") {
@@ -193,11 +212,19 @@ if (command === "--version" || command === "-v") {
   const pkg = read("../package.json");
   // assemble.mjs stamps build-info.json into the package.
   const info = read("../build-info.json");
-  const compilerVersion = info?.compiler ?? read("../packages/compiler/package.json")?.version ?? "unknown";
+  const compilerVersion = info?.compiler ?? read(new URL("package.json", compilerPackage))?.version ?? "unknown";
   console.log(`scriptw ${pkg.version}`);
   console.log(`compiler ${compilerVersion}`);
   if (info?.typescript) console.log(`typescript ${info.typescript}`);
-  console.log(`commit ${info?.commit ?? "unknown"}`);
+  // A source checkout's commit is its HEAD (the published package stamps its own).
+  const head = () => { const r = spawnSync("git", ["-C", fileURLToPath(new URL("../..", compilerPackage)), "rev-parse", "--short=10", "HEAD"], { encoding: "utf8" }); return r.status === 0 ? `${r.stdout.trim()} (source checkout)` : null; };
+  console.log(`commit ${info?.commit ?? (fromCheckout ? head() : null) ?? "unknown"}`);
+  process.exit(0);
+}
+// --help (or -h) with a command prints its usage on stdout and exits 0: `project-gen --electron --help` the Electron
+// generator's own lines and paragraph, any other command the whole usage. No command takes -h for itself.
+if (command !== undefined && (argv.includes("--help") || argv.includes("-h"))) {
+  console.log(command === "project-gen" && argv.includes("--electron") ? electronUsage() : USAGE);
   process.exit(0);
 }
 if (command === "migrate") {
@@ -249,6 +276,12 @@ if (command === "project-gen" && argv.includes("--electron")) {
     else if (a === "--compile-packages") (flags.compile ??= {}).compilePackages = argv[++i].split(",").filter(Boolean);
     else if (a === "--host-modules") flags.hostModules = argv[++i].split(",").filter(Boolean);
     else if (a === "--no-partial") flags.partial = false;
+    else if (a === "--migrate") {
+      const level = argv[++i];
+      if (level !== "exact" && level !== "assume") { console.error(`scriptw: --migrate takes exact or assume\n${USAGE}`); process.exit(2); }
+      flags.migrate = level;
+    }
+    else if (a === "--no-migrate") flags.migrate = false;
     else if (!a.startsWith("-") && flags.app === undefined) flags.app = a;
     else { console.error(`scriptw: unknown project-gen --electron option ${a}\n${USAGE}`); process.exit(2); }
   }
@@ -260,8 +293,11 @@ if (command === "project-gen" && argv.includes("--electron")) {
   for (const k of ["app", "out"]) if (typeof fromFile[k] === "string") fromFile[k] = path.resolve(base, fromFile[k]);
   const config = { app: ".", ...fromFile, ...flags, compile: { ...fromFile.compile, ...flags.compile } };
   if (typeof fromFile.main === "string" && flags.main === undefined) config.main = path.resolve(path.resolve(base, config.app), fromFile.main);
-  if (!native && (flags.hostLib !== undefined || flags.hostLinkArgs !== undefined || flags.name !== undefined || flags.wasmJit !== undefined || flags.bundle !== undefined || flags.strip !== undefined || flags.record !== undefined || flags.profile !== undefined || flags.packageWorkers !== undefined || flags.icon !== undefined || flags.signIdentity !== undefined || flags.entitlements !== undefined)) { console.error(`scriptw: --host-lib, --host-link-args, --name, --wasm-jit, --bundle, --package-workers, --record, --profile, --icon, --sign-identity and --entitlements are --native options\n${USAGE}`); process.exit(2); }
+  if (!native && (flags.hostLib !== undefined || flags.hostLinkArgs !== undefined || flags.name !== undefined || flags.wasmJit !== undefined || flags.bundle !== undefined || flags.strip !== undefined || flags.migrate !== undefined || flags.record !== undefined || flags.profile !== undefined || flags.packageWorkers !== undefined || flags.icon !== undefined || flags.signIdentity !== undefined || flags.entitlements !== undefined)) { console.error(`scriptw: --host-lib, --host-link-args, --name, --wasm-jit, --bundle, --package-workers, --record, --profile, --icon, --sign-identity and --entitlements are --native options\n${USAGE}`); process.exit(2); }
   if (native && typeof config.hostLib === "string" && flags.hostLib === undefined) config.hostLib = path.resolve(base, config.hostLib);
+  // A native build is a partial build unless --no-partial (config "partial": false) or the config's compile.partial says
+  // otherwise, as the WasmGC lane's is: a construct the compiler refuses is fenced where it is written, not fatal.
+  if (native && config.compile.partial === undefined) config.compile.partial = config.partial !== false;
   try { await (native ? electronNativeGen(config) : electronGen(config)); } catch (e) { console.error(`scriptw: ${e.message}`); process.exit(1); }
   process.exit(0);
 }
@@ -416,8 +452,6 @@ if (skipProjectGen && checkProjectGen) { console.error("scriptw: --skip-project-
 entry = path.resolve(entry);
 if (!fs.existsSync(entry)) { console.error(`scriptw: ${entry} does not exist`); process.exit(2); }
 
-const compilerDist = new URL("../packages/compiler/dist/", import.meta.url);
-
 /** The project-gen check for this build; none for a build given project-gen's results. */
 const startCheck = (source) => profileDir !== undefined ? null : projectGenCheck(source, {
   packages: compilePackages ?? [], ...(nativeAny === undefined ? {} : { nativeAny }), skip: skipProjectGen, check: checkProjectGen,
@@ -546,6 +580,8 @@ async function buildNative(source, outPath, platform) {
     ...(wasmJit ? { wasmJit: true } : {}),
     ...(platform === "android-arm64" ? { nativeOutput: "android-main" } : {}),
   });
+  // What the build decided on its own, such as page workers compiled one piece each, and why.
+  for (const note of r.notes ?? []) console.error(`scriptw: note: ${note}`);
   if (!r.ok) {
     for (const d of r.diagnostics) {
       console.error(d.loc?.file ? `${d.loc.file}: ${d.code}: ${d.message}` : `${d.code}: ${d.message}`);

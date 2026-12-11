@@ -30,6 +30,7 @@
 //   // @native-only: <reason>   a native capability engine dyn lacks: the engine
 //                               lane skips the fixture and lists it as skipped.
 //   // @plain-native-only: <reason>   the plain native lane (dyn native, no native any): the other lanes skip it.
+//   // @not-plain-native: <reason>   a crossing the plain native lane refuses (its loud TypeError) and the others take: that lane skips it.
 //   // @native-any-only: <reason>   TS `any` behavior only the --native-any lane
 //                                   represents natively: other lanes skip it.
 //   // @known-defect(<lanes>): <reason>   a reproduced defect, not yet fixed, in

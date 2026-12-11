@@ -2,6 +2,7 @@
 import { emitPerKeyOrder } from "./key-orders.js";
 import { recordViewFieldPtr } from "./record-views.js";
 import { f64Lit } from "./common.js";
+import { missingNumberStays, undefinedNumber } from "./missing-numbers.js";
 import { InternalCompilerError } from "../../errors.js";
 /* Structure-walking helper EMITTERS for the LLVM backend — the .ll mirror
  * of walkers.ts's phase-3 slice: type-directed JSON serializers over
@@ -446,7 +447,8 @@ export class LlWalkers {
         emitFields.some(
           (f) =>
             undefinedArmTag(f.type, this.host.unionsById) >= 0 ||
-            (f.optional === true && f.type.kind === "dyn"),
+            (f.optional === true && f.type.kind === "dyn") ||
+            missingNumberStays(f.type),
         ) || !!shape.indexValue;
       this.putc(B, "%b", "123"); // '{'
       if (!droppable) {
@@ -493,6 +495,11 @@ export class LlWalkers {
             const lw = B.newLabel("jwf.w");
             skip = B.newLabel("jwf.s");
             B.condBr(isa, skip, lw);
+            B.startBlock(lw);
+          } else if (missingNumberStays(f.type)) {
+            const lw = B.newLabel("jwf.w");
+            skip = B.newLabel("jwf.s");
+            B.condBr(undefinedNumber(B, v), skip, lw);
             B.startBlock(lw);
           }
           comma();
@@ -626,6 +633,10 @@ export class LlWalkers {
         B.line(`${isAbsent} = icmp eq ptr ${v}, ${this.host.dynAbsentRef()}`);
         const lWrite = B.newLabel("jwf.write");
         B.condBr(isAbsent, lSkip, lWrite);
+        B.startBlock(lWrite);
+      } else if (missingNumberStays(f.type)) {
+        const lWrite = B.newLabel("jwf.write");
+        B.condBr(undefinedNumber(B, v), lSkip, lWrite);
         B.startBlock(lWrite);
       }
       const lComma = B.newLabel("jwf.comma");

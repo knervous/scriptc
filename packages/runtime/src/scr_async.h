@@ -44,12 +44,22 @@ typedef struct ScrPromiseIdentity {
   size_t rc;
   bool observed;
   bool transferred;
+  /* The own properties JavaScript adds to the promise (`promise.cancel = f`,
+   * as VS Code's Event.toPromise does): a null-prototype checked object that
+   * every box of the promise shares (scr_async_dyn.c), NULL until the first
+   * write, released with the cell through scr_promise_props_release_fn. */
+  void *props;
 } ScrPromiseIdentity;
 typedef struct ScrPromiseHead {
   size_t rc;
   ScrPromiseIdentity *identity;
 } ScrPromiseHead;
 void scr_promise_share_identity(ScrPromise *dst, ScrPromise *src);
+/* The slot of the promise's own-property table (ScrPromiseIdentity.props),
+ * creating the identity cell when `create`; NULL when there is none. */
+void **scr_promise_props_slot(ScrPromise *p, bool create);
+/* Installed with the first own-property table: releases one (+0 -> freed). */
+extern SCR_TL void (*scr_promise_props_release_fn)(void *props);
 bool scr_promise_identity_equal(ScrPromise *a, ScrPromise *b);
 void *scr_promise_map_identity(void *promise);
 /* A key every promise sharing `p`'s identity answers (each adapter box of

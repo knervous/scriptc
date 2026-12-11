@@ -1,0 +1,17 @@
+{
+ "items": [
+  "Old pending"
+ ],
+ "shows copied!": true,
+ "events": [
+  "clipboard \"todometer status:\\nprogress: 33% completed, 33% paused\\ntodo:\\n  - Old pending\\npaused:\\n  - Old paused\\ncompleted:\\n  - Old done\""
+ ],
+ "db": [
+  "Old pending: pending",
+  "Old paused: paused",
+  "Old done: completed"
+ ],
+ "config": {
+  "showCopyButton": true
+ }
+}

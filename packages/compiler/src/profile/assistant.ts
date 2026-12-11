@@ -21,6 +21,7 @@ import type { ProfileSiteInfo } from "../ir/profile-record.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import { renderAssistantReport, type AssistantReport, type ModuleState } from "./report-html.js";
 import { writeOverlay } from "./overlay.js";
+import type { PlannedCopy } from "./ts-copy.js";
 import { packageOfPath as pkgOf } from "./packages.js";
 import type { ObservedParam } from "../migrate/profile-rules.js";
 
@@ -46,7 +47,7 @@ export interface AssistInput {
   sites: ProfileSiteInfo[];
   texts: Map<string, string>;
   /** The decided profiles (profile.json and deps/*.json). */
-  profiles: { scope: string; sites: { file: string; fn: string; name?: string; param?: string; kind: string; kinds?: string[]; type?: string }[]; unreached: string[] }[];
+  profiles: { scope: string; sites: { file: string; fn: string; name?: string; param?: string; kind: string; kinds?: string[]; type?: string; start: number; end: number; index?: number }[]; unreached: string[] }[];
   /** Parameters typed by what a compiled-in package publishes, or by the declaration file beside a local module
    * (migrate/published-rules.ts). */
   published?: ObservedParam[];
@@ -149,6 +150,13 @@ function patchOf(root: string, changes: { file: string; before: string; after: s
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+/** `run` with the TypeScript copies as files of the program. */
+async function withCopiesAsync<T>(copies: Map<string, PlannedCopy>, outer: ReadonlyMap<string, string>, set: (files: ReadonlyMap<string, string> | null) => unknown, run: () => Promise<T>): Promise<T> {
+  if (copies.size === 0) return run();
+  set(new Map([...outer, ...[...copies.values()].map((c): [string, string] => [c.as, c.text])]));
+  try { return await run(); } finally { set(outer.size ? outer : null); }
+}
+
 /** Runs the assistant after a project-gen run. Answers the files written. */
 export async function assist(input: AssistInput): Promise<{ written: string[]; report: AssistantReport }> {
   const { entry, root, out, options, log } = input;
@@ -162,16 +170,35 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   const npmStatic = input.compile["npmStatic"];
   // Types from the run: the program's parameters that always saw one primitive kind (not the dependencies').
   const { profileParamEdits } = await import("../migrate/profile-rules.js");
-  const fromRun = profileParamEdits(root, input.profiles.filter((p) => p.scope === "program").flatMap((p) => p.sites as never[]), disk);
+  const programSites = input.profiles.filter((p) => p.scope === "program").flatMap((p) => p.sites);
+  // The program's JavaScript modules the run typed, as TypeScript copies (profile/ts-copy.ts): unless the edits go into
+  // the sources, where JSDoc carries them.
+  const { planCopies } = await import("./ts-copy.js");
+  const { setVirtualSources, virtualSourcesNow } = await import("../frontend/input-tracker.js");
+  const { copies, leftOut } = apply === "write" ? { copies: new Map<string, PlannedCopy>(), leftOut: [] } : await planCopies({
+    entry, root, files: input.texts, level, log, ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}),
+    sites: programSites.map((s) => ({ ...s, file: resolve(root, s.file) })),
+    declared: (input.published ?? []).filter((p) => p.declaredIn).map((p) => ({ ...p, file: resolve(root, p.file) })),
+  });
+  const copied = (f: string) => copies.has(resolve(f));
+  const fromRun = profileParamEdits(root, programSites as never[], disk).filter((e) => !copied(e.file));
   // And the packages' own, from their published types, with what the declaration files beside local JavaScript add.
-  fromRun.push(...profileParamEdits(root, input.published ?? [], disk, true));
-  const plan = planMigration(entry, { level, extraEdits: fromRun, ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}) });
+  fromRun.push(...profileParamEdits(root, input.published ?? [], disk, true).filter((e) => !copied(e.file)));
+  // The copies are files of the program from here on: the plan, the measure with the edits, the overlay.
+  const outerVirtual = virtualSourcesNow();
+  const withCopies = <T>(run: () => T): T => {
+    if (copies.size === 0) return run();
+    setVirtualSources(new Map([...outerVirtual, ...[...copies.values()].map((c): [string, string] => [c.as, c.text])]));
+    try { return run(); } finally { setVirtualSources(outerVirtual.size ? outerVirtual : null); }
+  };
+  const byCopy = new Map([...copies].map(([file, c]) => [c.as, file]));
+  const plan = withCopies(() => planMigration(entry, { level, extraEdits: fromRun, skipFiles: new Set(byCopy.keys()), ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}) }));
   const msEdits = Date.now() - tEdits;
   log(`project-gen: ${plan.kept.length} typed edit${plan.kept.length === 1 ? "" : "s"} kept, ${plan.dropped.length} dropped (${plan.checks} type checks, ${msEdits} ms)`);
 
   const tMeasure = Date.now();
   const before = await measure(entry, input.compile, null);
-  const after = plan.kept.length ? await measure(entry, input.compile, sourceRewriteFor(plan.kept)) : before;
+  const after = plan.kept.length || copies.size ? await withCopiesAsync(copies, outerVirtual, setVirtualSources, () => measure(entry, input.compile, plan.kept.length ? sourceRewriteFor(plan.kept) : null)) : before;
   const msMeasure = Date.now() - tMeasure;
   log(`project-gen: dynamic sites ${before.dynamicSites} -> ${after.dynamicSites}, fences ${before.fences.length} -> ${after.fences.length} (${msMeasure} ms)`);
 
@@ -218,11 +245,14 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   // Apply.
   const applied: AssistantReport["applied"] = { overlay: [], written: [], refused: [], stale: [] };
   if (apply === "overlay") {
-    const copies = new Map<string, { base: string; text: string; edits: number; fences: number }>();
     const fencesIn = (f: string) => after.fences.filter((x) => resolve(x.file) === f).length;
-    for (const f of new Set([...editsOf.keys(), ...[...after.sources.keys()].map((x) => resolve(x))]))
-      copies.set(f, { base: disk(f), text: after.sources.get(f) ?? edited(f), edits: editsOf.get(f)?.length ?? 0, fences: fencesIn(f) });
-    applied.overlay = writeOverlay(out, root, copies, plan.catchesAnnotated).map((p) => slash(relative(out, p)));
+    const overlay = new Map<string, { base: string; text: string; edits: number; fences: number; as?: string }>();
+    for (const f of new Set([...editsOf.keys(), ...[...after.sources.keys()].map((x) => resolve(x))])) {
+      if (byCopy.has(f)) continue;
+      overlay.set(f, { base: disk(f), text: after.sources.get(f) ?? edited(f), edits: editsOf.get(f)?.length ?? 0, fences: fencesIn(f) });
+    }
+    for (const [f, c] of copies) overlay.set(f, { base: c.base, text: after.sources.get(c.as) ?? c.text, edits: c.kept.length, fences: fencesIn(c.as), as: c.as });
+    applied.overlay = writeOverlay(out, root, overlay, plan.catchesAnnotated).map((p) => slash(relative(out, p)));
     written.push(...applied.overlay.map((p) => join(out, p)));
   } else {
     // This run's output directory holds no overlay unless asked for one.
@@ -254,10 +284,13 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
     ms: { record: input.ms.record, explore: input.ms.explore, edits: msEdits, measure: msMeasure, total: Date.now() - input.t0 },
     profile: { sites: all.length, typed: all.filter((s) => s.type).length, polymorphic: all.filter((s) => s.kinds).map((s) => ({ file: s.file, fn: s.fn, name: s.param ?? s.name ?? s.kind, kinds: s.kinds! })) },
     modules: [...modules.values()].sort((a, b) => (a.pkg === null) !== (b.pkg === null) ? (a.pkg === null ? -1 : 1) : a.file.localeCompare(b.file)),
+    copies: [...copies].map(([file, c]) => ({ file: slash(relative(root, file)), as: slash(relative(root, c.as)), functions: c.functions,
+      kept: c.kept.map((e) => ({ line: e.line, rule: e.rule, text: e.summary })), dropped: c.dropped.map(({ edit, reason }) => ({ line: edit.line, rule: edit.rule, reason })), left: c.left })),
+    copiesLeftOut: leftOut,
     edits: {
       kept: plan.kept.map((e) => ({ file: slash(relative(root, e.file)), line: e.line, rule: e.rule, text: e.summary })),
       dropped: plan.dropped.map(({ edit, reason }) => ({ file: slash(relative(root, edit.file)), line: edit.line, rule: edit.rule, reason })),
-      assumptions: [...new Set(plan.kept.flatMap((e) => (e.assumption ? [e.assumption] : [])))],
+      assumptions: [...new Set([...plan.kept, ...[...copies.values()].flatMap((c) => c.kept)].flatMap((e) => (e.assumption ? [e.assumption] : [])))],
     },
     measure: { before: { ok: before.ok, refusals: before.refusals, dynamicSites: before.dynamicSites, compileMs: before.compileMs }, after: { ok: after.ok, refusals: after.refusals, dynamicSites: after.dynamicSites, compileMs: after.compileMs } },
     refusals: [...groups.values()].sort((a, b) => b.locations.length - a.locations.length),

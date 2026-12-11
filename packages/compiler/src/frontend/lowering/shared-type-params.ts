@@ -2,6 +2,8 @@ import * as ts from "../ts7/adapter.js";
 import { constituentTypes } from "../ts7/checker.js";
 import { DYN, typeEquals, typeKey, type IrExpr, type IrType } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
+import { tsUntyped } from "../browser-target.js";
+import { ERASED } from "../type-mapper.js";
 import { keyedHelperName } from "./stable-names.js";
 
 /* Type parameters that all instantiations of a generic class share.
@@ -23,10 +25,16 @@ import { keyedHelperName } from "./stable-names.js";
 /** ts.TypeFormatFlags.NoTruncation. */
 const NO_TRUNCATION = 1;
 
+/** experimentalTsUntyped: a generic class with more different type arguments than this is compiled once, what its type
+ * parameter names untyped. Each copy costs its methods, its helpers and the types built from it (an editor's `Emitter` had 349). */
+const MANY_ARGUMENTS = Number(process.env["SCRIPTC_MANY_ARGUMENTS"] ?? 4);
+
 type ObjectType = IrType & { kind: "object" };
+/** What a shared parameter is compiled as: its bound, or an untyped value (InterfaceArmsTable.erasesParam). */
+type Shared = IrType & { kind: "object" | "dyn" };
 
 /** Per compilation and class: the bounds of the shared parameters, and which could be shared. */
-const answers = new WeakMap<Lowerer, { shared: Map<ts.ClassLikeDeclaration, ReadonlyArray<ObjectType | null>>; sharable: Map<ts.ClassLikeDeclaration, readonly boolean[]> }>();
+const answers = new WeakMap<Lowerer, { shared: Map<ts.ClassLikeDeclaration, ReadonlyArray<Shared | null>>; sharable: Map<ts.ClassLikeDeclaration, readonly boolean[]> }>();
 function answersOf(lowerer: Lowerer) {
   let known = answers.get(lowerer);
   if (!known) answers.set(lowerer, known = { shared: new Map(), sharable: new Map() });
@@ -39,6 +47,7 @@ const same = (a: ts.Symbol | undefined, b: ts.Symbol | undefined): boolean => a 
 /** A value of a class whose declared type is a class below it, as that class; a value of another class throws the
  * catchable TypeError. The same for an arm of a union (`T | null`). Any other pair of types: the value as it is. */
 export function checkedDowncast(lowerer: Lowerer, value: IrExpr, declared: IrType | null): IrExpr {
+  if (value.type.kind === "dyn" && declared && declared.kind !== "dyn" && declared.kind !== "void" && tsUntyped()) return lowerer.coerceToExpected(value, declared);
   if (value.type.kind === "union" && declared?.kind === "union" && value.type.unionId !== declared.unionId) {
     const { unionId } = declared, arms = lowerer.unions.get(unionId)?.arms ?? [];
     const wider = lowerer.unions.get(value.type.unionId)?.arms.some((arm) => arm.kind === "object" && lowerer.armTag(unionId, arm) < 0 &&
@@ -76,28 +85,39 @@ export function checkedMethodValue(lowerer: Lowerer, value: IrExpr, declared: Ir
 }
 
 /** The type parameters' bounds where they are shared, by position. */
-export function sharedTypeParams(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): ReadonlyArray<ObjectType | null> {
+export function sharedTypeParams(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): ReadonlyArray<Shared | null> {
   let shared = answersOf(lowerer).shared.get(decl);
   if (!shared) {
-    const params = decl.typeParameters ?? [];
+    const params = decl.typeParameters ?? [], arms = tsUntyped() ? lowerer.interfaceArms : null;
+    const many = (i: number): boolean => arms != null && arms.argumentCount(decl, i) > MANY_ARGUMENTS;
     // Pieces compiled apart each see a part of the program.
     const open = lowerer.objectUnit ? [] : sharable(lowerer, decl);
     if (open.includes(true)) {
       const mixed = mixedArguments(lowerer, decl, params.length);
       shared = params.map((p, i) => {
         if (!open[i] || !mixed[i]) return null;
-        const bound = lowerer.mapTypeOf(lowerer.checker.getTypeFromTypeNode(p.constraint!));
+        const constraint = lowerer.checker.getTypeFromTypeNode(p.constraint!);
+        // `class Edit<E extends Edit<E>>`: its bound is one of the copies.
+        if (many(i) && programClassOf(lowerer, constraint) === decl) return null;
+        const bound = lowerer.mapTypeOf(constraint);
         return bound?.kind === "object" ? bound : null;
       });
     } else shared = params.map(() => null);
+    if (arms) shared = shared.map((bound, i) => arms.erasesParam(decl, i) || !bound && unseen(lowerer, decl, i) ? DYN as Shared : bound ?? (many(i) || arms.mixesArguments(decl, i) || leftUnknown(lowerer).get(decl)?.has(i) ? ERASED as Shared : null));
     answersOf(lowerer).shared.set(decl, shared);
   }
   return shared;
 }
 
+/** Whether a class is the one instantiation of a generic class that all type arguments share. */
+export function allInstancesShared(lowerer: Lowerer, className: string): boolean {
+  const info = lowerer.classes.get(className);
+  return info?.genericInstance !== undefined && info.decl != null && sharedTypeParams(lowerer, info.decl).every((bound) => bound !== null);
+}
+
 /** Whether a type argument is the bound or a class below it (all arms of a union, too). `any` is taken for the bound. */
-export function underBound(lowerer: Lowerer, type: ts.Type, mapped: IrType | null, bound: ObjectType): boolean {
-  if (type.flags & ts.TypeFlags.Any) return true;
+export function underBound(lowerer: Lowerer, type: ts.Type, mapped: IrType | null, bound: Shared): boolean {
+  if (type.flags & ts.TypeFlags.Any || bound.kind === "dyn") return true;
   // A type parameter with nothing bound to it, by its own bound.
   const param = mapped === null && type.flags & ts.TypeFlags.TypeParameter ? lowerer.checker.declarationsOf(type.getSymbol()!).find(ts.isTypeParameterDeclaration) : undefined;
   if (param) return param.constraint !== undefined && underBound(lowerer, lowerer.checker.getTypeFromTypeNode(param.constraint), null, bound);
@@ -146,6 +166,77 @@ function sharable(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): readonly boo
     result[i] = !isUnion(bound) && programClassOf(lowerer, bound) !== null && !leaks(lowerer, decl, i);
   });
   return result;
+}
+
+/** A type parameter that no member of an instance mentions, only the constructor's parameters and the bodies
+ * (`class Descriptor<T> { readonly make: any; constructor(make: new () => T) {…} }`): all instances are alike, and code
+ * that keeps them untyped asks for one under any argument. */
+/** experimentalTsUntyped: the type parameters that a `new` leaves to TypeScript's `unknown`, and those of the generic bases
+ * they are handed to.
+ *
+ * `new VerticalViewItem(container, view, size)`, where `class VerticalViewItem<C, V extends IView<C>> extends ViewItem<C,
+ * V>` and nothing the constructor takes names C: TypeScript gives C `unknown`, and the instance goes into a
+ * `ViewItem<C, V>[]` of the SplitView around it. As two instantiations, `ViewItem<unknown, V>` and `ViewItem<C, V>` are
+ * unrelated classes; with the parameter erased they are one. A class's own parameter is erased where a `new` of it
+ * written without type arguments answers `unknown` for it and its `extends` clause hands it to a generic base, and so is
+ * each base parameter it is handed to. A class with no such base keeps its copies (`new Renderer()` answering unknown). */
+const leftUnknownByLowerer = new WeakMap<Lowerer, Map<ts.ClassLikeDeclaration, Set<number>>>();
+function leftUnknown(lowerer: Lowerer): Map<ts.ClassLikeDeclaration, Set<number>> {
+  let found = leftUnknownByLowerer.get(lowerer);
+  if (found) return found;
+  leftUnknownByLowerer.set(lowerer, found = new Map());
+  const { checker } = lowerer;
+  /** The positions of the generic base that a class's `extends` clause hands its parameter to. */
+  const handed = (decl: ts.ClassLikeDeclaration, at: number): { base: ts.ClassLikeDeclaration; positions: number[] } | null => {
+    const name = decl.typeParameters![at]!.name.text;
+    const clause = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const base = clause?.typeArguments ? programClassOf(lowerer, checker.getTypeAtLocation(clause)) : null;
+    const positions = (clause?.typeArguments ?? []).flatMap((arg, i) =>
+      base?.typeParameters?.[i] && ts.isTypeReferenceNode(arg) && ts.isIdentifier(arg.typeName) && arg.typeName.text === name && !arg.typeArguments ? [i] : []);
+    return base && positions.length > 0 ? { base, positions } : null;
+  };
+  const erase = (decl: ts.ClassLikeDeclaration, at: number): void => {
+    const known = found!.get(decl) ?? new Set<number>();
+    if (known.has(at)) return;
+    found!.set(decl, known.add(at));
+    const to = handed(decl, at);
+    for (const i of to?.positions ?? []) erase(to!.base, i);
+  };
+  for (const file of lowerer.program.getSourceFiles()) {
+    if (file.isDeclarationFile || !lowerer.fileTag.has(file) || !file.text.includes("new ")) continue;
+    ts.walkPreorder(file, (node) => {
+      if (!ts.isNewExpression(node) || node.typeArguments) return undefined;
+      const type = checker.getTypeAtLocation(node), decl = programClassOf(lowerer, type);
+      const count = decl?.typeParameters?.length ?? 0;
+      if (decl && count > 0 && (type.flags & ts.TypeFlags.Object) !== 0) {
+        // Only a parameter handed to a generic base: there the instantiations are classes beside each other (generic-bases.ts).
+        checker.getTypeArguments(type as ts.TypeReference).slice(0, count).forEach((arg, i) => { if ((arg.flags & ts.TypeFlags.Unknown) !== 0 && handed(decl, i)) erase(decl, i); });
+      }
+      return undefined;
+    });
+  }
+  return found;
+}
+
+function unseen(lowerer: Lowerer, decl: ts.ClassLikeDeclaration, at: number): boolean {
+  const { checker } = lowerer, name = decl.typeParameters![at]!.name.text;
+  if (!ts.isClassDeclaration(decl) || decl.heritageClauses) return false;
+  const word = new RegExp(`(^|[^\\w$])${name.replace(/\$/g, "\\$")}($|[^\\w$])|\\.\\.\\.`);
+  const free = (node: { type?: ts.TypeNode | undefined }, type: () => ts.Type | undefined): boolean => {
+    if (node.type) return !word.test(node.type.getText().replaceAll("...", ""));
+    const own = type();
+    return own !== undefined && !word.test(checker.typeToString(own, decl, NO_TRUNCATION));
+  };
+  return decl.typeParameters!.every((p) => !p.constraint || !word.test(p.constraint.getText())) && decl.members.every((member) => {
+    if (ts.isConstructorDeclaration(member)) return member.parameters.every((p) => !ts.getModifiers(p)?.length || free(p, () => checker.getTypeAtLocation(p.name)));
+    if (ts.isClassStaticBlockDeclaration(member) || ts.canHaveModifiers(member) && ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)) return true;
+    if (ts.isPropertyDeclaration(member)) return free(member, () => checker.getTypeAtLocation(member.name));
+    if (ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member)) {
+      return !member.typeParameters?.length && member.parameters.every((p) => free(p, () => checker.getTypeAtLocation(p.name))) &&
+        (ts.isSetAccessor(member) || free(member, () => { const s = checker.getSignatureFromDeclaration(member); return s && checker.getReturnTypeOfSignature(s); }));
+    }
+    return false;
+  });
 }
 
 function leaks(lowerer: Lowerer, decl: ts.ClassDeclaration, at: number): boolean {

@@ -17,3 +17,14 @@ for (const g of groups([1, 2, 4, 5, 7], (a, b) => b === a + 1)) console.log(g.le
 console.log([...groups(["a", "ab", "b"], (a, b) => a[0] === b[0])].map((g) => g.join("+")).join());
 const loose: Iterable<number> = plain(2);
 for (const n of loose) console.log(n);
+// The iterator types of the collections.
+class Table<V> {
+  private readonly rows = new Map<string, V>();
+  set(key: string, value: V): this { this.rows.set(key, value); return this; }
+  *keys(): MapIterator<string> { for (const [key] of this.rows) yield key; }
+  *values(): MapIterator<V> { for (const value of this.rows.values()) yield value; }
+  *unique(): SetIterator<V> { for (const value of new Set(this.values())) yield value; }
+}
+const table = new Table<number>().set("a", 1).set("b", 1).set("c", 3);
+for (const key of table.keys()) console.log(key);
+console.log([...table.values()].join(), [...table.unique()].length);

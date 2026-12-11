@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../../ts7/adapter.js";
-import { DYN, JSVAL, STRING, VOID, isUnitType, type IrExpr, type IrStmt, type IrType } from "../../../ir/ir.js";
+import { BOOL, DYN, JSVAL, STRING, VOID, isUnitType, type IrExpr, type IrStmt, type IrType } from "../../../ir/ir.js";
 import { varRef } from "../../../ir/build.js";
 import { locOf } from "../../program.js";
 import type { Lowerer } from "../lowerer.js";
@@ -9,9 +9,10 @@ import { fenceNodeModuleMutation } from "../lower-node-module.js";
 import { globalSymbolKey } from "./global-symbols.js";
 import { tryLowerExpression } from "./try-lower-expression.js";
 import { classStaticStorageOf } from "../class-static-data.js";
-import { browserTarget } from "../../browser-target.js";
+import { browserTarget, nativePageWithoutEngine } from "../../browser-target.js";
 import { planUnionFieldWrite } from "./union-field-write.js";
 import { brandedPrivateTarget, lowerRecordPropertyKey, unionMemberRead, untypedPrivateAccess } from "../lower-exprs.js";
+import { pagePrivateTarget } from "../page-class-base.js";
 import { literalKeyNames, literalKeyRead, literalKeyRecord, literalKeyWrite } from "../literal-key-dispatch.js";
 
 /** The reference and its read evaluate once; the write exists only in the
@@ -31,12 +32,18 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
   let read: IrExpr;
   let storage: IrType;
   let write: (value: IrExpr) => IrStmt;
+  const pageTarget = !ts.isIdentifier(target) && lowerer.pageClassPrivates.size ? pagePrivateTarget(lowerer, target, prefix) : null;
   if (ts.isIdentifier(target)) {
     const binding = lowerer.resolveWritable(target);
     if (!binding) lowerer.rejectUnresolved(target, "short-circuit assignment to a non-writable binding");
     storage = binding.type;
     read = varRef(binding.id, binding.type, locOf(target));
     write = (value) => ({ kind: "assign", localId: binding.id, value, loc });
+  } else if (pageTarget) {
+    // `o.#x ??= v` on a private field of a class over a page constructor: its WeakMap (page-class-base.ts).
+    read = pageTarget.read;
+    storage = pageTarget.storage;
+    write = pageTarget.write;
   } else if (untypedPrivateAccess(lowerer, target)) {
     // `o.#x ??= v` through an untyped receiver: the private brand decides (brandedPrivateTarget).
     const t = brandedPrivateTarget(lowerer, target, prefix);
@@ -173,7 +180,9 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
     lowerer.unsupported("SC1090", target, "short-circuit assignment to this reference");
   }
   const finish = (result: IrExpr): IrExpr => prefix.length === 0 ? result : { kind: "seqExpr", stmts: prefix, result, type: result.type, loc };
-  if (nullish && !isUnitType(read.type) && read.type.kind !== "dyn" && read.type.kind !== "jsval" &&
+  // A required number that the data lacked (backend/llvm/missing-numbers.ts): `shape.radius ??= 5` fills it in.
+  const number = nullish && read.type.kind === "f64" && nativePageWithoutEngine();
+  if (nullish && !number && !isUnitType(read.type) && read.type.kind !== "dyn" && read.type.kind !== "jsval" &&
       (read.type.kind !== "union" || !lowerer.unions.get(read.type.unionId)?.arms.some(isUnitType))) {
     return finish(read);
   }
@@ -187,6 +196,10 @@ export function lowerShortCircuitAssignment(lowerer: Lowerer, expr: ts.BinaryExp
     kind: "seqExpr", stmts: [{ kind: "varDecl", localId: assigned.id, init: value, loc }, write(ref)],
     result, type: result.type, loc,
   };
+  if (number) {
+    const kept = save(read, "%shortCircuitRead");
+    return finish({ kind: "ternary", cond: { kind: "libCall", fn: "num.isUndefined", args: [kept], type: BOOL, loc }, then: right, else_: kept, type: read.type, loc });
+  }
   if (!nullish) {
     // Saving even a bare local matters: the RHS or an accessor setter can
     // change that binding, and the expression must still yield the value

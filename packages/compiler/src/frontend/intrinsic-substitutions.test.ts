@@ -107,6 +107,27 @@ describe("the rewrite", () => {
   });
 });
 
+describe("a class left out", () => {
+  const leave = (over: object = {}) => ({ leaveOut: [{ package: "tiny-mat", version: "^1.4.0", module: "index.js", class: "Box", ...over }] });
+  test("throws where it is constructed, and the lines stay", async () => {
+    const p = await plan(leave());
+    expect(p.errors).toEqual([]);
+    setIntrinsicSubstitutions(p.active, p.leftOut);
+    try {
+      const out = substituteSource(join(pkg, "index.js"), LIB);
+      expect(out).toContain('export class Box { constructor() { throw new Error("Box is left out of this build"); }');
+      expect(out).not.toContain("scaleBy");
+      expect(out.split("\n").length).toBe(LIB.split("\n").length);
+      expect(out.slice(0, LIB.indexOf("export class Box"))).toBe(LIB.slice(0, LIB.indexOf("export class Box")));
+    } finally { setIntrinsicSubstitutions([]); }
+  });
+  test("another version keeps it with a warning; a name the module lacks refuses", async () => {
+    const other = await plan(leave({ version: "2.x" }));
+    expect([other.leftOut.length, other.errors.length, other.warnings[0]]).toEqual([0, 0, expect.stringContaining("the class stays")]);
+    expect((await plan(leave({ class: "Crate" }))).errors[0]!.message).toContain("declares no class Crate");
+  });
+});
+
 describe("the plan", () => {
   test("an exact kernel passes on both of its paths", async () => {
     const p = await plan({ substitutions: [entry()] });

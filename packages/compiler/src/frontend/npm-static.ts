@@ -68,6 +68,7 @@ import { npmPackageNameOf, registerWorkspacePackage, workspacePackageOfPath } fr
 import { trackedExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
 import { substituteSource } from "./intrinsic-substitutions.js";
 import { browserTarget, nativePageWithoutEngine, primitiveDefines } from "./browser-target.js";
+import { withNodeWorldSubpaths } from "./resolution-worlds.js";
 
 let activePackages: ReadonlySet<string> = new Set();
 let declarationOverloads: ReadonlyMap<string, NpmStaticDeclarationOverloads> = new Map();
@@ -252,10 +253,21 @@ function shadowTargetOf(path: string): { pkg: string; viaTypes: boolean } | null
  *      runtime JS;
  *   2. preserve distinct import and require targets. Static compilation
  *      must execute the same module Node selects, including packages that
- *      ship separate ESM and CommonJS builds. */
+ *      ship separate ESM and CommonJS builds;
+ *   3. on the browser target, a package with no "exports" resolves its
+ *      "module" field ahead of "main", as the page's bundler does. */
 export function npmStaticTransformPkgJson(pkg: Record<string, unknown>): void {
+  // 4. A program that resolves in two worlds has its Node world's subpaths beside the page's (resolution-worlds.ts),
+  //    made from the exports as written: the steps below take the types claims out of both.
+  withNodeWorldSubpaths(pkg);
   delete pkg["types"];
   delete pkg["typings"];
+  // 3. Vite compiles @dnd-kit/geometry's dist/index.mjs, whose Position extends an imported class; TypeScript's
+  //    resolution would take its CommonJS "main", which extends a member of a required package
+  //    (`class extends (_a = import_state.ValueHistory, _a)`).
+  if (browserTarget() && pkg["exports"] === undefined && typeof pkg["module"] === "string" && pkg["module"] !== "") {
+    pkg["main"] = pkg["module"];
+  }
   const transform = (v: unknown): void => {
     if (v === null || typeof v !== "object") return;
     if (Array.isArray(v)) {
@@ -548,10 +560,12 @@ export function npmStaticIneligibleReason(
   typesFile: string,
   jsEntry: string | null,
 ): string | null {
-  if (npmPackageNameOf(typesFile) !== pkgName) {
+  // A program with no JavaScript engine (a native page program) has no other home for the package: one typed by an
+  // @types package, or by none (its JavaScript read as the app's own untyped JavaScript is), is compiled all the same.
+  if (npmPackageNameOf(typesFile) !== pkgName && !nativePageWithoutEngine()) {
     return "its declared types come from a third-party @types package, not the package itself";
   }
-  if (!/\.d\.(ts|mts|cts)$/.test(typesFile)) {
+  if (!/\.d\.(ts|mts|cts)$/.test(typesFile) && !nativePageWithoutEngine()) {
     return "it ships no own .d.ts declaration surface";
   }
   if (jsEntry === null) return "no runtime JS entry resolves";

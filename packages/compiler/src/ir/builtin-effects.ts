@@ -965,9 +965,15 @@ const MAY_THROW_LIB_FNS_PART_3: readonly IrLibFn[] = [
   "dyn.compare",
   "dyn.bitwise",
   "dyn.proxyNew",
+  "dyn.unproxied",
   "dyn.classBasePrototype",
   "dyn.classInherit",
   "dyn.classSuper",
+  // A class over a page constructor reads the base's prototype; its methods' super calls run the base's.
+  "js.pageSubclass",
+  "js.pageSuper",
+  "js.builtinSubclass",
+  "js.builtinSuper",
   // Promise.<s>.call(C, …) validates its `this` and runs C's constructor and
   // resolve — every throw (a non-object this, a non-constructor, a throwing
   // executor or resolve) rejects the capability or propagates.

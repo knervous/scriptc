@@ -829,6 +829,13 @@ impl WgpuEngine {
         Ok(())
     }
 
+    /// [fork] Drops every buffer the pool keeps between recordings (vendor/vello/PROVENANCE.md): their bytes.
+    pub fn release_pool(&mut self) -> u64 {
+        let bytes = self.pool.bufs.iter().map(|(props, bufs)| props.size * bufs.len() as u64).sum();
+        self.pool.bufs.clear();
+        bytes
+    }
+
     pub fn get_download(&self, buf: BufferProxy) -> Option<&Buffer> {
         self.downloads.get(&buf.id)
     }

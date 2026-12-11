@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { execFile } from "node:child_process";
 import { access, constants, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -96,6 +97,25 @@ function helperFailure(error) {
  * returns an object, with the helper's `profile` match counts when a profile
  * guided the unit, or the profile names of the unit's `functions` when it
  * was instrumented. */
+/** The bitcode `compileBitcode` writes for the unit whose object is `object`. */
+export function runtimeUnitBitcodePath(object) {
+  return object.replace(/\.o$/, ".opt.bc");
+}
+
+/** The helper's arguments after its input and output paths: everything that
+ * decides the object besides the bitcode and the files these arguments name
+ * (the runtime pack's compile cache keys units by them). */
+export function runtimeUnitHelperArgs({ triple, tag, sections, helperArgs = [] }) {
+  return [
+    "--target",
+    triple,
+    "--tag",
+    tag,
+    ...(sections ? ["--function-sections", "--data-sections"] : []),
+    ...helperArgs,
+  ];
+}
+
 export async function buildRuntimeUnit({
   helper,
   compileBitcode,
@@ -105,7 +125,7 @@ export async function buildRuntimeUnit({
   tag,
   sections,
 }) {
-  const optimized = object.replace(/\.o$/, ".opt.bc");
+  const optimized = runtimeUnitBitcodePath(object);
   // Helpers older than "runtime-unit-optional-bitcode" always write it.
   const bitcode = helper.features.includes("runtime-unit-optional-bitcode")
     ? null
@@ -120,12 +140,7 @@ export async function buildRuntimeUnit({
       "--object",
       object,
       ...(bitcode === null ? [] : ["--bitcode", bitcode]),
-      "--target",
-      triple,
-      "--tag",
-      tag,
-      ...(sections ? ["--function-sections", "--data-sections"] : []),
-      ...helperArgs,
+      ...runtimeUnitHelperArgs({ triple, tag, sections, helperArgs }),
     ]);
     const report = stdout.trim() === "" ? {} : JSON.parse(stdout.trim().split("\n").pop());
     return {

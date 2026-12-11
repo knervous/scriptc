@@ -1,0 +1,11 @@
+{
+ "items": [],
+ "events": [
+  "notification \"todometer reminder!\" \"Here's an example todometer notification!\""
+ ],
+ "db": [],
+ "config": {
+  "reset": false,
+  "showCopyButton": true
+ }
+}

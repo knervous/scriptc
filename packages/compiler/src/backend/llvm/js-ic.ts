@@ -1691,19 +1691,23 @@ export function emitJsIcMethod(host: Host, e: ExprOf<"dynInvoke">, receiver: str
   const slow = B.newLabel("icm.slow");
   const join = B.newLabel("icm.j");
   const incoming: string[] = [];
-  kindIs(host, receiver, DYN_KIND.OBJ, object, probe);
-  B.startBlock(object);
-  inlineLoad(
-    host,
-    receiver,
-    ic,
-    INLINE_WAYS(),
-    INLINE_PROTO,
-    (cell) => host.retainFrame(cell, DYN),
-    incoming,
-    join,
-    probe,
-  );
+  // A function compiled for size asks the cache's entries through the probe alone.
+  if (host.targetOptions.coldFunctions?.has(host.currentFunctionName)) B.br(probe);
+  else {
+    kindIs(host, receiver, DYN_KIND.OBJ, object, probe);
+    B.startBlock(object);
+    inlineLoad(
+      host,
+      receiver,
+      ic,
+      INLINE_WAYS(),
+      INLINE_PROTO,
+      (cell) => host.retainFrame(cell, DYN),
+      incoming,
+      join,
+      probe,
+    );
+  }
   B.startBlock(probe);
   const probed = B.tmp();
   B.line(`${probed} = call ptr @scr_js_load_probe(ptr ${receiver}, ptr ${name}, ptr ${ic})`);

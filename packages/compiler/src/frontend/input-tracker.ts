@@ -50,7 +50,26 @@ function frontendSourceDigest(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** Files that exist for the compiles in force only: a project-gen overlay's TypeScript copy of a JavaScript module,
+ * beside the module (profile/overlay.ts). Read and listed as files, so an import of `./x.mjs` resolves to `./x.mts` as
+ * TypeScript resolves it. Paths absolute. */
+let virtualSources: Map<string, string> | null = null;
+export function setVirtualSources(files: ReadonlyMap<string, string> | null): ReadonlyMap<string, string> | null {
+  const before = virtualSources;
+  virtualSources = files && files.size ? new Map([...files].map(([path, text]) => [resolve(path), text])) : null;
+  return before;
+}
+/** The virtual sources in force (empty for none). */
+export function virtualSourcesNow(): ReadonlyMap<string, string> {
+  return virtualSources ?? new Map();
+}
+/** A virtual source's text, or undefined for a path that is not one. */
+export function virtualSource(path: string): string | undefined {
+  return virtualSources?.get(resolve(path));
+}
+
 function pathKind(path: string): Extract<FrontendInputProbe, { op: "kind" }>["kind"] {
+  if (virtualSources?.has(path)) return "file";
   try {
     const info = statSync(path);
     return info.isFile()
@@ -191,6 +210,11 @@ export function markFrontendInputsUnstable(): void {
 
 export function trackedReadFile(path: string): string | null {
   path = resolve(path);
+  const virtual = virtualSources?.get(path);
+  if (virtual !== undefined) {
+    record({ op: "file", path, digest: frontendSourceDigest(virtual) });
+    return virtual;
+  }
   try {
     const text = readFileSync(path, "utf8");
     record({ op: "file", path, digest: frontendSourceDigest(text) });
@@ -273,6 +297,7 @@ export function trackedAccessibleEntries(
       if (entry.isFile() || kind === "file") files.push(entry.name);
       if (entry.isDirectory() || kind === "directory") directories.push(entry.name);
     }
+    if (virtualSources) for (const file of virtualSources.keys()) if (dirname(file) === path && !files.includes(basename(file))) files.push(basename(file));
     files.sort();
     directories.sort();
     const answer = { files, directories };

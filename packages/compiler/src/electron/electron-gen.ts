@@ -39,7 +39,7 @@ const typescript = (): typeof ts => tsModule ??= require("typescript5") as typeo
 
 export const ELECTRON_REPORT = "scriptw-electron.json";
 const REPORT_SCHEMA = "scriptw-electron/1";
-const SOURCE_EXTS = [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs"];
+const SOURCE_EXTS = [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"];
 
 export type ElectronLayerKind = "main" | "utility" | "worker" | "preload" | "renderer";
 
@@ -150,7 +150,9 @@ function mainSource(app: string, pkg: { main?: string }, config: ElectronGenConf
   for (const c of ["src/main.ts", "src/main/index.ts", "electron/main.ts", "main.ts"]) if (existsSync(join(app, c))) return join(app, c);
   if (pkg.main) {
     const rest = pkg.main.replace(/^\.\//, "").split("/").slice(1).join("/");
-    for (const ext of SOURCE_EXTS.slice(0, 4)) { const p = join(app, "src", rest.replace(/\.(m|c)?js$/, ext)); if (rest && existsSync(p)) return p; }
+    // dist/main/index.cjs from src/main/index.ts, or .js: a bundler's output (electron-vite, a Vite config per layer)
+    // of the same name under src.
+    for (const ext of SOURCE_EXTS) { const p = join(app, "src", rest.replace(/\.(m|c)?js$/, ext)); if (rest && existsSync(p)) return p; }
   }
   throw new Error("project-gen --electron: no main process source found; name it with --main (or \"main\" in the config)");
 }
@@ -195,6 +197,35 @@ function detect(app: string, out: string, mainSrc: string, mainOutput: string, n
     if (!src) { notes.push(`${where(at)}: no source found for the ${kind} script ${output}; name it in the config's "layers"`); return; }
     layers.push({ kind, source: toPosix(relative(app, src)), output, ...(page ? { page } : {}) });
   };
+  /** The page a loadURL argument names in the output tree, or null for one served from elsewhere:
+   * - a literal URL of the app's own scheme (protocol.handle): its path (`app://main/out/renderer/index.html` is
+   *   out/renderer/index.html), as a handler serving the app's files has it;
+   * - a file URL built from the main script's folder, `new URL("../renderer/index.html", "file://" + __dirname)` (URL
+   *   resolution: the base's last segment is a file unless the base ends in "/") or `"file://" + path.join(__dirname,
+   *   "../renderer/index.html")`, through `.toString()` or `.href`;
+   * - of `dev ? "http://localhost:5173" : fileUrl` (a dev server in development), whichever branch is the app's own. */
+  const urlPage = (expr: ts.Expression): string | null => {
+    if (t.isParenthesizedExpression(expr)) return urlPage(expr.expression);
+    if (t.isConditionalExpression(expr)) return urlPage(expr.whenTrue) ?? urlPage(expr.whenFalse);
+    if (t.isCallExpression(expr) && t.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "toString" && expr.arguments.length === 0) return urlPage(expr.expression.expression);
+    if (t.isPropertyAccessExpression(expr) && expr.name.text === "href") return urlPage(expr.expression);
+    if (t.isStringLiteral(expr) || t.isNoSubstitutionTemplateLiteral(expr)) {
+      const own = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/./i.test(expr.text) && !/^(https?|file|data|blob):/i.test(expr.text);
+      return own ? decodeURIComponent(new URL(expr.text).pathname).replace(/^\/+/, "") : null;
+    }
+    const dirnameIn = (n: ts.Node): boolean => (t.isIdentifier(n) && n.text === "__dirname") || (t.forEachChild(n, (c) => dirnameIn(c) || undefined) ?? false);
+    if (t.isNewExpression(expr) && t.isIdentifier(expr.expression) && expr.expression.text === "URL" && expr.arguments?.length === 2) {
+      const [rel, base] = expr.arguments as unknown as [ts.Expression, ts.Expression];
+      if (!(t.isStringLiteral(rel) || t.isNoSubstitutionTemplateLiteral(rel)) || !dirnameIn(base)) return null;
+      const slash = t.isBinaryExpression(base) && (t.isStringLiteral(base.right) || t.isNoSubstitutionTemplateLiteral(base.right)) && base.right.text.endsWith("/");
+      return posix.normalize(posix.join(slash ? mainOutDir : posix.dirname(mainOutDir), rel.text));
+    }
+    if (t.isBinaryExpression(expr) && expr.operatorToken.kind === t.SyntaxKind.PlusToken && (t.isStringLiteral(expr.left) || t.isNoSubstitutionTemplateLiteral(expr.left)) &&
+        /^file:\/\/$/i.test(expr.left.text) && dirnameIn(expr.right)) {
+      return outputOf(expr.right, "page");
+    }
+    return null;
+  };
   const pageSourceDirs = new Map<string, string>();
   const loads: { page: string; at: ts.Node }[] = [];
   const visit = (n: ts.Node) => {
@@ -205,13 +236,8 @@ function detect(app: string, out: string, mainSrc: string, mainOutput: string, n
         notes.push(`${where(n)}: child_process.fork runs Electron as Node; that script is not generated (use utilityProcess.fork)`);
       else if (name === "loadFile") { const o = outputOf(n.arguments[0]!, "page"); if (o) loads.push({ page: o, at: n }); }
       else if (name === "loadURL") {
-        // A page the app serves itself at a literal URL of its own scheme (protocol.handle): its path names the page in
-        // the output tree (`app://main/out/renderer/index.html` is out/renderer/index.html), as a handler serving the
-        // app's files has it. Any other URL is served from elsewhere.
-        const arg = n.arguments[0];
-        const url = arg && (t.isStringLiteral(arg) || t.isNoSubstitutionTemplateLiteral(arg)) ? arg.text : "";
-        const own = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/./i.test(url) && !/^(https?|file|data|blob):/i.test(url);
-        if (own) loads.push({ page: decodeURIComponent(new URL(url).pathname).replace(/^\/+/, ""), at: n });
+        const page = urlPage(n.arguments[0]!);
+        if (page !== null) loads.push({ page, at: n });
         else notes.push(`${where(n)}: loadURL pages are served from elsewhere; their scripts are not generated (a renderer the app serves itself can be named in the config's "layers", with its "url")`);
       }
     }
@@ -242,10 +268,10 @@ function detect(app: string, out: string, mainSrc: string, mainOutput: string, n
   return layers;
 }
 
-/** Where a page's script lands in the output: beside the page as it names it, with .js for a TypeScript source (a Vite
- * page names its entry's source, ./main.ts). */
+/** Where a page's script lands in the output: beside the page as it names it, with .js for a TypeScript or JSX source (a Vite
+ * page names its entry's source, ./main.ts or /src/main.jsx). */
 export function scriptOutput(page: string, src: string): string {
-  return posix.normalize(posix.join(posix.dirname(page), src.replace(/^\.\//, "").replace(/\.(m|c)?tsx?$/, ".js")));
+  return posix.normalize(posix.join(posix.dirname(page), src.replace(/^\.\//, "").replace(/\.(?:(m|c)?tsx?|jsx)$/, ".js")));
 }
 
 /** A page's <script src> entries. */
@@ -389,6 +415,8 @@ export async function electronGen(config: ElectronGenConfig, compileLayer: Compi
         outputKind: "wasmgc", release: true, browser: true, dynModel: "native", targets: `electron>=${electron}`,
         ...(config.partial === false ? {} : { partial: true }),
         ...(node ? { nodeHost: true, hostModules } : {}),
+        // A main process, utility process or worker thread runs in Node: no window, no document (a preload has both).
+        ...(node && l.kind !== "preload" ? { nodeWorld: true } : {}),
         ...(packages.length ? { experimentalTsNativeAny: true } : {}),
         ...config.compile,
         ...(packages.length && asked !== "auto" ? { npmStatic: [...new Set([...packages, ...asked ?? []])] } : {}),

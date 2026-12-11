@@ -240,6 +240,7 @@ export function genResultThunkFor(
     host.declare(`declare zeroext i1 @scr_gen_out_has(ptr)`);
     host.declare(`declare ptr @scr_dyn_undefined()`);
     host.declare(`declare ptr @scr_dyn_retain_v(ptr)`);
+    host.declare(`declare ptr @scr_gen_take_out_ref(ptr)`);
     // The lines that move OUT (holding a `srcT` value) into %vslot as an
     // owned dyn, then branch to %join.
     const boxFrom = (srcT: IrType, px: string): string[] => {
@@ -294,7 +295,16 @@ export function genResultThunkFor(
       `yieldv:`,
       ...(genT.yieldT.kind === "void" ? [`  br label %undefv`] : boxFrom(genT.yieldT, "y")),
       `retv:`,
-      ...(genT.retT.kind === "void" ? [`  br label %undefv`] : boxFrom(genT.retT, "r")),
+      // An empty return channel: what OUT holds is a value `return(v)` carried through an untyped resume (the generator
+      // dispatch's carried mode), already a dyn; nothing there is undefined.
+      ...(genT.retT.kind === "void" || genT.retT.kind === "undefinedT" ? [
+        `  %rc = call ptr @scr_gen_take_out_ref(ptr %g)`,
+        `  %rn = icmp eq ptr %rc, null`,
+        `  br i1 %rn, label %undefv, label %rstore`,
+        `rstore:`,
+        `  store ptr %rc, ptr %vslot`,
+        `  br label %join`,
+      ] : boxFrom(genT.retT, "r")),
       `undefv:`,
       `  %u = call ptr @scr_dyn_undefined()`,
       `  %u1 = call ptr @scr_dyn_retain_v(ptr %u)`,

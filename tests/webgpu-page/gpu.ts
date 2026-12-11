@@ -19,7 +19,7 @@ export interface GpuError { readonly message: string }
 export interface Device {
   readonly queue: Queue;
   onuncapturederror: ((e: { readonly error: GpuError }) => void) | null;
-  createBuffer(d: Desc): Buffer; createTexture(d: Desc): Texture; createSampler(d?: Desc): object; createBindGroup(d: Desc): object; createShaderModule(d: { code: string }): object;
+  createBuffer(d: Desc): Buffer; createTexture(d: Desc | object): Texture; createSampler(d?: Desc): object; createBindGroup(d: Desc): object; createShaderModule(d: { code: string }): object;
   createRenderPipeline(d: Desc): Pipeline; createRenderPipelineAsync(d: Desc): Promise<Pipeline>; createComputePipeline(d: Desc): Pipeline; createCommandEncoder(): Encoder; createRenderBundleEncoder(d: Desc): BundleEncoder;
   pushErrorScope(filter: string): void; popErrorScope(): Promise<GpuError | null>;
 }

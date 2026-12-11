@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Keyed collections in the checked-dynamic tier: the %Set.prototype%,
  * %Map.prototype%, %WeakMap.prototype% and %WeakSet.prototype% objects, the
  * brand-checked method values that make `Map.prototype.get.call([], 1)`,
@@ -167,6 +168,18 @@ static void scr_set_put_receiver(ScrJsonBuf *message, const ScrDyn *receiver) {
   } else if (receiver->kind == SCR_DYN_HANDLE) {
     const ScrDynHandleOps *ops = scr_dyn_handle_ops_of(receiver);
     cls = ops && ops->cls ? ops->cls : "Object";
+  } else if (receiver->kind == SCR_DYN_TYPED_REF) {
+    /* A compiled class instance: its type key names its class ("object:K", as util.inspect reads it); anything else, its
+     * checked view's class. */
+    const char *key = receiver->v.typed_ref.type_key;
+    const char *named = key && strncmp(key, "object:", 7) == 0 && key[7] && key[7] != '%' ? key + 7 : NULL;
+    ScrDyn *view = named ? NULL : scr_dyn_typed_ref_materialize(receiver);
+    const char *name = named ? named : view && view->kind == SCR_DYN_OBJ ? scr_dyn_class_name(view) : NULL;
+    scr_jb_puts(message, "#<");
+    scr_jb_puts(message, name ? name : "Object");
+    scr_jb_puts(message, ">");
+    scr_dyn_release(view);
+    return;
   }
   if (cls) {
     scr_jb_puts(message, "#<");

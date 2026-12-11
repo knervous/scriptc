@@ -1,7 +1,7 @@
 // The enums alone: this module holds compile-scoped flags the IR and both backends read, and must not pull in the
 // tsgo host (the adapter) for one SyntaxKind.
 import { SyntaxKind } from "./ts7/enums.js";
-import { remapSourcePath, sourceTextPaths, type SourcePathPrefixMap } from "../source-paths.js";
+import { remapSourcePath, sourceSitePaths, sourceTextPaths, type SourcePathPrefixMap } from "../source-paths.js";
 import { canonicalBuiltinModule } from "./builtin-modules.js";
 import { stripJsonc } from "./jsonc.js";
 import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
@@ -23,6 +23,14 @@ export const browserTarget = (): boolean => browser;
  * JS rest parameters take the dyn ABI instead of the island's engine array. */
 let native = false;
 export const setNativeDyn = (on: boolean): void => { native = on; };
+/** Builds for size (`smallCode`), LLVM lane: a TypeScript class's members by a computed key (`value[key]`, `key in value`,
+ * stores through an untyped value) find the field in the class's field table, one search for every class
+ * (lowering/class-key-tables.ts slot tables, backend/llvm/key-fields.ts), not a branch per member. The typed editor is
+ * 4.94 MB smaller with them, but a tight loop of such reads or `in` tests runs up to twice as slow, so other builds keep
+ * the branches. */
+let keyFieldTablesOn = false;
+export const setKeyFieldTables = (on: boolean): void => { keyFieldTablesOn = on; };
+export const keyFieldTables = (): boolean => keyFieldTablesOn;
 export const nativeDyn = (): boolean => native;
 /** Undefined slots (on by default; experimentalUndefinedSlots: false or SCRIPTC_NO_UNDEFINED_SLOTS=1 turns them off): on
  * the WasmGC lanes, JavaScript's undefined reaching a slot declared `number` or `string` (an element or character read
@@ -86,16 +94,20 @@ export const stripSourceSites = (): boolean => stripSites;
 /** Source paths as runtime text shows them (CompileBaseOptions.sourcePathPrefixMap): stack frames, refusal and fence
  * messages. Empty: the paths as the program was loaded from. */
 let sourcePathMap: SourcePathPrefixMap = [];
-export const setSourcePathPrefixMap = (map: SourcePathPrefixMap): void => { sourcePathMap = map; };
+let sourceSiteOf: (file: string) => string = (file) => file;
+export const setSourcePathPrefixMap = (map: SourcePathPrefixMap): void => { sourcePathMap = map; sourceSiteOf = (file) => remapSourcePath(file, map); };
 export const sourcePathPrefixMap = (): SourcePathPrefixMap => sourcePathMap;
-export const sourceSitePath = (file: string): string => remapSourcePath(file, sourcePathMap);
+/** A file as the program names it by URL (`import.meta.url`, `import.meta.filename`, asset URLs): the map's path, and
+ * one outside every mapped folder under the text root's mapped path (sourceSitePaths). */
+export const sourceSitePath = (file: string): string => sourceSiteOf(file);
 /** Source paths in runtime text alone (CompileBaseOptions.sourceTextRoot): `import.meta.url` and asset URLs, which the
- * program finds files by, keep sourceSitePath. */
+ * program finds files by, keep sourceSitePath. Set after the map. */
 let sourceTextRootDir: string | null = null;
 let sourceTextOf: ((file: string) => string) | null = null;
 export const setSourceTextRoot = (root: string | null, hasPackage: (folder: string) => boolean = () => false): void => {
   sourceTextRootDir = root;
   sourceTextOf = root === null ? null : sourceTextPaths(root, hasPackage);
+  sourceSiteOf = sourceSitePaths(sourcePathMap, root, hasPackage);
 };
 export const sourceTextRoot = (): string | null => sourceTextRootDir;
 export const sourceTextPath = (file: string): string => (sourceTextOf ?? sourceSitePath)(file);
@@ -114,10 +126,30 @@ let processModuleFiles: readonly string[] | null = null;
 export const setProcessModules = (files: readonly string[] | null): void => { processModuleFiles = files; };
 export const processModules = (): readonly string[] | null => processModuleFiles;
 
+/** CompileBaseOptions.bundledCjsModules: the files whose own modules the app's bundler turns into CommonJS; null for none. */
+let bundledCjsFiles: readonly string[] | null = null;
+export const setBundledCjsModules = (files: readonly string[] | null): void => { bundledCjsFiles = files; };
+export const bundledCjsModules = (): readonly string[] | null => bundledCjsFiles;
+
 /** CompileBaseOptions.nodeFetchModules: whose modules call Node's fetch; null when every module calls the page's. */
 let nodeFetchFiles: { readonly from: readonly string[]; readonly except: readonly string[] } | null = null;
 export const setNodeFetchModules = (files: typeof nodeFetchFiles): void => { nodeFetchFiles = files; };
 export const nodeFetchModules = (): typeof nodeFetchFiles => nodeFetchFiles;
+
+/** CompileBaseOptions.nodeResolutionModules: the files whose modules resolve packages as Node does; null when every
+ * module resolves as the page does (resolution-worlds.ts). */
+let nodeResolutionFiles: readonly string[] | null = null;
+export const setNodeResolutionModules = (files: readonly string[] | null): void => { nodeResolutionFiles = files; };
+export const nodeResolutionModules = (): readonly string[] | null => nodeResolutionFiles;
+/** CompileBaseOptions.nodeWorld: the whole program runs in Node (an Electron main process compiled as its own layer). */
+let nodeWorldProgram = false;
+export const setNodeWorld = (on: boolean): void => { nodeWorldProgram = on; };
+export const nodeWorld = (): boolean => nodeWorldProgram;
+/** CompileBaseOptions.nodeResolutionConditions: the conditions those modules' package exports match besides `import` or
+ * `require` and `default`: Node's own (`node`), or a bundler's server-side build's (Vite's: `module`, `node`). */
+let nodeResolutionConditionList: readonly string[] = ["node"];
+export const setNodeResolutionConditions = (conditions: readonly string[] | null): void => { nodeResolutionConditionList = conditions ?? ["node"]; };
+export const nodeResolutionConditions = (): readonly string[] => nodeResolutionConditionList;
 
 /** CompileBaseOptions.projectConfig: the tsconfig the program takes in place of the one nearest its entry. */
 let projectConfigFile: string | null = null;
@@ -146,6 +178,11 @@ export const exactClassCapsules = (): boolean => nativePageWithoutEngine() && na
 let wasmgcLane = false;
 export const setWasmGcLane = (on: boolean): void => { wasmgcLane = on; };
 export const wasmGcLaneTarget = (): boolean => wasmgcLane || browser;
+/** An untyped class instance's key is its own class: exactClassCapsules, and WasmGC page programs with native any, where the
+ * value is the instance itself and dyn.typedRefIs tests its class exactly. A class table then tests one class per arm
+ * (with every boxed ancestor's key in each arm, three/webgpu's 416 classes took 58 MB of arms). */
+export const classKeyedInstances = (): boolean => exactClassCapsules() ||
+  browser && wasmgcLane && !llvmLane && nativeAny && process.env["SCRIPTC_NO_EXACT_CLASS_CAPSULES"] !== "1";
 /** Unions whose members have several record layouts each keep their members' tags (type-mapper.ts SharedUnionTags). WasmGC
  * tells values from outside (JSON, messages) apart by a union's discriminator alone, which such a union lacks: there the
  * conversions these tags allow stay refused, rather than take a value from outside for the wrong member. */
@@ -183,6 +220,10 @@ export const defines = (): ReadonlyMap<string, DefinedValue> => defineTable;
 /** The table's string, number, boolean and null entries (what a branch test can compare against). */
 export const primitiveDefines = (): ReadonlyMap<string, string | number | boolean | null> =>
   new Map([...defineTable].filter((e): e is [string, string | number | boolean | null] => e[1] === null || typeof e[1] !== "object"));
+/** CompileBaseOptions.pageWorkers: the further worker modules a worker piece runs (every one but its entry). */
+let pageWorkerFiles: readonly string[] = [];
+export const setPageWorkerRoots = (files: readonly string[]): void => { pageWorkerFiles = files; };
+export const pageWorkerRoots = (): readonly string[] => pageWorkerFiles;
 let batch: readonly string[] | null = null;
 export const setBatchRoots = (roots: readonly string[] | null): void => { batch = roots && roots.length ? roots : null; };
 export const batchRoots = (): readonly string[] | null => batch;
@@ -272,6 +313,11 @@ export function projectDeclarationRoots(configFile: string | null, read: (p: str
  * (`virtual:...`, `host:...`; never `node:`). On the browser target they
  * are host-provided modules: instantiateWasmGc({ modules }) keyed by the
  * specifier as written. */
+/** A relative import of an asset a bundler answers with its URL (`import logo from "./logo.svg"`): on the native page
+ * lane, which has no bundler, the compiler answers it the same way (lower-modules.ts), as it does `?url`. */
+export const isAssetSpecifier = (spec: string): boolean =>
+  /^\.\.?\//.test(spec) && /\.(?:svg|png|jpe?g|gif|webp|avif|ico|bmp|mp3|wav|ogg|flac|aac|m4a|mp4|webm|woff2?|ttf|otf)$/i.test(spec);
+
 export const isBundlerSpecifier = (spec: string): boolean =>
   /\?[a-z]/i.test(spec) || (/^[a-z][a-z0-9+.-]*:/i.test(spec) && !spec.startsWith("node:")) || isHostModule(spec);
 
@@ -327,7 +373,8 @@ export const isNodeHostTypesFile = (fileName: string): boolean => {
   if (!nodeHost()) return false;
   if (!nodeBuiltinsNative) return /[\\/]node_modules[\\/](?:@types[\\/]node|undici-types)[\\/]/.test(fileName);
   // nodeBuiltins "native": the host's are the realm's globals (globals.d.ts and process.d.ts both declare `process`; an
-  // Electron process is more than Node's) and the declarations of a builtin the host still serves (hostModules).
+  // Electron process is more than Node's) and the declarations of a builtin the host still serves (hostModules), the
+  // runtime's or not (the Electron host's node:sqlite, which the runtime doesn't serve).
   const module = /[\\/]node_modules[\\/]@types[\\/]node[\\/](.+)\.d\.ts$/.exec(fileName)?.[1]?.replace(/\\/g, "/");
-  return module === "process" || module === "globals" || (module !== undefined && canonicalBuiltinModule(module) !== null && isHostModule(`node:${module}`));
+  return module === "process" || module === "globals" || (module !== undefined && isHostModule(`node:${module}`));
 };

@@ -22,6 +22,7 @@ import {
   readDarwinDebugSymbols,
 } from "../debug-symbols.js";
 import {
+  buildCacheDirConfigured,
   cacheRootDir,
   copyValidCachedFile,
   ensurePrivateCacheRoot,
@@ -915,7 +916,7 @@ export async function compileCInternal(
     try {
       await ensurePrivateCacheRoot(
         persistentCache.root,
-        process.env["SCRIPTC_CACHE_DIR"] === undefined,
+        !buildCacheDirConfigured(),
       );
     } catch (error) {
       if (cacheWarmOnly) {

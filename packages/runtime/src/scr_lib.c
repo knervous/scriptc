@@ -17871,7 +17871,10 @@ ScrDate *scr_date_retain(ScrDate *date) {
 
 void scr_date_release(ScrDate *date) {
   if (!date || date->rc == SIZE_MAX) return;
-  if (--date->rc == 0) free(date);
+  if (--date->rc == 0) {
+    scr_weak_dispose_inline(date); /* a handle property table keyed by this Date */
+    free(date);
+  }
 }
 
 void *scr_date_retain_v(void *p) { return scr_date_retain(p); }

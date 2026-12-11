@@ -6,8 +6,8 @@
 //! each edit announced by `beforeinput` (cancelable) and `input` and held to `maxlength`; a press, a double or triple
 //! press and a drag placing the selection; `change` when a field the user edited loses the focus or takes Enter;
 //! Enter's implicit submission of the field's form; a label's click focusing its field; a submit button's click
-//! submitting its form; and the members `value`, `selectionStart`, `selectionEnd`, `selectionDirection`,
-//! `setSelectionRange()`, `select()`.
+//! submitting its form; a link's click into a new window opening it (as `window.open`); and the members `value`,
+//! `selectionStart`, `selectionEnd`, `selectionDirection`, `setSelectionRange()`, `select()`.
 //!
 //! Also: undo and redo (`historyUndo`, `historyRedo`; a run of typing is one step, as a browser keeps it), the
 //! clipboard's side in a field (clipboard.rs: the selected text, `deleteByCut`, `insertFromPaste`), a password
@@ -481,7 +481,7 @@ pub fn form_of(d: &Dom, n: NodeId) -> Option<NodeId> {
 }
 
 /// A submit button: a `<button>` of type submit (its default), an `<input>` of type submit or image.
-fn is_submit_button(d: &Dom, n: NodeId) -> bool {
+pub(super) fn is_submit_button(d: &Dom, n: NodeId) -> bool {
     let ty = d.read_attr(n, "type").map(|t| t.to_ascii_lowercase());
     match d.tag(n).as_deref() {
         // An unknown type is a submit button's.
@@ -492,7 +492,7 @@ fn is_submit_button(d: &Dom, n: NodeId) -> bool {
 }
 
 /// The elements under `root` in tree order.
-fn descendants(d: &Dom, root: NodeId) -> Vec<NodeId> {
+pub(super) fn descendants(d: &Dom, root: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut stack: Vec<NodeId> = d.children(root).into_iter().rev().collect();
     while let Some(n) = stack.pop() {
@@ -502,13 +502,6 @@ fn descendants(d: &Dom, root: NodeId) -> Vec<NodeId> {
         stack.extend(d.children(n).into_iter().rev());
     }
     out
-}
-
-/// Submits `form` (from `submitter`, the button that did it, if one did): `submit` at the form, cancelable. A page's
-/// form natively has nowhere to navigate, so an uncanceled submission ends there.
-fn submit(form: NodeId) -> Result<(), String> {
-    fire_input_with(form, "submit", InputFields::default(), true, true)?;
-    Ok(())
 }
 
 /// A checkbox or radio button (an `<input>` of that type).
@@ -523,7 +516,7 @@ fn checkable(d: &Dom, n: NodeId) -> Option<bool> {
     }
 }
 
-fn is_checked(d: &Dom, n: NodeId) -> bool {
+pub(super) fn is_checked(d: &Dom, n: NodeId) -> bool {
     match d.doc.get_node(n).and_then(|x| x.element_data()).and_then(|e| e.checkbox_input_checked()) {
         Some(c) => c,
         None => d.read_attr(n, "checked").is_some_and(|v| v != "false"),
@@ -549,7 +542,7 @@ pub struct Toggled {
 }
 
 /// The radio buttons of `n`'s group: those of its name in its form (or, outside one, in the document).
-fn radio_group(d: &Dom, n: NodeId) -> Vec<NodeId> {
+pub(super) fn radio_group(d: &Dom, n: NodeId) -> Vec<NodeId> {
     let Some(name) = d.read_attr(n, "name").filter(|v| !v.is_empty()) else { return vec![n] };
     let form = form_of(d, n);
     let root = form.unwrap_or_else(|| d.root());
@@ -620,14 +613,21 @@ pub fn click_with_activation(target: NodeId, fire_click: impl FnOnce() -> Result
     Ok(())
 }
 
+/// What a click's default action does ([`click_activation`]).
+enum Act {
+    /// The form, from the button.
+    Submit(NodeId, NodeId),
+    Label(NodeId),
+    /// A link's address and its target (a new window's).
+    Open(String, String),
+}
+
 /// A click's default action at `target` (the main button's, not canceled): a submit button submits its form; a
 /// label focuses its control and clicks it (a click on the control itself, or on another control inside the label,
-/// is that control's).
+/// is that control's); a link whose target is a new window opens it as `window.open(href, target)` does (the layer's
+/// `open`, which an Electron app's window open handler hears of). A link into this page's own window navigates
+/// nowhere: the host shows one page.
 pub fn click_activation(target: NodeId) -> Result<(), String> {
-    enum Act {
-        Submit(NodeId),
-        Label(NodeId),
-    }
     let act = with_quiet(|d| {
         let mut at = Some(target);
         while let Some(n) = at {
@@ -638,8 +638,9 @@ pub fn click_activation(target: NodeId) -> Result<(), String> {
             let disabled = d.read_attr(n, "disabled").is_some();
             match d.tag(n).as_deref() {
                 Some("button" | "input") if is_submit_button(d, n) => {
-                    return if disabled { None } else { form_of(d, n).map(Act::Submit) };
+                    return if disabled { None } else { form_of(d, n).map(|form| Act::Submit(form, n)) };
                 }
+                Some("a" | "area") if d.read_attr(n, "href").is_some() => return new_window_link(d, n),
                 // Another interactive element: its own activation (none here).
                 Some("button" | "input" | "select" | "textarea" | "a") => return None,
                 Some("label") => {
@@ -656,7 +657,8 @@ pub fn click_activation(target: NodeId) -> Result<(), String> {
         None
     });
     match act {
-        Some(Act::Submit(form)) => submit(form),
+        // The submission from the button (forms.rs: validated, then `submit` with the button as its submitter).
+        Some(Act::Submit(form, button)) => super::forms::submit_from(form, Some(button)),
         // A label's activation: its control focused (a browser's mouse focus), then clicked (a checkbox toggles).
         Some(Act::Label(control)) => {
             let old = with(focused_element);
@@ -671,8 +673,37 @@ pub fn click_activation(target: NodeId) -> Result<(), String> {
             }
             Ok(())
         }
+        // The page's `window.open(href, target)`, as a browser opens a link into a new window; with no layer that
+        // answers it, no window opens (one page).
+        Some(Act::Open(href, name)) => {
+            let layer = crate::layer::get();
+            if layer.global_function("open") {
+                layer.call_global("open", &[crate::objects::Value::Str(href), crate::objects::Value::Str(name), crate::objects::Value::Str(String::new())])?;
+            }
+            Ok(())
+        }
         None => Ok(()),
     }
+}
+
+/// A link's activation when it opens a new window: its `href` and its target, the link's own `target` or else the
+/// document's `<base target>` (HTML's "get an element's target"), when that names neither this window (`""`, `_self`)
+/// nor the one page's parent or top (`_parent`, `_top`); a link with `download` saves its resource instead, which is
+/// not a window.
+fn new_window_link(d: &Dom, link: NodeId) -> Option<Act> {
+    if d.read_attr(link, "download").is_some() {
+        return None;
+    }
+    let href = d.read_attr(link, "href")?;
+    let target = d.read_attr(link, "target").or_else(|| {
+        let base = descendants(d, d.doc.root_node().id).into_iter().find(|b| d.tag(*b).as_deref() == Some("base") && d.read_attr(*b, "target").is_some())?;
+        d.read_attr(base, "target")
+    })?;
+    let target = target.trim();
+    if target.is_empty() || ["_self", "_parent", "_top"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
+        return None;
+    }
+    Some(Act::Open(href, target.to_string()))
 }
 
 /// Enter in a single-line field: `change` (when edited), then the form's implicit submission: its default button
@@ -700,7 +731,7 @@ fn implicit_submission(n: NodeId) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(Then::Submit(form)) => submit(form),
+        Some(Then::Submit(form)) => super::forms::submit_from(form, None),
         None => Ok(()),
     }
 }

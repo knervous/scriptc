@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* child_process — the synchronous slice: spawnSync as posix_spawn +
  * piped utf8 capture + waitpid.
  *
@@ -2160,6 +2161,7 @@ ScrChild *scr_child_retain(ScrChild *c) {
 void scr_child_release(ScrChild *c) {
   if (!c || c->rc == SIZE_MAX) return;
   if (--c->rc == 0) {
+    scr_weak_dispose_inline(c); /* a handle property table keyed by this child */
     scr_child_drop_listeners(c); /* only reachable pre-settle via leaks */
     scr_str_release(c->err_msg);
     scr_str_release(c->exec_display);
@@ -5818,6 +5820,7 @@ ScrChild *scr_child_retain(ScrChild *c) {
 void scr_child_release(ScrChild *c) {
   if (!c || c->rc == SIZE_MAX) return;
   if (--c->rc == 0) {
+    scr_weak_dispose_inline(c); /* a handle property table keyed by this child */
     SCR_IF_ISLAND(c, scr_child_island_ops->drop(c->island));
     scr_child_drop_listeners(c); /* only reachable pre-settle via leaks */
     scr_str_release(c->err_msg);

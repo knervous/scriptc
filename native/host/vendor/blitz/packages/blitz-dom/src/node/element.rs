@@ -58,6 +58,11 @@ pub struct ElementData {
     /// The element's parsed style attribute (used by stylo)
     pub style_attribute: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
+    /// [fork] The values the embedder's script animations (Web Animations, `element.animate`) give the element now:
+    /// Stylo's animation rule takes them after the element's CSS animations (stylo.rs `animation_rule`), so they are
+    /// computed style at the animation origin and never the `style` attribute's.
+    pub script_animation_style: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+
     /// [fork] The style block was changed through CSSOM (`el.style`) since the `style` attribute's text was written
     /// (`sync_style_text` writes it when something reads the text).
     pub style_text_stale: bool,
@@ -316,6 +321,8 @@ impl Clone for ElementData {
             attrs: self.attrs.clone(),
             is_focussable: self.is_focussable,
             style_attribute: self.style_attribute.clone(),
+            // A clone runs no animation.
+            script_animation_style: None,
             style_text_stale: self.style_text_stale,
             special_data: self.special_data.clone(),
             background_images: self.background_images.clone(),
@@ -445,6 +452,7 @@ impl ElementData {
             attrs: Attributes::new(attrs),
             is_focussable: false,
             style_attribute: Default::default(),
+            script_animation_style: None,
             style_text_stale: false,
             inline_layout_data: None,
             list_item_data: None,
@@ -804,6 +812,43 @@ impl ElementData {
             .extend(source_property_declaration.drain(), Importance::Normal);
         self.style_text_stale = true;
 
+        true
+    }
+
+    /// [fork] The script animations' values (`script_animation_style`): each (property, value) pair parsed as a
+    /// declaration, a pair that does not parse left out; none clears them. Whether the element had or has any.
+    pub fn set_script_animation_style(
+        &mut self,
+        declarations: Option<&[(String, String)]>,
+        guard: &SharedRwLock,
+        url_extra_data: UrlExtraData,
+    ) -> bool {
+        let had = self.script_animation_style.is_some();
+        let Some(declarations) = declarations else {
+            self.script_animation_style = None;
+            return had;
+        };
+        let context = ParserContext::new(
+            Origin::Author,
+            &url_extra_data,
+            Some(CssRuleType::Style),
+            ParsingMode::DEFAULT,
+            QuirksMode::NoQuirks,
+            /* namespaces = */ Default::default(),
+            None,
+            None,
+            /* attr_taint = */ Default::default(),
+        );
+        let mut block = PropertyDeclarationBlock::new();
+        for (name, value) in declarations {
+            let Ok(property_id) = PropertyId::parse(name, &context) else { continue };
+            let mut parsed = SourcePropertyDeclaration::default();
+            let mut parser = Parser::new(value);
+            if PropertyDeclaration::parse_into(&mut parsed, property_id, &context, &mut parser).is_ok() {
+                block.extend(parsed.drain(), Importance::Normal);
+            }
+        }
+        self.script_animation_style = Some(ServoArc::new(guard.wrap(block)));
         true
     }
 

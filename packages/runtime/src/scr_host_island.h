@@ -129,6 +129,9 @@ const ScrHostOps *scr_host_ops(void);
  * SCR_HOST_THREW when the function threw: the exception stays pending in the program (the loop reports it as an
  * uncaught callback error) unless the host takes it (scr_host_take_exception). */
 int scr_host_closure_call(ScrHostRef closure, int argc, const ScrHostVal *argv, ScrHostVal *out);
+/* The same with a receiver: `this` in the function is `receiver` (borrowed), as when the host calls an accessor the
+ * program defined on a page object with that object, or a method of an object with the object. */
+int scr_host_closure_call_this(ScrHostRef closure, const ScrHostVal *receiver, int argc, const ScrHostVal *argv, ScrHostVal *out);
 void scr_host_closure_retain(ScrHostRef closure);
 void scr_host_closure_release(ScrHostRef closure);
 /* ABI 2: the exception a callback left pending (after scr_host_closure_call answered SCR_HOST_THREW), moved out to the
@@ -144,8 +147,23 @@ void scr_host_bytes_release(void *owner);
 /* The page's clearTimeout got a number below SCR_HOST_TIMER_BASE (scr_async.h): one of the program's own timers. */
 void scr_host_clear_program_timer(double handle);
 
-/* Memory the host lends the program in place (its WebAssembly service: a WebAssembly.Memory's buffer). Exports the
- * host calls, no vtable change: a host without that service never names them.
+/* The page's queueMicrotask, however the program reached it (the bare name, a member of globalThis or window, a stored
+ * reference): the closure enters the program's microtask queue, the one its promise reactions and `await` resumptions
+ * take, so they all run in the order they were queued. The queue takes its own reference (the host's stays the
+ * host's). An export the host calls, no vtable change: a host archive that names it needs this runtime to link. */
+void scr_host_queue_microtask(ScrHostRef closure);
+
+/* The microtask checkpoint a browser performs when a callback returns to an empty stack: the host calls it after each
+ * task callback it runs from its io_poll (a timer's, a frame callback's, an event listener's), and the program's
+ * microtasks run now, before the next callback (its promise reactions, `await` resumptions, queueMicrotask callbacks,
+ * process.nextTick callbacks). -1: an exception is pending in the program (the callback's or a microtask's), as after a
+ * callback that threw. 0: no checkpoint belongs here (program code is on the stack: the callback ran inside a call
+ * into the host, or outside the loop's io_poll), nothing ran. 1: it ran. An export the host calls, no vtable change: a
+ * host archive that names it needs this runtime to link. */
+int scr_host_microtask_checkpoint(void);
+
+/* Memory the host lends the program in place (its WebAssembly service: a WebAssembly.Memory's buffer), and buffers it
+ * makes. Exports the host calls, no vtable change: a host without that service never names them.
  *
  * scr_host_alias_buffer: a compiled ArrayBuffer over `len` bytes of the host's memory at `data`, handed to the host as
  * a SCR_HV_PROGRAM value it owns (+1; scr_host_closure_release gives it back). The program's typed arrays and
@@ -157,6 +175,10 @@ void scr_host_clear_program_timer(double handle);
  * borrowed until the next call into the program: 1, or 0 when the value is not one (or is shared memory). */
 int scr_host_alias_buffer(uint8_t *data, size_t len, ScrHostVal *out);
 void scr_host_alias_buffer_detach(ScrHostRef program);
+/* scr_host_program_buffer: a compiled ArrayBuffer of its own with a copy of `len` bytes at `data` (a fetch body, a
+ * Blob's bytes, a digest), handed to the host as a SCR_HV_PROGRAM value it owns (+1). Every ArrayBuffer the host makes
+ * is one, so the program's views, DataViews, slices and `instanceof ArrayBuffer` treat it as the program's own. */
+int scr_host_program_buffer(const uint8_t *data, size_t len, ScrHostVal *out);
 int scr_host_program_bytes(ScrHostRef program, const uint8_t **data, size_t *len);
 
 /* A message between two ports or threads as the program's own arrays, objects and strings: code that reads it as `any`

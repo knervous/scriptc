@@ -4,13 +4,14 @@ import { BOOL, DYN, F64, STRING, RUNTIME_ERROR_CLASSES, typeEquals, typeKey, typ
 import { varRef } from "../../ir/build.js";
 import { transformStmtList } from "../../ir/traverse.js";
 import { isJsSourceFile, locOf } from "../program.js";
-import { exactClassCapsules } from "../browser-target.js";
+import { classKeyedInstances, exactClassCapsules, tsUntyped } from "../browser-target.js";
 import { newFnCtx, nodeThrowExpr, type Lowerer } from "./lowerer.js";
-import { classMemberNameOf, findGenericMethodOn, findMethodOn, genericOverrideBelow, type ClassInfo } from "./lower-classes.js";
+import { classMemberNameOf, findGenericMethodOn, findGenericStaticOn, findMethodOn, findStaticOn, genericOverrideBelow, receiverDependentStatic, staticAccessorCall, staticSpecialization, type ClassInfo } from "./lower-classes.js";
 import { canEraseGenericInstance, erasedGenericInstance, funcTypeFromParamShapes, implicitDefaultInstance, type GenericFnInfo, type ParamShape } from "./lower-calls.js";
 import { errorToStringMethod } from "./error-methods.js";
 import { classCallbackValue, isClassCallback } from "./class-callbacks.js";
 import { functionSourceText } from "./function-source-text.js";
+import { hasLexicalPrivateReference, hasStaticThis } from "./static-this.js";
 
 export interface ClassMethodValueSelection {
   expression: ts.PropertyAccessExpression;
@@ -205,6 +206,44 @@ export function reflectedClassStaticMethodValue(lowerer: Lowerer, info: ClassInf
   return reflectedMethodValue(lowerer, info, method, true);
 }
 
+/** experimentalTsUntyped: the static method or getter `name` a TypeScript class declares, read from its boxed class by untyped
+ * code: the compiled function as a value (its `this` is the class it is read from), or what the getter answers. One that has no
+ * such form (its signature doesn't convert) throws by name, since undefined would be a silent wrong answer. Null when the class
+ * declares no such static, or is JavaScript. */
+export function untypedStaticValue(lowerer: Lowerer, info: ClassInfo, name: string, loc: SrcLoc): IrExpr | null {
+  if (!tsUntyped() || name.startsWith("#") || name.includes(":")) return null;
+  const method = findStaticOn(lowerer, info, name);
+  if (method?.field) return null;
+  const getter = method ? null : findStaticOn(lowerer, info, `get:${name}`);
+  const generic = method || getter ? null : findGenericStaticOn(lowerer, info, name);
+  const declarer = (method ?? getter ?? generic)?.declarer;
+  if (!declarer?.decl || isJsSourceFile(declarer.decl.getSourceFile())) return null;
+  const member = (method ?? getter)?.method?.member;
+  const value = ((): IrExpr | null => {
+    const receiverIsThis = (decl: ts.Node): boolean => declarer === info || !hasLexicalPrivateReference(decl);
+    if (getter?.method?.member.body && hasStaticThis(getter.method.member) && declarer !== info) return null;
+    if (getter?.method) return staticAccessorCall(lowerer, declarer, `get:${name}`, getter.method.ret, [], loc);
+    let open = generic?.info;
+    if (method?.method && member && ts.isMethodDeclaration(member) && member.body && hasStaticThis(member)) {
+      open = receiverDependentStatic(declarer, method.method, member, name);
+    } else if (method?.method) {
+      const type = funcTypeFromParamShapes(method.method.params, method.method.ret);
+      const fnName = `%${declarer.def.name}.static:${name}`;
+      if (!lowerer.dynConvertible(type)) return null;
+      lowerer.noteEdge(fnName);
+      return { kind: "closure", fnName, captures: [], type, loc };
+    }
+    if (!open || hasStaticThis(open.decl) && !receiverIsThis(open.decl)) return null;
+    if (hasStaticThis(open.decl)) open = staticSpecialization(open, info);
+    const erased = canEraseGenericInstance(lowerer, open) ? erasedGenericInstance(lowerer, declarer.decl!, open) : null;
+    if (!erased) return null;
+    lowerer.noteEdge(erased.name);
+    return { kind: "closure", fnName: erased.name, captures: [], type: funcTypeFromParamShapes(erased.params, erased.returnType), loc };
+  })();
+  return value && lowerer.dynConvertible(value.type) ? lowerer.coerceToExpected(value, DYN)
+    : nodeThrowExpr(1, "", `scriptc: the static '${name}' of class ${info.def.jsName ?? info.def.name} has no untyped form`, DYN, loc);
+}
+
 function reflectedMethodValue(lowerer: Lowerer, info: ClassInfo, method: string, staticMethod: boolean): IrExpr | null {
   const existing = (staticMethod ? info.staticMethodValues : info.prototypeMethodValues)?.get(method);
   if (existing) return existing;
@@ -242,10 +281,10 @@ function reflectedMethodValue(lowerer: Lowerer, info: ClassInfo, method: string,
   }
 }
 
-/** Whether instances of `info` are boxed under their own class (exactClassCapsules): a program class whose root is one too.
+/** Whether instances of `info` are boxed under their own class (classKeyedInstances): a program class whose root is one too.
  * Then a value's key is its class: no arm looks for it under an ancestor's key. */
 export function boxedAsItsClass(info: ClassInfo): boolean {
-  if (!exactClassCapsules() || info.def.runtime || info.builtinEmitter || info.builtinStream || info.builtinError) return false;
+  if (!classKeyedInstances() || info.def.runtime || info.builtinEmitter || info.builtinStream || info.builtinError) return false;
   for (let at = info.base; at; at = at.base) if (at.def.runtime || at.builtinEmitter || at.builtinStream || at.builtinError) return false;
   return true;
 }

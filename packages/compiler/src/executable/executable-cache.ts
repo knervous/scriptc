@@ -1,5 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { createHash } from "node:crypto";
+import type { ScrDiagnostic } from "../diagnostics/diagnostic.js";
 import type { HostReach } from "../backend/host-features.js";
 import type { NativeLinkFeatures } from "../backend/native-link-info-core.js";
 import { chmod, copyFile, mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -10,7 +11,7 @@ import { compilerReleaseVersion } from "../library/sidecar.js";
 import { nativeArtifactDependenciesStillMatch, type NativeArtifactDependency } from "../backend/native-toolchain.js";
 import type { CompilerImplementationDependency } from "../library/compiler-self-identity.js";
 import { installDarwinDebugSymbols, needsDarwinDebugSymbols, readDarwinDebugSymbols } from "../backend/debug-symbols.js";
-import { compilerImplementationDependenciesStillMatch, compilerImplementationRoot } from "../library/compiler-self-identity.js";
+import { compilerImplementationDependenciesStillMatch, compilerImplementationRoot, compilerRunningRoot } from "../library/compiler-self-identity.js";
 import {
   cacheKey as sharedCacheKey,
   digest,
@@ -53,7 +54,33 @@ interface EarlyExecutableCacheStamp {
   /** The files the program reaches by URL (frontend/program-assets.ts), which a restored build lists as a fresh one
    * does. A stamp without the list (written before it was kept) is a miss. */
   assets: string[];
+  /** What lowering noted (frontend/build-notes.ts), which a restored build reports as a fresh one does. A stamp without the
+   * list (written before it was kept) is a miss. */
+  notes: string[];
+  /** The refusals the build put off until run time (CompileBaseOptions.onDeferred), which a restored build reports as
+   * a fresh one does. A stamp without the list (written before it was kept) is a miss. */
+  deferred: ScrDiagnostic[];
   integrity: string;
+}
+
+/** A frontend that refused the program (SC0xxx-SC2xxx: what the sources say, not the toolchain), kept so that a partial
+ * build's first round over unchanged sources learns its refusals without lowering the program again. */
+interface EarlyExecutableRefusalStamp {
+  version: 1;
+  key: string;
+  frontend: FrontendInputSnapshot;
+  diagnostics: ScrDiagnostic[];
+  deferred: ScrDiagnostic[];
+  /** The text of each file a diagnostic names, as the frontend read it. */
+  sourceTexts: [string, string][];
+  integrity: string;
+}
+
+/** A cached refusal: the diagnostics, the put-off refusals and the texts the diagnostics point into. */
+export interface EarlyExecutableRefusal {
+  diagnostics: ScrDiagnostic[];
+  deferred: ScrDiagnostic[];
+  sourceTexts: Map<string, string>;
 }
 
 export interface EarlyExecutableCacheOptions {
@@ -124,12 +151,20 @@ export interface EarlyExecutableCacheHit {
   frontend: FrontendInputSnapshot;
   /** The files the program reaches by URL, as the build that wrote the entry recorded them. */
   assets: string[];
+  /** What lowering noted, as the build that wrote the entry recorded it. */
+  notes: string[];
+  /** The refusals the build that wrote the entry put off until run time. */
+  deferred: ScrDiagnostic[];
 }
 
-export interface EarlyExecutableCachePublish extends Omit<EarlyExecutableCacheHit, "assets"> {
+export interface EarlyExecutableCachePublish extends Omit<EarlyExecutableCacheHit, "assets" | "notes" | "deferred"> {
   nativeDependencies?: NativeArtifactDependency[];
   /** Omitted: the program reaches no files by URL. */
   assets?: readonly string[];
+  /** Omitted: lowering noted nothing. */
+  notes?: readonly string[];
+  /** Omitted: the build put off no refusal. */
+  deferred?: readonly ScrDiagnostic[];
 }
 
 const BOOLEAN_NATIVE_KEYS = [
@@ -215,6 +250,8 @@ function routeKey(options: Omit<EarlyExecutableRouteOptions, "nativeEnvironment"
     .update("early-executable-route-v2\0")
     .update(compilerReleaseVersion()).update("\0")
     .update(compilerImplementationRoot()).update("\0")
+    // Two builds of one package (a second dist beside the first) are two compilers: each has routes of its own.
+    .update(compilerRunningRoot()).update("\0")
     .update(resolve(options.entryPath)).update("\0")
     .update(resolve(options.outDir)).update("\0")
     .update(resolve(options.outPath)).update("\0")
@@ -262,6 +299,8 @@ function implementationProofPath(root: string, implementation: string): string {
   const install = createHash("sha256")
     .update("early-executable-install-v1\0")
     .update(compilerImplementationRoot())
+    .update("\0")
+    .update(compilerRunningRoot())
     .digest("hex");
   return join(root, "early-exe-implementation", install, implementation);
 }
@@ -384,6 +423,8 @@ async function readExecutableCache(
       (stamp.nativeDependencies !== null && !Array.isArray(stamp.nativeDependencies)) ||
       (stamp.files.ir !== null) !== options.emitIr ||
       !Array.isArray(stamp.assets) || !stamp.assets.every((a) => typeof a === "string") ||
+      !Array.isArray(stamp.notes) || !stamp.notes.every((n) => typeof n === "string") ||
+      !validDiagnostics(stamp.deferred) ||
       stampIntegrity(unsigned) !== integrity ||
       !frontendInputsStillMatch(
         validateRoute === undefined ? stamp.frontend : routedFrontendCandidate(stamp.frontend),
@@ -476,6 +517,8 @@ async function readExecutableCache(
       executableRestored,
       frontend: stamp.frontend,
       assets: stamp.assets,
+      notes: stamp.notes,
+      deferred: stamp.deferred,
       ...(ir === null ? {} : { irPath: paths.irPath }),
     };
   } catch {
@@ -643,6 +686,8 @@ export async function publishEarlyExecutableCache(
       nativeDependencies: executable === null ? null : result.nativeDependencies!,
       native: result.native,
       assets: [...(result.assets ?? [])],
+      notes: [...(result.notes ?? [])],
+      deferred: [...(result.deferred ?? [])],
     };
     const stamp: EarlyExecutableCacheStamp = { ...unsigned, integrity: stampIntegrity(unsigned) };
     await writeFile(join(stage, "stamp.json"), `${JSON.stringify(stamp)}\n`, { mode: 0o600 });
@@ -663,5 +708,86 @@ export async function publishEarlyExecutableCache(
     await publishEarlyExecutableRoute(root, options);
   } finally {
     await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Diagnostics as JSON keeps them: a code and a message each, and a location with a file when there is one. */
+function validDiagnostics(value: unknown): value is ScrDiagnostic[] {
+  return Array.isArray(value) && value.every((d) =>
+    d !== null && typeof d === "object" && typeof (d as ScrDiagnostic).code === "string" &&
+    typeof (d as ScrDiagnostic).message === "string");
+}
+
+function refusalPath(root: string, options: EarlyExecutableCacheOptions): string {
+  return join(dirname(stampPath(root, options)), "refusal.json");
+}
+
+function refusalIntegrity(stamp: Omit<EarlyExecutableRefusalStamp, "integrity">): string {
+  return sharedStampIntegrity("early-executable-refusal-v1", stamp);
+}
+
+/** Whether `diagnostics` are the sources' own (TypeScript errors SC0xxx, refusals SC1xxx and SC2xxx), which the same
+ * inputs and the same compiler give again, and not a toolchain's or a target's (SC3xxx and on). */
+export function cacheableRefusal(diagnostics: readonly ScrDiagnostic[]): boolean {
+  return diagnostics.length > 0 && diagnostics.every((d) => /^SC[0-2]\d{3}$/.test(d.code));
+}
+
+/** The refusal an earlier build of the same key got from the same frontend inputs, or null. */
+export async function readEarlyExecutableRefusal(
+  root: string | null,
+  options: EarlyExecutableCacheOptions,
+): Promise<EarlyExecutableRefusal | null> {
+  if (root === null) return null;
+  const path = refusalPath(root, options);
+  try {
+    const stamp = JSON.parse(await readFile(path, "utf8")) as EarlyExecutableRefusalStamp;
+    const { integrity, ...unsigned } = stamp;
+    if (
+      stamp.version !== 1 || stamp.key !== cacheKey(options) ||
+      !validFrontendInputSnapshot(stamp.frontend) ||
+      !validDiagnostics(stamp.diagnostics) || !cacheableRefusal(stamp.diagnostics) || !validDiagnostics(stamp.deferred) ||
+      !Array.isArray(stamp.sourceTexts) ||
+      !stamp.sourceTexts.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") ||
+      refusalIntegrity(unsigned) !== integrity ||
+      !frontendInputsStillMatch(stamp.frontend, executableFrontendOutputExclusions(options, options.backend))
+    ) return null;
+    const now = new Date();
+    await utimes(path, now, now).catch(() => undefined);
+    return { diagnostics: stamp.diagnostics, deferred: stamp.deferred, sourceTexts: new Map(stamp.sourceTexts) };
+  } catch {
+    return null;
+  }
+}
+
+/** Keep a frontend's refusal of the program for the next build of the same key over the same inputs. */
+export async function publishEarlyExecutableRefusal(
+  root: string | null,
+  options: EarlyExecutableCacheOptions,
+  refusal: {
+    diagnostics: readonly ScrDiagnostic[];
+    deferred: readonly ScrDiagnostic[];
+    sourceTexts: ReadonlyMap<string, string>;
+    frontend: FrontendInputSnapshot;
+  },
+): Promise<void> {
+  if (root === null || !refusal.frontend.stable || !cacheableRefusal(refusal.diagnostics)) return;
+  if (!frontendInputsStillMatch(refusal.frontend, executableFrontendOutputExclusions(options, options.backend))) return;
+  const files = new Set(refusal.diagnostics.map((d) => d.loc?.file).filter((file): file is string => typeof file === "string"));
+  const unsigned: Omit<EarlyExecutableRefusalStamp, "integrity"> = {
+    version: 1,
+    key: cacheKey(options),
+    frontend: refusal.frontend,
+    diagnostics: JSON.parse(JSON.stringify(refusal.diagnostics)) as ScrDiagnostic[],
+    deferred: JSON.parse(JSON.stringify(refusal.deferred)) as ScrDiagnostic[],
+    sourceTexts: [...refusal.sourceTexts].filter(([file]) => files.has(file)),
+  };
+  const destination = refusalPath(root, options);
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const tmp = join(dirname(destination), `.tmp-refusal-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  try {
+    await writeFile(tmp, `${JSON.stringify({ ...unsigned, integrity: refusalIntegrity(unsigned) })}\n`, { mode: 0o600 });
+    await installCacheMetadata(tmp, destination);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => undefined);
   }
 }

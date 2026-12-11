@@ -21,6 +21,9 @@ import { typedRefRecipe } from "./expr-calls.js";
 import { sourceTextPath } from "../../frontend/browser-target.js";
 import { frameText } from "./frame-positions.js";
 
+/** The thread-local root number of a worker piece that holds several page workers (process.pageWorkerRoot). */
+export const PAGE_WORKER_ROOT = "sc_page_worker_root";
+
 export function emitChildProcessLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
   const B = host.B;
   // The shell command line reports DEP0190 on a next tick, so the loop runs
@@ -681,6 +684,13 @@ export function emitProcessLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     host.declare(`declare double @scr_process_fork_target(double)`);
     const out = B.tmp();
     B.line(`${out} = call double @scr_process_fork_target(double ${count.name})`);
+    return { name: out, type: e.type };
+  }
+  if (e.fn === "process.pageWorkerRoot") {
+    // Set by the symbol the thread entered by (emit-module.ts pageWorkerEntries), before any of the program's code runs.
+    const root = B.tmp(), out = B.tmp();
+    B.line(`${root} = load i32, ptr @${PAGE_WORKER_ROOT}`);
+    B.line(`${out} = sitofp i32 ${root} to double`);
     return { name: out, type: e.type };
   }
   if (e.fn === "process.connected") {

@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { shardSelect } from "../harness/shard.js";
 import { runSource, type Outcome } from "./execute.js";
 import {
-  assertThrowsSource, directory, exclusion, harnessSource, propertyHelperSource, matchesExpectation, matchesParseNegative, metadata, pin, sha256, snapshotDigest, summarize,
+  assertThrowsSource, directory, exclusion, nativeAnyExclusion, nativeAnyShift, harnessSource, propertyHelperSource, matchesExpectation, matchesParseNegative, metadata, pin, sha256, snapshotDigest, summarize,
   testPaths, variants, vendorRoot, verifyVendor,
 } from "./support.mjs";
 
@@ -13,7 +13,8 @@ async function main(): Promise<void> {
     root: { type: "string" }, filter: { type: "string" }, limit: { type: "string" },
     report: { type: "string" }, journal: { type: "string" }, workers: { type: "string" }, backend: { type: "string", default: "default" },
     "compile-timeout": { type: "string" }, "runtime-timeout": { type: "string" },
-    keep: { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean" },
+    keep: { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean" }, profile: { type: "string", default: "static" },
+    sample: { type: "string" }, "one-variant": { type: "boolean" },
   } });
   if (values.help) {
     console.log(`Static scriptc Test262 profile (dynamic engine disabled)
@@ -26,8 +27,12 @@ async function main(): Promise<void> {
   --report PATH                            JSON report (default under node_modules/.cache)
   --journal PATH                           append each result as JSONL during the run
   --compile-timeout MS --runtime-timeout MS bound each compiler/program process
+  --sample N                               N selected files, evenly spaced over the selection (a survey)
+  --one-variant                            each file's strict variant only (its sloppy one when it has no strict one)
   --list                                   list variants and exclusions without compiling
   --keep                                   retain generated sources and native artifacts
+  --profile static|native-any              native-any: untyped JavaScript on the native target (native any, the upstream
+                                           harness; needs SCRIPTW_HOST_PACK), a survey: no expectations apply
 SCRIPTC_SAN=1 enables sanitizers; SCRIPTC_TEST_SHARD=i/n partitions variants.
 Adapted strict and sloppy scripts and source-matched syntax negatives can pass.
 Other variants remain visible as exclusions.`);
@@ -40,6 +45,8 @@ Other variants remain visible as exclusions.`);
     return n;
   }
   if (!["default", "llvm"].includes(values.backend!)) throw new Error("invalid backend");
+  if (!["static", "native-any"].includes(values.profile!)) throw new Error("invalid profile");
+  const nativeAny = values.profile === "native-any";
   const backend = values.backend as "default" | "llvm";
   const workers = positive(values.workers ?? process.env.SCRIPTC_TEST_WORKERS, 2, "workers");
   const limit = positive(values.limit, Number.MAX_SAFE_INTEGER, "limit");
@@ -50,15 +57,20 @@ Other variants remain visible as exclusions.`);
     if (snapshotDigest(root) !== pin.snapshotSha256) throw new Error("Test262 snapshot differs from the pinned revision");
   } else verifyVendor();
   const allPaths: string[] = values.root ? testPaths(root) : pin.tests;
-  const selected = allPaths.filter((path) => !values.filter || path.includes(values.filter)).slice(0, limit);
+  const filtered = allPaths.filter((path) => !values.filter || path.includes(values.filter));
+  const sample = values.sample === undefined ? filtered.length : positive(values.sample, filtered.length, "sample");
+  const spaced = sample >= filtered.length ? filtered
+    : Array.from({ length: sample }, (_, i) => filtered[Math.floor((i * filtered.length) / sample)]!);
+  const selected = spaced.slice(0, limit);
   if (!selected.length) throw new Error("no Test262 files matched the selection");
   const cases = selected.flatMap((path) => {
     const source = readFileSync(join(root, path), "utf8");
     const meta = metadata(source, path);
-    return variants(meta).map((variant: string) => ({
+    const all = variants(meta);
+    return (values["one-variant"] ? [all.includes("strict") ? "strict" : all[0]!] : all).map((variant: string) => ({
       id: `${path}#${variant}`, path, variant, source, features: meta.features, includes: meta.includes, negative: meta.negative,
       asyncTest: meta.flags.includes("async"),
-      exclusion: exclusion(source, meta, variant),
+      exclusion: nativeAny ? nativeAnyExclusion(source, meta, variant, root) : exclusion(source, meta, variant),
     }));
   });
   const shard = shardSelect(cases, (item) => item.id);
@@ -88,8 +100,10 @@ Other variants remain visible as exclusions.`);
         : await runSource(item.source, {
           backend, sanitize: process.env.SCRIPTC_SAN === "1", compileTimeoutMs, runtimeTimeoutMs, keep: values.keep, asyncTest: item.asyncTest, includes: item.includes,
           variant: item.variant === "sloppy" ? "sloppy" : "strict",
+          ...(nativeAny ? { profile: "native-any" as const, harnessRoot: root } : {}),
         });
-      const outcome = item.negative?.phase === "parse" && matchesParseNegative(raw, item.source, item.variant)
+      const shift = nativeAny ? nativeAnyShift(item.source, item.asyncTest, item.variant, item.includes, root) : 0;
+      const outcome = item.negative?.phase === "parse" && matchesParseNegative(raw, item.source, item.variant, shift)
         ? { status: "pass", phase: "compile" }
         : raw;
       const result = { id: item.id, path: item.path, variant: item.variant, features: item.features, ...outcome };
@@ -100,13 +114,13 @@ Other variants remain visible as exclusions.`);
   }));
   results.sort((a, b) => a.id.localeCompare(b.id));
   const unexpected = results.filter((r) => r.status !== "excluded" &&
-    (values.root ? r.status !== "pass" : !matchesExpectation(r.id, r)));
+    (values.root || nativeAny ? r.status !== "pass" : !matchesExpectation(r.id, r)));
   const report = {
     schema: "scriptc.test262.v1",
     revision: pin.commit, snapshotSha256: pin.snapshotSha256,
-    profile: "static-adapted-v5",
+    profile: nativeAny ? "native-any-v1" : "static-adapted-v5",
     harnessSha256: sha256(harnessSource + assertThrowsSource + propertyHelperSource),
-    dynamic: false, requestedBackend: backend, sanitize: process.env.SCRIPTC_SAN === "1",
+    dynamic: nativeAny ? "native" : false, requestedBackend: nativeAny ? "llvm" : backend, sanitize: process.env.SCRIPTC_SAN === "1",
     host: `${process.platform}-${process.arch}`, node: process.version,
     compilerVersion: JSON.parse(readFileSync(join(directory, "../../packages/compiler/package.json"), "utf8")).version,
     scope: values.root ? "survey" : "regression-profile",

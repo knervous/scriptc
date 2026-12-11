@@ -5,7 +5,7 @@
 //   node benchmarks/3d/run.mjs --js three=benchmarks/3d/out/three.js --wasm three.wasm=benchmarks/3d/out/three.wasm
 //     [--modules three.wasm=benchmarks/3d/out/three-modules.js] [--host three.wasm=<host.js>] [--counts 1000,10000] [--pages 2] [--warmup 30]
 //     [--frames 60] [--interleave] [--count] [--profile [--profile-match <regex>]] [--receipt <name>] [--no-check]
-//     [--kernels <lane>=gpu|verify|cpu|auto ...] [--gpu-time] [--hardware]
+//     [--kernels <lane>=gpu|verify|cpu|auto ...] [--gpu-time] [--hardware] [--channel <name>]
 //
 // --kernels serves a WasmGC lane's kernel sidecars (`<wasm stem>.kernels.json` and `.wgsl`, written by a build that
 // uses scriptw/kernel, as recipes/lite-billboard.intrinsics.json does) through a kernel host on the program's own
@@ -87,7 +87,9 @@ const lanes = [
 ];
 // WebGL through SwiftShader, and WebGPU (Babylon Lite needs it) on SwiftShader's adapter.
 const hardware = args.includes("--hardware");
-const browser = await chromium.launch({ args: hardware ? ["--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] });
+// --channel: a browser installed on the machine in place of Playwright's own (`chrome`: Google Chrome), as Playwright's
+// launch option of that name.
+const browser = await chromium.launch({ ...(opt("channel") ? { channel: opt("channel") } : {}), args: hardware ? ["--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"] });
 const errors = [];
 async function open(lane, n) {
   const page = await browser.newPage();

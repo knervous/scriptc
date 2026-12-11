@@ -2742,7 +2742,7 @@ function validateFunction(
             rest.length === varms.length &&
             rest.every((a, i) => typeEquals(a, varms[i]!));
           if (!ok) {
-            err(`mapIntrinsic get must return the 'V | undefined' union`, e.loc);
+            err(`mapIntrinsic get must return the 'V | undefined' union of ${typeKey(value)}${value.kind === "union" ? ` [${varms.map(typeKey).join(" | ").slice(0, 300)}]` : ""}, got ${typeKey(e.type)} [${rest.map(typeKey).join(" | ").slice(0, 300)}]`, e.loc);
           }
           break;
         }
@@ -3198,6 +3198,13 @@ function validateFunction(
               err(`${e.kind}: "${instance.className}" is not an array of that element type`, e.loc);
             break;
           }
+        }
+        // A list of records or instances as a list that may also hold null or undefined (`T[]` as `(T | null)[]`): the
+        // elements of both are the pointer. Native pages only (the frontend's sameList).
+        if (e.kind === "upcast" && e.type.kind === "array" && e.value.type.kind === "array") {
+          const from = e.value.type.elem, wide = e.type.elem.kind === "union" ? unions.get(e.type.elem.unionId)?.arms.filter((arm) => !isUnitType(arm)) : undefined;
+          if (from.kind !== "record" && from.kind !== "object" || wide?.length !== 1 || !typeEquals(wide[0]!, from)) err("list upcast requires the same elements beside null or undefined", e.loc);
+          break;
         }
         if (e.type.kind !== "object" || e.value.type.kind !== "object") {
           err(`${e.kind} between non-class types`, e.loc);

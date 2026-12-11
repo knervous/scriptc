@@ -20,9 +20,9 @@
  * object refuses. So is a JavaScript value the compiler holds dynamically
  * even where the checker infers an object type (a JSDoc `@return {C}`).
  *
- * `return this.m(...)`, where the one `m` every instance runs answers
- * `this` on every path (`return this.set(r, g, b)`), is a bare return: it
- * keeps the ordinary lowering.
+ * `return this.m(...)`, where every `m` an instance can run answers `this`
+ * on every path (`return this.set(r, g, b)`), is a bare return: it keeps
+ * the ordinary lowering.
  *
  * `super()` from a subclass refuses: Node would rebind the subclass's
  * `this` to the returned instance. */
@@ -89,42 +89,51 @@ function ownValueReturns(ctor: ts.ConstructorDeclaration): ts.ReturnStatement[] 
 
 /** A return inside a `try` with a `finally` block: the finally block runs
  * after the result is stored and may throw past it. */
-/** The method named `name` that `this.name(...)` runs in a constructor of
- * `info`, when that is the same declaration for every instance the
- * constructor can build: found on the class or its bases, and overridden by
- * no subclass in the program. */
-function soleMethodOf(info: ClassInfo, name: string): ts.MethodDeclaration | null {
-  const own = (c: ClassInfo): ts.MethodDeclaration | undefined => c.decl?.members.find((m): m is ts.MethodDeclaration =>
-    ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === name &&
-    !(ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ?? false));
-  const overrides = (c: ClassInfo): boolean => c.subclasses.some((sub) =>
-    sub.decl === null || (sub.decl.members.some((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === name)) || overrides(sub));
-  if (overrides(info)) return null;
-  for (let c: ClassInfo | null = info; c !== null; c = c.base) {
+/** Every method `name` that `this.name(...)` or `super.name(...)` can run in an object a constructor of `info` builds: the one
+ * its class has or inherits, and each subclass's own. Null where one is no plain method, or unknown. */
+function methodsRun(info: ClassInfo, name: string): ts.MethodDeclaration[] | null {
+  const found: ts.MethodDeclaration[] = [];
+  const own = (c: ClassInfo): boolean | null => {
     if (c.decl === null) return null;
-    if (c.decl.members.some((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === name)) return own(c) ?? null;
+    const members = c.decl.members.filter((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === name &&
+      !(ts.canHaveModifiers(m) && (ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ?? false)));
+    for (const m of members) {
+      if (!ts.isMethodDeclaration(m) || m.asteriskToken !== undefined || (ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.AsyncKeyword) ?? false)) return null;
+      if (m.body !== undefined) found.push(m);
+    }
+    return members.length > 0;
+  };
+  const below = (c: ClassInfo): boolean => c.subclasses.every((sub) => own(sub) !== null && below(sub));
+  if (!below(info)) return null;
+  for (let c: ClassInfo | null = info; c !== null; c = c.base) {
+    const has = own(c);
+    if (has === null) return null;
+    if (has) break;
   }
-  return null;
+  return found.length > 0 ? found : null;
 }
 
-/** `this.m(...)` whose method answers `this` (or undefined) on every path: each own return is bare, `this`, or such a
- * call in turn. A constructor returning it answers the constructed instance, exactly as a bare return would. */
-function answersThis(info: ClassInfo, value: ts.Expression, depth = 0): boolean {
+/** `this.m(...)` where every `m` it can run answers `this` (or undefined) on every path: each return is bare, `this`, or such a
+ * call in turn, of `this` or `super`. A constructor returning it answers the constructed instance, as a bare return would. */
+function answersThis(info: ClassInfo, value: ts.Expression, asked = new Set<ts.MethodDeclaration>()): boolean {
   if (value.kind === ts.SyntaxKind.ThisKeyword) return true;
-  if (depth > 4 || !ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression) ||
-      value.expression.questionDotToken !== undefined || value.expression.expression.kind !== ts.SyntaxKind.ThisKeyword ||
+  if (!ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression) ||
+      value.expression.questionDotToken !== undefined ||
+      value.expression.expression.kind !== ts.SyntaxKind.ThisKeyword && value.expression.expression.kind !== ts.SyntaxKind.SuperKeyword ||
       !ts.isIdentifier(value.expression.name)) return false;
-  const method = soleMethodOf(info, value.expression.name.text);
-  if (method === null || method.asteriskToken !== undefined ||
-      (ts.getModifiers(method)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false)) return false;
-  let ok = true;
-  const visit = (node: ts.Node): void => {
-    if (!ok || ts.isFunctionLike(node) || ts.isClassLikeDeclaration(node)) return;
-    if (ts.isReturnStatement(node) && node.expression !== undefined && !answersThis(info, unparenthesized(node.expression), depth + 1)) ok = false;
-    ts.forEachChild(node, visit);
-  };
-  ts.forEachChild(method.body!, visit);
-  return ok;
+  const methods = methodsRun(info, value.expression.name.text);
+  return methods !== null && methods.every((method) => {
+    if (asked.has(method)) return true;
+    asked.add(method);
+    let ok = true;
+    const visit = (node: ts.Node): void => {
+      if (!ok || ts.isFunctionLike(node) || ts.isClassLikeDeclaration(node)) return;
+      if (ts.isReturnStatement(node) && node.expression !== undefined && !answersThis(info, unparenthesized(node.expression), asked)) ok = false;
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(method.body!, visit);
+    return ok;
+  });
 }
 
 function insideFinallyTry(node: ts.Node, ctor: ts.ConstructorDeclaration): boolean {
