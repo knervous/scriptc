@@ -1,0 +1,46 @@
+{
+ "out": ".scriptw/gen",
+ "compile": {
+  "nativeAny": true
+ },
+ "linked": {
+  "ffi": "core.json",
+  "ffiModule": "core",
+  "memory": {
+   "module": "core",
+   "name": "memory",
+   "shared": true
+  },
+  "allocator": {
+   "module": "core",
+   "alloc": "core_alloc",
+   "free": "core_free"
+  },
+  "pieces": [
+   {
+    "name": "ledger",
+    "entry": "ledger/main.ts",
+    "exports": [
+     "ledger_add",
+     "ledger_total",
+     "ledger_checksum"
+    ],
+    "manifests": [
+     "ledger/board.link.json"
+    ]
+   },
+   {
+    "name": "board",
+    "entry": "board/main.ts",
+    "exports": [
+     "board_seen",
+     "board_frame"
+    ],
+    "manifests": [
+     "board/ledger.link.json"
+    ],
+    "frame": "board_frame"
+   }
+  ]
+ }
+}

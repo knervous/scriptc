@@ -1,0 +1,6 @@
+{
+ "ffi_format": 6,
+ "functions": [
+  { "name": "core_ticks", "symbol": "core_ticks", "params": [], "returns": "f64" }
+ ]
+}

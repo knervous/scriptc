@@ -15,7 +15,13 @@
  *    directory reads in place of the unchanged sources (profile/overlay.ts); "write" writes the kept edits into the
  *    sources themselves, never the fences, refusing a file with uncommitted changes, and writes <out>/applied.patch.
  * 4. Report: <out>/assistant.json, and <out>/report.html (profile/report-html.ts), opened in the default browser unless
- *    the config says "write" or CI is set. */
+ *    the config says "write" or CI is set.
+ *
+ * A linked app (profile/linked.ts) is several programs, one per piece, each checked and measured as that piece builds
+ * (its conditions, its link options). The copies, the edits and the measure are each piece's, then one: a copy is
+ * kept where every piece wrote it alike; an edit some piece kept is kept unless a piece that checked it dropped it; the
+ * edits lower the app when they lower the pieces' dynamic sites together and no piece gains a dynamic site or a
+ * refusal. One report and one overlay for the run. */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +34,9 @@ import { writeOverlay } from "./overlay.js";
 import { programRoot, type PlannedCopy } from "./ts-copy.js";
 import { packageOfPath as pkgOf } from "./packages.js";
 import type { ObservedParam } from "../migrate/profile-rules.js";
+import type { MigrationPlan } from "../migrate/engine.js";
+import type { MigrationEdit } from "../migrate/rules.js";
+import { inScope, type Scope } from "./scope.js";
 
 export interface AssistOptions {
   /** The migration level: "exact" (the default) keeps the program's meaning; "assume" also takes edits that keep it
@@ -61,7 +70,14 @@ export interface AssistInput {
   errors: string[];
   log: (line: string) => void;
   t0: number;
+  /** A linked app's pieces (profile/linked.ts), each its own program: its entry and the options it builds with. */
+  pieces?: AssistPiece[];
+  /** The part of the program this run works on (profile/scope.ts, paths from `root`): only its files are edited or
+   * copied, and the edits are judged by its dynamic sites, with none more outside it. */
+  scope?: Scope;
 }
+
+export interface AssistPiece { name: string; entry: string; compile: Record<string, unknown> }
 
 interface Measured {
   /** dynamicSites: the program's own (a place in its source); generatedSites: the compiler's generated code's. */
@@ -70,6 +86,25 @@ interface Measured {
   fences: PartialFence[];
   sources: Map<string, string>;
   diagnostics: ScrDiagnostic[];
+  /** A linked app: each piece's measure (the fields above add them up), and the files two pieces' partial builds
+   * fenced differently (`sources` has no text for them). */
+  pieces?: (Measured & { name: string })[];
+  differ?: Set<string>;
+}
+
+/** The pieces' measures as one: counts added, places and fences together. One piece: its measure. */
+function combined(each: Measured[], names: readonly string[]): Measured {
+  if (each.length === 1) return each[0]!;
+  const sources = new Map<string, string>(), differ = new Set<string>();
+  for (const m of each) for (const [f, t] of m.sources) {
+    const had = sources.get(f);
+    if (differ.has(f)) continue;
+    if (had !== undefined && had !== t) { differ.add(f); sources.delete(f); } else sources.set(f, t);
+  }
+  const sum = (k: "refusals" | "dynamicSites" | "generatedSites" | "compileMs"): number => each.reduce((a, m) => a + m[k], 0);
+  return { ok: each.every((m) => m.ok), refusals: sum("refusals"), dynamicSites: sum("dynamicSites"), generatedSites: sum("generatedSites"), compileMs: sum("compileMs"),
+    at: each.flatMap((m) => m.at), fences: each.flatMap((m) => m.fences), sources, diagnostics: each.flatMap((m) => m.diagnostics),
+    pieces: each.map((m, i) => ({ ...m, name: names[i]! })), differ };
 }
 
 const slash = (p: string): string => p.split(sep).join("/");
@@ -90,16 +125,60 @@ function moduleResolver(file: string, text: string, root: string): (at: number) 
   };
 }
 
-/** Whether a dynamic site is the program's own: it has a place in a source file. The code the compiler generates (the
- * dispatchers by property name and class, the module's helpers) carries no span, and is counted apart. */
-export function programSite(loc: { file?: string; start?: number; end?: number } | undefined): boolean {
-  return loc !== undefined && !!loc.file && !(loc.start === 0 && loc.end === 0);
-}
+/** Whether a location is a place in a source file (profile/dynamic-sites.ts, which counts the program's own sites). */
+export { programSite } from "./dynamic-sites.js";
 
 /** Whether a build with edits is worth applying over the build as written: fewer of the program's own dynamic sites,
  * and no refusal more. */
 export function lowersProgram(before: { ok: boolean; refusals: number; dynamicSites: number }, after: { ok: boolean; refusals: number; dynamicSites: number }): boolean {
   return after.ok && after.dynamicSites < before.dynamicSites && after.refusals <= before.refusals;
+}
+
+/** `outside`: with a scope, the dynamic sites outside it (`dynamicSites` then counts those inside). */
+type Counted = { ok: boolean; refusals: number; dynamicSites: number; outside?: number };
+/** lowersProgram over a linked app's pieces: their dynamic sites together, and no piece with a dynamic site or a refusal
+ * more (a piece's own build is what ships). One piece: lowersProgram. With a scope, `dynamicSites` are the scope's, and
+ * no piece may have more outside it either. */
+export function lowersPieces(before: readonly Counted[], after: readonly Counted[]): boolean {
+  const sum = (xs: readonly Counted[]): Counted => ({ ok: xs.every((x) => x.ok), refusals: xs.reduce((a, x) => a + x.refusals, 0), dynamicSites: xs.reduce((a, x) => a + x.dynamicSites, 0) });
+  return lowersProgram(sum(before), sum(after)) && after.every((a, i) => a.dynamicSites <= before[i]!.dynamicSites && a.refusals <= before[i]!.refusals && (a.outside ?? 0) <= (before[i]!.outside ?? 0));
+}
+
+const editKey = (e: MigrationEdit): string => `${resolve(e.file)}|${e.start}|${e.end}|${e.text}`;
+/** The pieces' plans as one: the edits some piece kept, unless a piece that checked them dropped them (a module two
+ * pieces compile is edited only where both programs type-check), in file order without overlaps. */
+export function mergePlans(plans: readonly MigrationPlan[]): MigrationPlan {
+  if (plans.length === 1) return plans[0]!;
+  const droppedBy = new Map<string, { edit: MigrationEdit; reason: string }>();
+  for (const p of plans) for (const d of p.dropped) if (!droppedBy.has(editKey(d.edit))) droppedBy.set(editKey(d.edit), d);
+  const kept = new Map<string, MigrationEdit>();
+  for (const p of plans) for (const e of p.kept) if (!droppedBy.has(editKey(e)) && !kept.has(editKey(e))) kept.set(editKey(e), e);
+  const ordered = [...kept.values()].sort((a, b) => resolve(a.file).localeCompare(resolve(b.file)) || a.start - b.start || a.end - b.end);
+  const merged: MigrationEdit[] = [], dropped = [...droppedBy.values()];
+  for (const e of ordered) {
+    const last = merged[merged.length - 1];
+    if (last && resolve(last.file) === resolve(e.file) && (e.start < last.end || (e.start === last.start && e.start === e.end))) dropped.push({ edit: e, reason: "another piece's edit takes its place" });
+    else merged.push(e);
+  }
+  return { kept: merged, dropped, baseline: plans.reduce((a, p) => a + p.baseline, 0), checks: plans.reduce((a, p) => a + p.checks, 0), catchesAnnotated: plans.every((p) => p.catchesAnnotated),
+    ...(plans[0]!.before ? { before: plans[0]!.before } : {}) };
+}
+
+/** The pieces' TypeScript copies as one: a copy every piece wrote alike (each checked it in its own program); the others
+ * left out, with the pieces' reasons. */
+export function mergeCopies(per: readonly { copies: Map<string, PlannedCopy>; leftOut: { file: string; why: string }[] }[], names: readonly string[], root: string): { copies: Map<string, PlannedCopy>; leftOut: { file: string; why: string }[] } {
+  if (per.length === 1) return per[0]!;
+  const leftOut = new Map<string, { file: string; why: string }>();
+  for (const [i, p] of per.entries()) for (const l of p.leftOut) if (!leftOut.has(l.file)) leftOut.set(l.file, { file: l.file, why: `${names[i]}: ${l.why}` });
+  const copies = new Map<string, PlannedCopy>();
+  for (const file of new Set(per.flatMap((p) => [...p.copies.keys()]))) {
+    const each = per.map((p) => p.copies.get(file));
+    const first = each[0];
+    if (first && each.every((c) => c !== undefined && c.text === first.text)) { copies.set(file, first); continue; }
+    const rel = slash(relative(root, file));
+    if (!leftOut.has(rel)) leftOut.set(rel, { file: rel, why: `the pieces' programs do not type it alike (${names.filter((_, i) => each[i]?.text !== first?.text || each[i] === undefined).join(", ")} differ)` });
+  }
+  return { copies, leftOut: [...leftOut.values()] };
 }
 
 /** The changed files whose own dynamic sites went down with the edits (`counted` maps a file to where its edited text was
@@ -115,7 +194,7 @@ export function filesThatLowered(files: readonly string[], before: readonly { fi
 async function measure(entry: string, compileOptions: Record<string, unknown>, rewrite: ((path: string, text: string) => string | undefined) | null): Promise<Measured> {
   const { compile } = await import("../index.js");
   const { setSourceRewrite } = await import("../frontend/program.js");
-  const { everyModuleNode } = await import("../ir/traverse.js");
+  const { dynamicCensus } = await import("./dynamic-sites.js");
   const dir = mkdtempSync(join(tmpdir(), "scriptw-assistant-"));
   let at: { file: string; start: number }[] = [];
   let generated = 0;
@@ -125,23 +204,11 @@ async function measure(entry: string, compileOptions: Record<string, unknown>, r
     const r = await compile(entry, {
       browser: true, dynModel: "native", conditions: ["wasmgc"], ...compileOptions,
       outputKind: "wasmgc", outDir: dir, outPath: join(dir, "out.wasm"), partial: true,
-      objectIrSink: (mod: Parameters<typeof everyModuleNode>[0]) => {
-        at = [];
-        generated = 0;
-        everyModuleNode(mod, {
-          expr: (e) => {
-            const t = (e as { type?: { kind?: string } }).type?.kind;
-            const fn = (e as { fn?: unknown }).fn;
-            if (t === "dyn" || e.kind === "dynFrom" || e.kind === "dynCheck" || e.kind === "jsMarshal" || (e.kind === "libCall" && typeof fn === "string" && /^(dyn|js)\./.test(fn))) {
-              const loc = (e as { loc?: { file?: string; start?: number; end?: number } }).loc;
-              if (programSite(loc)) at.push({ file: resolve(loc!.file!), start: loc!.start ?? 0 });
-              else generated++;
-            }
-            return true;
-          },
-          stmt: () => true,
-          type: () => true,
-        });
+      // The program's own sites, where they are; the compiler's generated code's apart (profile/dynamic-sites.ts).
+      objectIrSink: (mod: import("../ir/ir.js").IrModule) => {
+        const census = dynamicCensus(mod);
+        at = census.at.map((d) => ({ file: resolve(d.file), start: d.start }));
+        generated = census.generated;
       },
     } as never) as { ok: boolean; diagnostics?: ScrDiagnostic[]; partial?: PartialFence[]; partialSources?: Map<string, string> };
     const fences = r.partial ?? [];
@@ -149,6 +216,9 @@ async function measure(entry: string, compileOptions: Record<string, unknown>, r
       sources: r.partialSources ?? new Map(), diagnostics: r.ok ? [] : (r.diagnostics ?? []) };
   } finally { setSourceRewrite(null); rmSync(dir, { recursive: true, force: true }); }
 }
+
+/** A scope as the log and the report say it. */
+const scopeText = (s: Scope): string => [...(s.include?.length ? [s.include.join(", ")] : ["everything"]), ...(s.exclude?.length ? [`but ${s.exclude.join(", ")}`] : [])].join(" ");
 
 /** Opens a file in the default browser, detached (the run does not wait for it). */
 export function openInBrowser(file: string): void {
@@ -188,6 +258,12 @@ async function withCopiesAsync<T>(copies: Map<string, PlannedCopy>, outer: Reado
 /** Runs the assistant after a project-gen run. Answers the files written. */
 export async function assist(input: AssistInput): Promise<{ written: string[]; report: AssistantReport }> {
   const { entry, root, out, options, log } = input;
+  // The programs: the entry, or each piece of a linked app, checked with the settings that piece builds with.
+  const programs: AssistPiece[] = input.pieces ?? [{ name: "", entry, compile: input.compile }];
+  const settle = async (p: AssistPiece): Promise<void> => { if (input.pieces) await (await import("../index.js")).useBuildSettings(p.entry, p.compile); };
+  // The scope: the files this run may edit, and the dynamic sites it is judged by.
+  const scope = input.scope?.include?.length || input.scope?.exclude?.length ? input.scope : undefined;
+  const scoped = (file: string): boolean => inScope(slash(relative(root, resolve(file))), scope);
   const level = options.migrate ?? "exact";
   const apply = options.apply ?? "none";
   const { planMigration, sourceRewriteFor, applyEdits } = await import("../migrate/engine.js");
@@ -198,16 +274,21 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   const npmStatic = input.compile["npmStatic"];
   // Types from the run: the program's parameters that always saw one primitive kind (not the dependencies').
   const { profileParamEdits } = await import("../migrate/profile-rules.js");
-  const programSites = input.profiles.filter((p) => p.scope === "program").flatMap((p) => p.sites);
+  const programSites = input.profiles.filter((p) => p.scope === "program").flatMap((p) => p.sites).filter((s) => scoped(resolve(root, s.file)));
   // The program's JavaScript modules the run typed, as TypeScript copies (profile/ts-copy.ts): unless the edits go into
   // the sources, where JSDoc carries them.
   const { planCopies } = await import("./ts-copy.js");
   const { setVirtualSources, virtualSourcesNow } = await import("../frontend/input-tracker.js");
-  const { copies, leftOut } = apply === "write" ? { copies: new Map<string, PlannedCopy>(), leftOut: [] as { file: string; why: string }[] } : await planCopies({
-    entry, root, files: input.texts, level, log, ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}),
-    sites: programSites.map((s) => ({ ...s, file: resolve(root, s.file) })),
-    declared: (input.published ?? []).filter((p) => p.declaredIn).map((p) => ({ ...p, file: resolve(root, p.file) })),
-  });
+  const perPiece: { copies: Map<string, PlannedCopy>; leftOut: { file: string; why: string }[] }[] = [];
+  if (apply !== "write") for (const p of programs) {
+    await settle(p);
+    perPiece.push(await planCopies({
+      entry: p.entry, root, files: input.texts, level, log, ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}),
+      sites: programSites.map((s) => ({ ...s, file: resolve(root, s.file) })),
+      declared: (input.published ?? []).filter((x) => x.declaredIn).map((x) => ({ ...x, file: resolve(root, x.file) })),
+    }));
+  }
+  const { copies, leftOut } = apply === "write" ? { copies: new Map<string, PlannedCopy>(), leftOut: [] as { file: string; why: string }[] } : mergeCopies(perPiece, programs.map((p) => p.name), root);
   const copied = (f: string) => copies.has(resolve(f));
   const fromRun = profileParamEdits(root, programSites as never[], disk).filter((e) => !copied(e.file));
   // And the packages' own, from their published types, with what the declaration files beside local JavaScript add.
@@ -220,17 +301,34 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
     try { return run(); } finally { setVirtualSources(outerVirtual.size ? outerVirtual : null); }
   };
   let byCopy = new Map([...copies].map(([file, c]) => [c.as, file]));
-  const planned = () => withCopies(() => planMigration(programRoot(entry, byCopy.keys()), { level, extraEdits: fromRun, skipFiles: new Set(byCopy.keys()), ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}) }));
-  let plan = planned();
+  const planned = async (): Promise<MigrationPlan> => {
+    const plans: MigrationPlan[] = [];
+    for (const p of programs) {
+      await settle(p);
+      plans.push(withCopies(() => planMigration(programRoot(p.entry, byCopy.keys()), { level, extraEdits: fromRun, skipFiles: new Set(byCopy.keys()), ...(scope ? { only: scoped } : {}), ...(Array.isArray(npmStatic) ? { npmStatic: npmStatic as string[] } : {}) })));
+    }
+    return mergePlans(plans);
+  };
+  let plan = await planned();
   let msEdits = Date.now() - tEdits;
   log(`project-gen: ${plan.kept.length} typed edit${plan.kept.length === 1 ? "" : "s"} kept, ${plan.dropped.length} dropped (${plan.checks} type checks, ${msEdits} ms)`);
 
   const tMeasure = Date.now();
-  const before = await measure(entry, input.compile, null);
+  // Each program measured with its own options; a linked app's measures added up (`pieces` keeps each).
+  const measureAll = async (copiesAs: string[], rewrite: ((path: string, text: string) => string | undefined) | null): Promise<Measured> => {
+    const each: Measured[] = [];
+    for (const p of programs) each.push(await measure(programRoot(p.entry, copiesAs), p.compile, rewrite));
+    return combined(each, programs.map((p) => p.name));
+  };
+  const before = await measureAll([], null);
   const measureWith = (edits: typeof plan.kept, withCopies: Map<string, PlannedCopy>): Promise<Measured> =>
     edits.length || withCopies.size
-      ? withCopiesAsync(withCopies, outerVirtual, setVirtualSources, () => measure(programRoot(entry, [...withCopies.values()].map((c) => c.as)), input.compile, edits.length ? sourceRewriteFor(edits) : null))
+      ? withCopiesAsync(withCopies, outerVirtual, setVirtualSources, () => measureAll([...withCopies.values()].map((c) => c.as), edits.length ? sourceRewriteFor(edits) : null))
       : Promise.resolve(before);
+  // With a scope, a measure's dynamic sites are the scope's own, and those outside it count apart.
+  const inside = (m: Measured): number => m.at.filter((d) => scoped(d.file)).length;
+  const judged = (m: Measured): Counted => (scope ? { ok: m.ok, refusals: m.refusals, dynamicSites: inside(m), outside: m.dynamicSites - inside(m) } : m);
+  const lowers = (b: Measured, a: Measured): boolean => lowersPieces((b.pieces ?? [b]).map(judged), (a.pieces ?? [a]).map(judged));
   let after = await measureWith(plan.kept, copies);
   // A copy the compiler fences is worse than its module as it was (the fenced code throws where the module ran): it
   // is left out, and the rest planned and measured again.
@@ -245,7 +343,7 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
     }
     byCopy = new Map([...copies].map(([file, c]) => [c.as, file]));
     const t = Date.now();
-    plan = planned();
+    plan = await planned();
     msEdits += Date.now() - t;
     after = await measureWith(plan.kept, copies);
   }
@@ -253,7 +351,7 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   // type-checks can still leave the program as dynamic or more (a typed parameter converted at every untyped caller).
   let keptEdits = plan.kept, keptCopies = copies;
   let withheld: AssistantReport["withheld"];
-  if ((keptEdits.length || keptCopies.size) && !lowersProgram(before, after)) {
+  if ((keptEdits.length || keptCopies.size) && !lowers(before, after)) {
     const tried = after;
     const files = [...new Set([...keptEdits.map((e) => resolve(e.file)), ...keptCopies.keys()])];
     const lowered = filesThatLowered(files, before.at, tried.at, (f) => keptCopies.get(f)?.as ?? f);
@@ -262,13 +360,18 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
       const subsetEdits = keptEdits.filter((e) => lowered.includes(resolve(e.file)));
       const subsetCopies = new Map([...keptCopies].filter(([f]) => lowered.includes(f)));
       alone = await measureWith(subsetEdits, subsetCopies);
-      if (lowersProgram(before, alone)) { keptEdits = subsetEdits; keptCopies = subsetCopies; after = alone; }
+      if (lowers(before, alone)) { keptEdits = subsetEdits; keptCopies = subsetCopies; after = alone; }
     }
-    if (!lowersProgram(before, after)) {
+    if (!lowers(before, after)) {
+      // A linked app: the pieces the edits made more dynamic, or refused more of.
+      const worse = (tried.pieces ?? []).filter((a, i) => a.dynamicSites > before.pieces![i]!.dynamicSites || a.refusals > before.pieces![i]!.refusals)
+        .map((a) => { const b = before.pieces!.find((x) => x.name === a.name)!; return `${a.name} ${b.dynamicSites} -> ${a.dynamicSites}${a.refusals > b.refusals ? `, refusals ${b.refusals} -> ${a.refusals}` : ""}`; });
+      const outsideRose = scope && judged(tried).outside! > judged(before).outside! ? `; outside the scope ${judged(before).outside} -> ${judged(tried).outside}` : "";
       withheld = {
-        reason: `the edits did not lower the program's dynamic sites: ${before.dynamicSites} as written, ${tried.dynamicSites} with them` +
+        reason: (scope ? `the edits did not lower the dynamic sites in the scope (${scopeText(scope)}): ${inside(before)} as written, ${inside(tried)} with them${outsideRose}` : `the edits did not lower the program's dynamic sites: ${before.dynamicSites} as written, ${tried.dynamicSites} with them`) +
           (alone ? `, ${alone.dynamicSites} with those of the ${lowered.length} module${lowered.length === 1 ? "" : "s"} that lowered their own` : "") +
-          (tried.refusals > before.refusals ? `; refusals ${before.refusals} -> ${tried.refusals}` : ""),
+          (tried.refusals > before.refusals ? `; refusals ${before.refusals} -> ${tried.refusals}` : "") +
+          (worse.length ? `; pieces made worse: ${worse.join("; ")}` : ""),
         edits: plan.kept.length, copies: copies.size, measured: { dynamicSites: tried.dynamicSites, refusals: tried.refusals },
       };
       keptEdits = []; keptCopies = new Map(); after = before;
@@ -278,6 +381,7 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   }
   const msMeasure = Date.now() - tMeasure;
   log(`project-gen: dynamic sites ${before.dynamicSites} -> ${after.dynamicSites} (and ${before.generatedSites} -> ${after.generatedSites} in generated code), fences ${before.fences.length} -> ${after.fences.length} (${msMeasure} ms)`);
+  if (scope) log(`project-gen: in the scope (${scopeText(scope)}): dynamic sites ${inside(before)} -> ${inside(after)}; outside it ${before.dynamicSites - inside(before)} -> ${after.dynamicSites - inside(after)}`);
   if (withheld) log(`project-gen: no edit applied: ${withheld.reason}`);
 
   // The sources as edited.
@@ -324,7 +428,11 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
   // Apply.
   const applied: AssistantReport["applied"] = { overlay: [], written: [], refused: [], stale: [] };
   if (apply === "overlay") {
-    const fencesIn = (f: string) => after.fences.filter((x) => resolve(x.file) === f).length;
+    // A file two pieces fenced differently has no one fenced text: its overlay copy carries the edits alone, and each
+    // piece's build fences it again as that build refuses it.
+    const differ = new Set([...(after.differ ?? [])].map((f) => resolve(f)));
+    if (differ.size) log(`project-gen: ${differ.size} file${differ.size === 1 ? "" : "s"} the pieces fence differently: the overlay carries ${differ.size === 1 ? "its" : "their"} edits without fences (${[...differ].slice(0, 3).map((f) => slash(relative(root, f))).join(", ")}${differ.size > 3 ? ", ..." : ""})`);
+    const fencesIn = (f: string) => (differ.has(resolve(f)) ? 0 : after.fences.filter((x) => resolve(x.file) === f).length);
     const overlay = new Map<string, { base: string; text: string; edits: number; fences: number; as?: string }>();
     for (const f of new Set([...editsOf.keys(), ...[...after.sources.keys()].map((x) => resolve(x))])) {
       if (byCopy.has(f)) continue;
@@ -352,6 +460,7 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
     if (patch) { writeFileSync(join(out, "applied.patch"), patch); applied.patch = "applied.patch"; written.push(join(out, "applied.patch")); }
   }
 
+  const counts = (m: Measured) => ({ ok: m.ok, refusals: m.refusals, dynamicSites: m.dynamicSites, generatedSites: m.generatedSites, compileMs: m.compileMs });
   // The report's sites are where a type can be written: not the member sites (receivers the build's guards read).
   const all = input.profiles.flatMap((p) => p.sites).filter((s) => s.kind !== "member");
   const report: AssistantReport = {
@@ -375,9 +484,10 @@ export async function assist(input: AssistInput): Promise<{ written: string[]; r
         ...plan.kept.filter((e) => !keptEdits.includes(e)).map((e) => ({ file: slash(relative(root, e.file)), line: e.line, rule: e.rule, reason: "type-checks, but did not lower the program's dynamic sites" }))],
       assumptions: [...new Set([...keptEdits, ...[...keptCopies.values()].flatMap((c) => [...c.rewrites, ...c.kept])].flatMap((e) => (e.assumption ? e.assumption.split("; ") : [])))],
     },
-    measure: { before: { ok: before.ok, refusals: before.refusals, dynamicSites: before.dynamicSites, generatedSites: before.generatedSites, compileMs: before.compileMs },
-      after: { ok: after.ok, refusals: after.refusals, dynamicSites: after.dynamicSites, generatedSites: after.generatedSites, compileMs: after.compileMs } },
+    measure: { before: counts(before), after: counts(after),
+      ...(before.pieces ? { pieces: before.pieces.map((b, i) => ({ name: b.name, before: counts(b), after: counts(after.pieces?.[i] ?? b) })) } : {}) },
     ...(withheld ? { withheld } : {}),
+    ...(scope ? { scope: { include: [...(scope.include ?? [])], exclude: [...(scope.exclude ?? [])], before: inside(before), after: inside(after), outsideBefore: before.dynamicSites - inside(before), outsideAfter: after.dynamicSites - inside(after) } } : {}),
     refusals: [...groups.values()].sort((a, b) => b.locations.length - a.locations.length),
     unreached: input.profiles.flatMap((p) => p.unreached),
     applied,

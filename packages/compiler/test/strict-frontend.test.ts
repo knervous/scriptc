@@ -23,6 +23,12 @@ async function build(fixture: string, extra: Partial<CompileBaseOptions> = {}) {
   }
 }
 const codes = (ds: readonly { code: string }[]) => ds.map((d) => d.code);
+/** A fixture built with the trap: it fails with SC1200 alone, and these are its sites as [text, origin], sorted. */
+async function trappedSites(fixture: string): Promise<string[][]> {
+  const r = await build(fixture, { strictFrontend: { trap: true } });
+  expect(codes(r.diagnostics).every((c) => c === "SC1200"), JSON.stringify(r.diagnostics)).toBe(true);
+  return r.diagnostics.map((d) => d.message.match(/'(.+)' has type 'any' from (.+?), so/)?.slice(1) ?? [d.message]).sort();
+}
 
 describe("the strict family is required", () => {
   test("a tsconfig turning members off fails with SC0002 naming each", async () => {
@@ -49,6 +55,27 @@ describe("strictFrontend", () => {
       ["later", "an unannotated binding"],
     ]);
     expect(codes(r.diagnostics).every((c) => c === "SC1200")).toBe(true);
+  });
+  test.each(["lib-any-unknown", "discarded-any", "pinned-flow"])("%s builds without the trap", async (fixture) => {
+    const r = await build(fixture);
+    expect(r.ok, JSON.stringify(r.diagnostics)).toBe(true);
+  });
+  test("trap: a library `any` read straight into an `unknown` slot passes; the program's own implicit `any` does not", async () => {
+    expect(await trappedSites("lib-any-unknown")).toEqual([
+      ["Reflect.get(shelf, \"count\")", "a declaration file's return type"],
+      ["value", "an unannotated parameter"],
+    ]);
+  });
+  test("trap: a discarded `any` result (a statement, `void`, a comma's left, a for update) passes; one kept is a site", async () => {
+    expect(await trappedSites("discarded-any")).toEqual([["ping()", "a call result"]]);
+  });
+  test("trap: a written `any` stays pinned through destructuring, for-of, contextual parameters, element reads and shorthand properties", async () => {
+    expect(await trappedSites("pinned-flow")).toEqual([
+      ["e", "an unannotated parameter"],
+      ["n", "an unannotated binding"],
+      ["parsed[0]", "an index read"],
+      ["reason", "a declaration file's member"],
+    ]);
   });
   test("true: noImplicitAny is forced, so the checker names the implicit parameter", async () => {
     const r = await build("implicit-any", { strictFrontend: true });

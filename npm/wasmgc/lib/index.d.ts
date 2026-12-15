@@ -205,8 +205,9 @@ export interface MigrateOptions {
   browser?: boolean;
   conditions?: string[];
 }
+/** `dynamicSites`: the program's own; `generatedSites`: those of the code the compiler generates. */
+export interface MigrationMeasure { ok: boolean; refusals: number; dynamicSites: number; generatedSites: number }
 /** Plans the migration rules over a program's own sources: each proposed edit, type-checked, kept or not with why. */
-export interface MigrationMeasure { ok: boolean; refusals: number; dynamicSites: number }
 export function migrate(entry: string, options?: MigrateOptions): Promise<{ plan: MigrationPlan; report: string; written: string[]; measure?: { before: MigrationMeasure; after: MigrationMeasure } }>;
 
 /** The hard WebAssembly features this engine lacks to run scriptw's modules (WasmGC, exception handling), by name;

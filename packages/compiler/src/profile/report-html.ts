@@ -1,7 +1,10 @@
-/* project-gen's report page (docs/profile-pipeline.md, "Migration assistant"): one static HTML file, no network, no
- * script, from the run's own record. It says what the run did, what it found, what is left, and what the typed result
- * gains and costs. Every number comes from the record; a section with nothing measured says so instead of estimating. */
+/* project-gen's report page (docs/profile-pipeline.md, "Migration assistant"): one static HTML file, no network, from the
+ * run's own record. It says what the run did, what it found, what is left, and what the typed result gains and costs.
+ * Every number comes from the record; a section with nothing measured says so instead of estimating. Its one script is
+ * the scope picker: the program's files as a tree with a checkbox per file and folder, which writes the `--include` for
+ * the next run and a scope file (profile/scope.ts). Without script the page reads the same, less the picker. */
 import type { RefusalReport } from "./refusals.js";
+import { inScope, scopeTree, selectionPrefixes, type ScopeFile } from "./scope.js";
 
 export type ModuleState = "static" | "dynamic" | "fenced" | "excluded";
 
@@ -29,10 +32,14 @@ export interface AssistantReport {
     classes?: { name: string; line: number; base?: string; methods: string[]; fields: string[] }[] }[];
   copiesLeftOut?: { file: string; why: string }[];
   edits: { kept: { file: string; line: number; rule: string; text: string }[]; dropped: { file: string; line: number; rule: string; reason: string }[]; assumptions: string[] };
-  measure: { before: MeasuredBuild; after: MeasuredBuild } | null;
+  /** `pieces`: a linked app's pieces (profile/linked.ts), each measured as it builds; before and after add them up. */
+  measure: { before: MeasuredBuild; after: MeasuredBuild; pieces?: { name: string; before: MeasuredBuild; after: MeasuredBuild }[] } | null;
   /** Set when no edit was applied because none lowered the program's dynamic sites: why, how many were planned, and
    * what the program measured with them. `measure.after` is then the program as written. */
   withheld?: { reason: string; edits: number; copies: number; measured: { dynamicSites: number; refusals: number } };
+  /** The part of the program the run worked on (profile/scope.ts): its prefixes, and the dynamic sites inside and
+   * outside it, as written and edited. */
+  scope?: { include: string[]; exclude: string[]; before: number; after: number; outsideBefore: number; outsideAfter: number };
   refusals: { code: string; message: string; hint?: string; locations: string[] }[];
   unreached: string[];
   /** What apply did: overlay files written, files edited, the patch, files refused (uncommitted changes). */
@@ -101,6 +108,20 @@ summary { cursor: pointer; }
 .pill.static { color: var(--ok); } .pill.dynamic { color: var(--accent); } .pill.fenced { color: var(--warn); } .pill.excluded { color: var(--bad); }
 .steps li { margin: 4px 0; }
 .locs { margin: 6px 0; padding-left: 20px; }
+.tree, .tree ul { list-style: none; margin: 0; padding-left: 18px; }
+.tree { padding-left: 0; font-size: 14px; }
+.tree details { background: none; border: 0; padding: 0; margin: 0; }
+.tree summary { list-style-position: outside; padding: 2px 0; }
+.tree .row { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.tree .row:hover, .tree summary:hover { background: var(--panel); }
+.tree .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tree .counts { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tree .counts b { color: var(--fg); font-weight: 600; }
+.tree input { margin: 0 4px 0 0; vertical-align: -1px; }
+[hidden] { display: none !important; }
+.picker-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.picker-bar button, .picker-out button, .picker-out a { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer; text-decoration: none; }
+.picker-out pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
 footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
 </style></head>
 <body><main>
@@ -167,7 +188,10 @@ ${m ? `<table class="measure"><thead><tr><th></th><th class="num">As written</th
 <tr><td>Dynamic sites (the program's own)</td><td class="num">${n(m.before.dynamicSites)}</td><td class="num">${n(m.after.dynamicSites)}</td><td class="num">${delta(m.before.dynamicSites, m.after.dynamicSites, n)}</td></tr>
 ${m.before.generatedSites !== undefined && m.after.generatedSites !== undefined ? `<tr><td>Dynamic sites in generated code (dispatchers, helpers)</td><td class="num">${n(m.before.generatedSites)}</td><td class="num">${n(m.after.generatedSites)}</td><td class="num">${delta(m.before.generatedSites, m.after.generatedSites, n)}</td></tr>` : ""}
 <tr><td>Refusals</td><td class="num">${n(m.before.refusals)}</td><td class="num">${n(m.after.refusals)}</td><td class="num">${delta(m.before.refusals, m.after.refusals, n)}</td></tr>
-</tbody></table>` : `<p class="note">Not measured in this run.</p>`}
+</tbody></table>${m.pieces ? `<p>The app's pieces, each built with its own link options (edits are kept only when no piece gains a dynamic site or a refusal):</p>
+<table class="measure"><thead><tr><th>Piece</th><th class="num">Dynamic sites as written</th><th class="num">With the edits</th><th class="num">Change</th><th class="num">Refusals</th></tr></thead><tbody>
+${m.pieces.map((p) => `<tr><td><code>${esc(p.name)}</code></td><td class="num">${n(p.before.dynamicSites)}</td><td class="num">${n(p.after.dynamicSites)}</td><td class="num">${delta(p.before.dynamicSites, p.after.dynamicSites, n)}</td><td class="num">${n(p.before.refusals)} -> ${n(p.after.refusals)}</td></tr>`).join("\n")}
+</tbody></table>` : ""}` : `<p class="note">Not measured in this run.</p>`}
 <p class="note">Speed is not estimated here. A page that reports its own operations is timed by the site's benchmark; without one, this report claims no speed change.</p>
 </section>`;
 
@@ -184,6 +208,7 @@ ${m?.before.wasmBytes !== undefined && m.after.wasmBytes !== undefined ? `<table
 </ul>
 </section>`;
 
+  const scope = scopeSection(r, own);
   const a = r.applied;
   const nothingApplied = !a.overlay.length && !a.written.length && !a.refused.length && !a.stale.length;
   const applied = r.apply === "none" ? "" : `
@@ -195,12 +220,112 @@ ${a.stale.length ? `<h3>Stale overlay copies ignored</h3><ul class="locs">${a.st
 </section>`;
 
   return `${pageHead(r.entry)}<header><h1>project-gen report</h1><p><code>${esc(r.entry)}</code> · ${esc(r.when)} · level <code>${r.level}</code> · apply <code>${r.apply}</code></p>
-<nav><a href="#summary">Summary</a><a href="#did">What it did</a><a href="#found">What it found</a><a href="#gaps">Gaps</a><a href="#benefit">Benefit</a><a href="#cost">Cost</a>${r.apply === "none" ? "" : `<a href="#applied">Applied</a>`}</nav></header>
-${summary}${did}${found}${gaps}${benefit}${cost}${applied}
+<nav><a href="#summary">Summary</a><a href="#did">What it did</a><a href="#found">What it found</a>${own.length ? `<a href="#scope">Choose a part</a>` : ""}<a href="#gaps">Gaps</a><a href="#benefit">Benefit</a><a href="#cost">Cost</a>${r.apply === "none" ? "" : `<a href="#applied">Applied</a>`}</nav></header>
+${summary}${did}${found}${scope}${gaps}${benefit}${cost}${applied}
 <footer>Written by scriptw project-gen into <code>${esc(r.out)}</code>. The machine-readable record of the same run is <code>assistant.json</code> (and the exploration's, <code>report.json</code>).</footer>
 </main></body></html>
 `;
 }
+
+/** The scope picker: the program's own files as a tree (scopeTree), a checkbox on each file and folder (a folder checks
+ * everything under it, and shows as mixed when part of it is checked), each with what the run found in it; it writes the
+ * fewest `--include` prefixes for what is checked (selectionPrefixes), the command, and a scope file for `--scope`. It
+ * starts from this run's scope. */
+function scopeSection(r: AssistantReport, own: AssistantReport["modules"]): string {
+  if (own.length === 0) return "";
+  const edits = new Map<string, number>();
+  for (const e of r.edits.kept) edits.set(e.file, (edits.get(e.file) ?? 0) + 1);
+  for (const c of r.copies ?? []) if (!c.withheld) edits.set(c.file, (edits.get(c.file) ?? 0) + c.kept.length);
+  const files: ScopeFile[] = own.map((m) => ({ file: m.file, sites: m.sites, dynamic: m.dynamicSites, edits: edits.get(m.file) ?? 0, fenced: m.fenced.length }));
+  const linked = r.measure?.pieces !== undefined;
+  const data = { files, scope: r.scope ? { include: r.scope.include, exclude: r.scope.exclude } : null, level: r.level, entry: r.entry, linked };
+  const json = JSON.stringify(data).replace(/</g, "\\u003c");
+  const inside = r.scope ? `<p>This run worked on ${r.scope.include.length ? r.scope.include.map((x) => `<code>${esc(x)}</code>`).join(", ") : "the whole program"}${r.scope.exclude.length ? `, without ${r.scope.exclude.map((x) => `<code>${esc(x)}</code>`).join(", ")}` : ""}: dynamic sites there ${n(r.scope.before)} as written, ${n(r.scope.after)} edited; outside it ${n(r.scope.outsideBefore)} and ${n(r.scope.outsideAfter)}.</p>` : "";
+  return `
+<section id="scope"><h2>Choose a part</h2>
+<p>A large program goes one part at a time. Check the folders and files to work on: the next run records, edits and judges only those, and keeps every other file as it is. Each row shows what this run found there: its dynamic sites, the sites it recorded, the typed edits kept and the declarations fenced.</p>
+${inside}
+<noscript><p class="note">The picker needs script. Without it, pass <code>--include</code> with folder prefixes (<code>src/ui/</code>) or files, from the project's root.</p></noscript>
+<div class="picker-bar" hidden><button type="button" data-act="all">Select all</button><button type="button" data-act="none">Deselect all</button><button type="button" data-act="run">This run's scope</button><button type="button" data-act="open">Expand all</button><button type="button" data-act="shut">Collapse all</button></div>
+<ul class="tree" id="scope-tree"></ul>
+<div class="picker-out" hidden><p id="scope-said"></p><pre id="scope-cmd"></pre><button type="button" data-act="copy">Copy command</button>
+<p>Or keep the choice in a file and pass <code>--scope scriptw.scope.json</code>:</p><pre id="scope-json"></pre><a id="scope-save" download="scriptw.scope.json">Save scriptw.scope.json</a></div>
+<script type="application/json" id="scope-data">${json}</script>
+<script>
+(() => {
+${inScope.toString()}
+${selectionPrefixes.toString()}
+${scopeTree.toString()}
+${SCOPE_PICKER}
+})();
+</script>
+</section>`;
+}
+
+/** The picker's page half: the tree drawn, the checkboxes kept in step, the command and the scope file written. Runs
+ * with inScope, selectionPrefixes and scopeTree defined beside it. */
+const SCOPE_PICKER = String.raw`const data = JSON.parse(document.getElementById("scope-data").textContent);
+const paths = data.files.map((f) => f.file);
+const tree = scopeTree(data.files);
+const runScope = () => new Set(paths.filter((p) => inScope(p, data.scope || undefined)));
+let checked = runScope();
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const counts = (t) => '<span class="counts"><b>' + t.dynamic.toLocaleString("en-US") + "</b> dynamic · " + t.sites.toLocaleString("en-US") + " sites" +
+  (t.edits ? " · " + t.edits + " edit" + (t.edits === 1 ? "" : "s") : "") + (t.fenced ? " · " + t.fenced + " fenced" : "") + "</span>";
+const folders = new Map();
+const draw = (f, depth) => {
+  let html = "";
+  for (const sub of f.folders) {
+    folders.set(sub.path, sub.under);
+    html += "<li><details" + (depth < 2 ? " open" : "") + '><summary><span class="row"><span class="name"><label><input type="checkbox" data-folder="' + esc(sub.path) + '">' + esc(sub.name) + "/</label></span>" + counts(sub.totals) + "</span></summary><ul>" + draw(sub, depth + 1) + "</ul></details></li>";
+  }
+  for (const x of f.files) html += '<li><span class="row"><span class="name"><label><input type="checkbox" data-file="' + esc(x.file) + '">' + esc(x.file.slice(x.file.lastIndexOf("/") + 1)) + "</label></span>" + counts(x) + "</span></li>";
+  return html;
+};
+const list = document.getElementById("scope-tree");
+list.innerHTML = draw(tree, 0);
+const refresh = () => {
+  for (const box of list.querySelectorAll("input[data-file]")) box.checked = checked.has(box.dataset.file);
+  for (const box of list.querySelectorAll("input[data-folder]")) {
+    const under = folders.get(box.dataset.folder), on = under.filter((p) => checked.has(p)).length;
+    box.checked = on === under.length; box.indeterminate = on > 0 && on < under.length;
+  }
+  const prefixes = selectionPrefixes(paths, [...checked]);
+  const dynamic = data.files.filter((f) => checked.has(f.file)).reduce((a, f) => a + f.dynamic, 0);
+  document.getElementById("scope-said").textContent = checked.size === 0 ? "Nothing is checked: check at least one file or folder."
+    : checked.size + " of " + paths.length + " files, " + dynamic.toLocaleString("en-US") + " of " + tree.totals.dynamic.toLocaleString("en-US") + " dynamic sites.";
+  const include = prefixes.length ? " --include " + prefixes.join(",") : "";
+  const exclude = data.scope && data.scope.exclude && data.scope.exclude.length ? " --exclude " + data.scope.exclude.join(",") : "";
+  document.getElementById("scope-cmd").textContent = checked.size === 0 ? "" : data.linked
+    ? "Add to this app's project-gen run (--linked <file> or its config):" + include + exclude + (include || exclude ? "" : " (nothing: the whole app)")
+    : "scriptw project-gen " + data.entry + include + exclude + " --migrate " + data.level + " --apply overlay --report";
+  const file = JSON.stringify({ ...(prefixes.length ? { include: prefixes } : {}), ...(exclude ? { exclude: data.scope.exclude } : {}) }, null, 1) + "\n";
+  document.getElementById("scope-json").textContent = file;
+  document.getElementById("scope-save").href = "data:application/json;charset=utf-8," + encodeURIComponent(file);
+};
+list.addEventListener("change", (e) => {
+  const box = e.target;
+  if (box.dataset.file) { if (box.checked) checked.add(box.dataset.file); else checked.delete(box.dataset.file); }
+  else if (box.dataset.folder) for (const p of folders.get(box.dataset.folder)) { if (box.checked) checked.add(p); else checked.delete(p); }
+  refresh();
+});
+document.getElementById("scope").addEventListener("click", (e) => {
+  const act = e.target.dataset && e.target.dataset.act;
+  if (!act) return;
+  if (act === "all") checked = new Set(paths);
+  if (act === "none") checked = new Set();
+  if (act === "run") checked = runScope();
+  if (act === "open" || act === "shut") for (const d of list.querySelectorAll("details")) d.open = act === "open";
+  if (act === "copy") {
+    const text = document.getElementById("scope-cmd").textContent;
+    const fallback = () => { const range = document.createRange(); range.selectNodeContents(document.getElementById("scope-cmd")); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); document.execCommand("copy"); };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).catch(fallback); else fallback();
+    e.target.textContent = "Copied"; setTimeout(() => { e.target.textContent = "Copy command"; }, 1200);
+  }
+  refresh();
+});
+for (const el of document.querySelectorAll("#scope .picker-bar, #scope .picker-out")) el.hidden = false;
+refresh();`;
 
 /** The page of a run that stops at the compiler's refusals: a large typed program whose fenced build does not type-check has
  * nothing to explore, and what it is refused for is the list to work from. */

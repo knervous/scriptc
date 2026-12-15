@@ -174,7 +174,7 @@ export async function migrate(entry, options = {}) {
     : undefined;
   const written = options.write === true ? writeMigration(plan) : [];
   const report = formatMigration(plan, process.cwd()) + (measure
-    ? `\ncompiler: refusals ${measure.before.refusals} -> ${measure.after.refusals}, dynamic sites ${measure.before.dynamicSites} -> ${measure.after.dynamicSites}`
+    ? `\ncompiler: refusals ${measure.before.refusals} -> ${measure.after.refusals}, dynamic sites ${measure.before.dynamicSites} -> ${measure.after.dynamicSites} in the program's own code (${measure.before.generatedSites} -> ${measure.after.generatedSites} in code the compiler generates)`
     : "");
   return { plan, report, written, ...(measure ? { measure } : {}) };
 }
@@ -195,6 +195,28 @@ async function projectGenConfig(config, log = () => {}) {
   const { nativeAny, ...compileOptions } = config.compile ?? {};
   const native = nativeAnyOf({ ...compileOptions, nativeAny }, compileOptions.npmStatic);
   return { ...config, compile: { ...(native ? { experimentalTsNativeAny: true } : nativeAny === false ? { experimentalTsNativeAny: false } : {}), ...compileOptions } };
+}
+
+/** scriptw project-gen --ui: project-gen as a local single-page app (docs/profile-pipeline.md, "The app"), served on
+ * 127.0.0.1 until the process ends. `start` fills its first step (mode "entry" or "linked", entry, linkedFile or
+ * linkedText, nativeAny, compilePackages, out, level, budgetMs, types), `scope` the part it starts from. Its runs and
+ * checks are projectGen's and projectGenDryRun's. Answers { url, close }; `open` opens the url in the default browser. */
+export async function projectGenUi(start, scope = {}, options = {}) {
+  const { startProjectGenUi } = await import(new URL("profile/ui-server.js", compilerDist));
+  const log = options.log ?? (() => {});
+  const ui = await startProjectGenUi({
+    cwd: process.cwd(), start, scope, ...(options.port ? { port: options.port } : {}), log,
+    hooks: { run: (config, say) => projectGen(config, { force: true, log: say }), dryRun: (config) => projectGenDryRun(config), readLinked },
+  });
+  if (options.open) (await import(new URL("profile/assistant.js", compilerDist))).openInBrowser(ui.url);
+  return ui;
+}
+
+/** project-gen's linked mode (docs/profile-pipeline.md): the `linked` config of an app that ships as several linked WasmGC
+ * pieces, its paths taken from `base` (the directory of the file that holds it), checked. Throws with what is wrong. */
+export async function readLinked(linked, base) {
+  const { resolveLinked } = await import(new URL("profile/linked.js", compilerDist));
+  return resolveLinked(linked, base);
 }
 
 /** scriptw project-gen: runs the program (a record build of it, explored in the installed Chrome until coverage stops

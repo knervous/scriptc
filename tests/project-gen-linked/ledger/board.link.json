@@ -1,0 +1,8 @@
+{
+ "functions": [
+  { "name": "board_seen", "symbol": "board_seen", "params": ["f64"], "returns": "void" }
+ ],
+ "imports": {
+  "board_seen": { "module": "board", "name": "board.board_seen" }
+ }
+}

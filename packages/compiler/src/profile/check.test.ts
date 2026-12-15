@@ -87,7 +87,9 @@ test("many refused places warn; a few, or the program's own type errors, do not"
 });
 
 test("the dry run counts without a browser and recommends by the same limits", async () => {
-  expect(await dryRunProjectGen({ entry: source("dry.ts", functions(3, "number")) })).toEqual({ lines: ["the compiler refuses nothing in it", "0 of 3 functions take or return a value without a type"], recommended: false });
+  const typed = await dryRunProjectGen({ entry: source("dry.ts", functions(3, "number")) });
+  expect(typed).toMatchObject({ lines: ["the compiler refuses nothing in it", "0 of 3 functions take or return a value without a type", expect.stringMatching(/^\d+ dynamic sites? in its own code \(and \d+ in code the compiler generates\)$/)], recommended: false });
+  expect(typed.lines).toHaveLength(3);
   expect((await dryRunProjectGen({ entry: source("dry-any.ts", functions(60, "any")) })).recommended).toBe(true);
 });
 

@@ -394,42 +394,191 @@ function trapUnpinnedAny(lowerer: Lowerer, expr: ts.Expression, kind: "dyn" | "j
   lowerer.pushDiag(strictFrontendAnyDiag(origin, expr.getText(sf).slice(0, 60), kind, locOf(expr)));
 }
 const isAnyTypeNode = (n: ts.TypeNode | undefined): boolean => n !== undefined && n.kind === ts.SyntaxKind.AnyKeyword;
-/** Why an `any`-typed expression's `any` is unpinned here, or null when it is pinned or flows from another site. */
+/** The origins whose `any` comes from outside the program's own declarations (a declaration file's member or return, a
+ * call of an untyped function value, an awaited library promise, an index read): read straight into a slot the program
+ * typed `unknown`, the value is what that slot says, so they pass there. The program's own (an implicit parameter or
+ * binding, an annotation or assertion that resolves to `any`) stay sites wherever they flow: their fix is where they
+ * are declared. */
+const FOREIGN_ANY_ORIGINS: ReadonlySet<string> = new Set(["declared-member", "declared-return", "declared-binding", "call", "await", "member", "index"]);
+/** Why an `any`-typed expression's `any` is unpinned here, or null when it is pinned, flows from another site, goes
+ * nowhere (the program discards the value), or, from outside the program, lands in a slot typed `unknown`. */
 function unpinnedAnyOrigin(lowerer: Lowerer, expr: ts.Expression): string | null {
-  const anyTyped = (e: ts.Expression): boolean => (lowerer.typeOf(e).flags & ts.TypeFlags.Any) !== 0;
+  const origin = anyEntryOrigin(lowerer, expr);
+  if (origin === null || discardedValue(expr)) return null;
+  return FOREIGN_ANY_ORIGINS.has(origin) && landsInUnknown(lowerer, expr) ? null : origin;
+}
+/** Whether the program throws `expr`'s value away: an expression statement, `void`, a comma's left operand (or its right
+ * when the comma's own value is thrown away), a for loop's initializer or update. */
+function discardedValue(expr: ts.Expression): boolean {
+  let node: ts.Node = expr;
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return true;
+  if (ts.isForStatement(parent)) return parent.initializer === node || parent.incrementor === node;
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken) return parent.left === node || discardedValue(parent);
+  return false;
+}
+/** Whether `expr`'s value goes straight into a slot the program typed `unknown`: a binding or assignment target, a
+ * parameter, a return, or an arm of a conditional or `??` that does. */
+function landsInUnknown(lowerer: Lowerer, expr: ts.Expression): boolean {
+  const slot = lowerer.checker.getContextualType(expr);
+  return slot !== undefined && (slot.flags & ts.TypeFlags.Unknown) !== 0;
+}
+type AnyBinding = ts.ParameterDeclaration | ts.VariableDeclaration | ts.PropertyDeclaration | ts.PropertySignatureDeclaration | ts.BindingElement;
+/** Where an `any`-typed expression's `any` enters, or null when it is pinned or flows from another site. */
+function anyEntryOrigin(lowerer: Lowerer, expr: ts.Expression): string | null {
+  const checker = lowerer.checker;
+  const anyTyped = (e: ts.Node): boolean => (lowerer.typeOf(e).flags & ts.TypeFlags.Any) !== 0;
+  const programFile = (n: ts.Node): boolean => !n.getSourceFile().isDeclarationFile && !lowerer.isStdlibFile(n.getSourceFile());
+  const constituents = (t: ts.Type): readonly ts.Type[] => (t.isUnionType() ? ts.constituentTypes(t) : [t]);
+  const declarationOf = (sym: ts.Symbol | undefined): ts.Node | undefined => {
+    const target = sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+    return target ? checker.declarationsOf(target)[0] : undefined;
+  };
+  /** Whether a type the program wrote names `any` as an element, index or type argument (`any[]`, `Record<string,
+   * any>`, `{ [k: string]: any }`), following the program's own aliases and interfaces but not a declaration file's. */
+  const writesAnyElement = (node: ts.TypeNode, depth = 0): boolean => {
+    if (depth > 6) return false;
+    if (isAnyTypeNode(node)) return true;
+    if (ts.isArrayTypeNode(node)) return writesAnyElement(node.elementType, depth + 1);
+    if (ts.isTypeOperatorNode(node) || ts.isParenthesizedTypeNode(node)) return writesAnyElement(node.type, depth + 1);
+    if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) return node.types.some((t) => writesAnyElement(t, depth + 1));
+    if (ts.isTupleTypeNode(node)) return node.elements.some((t) => writesAnyElement(ts.isNamedTupleMember(t) ? t.type : t, depth + 1));
+    const indexWritesAny = (members: readonly ts.Node[]): boolean => members.some((m) => ts.isIndexSignatureDeclaration(m) && writesAnyElement(m.type, depth + 1));
+    if (ts.isTypeLiteralNode(node)) return indexWritesAny(node.members);
+    if (!ts.isTypeReferenceNode(node)) return false;
+    if (node.typeArguments?.some((t) => writesAnyElement(t, depth + 1))) return true;
+    const decl = declarationOf(checker.getSymbolAtLocation(node.typeName));
+    if (decl === undefined || !programFile(decl)) return false;
+    if (ts.isTypeAliasDeclaration(decl)) return writesAnyElement(decl.type, depth + 1);
+    return ts.isInterfaceDeclaration(decl) && indexWritesAny(decl.members);
+  };
+  /** Whether an element or index read of `receiver` is `any` the program wrote: the receiver's declared type writes it
+   * (writesAnyElement), or the receiver is a binding or member declared `any` that a guard narrowed (`Array.isArray`
+   * makes it `any[]`), whose own site it is. */
+  const anyElementPinned = (receiver: ts.Expression, depth = 0): boolean => {
+    let e = receiver;
+    while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
+    if (depth > 4) return false;
+    if (ts.isElementAccessExpression(e)) return anyTyped(e.expression) || anyElementPinned(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      const signature = checker.getResolvedSignature(e);
+      const decl = signature ? checker.signatureDeclaration(signature) : undefined;
+      return decl !== undefined && ts.isFunctionLike(decl) && programFile(decl) && decl.type !== undefined && writesAnyElement(decl.type);
+    }
+    const name = ts.isPropertyAccessExpression(e) ? e.name : ts.isIdentifier(e) ? e : undefined;
+    const sym = name ? checker.getSymbolAtLocation(name) : undefined;
+    if (sym === undefined) return false;
+    if ((checker.getTypeOfSymbol(sym).flags & ts.TypeFlags.Any) !== 0) return true;
+    const d = declarationOf(sym);
+    if (d === undefined || !programFile(d)) return false;
+    if (!(ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d))) return false;
+    if (d.type !== undefined) return writesAnyElement(d.type);
+    return ts.isVariableDeclaration(d) && d.initializer !== undefined && anyElementPinned(d.initializer, depth + 1);
+  };
+  /** `(d) => …` or `{ m(d) { … } }` whose contextual signature, written in the program, types the parameter `any`. A
+   * library callback's parameter (`.catch((e) => …)`) is the library's `any`, not the program's pin. */
+  const contextuallyPinned = (p: ts.ParameterDeclaration): boolean => {
+    const fn = p.parent;
+    if (!ts.isFunctionLike(fn)) return false;
+    const index = fn.parameters.indexOf(p);
+    const slots: ts.Type[] = [];
+    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+      const slot = checker.getContextualType(fn);
+      if (slot !== undefined) slots.push(slot);
+    } else if (ts.isMethodDeclaration(fn) && ts.isObjectLiteralExpression(fn.parent) && (ts.isIdentifier(fn.name) || ts.isStringLiteral(fn.name))) {
+      const literal = checker.getContextualType(fn.parent);
+      for (const t of literal ? constituents(literal) : []) {
+        const member = checker.getPropertyOfType(t, fn.name.text);
+        if (member !== undefined) slots.push(checker.getTypeOfSymbol(member));
+      }
+    }
+    let pinned = false;
+    for (const t of slots.flatMap(constituents)) {
+      for (const signature of checker.getCallSignatures(t)) {
+        const decl = checker.signatureDeclaration(signature);
+        if (decl === undefined || !ts.isFunctionLike(decl) || !programFile(decl)) return false;
+        const params = decl.parameters, last = params[params.length - 1];
+        const target = last?.dotDotDotToken !== undefined && index >= params.length - 1 ? last : params[index];
+        if (target === undefined) return false;
+        const written = target.dotDotDotToken !== undefined
+          ? target.type !== undefined && ts.isArrayTypeNode(target.type) && isAnyTypeNode(target.type.elementType)
+          : isAnyTypeNode(target.type);
+        if (!written) return false;
+        pinned = true;
+      }
+    }
+    return pinned;
+  };
+  /** `const { k: x } = source`: the member read is x's origin (one declared `any` pins it), an index read of the source
+   * is pinned where the source's type writes `any`, and over an `any` source the source's own origin is x's. */
+  const destructuredOrigin = (d: ts.BindingElement, depth: number): string | null => {
+    if (d.initializer !== undefined && anyTyped(d.initializer)) return null;
+    const pattern = d.parent, owner = pattern?.parent;
+    if (depth > 8 || pattern === undefined || !(ts.isVariableDeclaration(owner) || ts.isParameter(owner) || ts.isBindingElement(owner))) return "implicit-binding";
+    const source = checker.getTypeAtLocation(pattern);
+    if ((source.flags & ts.TypeFlags.Any) !== 0) return bindingOrigin(owner, depth + 1);
+    if (ts.isObjectBindingPattern(pattern)) {
+      const key = d.propertyName ?? d.name;
+      const name = ts.isIdentifier(key) || ts.isStringLiteral(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+      const member = name === undefined ? undefined : checker.getPropertyOfType(source, name);
+      const decl = member ? checker.declarationsOf(member)[0] : undefined;
+      // (A type the pattern implies, an unannotated destructured parameter's, has the pattern's own elements as members.)
+      if (member !== undefined && decl !== undefined && !ts.isBindingElement(decl)) return declOrigin(member, true);
+    }
+    if (ts.isBindingElement(owner)) return "implicit-binding";
+    if (owner.type !== undefined) return writesAnyElement(owner.type) ? null : "implicit-binding";
+    if (owner.initializer !== undefined) return anyElementPinned(owner.initializer) ? null : "implicit-binding";
+    const loop = ts.isVariableDeclaration(owner) ? owner.parent?.parent : undefined;
+    return loop !== undefined && ts.isForOfStatement(loop) && anyElementPinned(loop.expression) ? null : "implicit-binding";
+  };
+  /** The origin of a declaration's own `any`: its annotation, its initializer, what it is destructured or iterated from,
+   * or its function's contextual signature. */
+  const bindingOrigin = (d: AnyBinding, depth = 0): string | null => {
+    if (ts.isBindingElement(d)) return destructuredOrigin(d, depth);
+    if (isAnyTypeNode(d.type)) return null;
+    if (d.type !== undefined) return "annotation";
+    if (ts.isVariableDeclaration(d) && ts.isCatchClause(d.parent)) return "catch-binding";
+    // `const x = anyValue`: the initializer is the site.
+    if (d.initializer !== undefined && anyTyped(d.initializer)) return null;
+    // `for (const x of xs)`: xs is the initializer, and an element its declared type writes `any` is pinned.
+    const loop = ts.isVariableDeclaration(d) ? d.parent?.parent : undefined;
+    if (loop !== undefined && ts.isForOfStatement(loop) && (anyTyped(loop.expression) || anyElementPinned(loop.expression))) return null;
+    if (ts.isParameter(d)) return contextuallyPinned(d) ? null : "implicit-parameter";
+    return ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) ? "implicit-field" : "implicit-binding";
+  };
   const declOrigin = (sym: ts.Symbol | undefined, member: boolean): string | null => {
-    const decls = sym ? lowerer.checker.declarationsOf(sym) : [];
+    const decls = sym ? checker.declarationsOf(sym) : [];
     const d = decls[0];
     if (!d) return member ? "member" : null;
-    if (d.getSourceFile().isDeclarationFile || lowerer.isStdlibFile(d.getSourceFile())) return member ? "declared-member" : "declared-binding";
-    if (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isBindingElement(d)) {
-      const typeNode = ts.isBindingElement(d) ? undefined : d.type;
-      if (isAnyTypeNode(typeNode)) return null;
-      if (typeNode !== undefined) return "annotation";
-      if (ts.isVariableDeclaration(d) && ts.isCatchClause(d.parent)) return "catch-binding";
-      const init = ts.isBindingElement(d) ? d.initializer : d.initializer;
-      // `const x = anyValue`: the initializer is the site.
-      if (init !== undefined && anyTyped(init)) return null;
-      return ts.isParameter(d) ? "implicit-parameter" : ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) ? "implicit-field" : "implicit-binding";
-    }
+    if (!programFile(d)) return member ? "declared-member" : "declared-binding";
+    if (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isBindingElement(d)) return bindingOrigin(d);
+    // A literal's property (`{ k: v }`, `{ v }`): its value is the site.
+    if (ts.isPropertyAssignment(d) && anyTyped(d.initializer)) return null;
+    if (ts.isShorthandPropertyAssignment(d) && anyTyped(d.name)) return null;
     return member ? "member" : "binding";
   };
   if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr)) return null;
   if (ts.isAsExpression(expr) || ts.isTypeAssertion(expr)) return isAnyTypeNode(expr.type as ts.TypeNode) ? null : "assertion";
-  if (ts.isIdentifier(expr)) return declOrigin(lowerer.checker.getSymbolAtLocation(expr), false);
+  if (ts.isIdentifier(expr)) {
+    // A shorthand property's name (`{ v }`) reads the variable, not the property the literal declares.
+    const parent = expr.parent;
+    const shorthand = ts.isShorthandPropertyAssignment(parent) && parent.name === expr;
+    return declOrigin(shorthand ? checker.getShorthandAssignmentValueSymbol(parent) : checker.getSymbolAtLocation(expr), false);
+  }
   if (expr.kind === ts.SyntaxKind.ThisKeyword) return "implicit-this";
   if (ts.isPropertyAccessExpression(expr)) {
     if (anyTyped(expr.expression)) return null;
-    return declOrigin(lowerer.checker.getSymbolAtLocation(expr.name), true);
+    return declOrigin(checker.getSymbolAtLocation(expr.name), true);
   }
-  if (ts.isElementAccessExpression(expr)) return anyTyped(expr.expression) ? null : "index";
+  if (ts.isElementAccessExpression(expr)) return anyTyped(expr.expression) || anyElementPinned(expr.expression) ? null : "index";
   if (ts.isCallExpression(expr) || ts.isNewExpression(expr) || ts.isTaggedTemplateExpression(expr)) {
     const callee = ts.isTaggedTemplateExpression(expr) ? expr.tag : expr.expression;
     if (anyTyped(callee)) return null;
-    const signature = lowerer.checker.getResolvedSignature(expr);
-    const decl = signature ? lowerer.checker.signatureDeclaration(signature) : undefined;
+    const signature = checker.getResolvedSignature(expr);
+    const decl = signature ? checker.signatureDeclaration(signature) : undefined;
     if (decl === undefined || !ts.isFunctionLike(decl)) return "call";
-    if (decl.getSourceFile().isDeclarationFile || lowerer.isStdlibFile(decl.getSourceFile())) return "declared-return";
+    if (!programFile(decl)) return "declared-return";
     if (isAnyTypeNode(decl.type)) return null;
     // An inferred `any` return is its body's value: the body's sites report it.
     return decl.type === undefined ? null : "return";

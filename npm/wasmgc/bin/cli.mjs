@@ -38,7 +38,8 @@ const USAGE = `usage:
                   [--compile-packages <list>] [--native-any | --no-native-any]
                   [--browser auto | pinned | <path>] [--force] [--headed]
                   [--report [write]] [--migrate exact | assume] [--apply none | overlay | write] [--allow-dirty]
-                  [--types npm | installed | off] [--no-partial] [--dry-run]
+                  [--types npm | installed | off] [--no-partial] [--dry-run] [--linked <file>] [--scope <file>]
+                  [--ui [--port <n>] [--no-open]]
   scriptw project-gen --electron [<app dir>] [--config <file>] [--out <dir>] [--main <source>]
                   [--electron-version <major>] [--compile-packages <list>] [--host-modules <list>] [--no-partial]
                   [--native [--host-lib <archive>] [--host-link-args <args>] [--name <executable>] [--wasm-jit]
@@ -76,8 +77,29 @@ project-gen and published types: for each package compiled in, project-gen reads
   marked private, or published to another registry, are not looked up. --types installed stays off the network, and
   --types off skips the step. With --migrate assume, the types become edits to the packages' overlay.
 
-project-gen --dry-run: lower the program once and print what project-gen would work on: the code the compiler refuses
-  and the functions without types. No browser runs and nothing is written.
+project-gen on a part of a program: --include and --exclude (path prefixes from the project's root, comma-separated:
+  src/ui/ for a folder, src/main.ts for a file) are the part a run works on. The whole program is still built and run;
+  only the part's sites are written, only its files get typed edits or copies, and the edits are kept when they lower
+  its dynamic sites with none more elsewhere. report.html has the program's files as a tree with a checkbox on each file
+  and folder: it writes the --include for what is checked, and a scope file, scriptw.scope.json ({ "include": [...],
+  "exclude": [...] }), which --scope <file> reads. --include and --exclude given as flags win over the file's.
+project-gen --ui: project-gen as an app in the browser, served on 127.0.0.1 (--port, else a free one) until you stop
+  it: choose the program (an entry, or a linked app) and the run's options, check it (the dry run: every file with its
+  untyped functions, dynamic sites and refusals, as a tree with a checkbox on every file and folder), pick the part to
+  work on, run it with its log live, and review the result: what was measured, each typed copy beside its source,
+  files dropped from the overlay, the overlay checked again. The other flags and the config file fill its first step.
+  The address carries a token for this session; --no-open prints it without opening a browser.
+project-gen --dry-run: lower the program once and print what project-gen would work on: the code the compiler refuses,
+  the functions without types, and the dynamic sites, the program's own apart from those of the code the compiler
+  generates. No browser runs and nothing is written.
+project-gen on a linked app (--linked <file>, or "linked" in the config file): an app that ships as several WasmGC
+  pieces linked over one memory (docs/linking.md). The file names the shared FFI manifest ("ffi"), "ffiModule",
+  "memory" and "allocator", and the "pieces", each with its "name" (its link namespace), "entry", "exports" and link
+  "manifests" (FFI manifests whose "imports" say which piece's export each function is), and optionally "frame" (an
+  export to call once per animation frame) and "compile"; paths are relative to the file. Every piece compiles with its
+  link options: --dry-run reports each one, and a run starts them together on its page, over the "core" wasm module
+  when one is named, else over a memory and allocator of the page's own, function imports nothing supplies answering
+  0 (report.json lists them).
 build and run make the same check when they are not given --profile, and warn past a limit: 50 or more untyped
   functions that are at least half of them, or 10 or more refused places. The build goes on. --skip-project-gen, given
   once, stops the check for this program (remembered in the build cache, and said on each build);
@@ -302,8 +324,8 @@ if (command === "project-gen" && argv.includes("--electron")) {
   process.exit(0);
 }
 if (command === "project-gen") {
-  const { projectGen, projectGenDryRun } = await import("../lib/compile.mjs");
-  let configPath, force = false, dryRun = false;
+  const { projectGen, projectGenDryRun, readLinked } = await import("../lib/compile.mjs");
+  let configPath, linkedPath, scopePath, force = false, dryRun = false, ui = false, open = true, port;
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -328,6 +350,11 @@ if (command === "project-gen") {
     else if (a === "--no-report") flags.report = false;
     else if (a === "--apply") flags.apply = argv[++i];
     else if (a === "--allow-dirty") flags.allowDirty = true;
+    else if (a === "--linked") linkedPath = argv[++i];
+    else if (a === "--scope") scopePath = argv[++i];
+    else if (a === "--ui") ui = true;
+    else if (a === "--no-open") open = false;
+    else if (a === "--port") port = Number(argv[++i]);
     else if (!a.startsWith("-") && flags.entry === undefined) flags.entry = a;
     else { console.error(`scriptw: unknown project-gen option ${a}\n${USAGE}`); process.exit(2); }
   }
@@ -341,6 +368,47 @@ if (command === "project-gen") {
   const base = file ? path.dirname(path.resolve(file)) : process.cwd();
   for (const k of ["entry", "out", "page"]) if (typeof fromFile[k] === "string") fromFile[k] = path.resolve(base, fromFile[k]);
   const config = { ...fromFile, ...flags, explore: { ...fromFile.explore, ...flags.explore }, compile: { ...fromFile.compile, ...flags.compile } };
+  // A linked app: its paths are relative to the file that holds them (--linked's, or the config file's).
+  try {
+    if (linkedPath !== undefined) {
+      let linked;
+      try { linked = JSON.parse(fs.readFileSync(linkedPath, "utf8")); } catch (e) { throw new Error(`--linked: cannot read ${linkedPath}: ${e.message}`); }
+      config.linked = await readLinked(linked, path.dirname(path.resolve(linkedPath)));
+    }
+    else if (fromFile.linked !== undefined) config.linked = await readLinked(fromFile.linked, base);
+  } catch (e) { console.error(`scriptw: ${e.message}`); process.exit(2); }
+  if (!config.entry && config.linked) config.entry = config.linked.pieces[0].entry;
+  // A scope file (report.html's picker writes one): its include and exclude, unless the flags give their own.
+  if (scopePath !== undefined) {
+    let scope;
+    try { scope = JSON.parse(fs.readFileSync(scopePath, "utf8")); } catch (e) { console.error(`scriptw: --scope: cannot read ${scopePath}: ${e.message}`); process.exit(2); }
+    const list = (v, k) => { if (v === undefined) return undefined; if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) { console.error(`scriptw: --scope: "${k}" in ${scopePath} must be a list of path prefixes`); process.exit(2); } return v; };
+    const include = list(scope?.include, "include"), exclude = list(scope?.exclude, "exclude");
+    if (flags.include === undefined && include !== undefined) config.include = include;
+    if (flags.exclude === undefined && exclude !== undefined) config.exclude = exclude;
+  }
+  if (ui) {
+    // The app's first step, from the flags and the config file; paths shown from the working directory.
+    const { projectGenUi } = await import("../lib/compile.mjs");
+    const shown = (p) => { const r = path.relative(process.cwd(), p); return r && !r.startsWith("..") ? r : p; };
+    const start = {
+      mode: linkedPath !== undefined || config.linked ? "linked" : "entry",
+      ...(config.entry && !config.linked ? { entry: shown(config.entry) } : {}),
+      ...(linkedPath !== undefined ? { linkedFile: linkedPath } : config.linked ? { linkedText: JSON.stringify(config.linked, null, 1) } : {}),
+      ...(config.compile.nativeAny !== undefined ? { nativeAny: config.compile.nativeAny } : {}),
+      ...(config.compile.npmStatic?.length ? { compilePackages: config.compile.npmStatic } : {}),
+      ...(config.out ? { out: shown(path.resolve(config.out)) } : {}),
+      level: config.migrate ?? "exact",
+      ...(config.explore?.budgetMs ? { budgetMs: config.explore.budgetMs } : {}),
+      ...(config.types ? { types: config.types } : {}),
+    };
+    if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) { console.error("scriptw: --port takes a port number"); process.exit(2); }
+    const app = await projectGenUi(start, { ...(config.include ? { include: config.include } : {}), ...(config.exclude ? { exclude: config.exclude } : {}) },
+      { open, ...(port ? { port } : {}), log: (line) => console.error(line) });
+    console.log(`project-gen: the app is at ${app.url}\n  (Ctrl-C stops it)`);
+    process.on("SIGINT", () => { app.close().then(() => process.exit(0)); });
+    await new Promise(() => {});
+  }
   if (!config.entry) { console.error(`scriptw: project-gen needs an entry (an argument, or "entry" in the config)\n${USAGE}`); process.exit(2); }
   if (dryRun) {
     const r = await projectGenDryRun(config);

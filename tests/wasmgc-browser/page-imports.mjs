@@ -25,6 +25,7 @@ export const pageEntries = [
   ["packages/compiler/src/backend/wasmgc/host.ts", "the WasmGC page host (the demo site serves it as /host.js, bundled)"],
   ["packages/compiler/src/backend/wgsl/kernel-host.ts", "the WebGPU kernel host (`createKernelHost`)"],
   ["packages/compiler/src/backend/wasmgc/thread-worker.ts", "a page's module Worker for startWasmGcThreads"],
+  ["packages/compiler/src/profile/linked-page.ts", "project-gen's page for an app of linked pieces (/scriptw/profile/linked-page.js)"],
   ["packages/compiler/src/electron/host-entry.ts", "the Electron host runtime (dist/electron/scriptw-host.{mjs,cjs,js})"],
   ["packages/intrinsics/int.ts", "scriptw/int's JavaScript (`default`), for a program run uncompiled"],
   ["packages/intrinsics/math.ts", "scriptw/math's JavaScript"],

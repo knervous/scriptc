@@ -31,6 +31,7 @@ A step of its own, before the build. The build only reads its output: `build --p
 ```
 scriptw project-gen <entry> [--config scriptw.project-gen.json] [--out <dir>] [--deps separate|inline|exclude]
                     [--include <paths>] [--exclude <paths>] [--page <html>] [--budget <ms>] [--seed <n>] [--force]
+                    [--linked <file>] [--dry-run]
   1. record build      the program, built to observe (temporary)
   2. generated page    the elements the program looks up by id (or the config's page), and a loader
   3. explore           in the installed Chrome over the DevTools pipe; the loop runs inside the page, to saturation
@@ -77,8 +78,90 @@ generation (compile option `onLowered`), so it costs no second compile: 121 ms a
   or more refused places. Typed programs have 0 or 1 untyped function; small JavaScript libraries start at about 80.
 - The record is `<build cache>/project-gen/<sha256 of the entry's real path>.json`: whether the check is skipped, and
   which packages project-gen last ran over.
-- `project-gen --dry-run` prints the counts and writes nothing.
+- `project-gen --dry-run` prints the counts, and the program's dynamic sites (next paragraph), and writes nothing.
 - A native executable restored from the build cache lowers nothing, so it is not checked.
+
+**Dynamic sites** (`profile/dynamic-sites.ts`). The dry run, the migration assistant and `migrate --measure` count the
+program's dynamic sites one way: an expression whose value is a dynamic value, a `dyn.*` or `js.*` runtime call, or a
+conversion across the typed/dynamic boundary. A site is the program's own when it has a place in a source file and sits
+in a function the program wrote or in a module's top-level code. The rest is the compiler's generated code (the
+dispatchers by property name and class, the generator protocol's, interned helpers): it is located at the entry file's
+start, or at the first place that needed it, so a count by file alone puts it on the program. It is counted apart.
+
+**A part of a program** (`profile/scope.ts`). A large program goes one part at a time. `include` and `exclude` (path
+prefixes from the project's root: `src/ui/` for a folder, `src/main.ts` for a file) are the part a run works on. The
+whole program is still built and run, so the part's code is exercised as the program uses it; only the part's sites are
+decided and written, only its files get typed edits or TypeScript copies, and the edits are kept when they lower the
+part's own dynamic sites with none more outside it (`assistant.json`'s `scope` has both counts). A rule's edit outside the
+part is never proposed, so the type check judges exactly the edits that may apply.
+
+- `report.html` has a "Choose a part" section: the program's files as a tree, as an editor's explorer shows one
+  (folders first, a chain of single folders as one), with a checkbox on every file and folder. A folder checks
+  everything under it and shows as mixed when part of it is checked; Select all, Deselect all and "This run's scope"
+  set them all. Each row has what the run found there: dynamic sites, recorded sites, typed edits kept, fences.
+- The picker writes the fewest prefixes for what is checked (a folder all of whose files are checked is one prefix),
+  the command with them as `--include`, and a scope file to save, `scriptw.scope.json` (`{ "include": [...],
+  "exclude": [...] }`), which `--scope <file>` reads. `--include` and `--exclude` given as flags win over the file's.
+- The page's one script is the picker; it runs `scope.ts`'s own functions, so the page and the tests share them.
+
+**The app** (`scriptw project-gen --ui`, `profile/ui-server.ts`, `profile/ui-page.ts`). project-gen as a single-page app
+in the browser, served on 127.0.0.1 by the same process that runs project-gen, through the command line's own config
+handling, so every option means what it means on the command line. The other flags and the config file fill its first
+step. `--port` picks the port (else a free one); `--no-open` prints the address without opening a browser.
+
+1. **Start**: the program (an entry, or a linked app by its file or its pasted section) and the run's options.
+2. **Choose a part**: the dry run fills a tree of the program's files with their untyped functions, dynamic sites and
+   refusals; a checkbox on every file and folder makes the run's `include`.
+3. **Run**: project-gen over the part, its phases and log streamed to the page.
+4. **Review**: the measure (the part's dynamic sites and those outside it, each piece's for a linked app), the edits, and
+   each typed copy in the overlay as a diff against its source (unified or side by side, unchanged lines folded). Files
+   can be dropped from the overlay, and "Check the overlay" runs the dry run with the overlay read in place of the
+   sources, shown against the check made before the run. The full report opens from here.
+
+The tree is keyboard-driven (arrows, Space to check, `/` to find) and draws only the rows on screen, so a program of
+10,000 files stays quick. Each step's address (`#scope`, `#review`) survives a reload. The page's pure parts (the
+tree's rows, the line diff, the comparison of two checks) are `profile/ui-model.ts`, which the page runs from its own
+source, as it does `profile/scope.ts`.
+
+The address carries a token made for the session; the server answers only requests that carry it and name a local
+host, so no other page can reach the API or read the program. One job runs at a time: the compiler keeps the settings of
+the program it is building.
+
+**A linked app** (`profile/linked.ts`, `profile/linked-page.ts`). An app that ships as several WasmGC pieces linked over
+one shared memory (docs/linking.md) names them in `linked` (or a file of its own, `--linked <file>`), as its own build
+compiles them:
+
+```json
+{ "linked": {
+    "ffi": "core/ffi.json", "ffiModule": "core",
+    "memory": { "module": "core", "name": "memory", "shared": true },
+    "allocator": { "module": "core", "alloc": "core_alloc", "free": "core_free" },
+    "pieces": [
+      { "name": "ledger", "entry": "ledger/main.ts", "exports": ["ledger_add"], "manifests": ["ledger/board.link.json"] },
+      { "name": "board", "entry": "board/main.ts", "exports": ["board_frame"], "manifests": ["board/ledger.link.json"], "frame": "board_frame" }
+    ] } }
+```
+
+- A piece's name is its link namespace. Its link manifests are FFI manifests: the `functions` it declares and imports,
+  with `imports` saying which piece's export each one is (`{ "ledger_add": { "module": "ledger", "name": "ledger.ledger_add" } }`).
+  Each piece compiles with the shared FFI manifest plus its manifests' functions, and its link contract. A function two
+  manifests declare is refused, as the link would refuse it. A piece's `compile` adds options of its own (its
+  `conditions` to the run's).
+- `--dry-run` reports each piece's static half with those options: its refusals, its own errors, its untyped functions
+  and its dynamic sites. `compile` options such as `strictFrontend` and `partial` reach every piece.
+- A run builds each piece's record build and starts them together on its page. The core module (`core`: `{ wasm, init }`)
+  comes first when the app has one the page can start by itself; otherwise the page makes the memory (shared, and
+  sized as the pieces import it) and a plain allocator. A piece's imports of another's exports go through forwarders, so
+  pieces may import each other in a cycle. Every function import nothing supplies answers 0. `report.json`'s `linked`
+  lists them with their calls, and each piece whose main or frame threw. Each main runs once, in the config's order, then
+  each `frame` export once per animation frame.
+- The site tables are one table. A module compiled into two pieces names each place once, with both pieces' counts.
+- The migration assistant (`--report`, `--migrate`, `--apply`) takes each piece as a program of its own, checked with
+  the settings that piece builds with and measured with its link options. An edit some piece kept is kept unless a piece
+  that checked it dropped it (a module two pieces compile is edited only where both type-check). A TypeScript copy is
+  kept where every piece wrote it alike. The edits apply when they lower the pieces' dynamic sites together and no
+  piece gains a dynamic site or a refusal. There is one report, with each piece's before and after (`measure.pieces`),
+  and one overlay. A file two pieces fence differently goes into the overlay with its edits and without fences.
 
 **Unused classes** (`profile/unused-classes.ts`). `<out>/unused-classes.json` lists the classes of the packages compiled
 in that the run neither made nor called, largest first, as entries for an intrinsics manifest's `leaveOut`
@@ -109,11 +192,11 @@ it publishes are compared with what the run saw. `<out>/types.json` has the resu
 
 **Config** (`scriptw.project-gen.json`; flags override it, paths relative to the file):
 
-- `entry`, `out` (default `.scriptw/gen` beside the entry);
+- `entry`, `out` (default `.scriptw/gen` beside the entry); `linked` for an app of linked pieces (above);
 - `deps`: node_modules code as its own profile per package (`separate`, the default), inside `profile.json`
   (`inline`), or not at all (`exclude`). Packages are told by path (`node_modules/<pkg>/`), or in a bundle by esbuild's
   `// node_modules/<pkg>/...` module comments;
-- `include`, `exclude`: project-relative path prefixes;
+- `include`, `exclude`: project-relative path prefixes, the part of the program a run works on (above);
 - `page`, `explore` (`budgetMs`, `seed`, `idle`, `repeats`, `headed`), `compile` (record build options), `monomorphic`.
 - `browser`:
   - `auto` (default): `SCRIPTW_CHROME`, then an installed Chrome, Chromium, Edge or Brave of version 137 or later

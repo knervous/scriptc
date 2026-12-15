@@ -1,0 +1,4 @@
+{
+  // noImplicitAny off, so the program's own implicit `any` can stand beside the library's.
+  "compilerOptions": { "strict": true, "noImplicitAny": false }
+}

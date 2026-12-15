@@ -21,7 +21,7 @@ import { SyntaxKind } from "../frontend/ts7/enums.js";
 import { parseSourceFile } from "../frontend/ts7/source-parser-node.js";
 import type { IrModule } from "../ir/ir.js";
 import { authoredNames } from "../ir/profile-record.js";
-import { packageResolver } from "./packages.js";
+import { packageOfPath, packageResolver } from "./packages.js";
 import type { ProjectGenConfig } from "./project-gen.js";
 import { refusalReport, type RefusalReport } from "./refusals.js";
 
@@ -32,8 +32,8 @@ export const CHECK_LIMITS = { untypedFunctions: 50, untypedShare: 0.5, refusedPl
 const readText = (file: string): string | undefined => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
 
 interface Count { functions: number; untyped: number }
-/** The functions of the program ("" in `scopes`) and of each package compiled in. */
-export interface UntypedSurvey extends Count { scopes: ({ name: string } & Count)[] }
+/** The functions of the program ("" in `scopes`) and of each package compiled in; `byFile`, the program's own files'. */
+export interface UntypedSurvey extends Count { scopes: ({ name: string } & Count)[]; byFile?: ({ file: string } & Count)[] }
 
 interface AnyNode { readonly kind: number; getStart(): number; readonly [field: string]: any }
 const kindOf = (file: string): "ts" | "tsx" | "js" | "jsx" => (/\.tsx$/.test(file) ? "tsx" : /\.jsx$/.test(file) ? "jsx" : /\.[cm]?js$/.test(file) ? "js" : "ts");
@@ -67,13 +67,16 @@ export function surveyUntyped(mod: IrModule): UntypedSurvey {
     if (at) at.untyped ||= untyped;
     else seen.set(key, { scope: source.pkg(start) ?? "", untyped });
   }
-  const scopes = new Map<string, Count>(), all: Count = { functions: 0, untyped: 0 };
-  for (const { scope, untyped } of seen.values()) {
+  const scopes = new Map<string, Count>(), all: Count = { functions: 0, untyped: 0 }, perFile = new Map<string, Count>();
+  for (const [key, { scope, untyped }] of seen) {
     let c = scopes.get(scope);
     if (!c) scopes.set(scope, c = { functions: 0, untyped: 0 });
-    for (const x of [c, all]) { x.functions++; if (untyped) x.untyped++; }
+    const counted = [c, all];
+    if (scope === "") { const file = key.slice(0, key.lastIndexOf(":")); let f = perFile.get(file); if (!f) perFile.set(file, f = { functions: 0, untyped: 0 }); counted.push(f); }
+    for (const x of counted) { x.functions++; if (untyped) x.untyped++; }
   }
-  return { ...all, scopes: [...scopes].map(([name, c]) => ({ name, ...c })).sort((a, b) => b.untyped - a.untyped || (a.name < b.name ? -1 : 1)) };
+  return { ...all, scopes: [...scopes].map(([name, c]) => ({ name, ...c })).sort((a, b) => b.untyped - a.untyped || (a.name < b.name ? -1 : 1)),
+    byFile: [...perFile].map(([file, c]) => ({ file, ...c })).sort((a, b) => (a.file < b.file ? -1 : 1)) };
 }
 
 /** Whether the program is past the limit: as a whole, or in its own code alone. */
@@ -186,21 +189,62 @@ export async function projectGenCheck(entry: string, options: ProjectGenCheckOpt
   };
 }
 
+/** One program's static half, as the dry run reports it: what the compiler refuses, the program's own errors, its
+ * untyped functions and its dynamic sites (its own apart from generated code's; profile/dynamic-sites.ts). Undefined
+ * counts: the rest did not build. */
+export interface StaticHalf {
+  name?: string;
+  ok: boolean;
+  refused: RefusalReport;
+  errors: number;
+  untyped?: UntypedSurvey;
+  dynamic?: { own: number; generated: number; byFile: [string, number][] };
+  /** Each of the program's own files (not a package's): its functions, the untyped ones, its own dynamic sites and the
+   * refusals in it. */
+  files: StaticFile[];
+  lines: string[];
+  recommended: boolean;
+}
+export interface StaticFile { file: string; functions: number; untyped: number; dynamic: number; refused: number }
+
 /** project-gen --dry-run: the program lowered as project-gen builds it, and what the project-gen check counts in it
- * (profile/check.ts). No browser runs and nothing is written. */
-export async function dryRunProjectGen(config: ProjectGenConfig): Promise<{ lines: string[]; recommended: boolean }> {
+ * (profile/check.ts), with its dynamic sites. A linked app (profile/linked.ts): each piece with its own link options,
+ * its lines prefixed with its name. No browser runs and nothing is written. */
+export async function dryRunProjectGen(config: ProjectGenConfig): Promise<{ lines: string[]; recommended: boolean; pieces: StaticHalf[] }> {
   const { compile } = await import("../index.js");
+  const { dynamicCensus, dynamicText, sitesByFile } = await import("./dynamic-sites.js");
   const dir = mkdtempSync(join(tmpdir(), "scriptw-dry-run-"));
-  let survey: UntypedSurvey | undefined;
-  try {
-    const r = await compile(resolve(config.entry), { outputKind: "wasmgc", browser: true, dynModel: "native", conditions: ["wasmgc"], projectLib: true, ...config.compile, outDir: dir, outPath: join(dir, "app.wasm"), partial: true,
-      objectIrSink: (mod: IrModule) => { survey = surveyUntyped(mod); } } as never) as { ok: boolean; diagnostics?: ScrDiagnostic[] };
+  const half = async (entry: string, options: Record<string, unknown>, out: string): Promise<StaticHalf> => {
+    let survey: UntypedSurvey | undefined, census: ReturnType<typeof dynamicCensus> | undefined;
+    mkdirSync(out, { recursive: true });
+    const r = await compile(resolve(entry), { outputKind: "wasmgc", browser: true, dynModel: "native", conditions: ["wasmgc"], projectLib: true, ...options, outDir: out, outPath: join(out, "app.wasm"), partial: true,
+      objectIrSink: (mod: IrModule) => { survey = surveyUntyped(mod); census = dynamicCensus(mod); } } as never) as { ok: boolean; diagnostics?: ScrDiagnostic[] };
     const refusals = (r as { partialRefusals?: readonly ScrDiagnostic[] }).partialRefusals ?? r.diagnostics ?? [];
     const refused = surveyRefused(refusals), own = refusals.filter((d) => !forProjectGen(d));
+    // Per file: the survey's functions, the census's own sites, the refusals' places.
+    const rows = new Map<string, StaticFile>();
+    const row = (file: string): StaticFile => { let x = rows.get(file); if (!x) rows.set(file, x = { file, functions: 0, untyped: 0, dynamic: 0, refused: 0 }); return x; };
+    for (const f of survey?.byFile ?? []) Object.assign(row(f.file), { functions: f.functions, untyped: f.untyped });
+    for (const [file, count] of census ? sitesByFile(census) : []) row(file).dynamic = count;
+    for (const d of refusals.filter(forProjectGen)) if (d.loc?.file) row(d.loc.file).refused++;
+    const files = [...rows.values()].filter((x) => packageOfPath(x.file.split("\\").join("/")) === null).sort((a, b) => (a.file < b.file ? -1 : 1));
     return {
+      ok: r.ok, refused, errors: own.length, files,
+      ...(survey ? { untyped: survey } : {}),
+      ...(census ? { dynamic: { own: census.own, generated: census.generated, byFile: sitesByFile(census).slice(0, 40) } } : {}),
       lines: [refused.roots ? refusedText(refused) : "the compiler refuses nothing in it", ...(own.length ? [`it has ${plural(own.length, "error")} of its own, the first: ${own[0]!.message.split("\n")[0]}`] : []),
-        ...(survey ? [untypedText(survey)] : ["the rest did not build, so its functions were not counted"])],
+        ...(survey ? [untypedText(survey)] : ["the rest did not build, so its functions were not counted"]), ...(census ? [dynamicText(census)] : [])],
       recommended: refused.roots >= CHECK_LIMITS.refusedPlaces || (survey !== undefined && mostlyUntyped(survey)),
     };
+  };
+  try {
+    if (config.linked) {
+      const { pieceCompileOptions } = await import("./linked.js");
+      const pieces: StaticHalf[] = [];
+      for (const piece of config.linked.pieces) pieces.push({ name: piece.name, ...await half(piece.entry, pieceCompileOptions(config.linked, piece, join(dir, "link"), config.compile ?? {}), join(dir, "pieces", piece.name)) });
+      return { lines: pieces.flatMap((p) => p.lines.map((l) => `${p.name}: ${l}`)), recommended: pieces.some((p) => p.recommended), pieces };
+    }
+    const one = await half(config.entry, config.compile ?? {}, dir);
+    return { lines: one.lines, recommended: one.recommended, pieces: [one] };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

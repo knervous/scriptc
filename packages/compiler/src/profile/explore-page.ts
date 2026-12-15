@@ -46,7 +46,8 @@ export interface ExploreOptions {
 export interface ExploreStep { action: string; target: string; gain: number; coverage: number }
 /** What a package run called: its functions and examples, the errors they threw most, and the calls stopped for time. */
 export interface PackageCalls { targets: number; examples: number; errors: [string, number][]; terminated: string[] }
-export interface ExploreResult { called?: PackageCalls; browser: string; actions: number; coverage: number; startCoverage: number; ms: number; steps: ExploreStep[]; dump: ProfileDump; stopped: "saturated" | "budget" | "no-candidates"; errors: string[] }
+/** `extra`: what the page's loader adds (`__scriptwProfile.extra()`): a linked app's pieces and stubbed imports. */
+export interface ExploreResult { called?: PackageCalls; browser: string; actions: number; coverage: number; startCoverage: number; ms: number; steps: ExploreStep[]; dump: ProfileDump; stopped: "saturated" | "budget" | "no-candidates"; errors: string[]; extra?: unknown }
 
 /** Runs in every document before its scripts: notes listener targets and keys, keeps the page in place, and defines
  * the exploration loop. */
@@ -174,8 +175,9 @@ export async function explorePage(opts: ExploreOptions): Promise<ExploreResult> 
       `globalThis.__scriptwExplore.run(${JSON.stringify({ budgetMs: opts.budgetMs ?? 30000, idle: opts.idle ?? 12, repeats: opts.repeats ?? 3, seed: opts.seed ?? 1 })})`);
     if (!opts.package) for (const s of run.steps) log(`explore: ${s.action} ${s.target} +${s.gain} (${s.coverage})`);
     const dump = await page.evaluate<ProfileDump>("globalThis.__scriptwProfile.dump()");
+    const extra = await page.evaluate<unknown>("globalThis.__scriptwProfile.extra ? globalThis.__scriptwProfile.extra() : null");
     const errors = page.errors.map((e) => e.text);
     if (errors.length) log(`explore: ${errors.length} page error(s): ${errors.slice(0, 3).join(" || ")}`);
-    return { ...run, dump, errors, browser: `${page.browser.version ?? "unknown"} (${page.browser.source})` };
+    return { ...run, dump, errors, ...(extra === null || extra === undefined ? {} : { extra }), browser: `${page.browser.version ?? "unknown"} (${page.browser.source})` };
   } finally { await page.close(); }
 }

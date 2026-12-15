@@ -1,0 +1,10 @@
+{
+ "functions": [
+  { "name": "ledger_add", "symbol": "ledger_add", "params": ["f64"], "returns": "f64" },
+  { "name": "ledger_checksum", "symbol": "ledger_checksum", "params": ["bytes"], "returns": "f64" }
+ ],
+ "imports": {
+  "ledger_add": { "module": "ledger", "name": "ledger.ledger_add" },
+  "ledger_checksum": { "module": "ledger", "name": "ledger.ledger_checksum" }
+ }
+}

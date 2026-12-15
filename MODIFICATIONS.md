@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `97248e92994ff55f7009e0057700241b9109a35e`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1237 files are modified from that upstream commit and 6939 files are new; 23233 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1237 files are modified from that upstream commit and 6964 files are new; 23233 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -3405,10 +3405,15 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/profile/check.ts`
 - `packages/compiler/src/profile/chrome.ts`
 - `packages/compiler/src/profile/decide-kinds.test.ts`
+- `packages/compiler/src/profile/dynamic-sites.test.ts`
+- `packages/compiler/src/profile/dynamic-sites.ts`
 - `packages/compiler/src/profile/explore-package.ts`
 - `packages/compiler/src/profile/explore-page.ts`
 - `packages/compiler/src/profile/functions.test.ts`
 - `packages/compiler/src/profile/functions.ts`
+- `packages/compiler/src/profile/linked-page.ts`
+- `packages/compiler/src/profile/linked.test.ts`
+- `packages/compiler/src/profile/linked.ts`
 - `packages/compiler/src/profile/observed.test.ts`
 - `packages/compiler/src/profile/observed.ts`
 - `packages/compiler/src/profile/overlay.test.ts`
@@ -3423,10 +3428,17 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/src/profile/refusals.test.ts`
 - `packages/compiler/src/profile/refusals.ts`
 - `packages/compiler/src/profile/report-html.ts`
+- `packages/compiler/src/profile/scope.test.ts`
+- `packages/compiler/src/profile/scope.ts`
 - `packages/compiler/src/profile/ts-copy-classes.test.ts`
 - `packages/compiler/src/profile/ts-copy-classes.ts`
 - `packages/compiler/src/profile/ts-copy.test.ts`
 - `packages/compiler/src/profile/ts-copy.ts`
+- `packages/compiler/src/profile/ui-model.test.ts`
+- `packages/compiler/src/profile/ui-model.ts`
+- `packages/compiler/src/profile/ui-page.ts`
+- `packages/compiler/src/profile/ui-server.test.ts`
+- `packages/compiler/src/profile/ui-server.ts`
 - `packages/compiler/src/profile/unused-classes.test.ts`
 - `packages/compiler/src/profile/unused-classes.ts`
 - `packages/compiler/src/release-fences.test.ts`
@@ -3440,12 +3452,18 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `packages/compiler/test/condition-source.test.ts`
 - `packages/compiler/test/contract-check.test.ts`
 - `packages/compiler/test/error-accessor-dispatch.test.ts`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/discarded-any/main.ts`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/discarded-any/tsconfig.json`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/family-off/main.ts`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/family-off/tsconfig.json`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/implicit-any/main.ts`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/implicit-any/tsconfig.json`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/indexed/main.ts`
 - `packages/compiler/test/fixtures/fix-1127-strict-frontend/indexed/tsconfig.json`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/lib-any-unknown/main.ts`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/lib-any-unknown/tsconfig.json`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/pinned-flow/main.ts`
+- `packages/compiler/test/fixtures/fix-1127-strict-frontend/pinned-flow/tsconfig.json`
 - `packages/compiler/test/fixtures/profile-specialization/main.ts`
 - `packages/compiler/test/fixtures/profile-specialization/sites.js`
 - `packages/compiler/test/fixtures/strict-nan/nan-bits.ts`
@@ -4708,6 +4726,13 @@ As section 4(b) of the license requires, the files below carry changes. 1237 fil
 - `tests/page-workers/node-page-worker-shim.mjs`
 - `tests/page-workers/square/main.ts`
 - `tests/page-workers/square/square-worker.ts`
+- `tests/project-gen-linked/.gitignore`
+- `tests/project-gen-linked/board/ledger.link.json`
+- `tests/project-gen-linked/board/main.ts`
+- `tests/project-gen-linked/core.json`
+- `tests/project-gen-linked/ledger/board.link.json`
+- `tests/project-gen-linked/ledger/main.ts`
+- `tests/project-gen-linked/scriptw.project-gen.json`
 - `tests/provenance.mjs`
 - `tests/test262/compile-worker.mts`
 - `tests/typed-source/assigned-fields/redeclared-fields.out`

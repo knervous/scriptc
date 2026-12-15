@@ -50,6 +50,9 @@ export interface MigrationOptions {
   extraEdits?: readonly MigrationEdit[];
   /** Files the rules leave alone (project-gen's TypeScript copies, which carry their own edits). */
   skipFiles?: ReadonlySet<string>;
+  /** Only edits to files this accepts are proposed at all (project-gen's scope, profile/scope.ts): the type check
+   * judges the edits that may apply, not more. */
+  only?: (file: string) => boolean;
 }
 
 /** How many kinds of the program's own diagnostics a report names. */
@@ -185,7 +188,7 @@ function plan(entry: string, opts: MigrationOptions): MigrationPlan {
   const dropped: MigrationPlan["dropped"] = [];
   let candidates: MigrationEdit[] = [];
   const keep = (edit: MigrationEdit) => {
-    if (opts.skipFiles?.has(resolve(edit.file))) return;
+    if (opts.skipFiles?.has(resolve(edit.file)) || (opts.only && !opts.only(resolve(edit.file)))) return;
     const chosen = edit.level === "assume" && level === "exact" ? edit.fallback : edit;
     if (chosen) candidates.push(chosen);
     else dropped.push({ edit, reason: `needs --level assume (${edit.assumption ?? "an assumption"})` });
@@ -194,7 +197,7 @@ function plan(entry: string, opts: MigrationOptions): MigrationPlan {
   const catchIsAny = projectCatchIsAny();
   for (const edit of loaded.typed) keep(edit);
   for (const edit of loaded.unplaced) dropped.push({ edit, reason: "its line is rewritten before the check, so it has no place in the file" });
-  for (const edit of opts.extraEdits ?? []) { const chosen = edit.level === "assume" && level === "exact" ? edit.fallback : edit; if (chosen) candidates.push(chosen); else dropped.push({ edit, reason: `needs --level assume (${edit.assumption ?? "an assumption"})` }); }
+  for (const edit of opts.extraEdits ?? []) { if (opts.only && !opts.only(resolve(edit.file))) continue; const chosen = edit.level === "assume" && level === "exact" ? edit.fallback : edit; if (chosen) candidates.push(chosen); else dropped.push({ edit, reason: `needs --level assume (${edit.assumption ?? "an assumption"})` }); }
   for (const file of loaded.files) {
     if (!existsSync(file)) continue;
     const text = readFileSync(file, "utf8");
@@ -307,38 +310,32 @@ export function migrationManifest(plan: MigrationPlan, level: MigrationLevel): u
 /** What the compiler makes of a program: whether it compiles, its refusals, and its dynamic sites (expressions whose
  * value is a dynamic value, `dyn.*`/`js.*` runtime calls, and conversions across the typed/dynamic boundary) in the
  * lowered IR. Fewer dynamic sites is what a migration is for: the type check cannot see it, since an `any` flowing in
- * type-checks against any annotation. */
-export interface MigrationMeasure { ok: boolean; refusals: number; dynamicSites: number }
+ * type-checks against any annotation. `dynamicSites` are the program's own; `generatedSites` those of the code the
+ * compiler generates (profile/dynamic-sites.ts), which edits to the sources move only indirectly. */
+export interface MigrationMeasure { ok: boolean; refusals: number; dynamicSites: number; generatedSites: number }
 
 /** The compiler's measure of `entry`'s program as written and with `plan`'s edits applied, compiled to IR with `options`
  * (the build's own options; outputKind and paths are set here). */
 export async function measureMigration(entry: string, plan: MigrationPlan, options: Record<string, unknown> = {}): Promise<{ before: MigrationMeasure; after: MigrationMeasure }> {
   const { compile } = await import("../index.js");
-  const { everyModuleNode } = await import("../ir/traverse.js");
+  const { dynamicCensus } = await import("../profile/dynamic-sites.js");
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const measure = async (edits: readonly MigrationEdit[]): Promise<MigrationMeasure> => {
     const dir = mkdtempSync(join(tmpdir(), "scriptw-migrate-measure-"));
-    let dynamicSites = 0;
+    let dynamicSites = 0, generatedSites = 0;
     setSourceRewrite(edits.length ? sourceRewriteFor(edits) : null);
     try {
       // A browser build is measured as the WasmGC lane lowers it (its defaults differ from a plain IR build's).
       const wasmgc = (options as { browser?: boolean }).browser === true;
       const result = await compile(resolve(entry), { ...options, outputKind: wasmgc ? "wasmgc" : "ir", outDir: dir, outPath: join(dir, wasmgc ? "out.wasm" : "out.ir"),
-        objectIrSink: (mod: Parameters<typeof everyModuleNode>[0]) => {
-          everyModuleNode(mod, {
-            expr: (e) => {
-              const t = (e as { type?: { kind?: string } }).type?.kind;
-              const fn = (e as { fn?: unknown }).fn;
-              if (t === "dyn" || e.kind === "dynFrom" || e.kind === "dynCheck" || e.kind === "jsMarshal" || (e.kind === "libCall" && typeof fn === "string" && /^(dyn|js)\./.test(fn))) dynamicSites++;
-              return true;
-            },
-            stmt: () => true,
-            type: () => true,
-          });
+        objectIrSink: (mod: import("../ir/ir.js").IrModule) => {
+          const census = dynamicCensus(mod);
+          dynamicSites = census.own;
+          generatedSites = census.generated;
         } } as never) as { ok: boolean; diagnostics?: unknown[] };
-      return { ok: result.ok, refusals: result.ok ? 0 : (result.diagnostics?.length ?? 1), dynamicSites };
+      return { ok: result.ok, refusals: result.ok ? 0 : (result.diagnostics?.length ?? 1), dynamicSites, generatedSites };
     } finally { setSourceRewrite(null); rmSync(dir, { recursive: true, force: true }); }
   };
   return { before: await measure([]), after: await measure(plan.kept) };

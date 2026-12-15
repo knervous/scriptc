@@ -26,7 +26,7 @@ export type { CompileOutputKind, CompileBaseOptions, CompileOptions, CompileSour
 import { compilePackedLibrary } from "./backend/library-pack.js";
 import { InternalCompilerError } from "./errors.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { clearCcCaches, configuredTargetPlatform, type NativeArtifactDependency } from "./backend/native-toolchain.js";
 import { buildCacheRoot, prepareBuildCacheRoot, pruneBuildCache, withBuildCacheSettings } from "./backend/build-cache.js";
@@ -123,6 +123,7 @@ export type { WindowsSubsystem } from "./backend/targets.js";
 export * as capabilities from "./backend/wasmgc/capabilities.js";
 export { InternalCompilerError } from "./errors.js";
 export type { ProjectGenConfig, ProjectGenResult } from "./profile/project-gen.js";
+export type { LinkedConfig, LinkedPiece } from "./profile/linked.js";
 export { formatMigration, measureMigration, migrationManifest, planMigration, writeMigration, type MigrationLevel, type MigrationMeasure, type MigrationOptions, type MigrationPlan } from "./migrate/engine.js";
 export { TYPED_RULES as MIGRATION_TYPED_RULES } from "./migrate/typed-rules.js";
 export { RULES as MIGRATION_RULES, type MigrationEdit } from "./migrate/rules.js";
@@ -468,11 +469,13 @@ export async function runProjectGen(config: import("./profile/project-gen.js").P
     return { ok: r.ok, ...(r.ok ? {} : { message: r.diagnostics.slice(0, 3).map((d) => d.message).join("; ") }), ...((r as { partial?: PartialFence[] }).partial ? { fences: (r as { partial?: PartialFence[] }).partial } : {}),
       refusals: (r as { partialRefusals?: readonly ScrDiagnostic[] }).partialRefusals ?? (r.ok ? [] : r.diagnostics) };
   }, opts);
-  // A build no longer asks for project-gen once it ran, or listed the refusals it could not build around.
+  // A build no longer asks for project-gen once it ran, or listed the refusals it could not build around: for a linked
+  // app, a build of any of its pieces.
   const ran = async (): Promise<void> => {
     const { noteProjectGenRan } = await import("./profile/check.js");
     const npmStatic = config.compile?.["npmStatic"];
-    await noteProjectGenRan(config.entry, config.out ?? join(dirname(resolve(config.entry)), ".scriptw", "gen"), Array.isArray(npmStatic) ? npmStatic as string[] : []);
+    const entries = config.linked ? config.linked.pieces.map((p) => p.entry) : [config.entry];
+    for (const entry of entries) await noteProjectGenRan(entry, config.out ?? join(dirname(resolve(config.entry)), ".scriptw", "gen"), Array.isArray(npmStatic) ? npmStatic as string[] : []);
   };
   try { const result = await run; await ran(); return result; } catch (e) { if (listed) await ran(); throw e; }
 }
@@ -557,7 +560,8 @@ async function compilePartial(entryPath: string, opts: CompileRequestOptions): P
       return compile(entryPath, rest as CompileRequestOptions) as Promise<CompileRequestResult & { ok: boolean; diagnostics?: ScrDiagnostic[] }>;
     }, read);
     const outPath = (opts as { outPath?: string }).outPath;
-    if (outPath !== undefined && result.ok) writeMigrationManifest(`${outPath}.partial.json`, JSON.stringify({ rounds, fences }, null, 1) + "\n");
+    // (A build that stops after lowering, objectIrSink's, writes nothing else: its output folder may not exist yet.)
+    if (outPath !== undefined && result.ok) { mkdirSync(dirname(outPath), { recursive: true }); writeMigrationManifest(`${outPath}.partial.json`, JSON.stringify({ rounds, fences }, null, 1) + "\n"); }
     // partialSources: each fenced file's text as compiled (internal; project-gen's overlay copies them).
     // partialRefusals: what the program as written was refused for (internal; project-gen's refusals.json).
     return Object.assign(result, { partial: fences, partialSources: texts, partialRefusals: refusals });
@@ -585,6 +589,14 @@ async function compileMigrated(entryPath: string, opts: CompileRequestOptions, l
     if (outPath !== undefined) writeMigrationManifest(`${outPath}.migrate.json`, JSON.stringify(migrationManifest(plan, level), null, 1) + "\n");
     return result;
   } finally { setSourceRewrite(null); setCatchSetting(catches); }
+}
+
+/** Sets the build settings a type check of `entryPath` reads (target, libraries, conditions, host modules) as a WasmGC page
+ * build with `opts` sets them, compiling nothing: project-gen's assistant checks each piece of a linked app
+ * (profile/linked.ts) as that piece builds. Throws when the options are refused. */
+export async function useBuildSettings(entryPath: string, opts: Record<string, unknown>): Promise<void> {
+  const settings = await compileProgram(entryPath, { outputKind: "wasmgc", browser: true, dynModel: "native", conditions: ["wasmgc"], projectLib: true, ...opts, outDir: "." } as unknown as CompileRequestOptions, true);
+  if (!settings.ok) throw new Error(settings.diagnostics.map((d) => d.message).join("; "));
 }
 
 /** The migration rules' plan for `entryPath`, checked as a build with `opts` checks the program (its target, its libraries,

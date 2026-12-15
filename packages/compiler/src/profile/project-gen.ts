@@ -18,7 +18,11 @@
  * content is unchanged is not rewritten. The counts, which vary with timing, are the report's alone.
  *
  * Dependencies are told by path: a file under node_modules/<package>/, or, in a bundle, the module esbuild marks with a
- * `// node_modules/<package>/...` comment before its code. */
+ * `// node_modules/<package>/...` comment before its code.
+ *
+ * A linked app (`linked`, profile/linked.ts): several pieces, each compiled from its own entry with its link options. Each
+ * piece has its record build; the page starts them together (profile/linked-page.ts), and their site tables are one
+ * table, a module compiled into two pieces naming its places once. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -35,6 +39,8 @@ import { unusedClasses, type RanFunction } from "./unused-classes.js";
 import { packageOfPath, packageResolver } from "./packages.js";
 import type { ObservedParam } from "../migrate/profile-rules.js";
 import { refusalReport, type RefusalReport } from "./refusals.js";
+import { commonRoot, mergeSites, pieceCompileOptions, type LinkedConfig } from "./linked.js";
+import { inScope } from "./scope.js";
 
 export const PROFILE_SCHEMA = "scriptw-profile/2";
 const MANIFEST_SCHEMA = "scriptw-project-gen/1";
@@ -49,9 +55,10 @@ export interface ProjectGenConfig {
   out?: string;
   /** node_modules code: its own profile per package ("separate", the default), in profile.json ("inline"), or none. */
   deps?: "separate" | "inline" | "exclude";
-  /** Only sites in files whose project-relative path starts with one of these (default: every file). */
+  /** The scope (profile/scope.ts): only sites in files whose project-relative path starts with one of these (default:
+   * every file), and only those files edited or copied by the migration assistant. */
   include?: string[];
-  /** No sites in files whose project-relative path starts with one of these. */
+  /** No sites in files whose project-relative path starts with one of these, and no edits. */
   exclude?: string[];
   /** An HTML page to load the program in (its markup; the loader is appended). */
   page?: string;
@@ -81,6 +88,10 @@ export interface ProjectGenConfig {
   apply?: "none" | "overlay" | "write";
   /** apply "write": also write files with uncommitted changes or outside version control. */
   allowDirty?: boolean;
+  /** A page app that ships as several linked WasmGC pieces (profile/linked.ts), with its paths absolute
+   * (resolveLinked). `entry` then names the run (the first piece's, by default), and `root` defaults to the directory
+   * the pieces' entries share. */
+  linked?: LinkedConfig;
 }
 
 /** A class an object at a site was made by: a constructor function (an ES5 class) or a class, where it is declared. */
@@ -97,7 +108,10 @@ export interface ProjectGenResult { upToDate: boolean; out: string; written: str
 /** JavaScript the compiler refused and compiled as a runtime error (a build's fences file), grouped; and the ones this run
  * reached, with how often each threw. */
 interface ThrowingCode extends RefusalReport { reached: { error: string; times: number }[] }
-interface Report { throws?: ThrowingCode; exploration: Omit<ExploreResult, "dump" | "errors" | "steps"> & { sites: number; functions: number; reached: number }; steps: ExploreResult["steps"]; errors: string[]; fences: PartialFence[]; ms: { record: number; explore: number; total: number } }
+/** A linked run's pieces as the page started them (an error: their main or frame threw), and the function imports nothing
+ * supplied, which answered 0, with how often each was called. */
+interface LinkedRun { pieces: { name: string; sites: number; error?: string }[]; stubbed: Record<string, number> }
+interface Report { throws?: ThrowingCode; exploration: Omit<ExploreResult, "dump" | "errors" | "steps" | "extra"> & { sites: number; functions: number; reached: number }; steps: ExploreResult["steps"]; errors: string[]; fences: PartialFence[]; linked?: LinkedRun; ms: { record: number; explore: number; total: number } }
 
 const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 const stable = (v: unknown) => JSON.stringify(v, null, 1) + "\n";
@@ -169,8 +183,9 @@ function countedFunctions(path: string): Pick<Partial<Profile>, "root" | "functi
   return functions === undefined ? {} : { root, functions };
 }
 
-function pageHtml(sources: Iterable<string>, page: string | undefined): string {
-  const loader = `<script type="module">
+/** The loader of a single module's record build. */
+function moduleLoader(): string {
+  return `<script type="module">
 import { instantiateWasmGc } from "/scriptw/backend/wasmgc/host.js";
 const bytes = new Uint8Array(await (await fetch("/app.wasm")).arrayBuffer());
 const mod = await instantiateWasmGc(bytes, { error: (...x) => console.error(...x) });
@@ -184,6 +199,25 @@ globalThis.__scriptwProfile = {
 globalThis.__scriptwProfile.text = (e) => String(e instanceof WebAssembly.Exception && ex.exnText ? ex.exnText(e.getArg(ex.exn, 0)) : e && e.message !== undefined ? e.message : e);
 try { await mod.main(); } catch (e) { console.error("main threw: " + (e instanceof WebAssembly.Exception ? globalThis.__scriptwProfile.text(e) : e)); throw e; }
 </script>`;
+}
+
+/** The loader of a linked app's record builds (profile/linked-page.ts): the pieces, served as /pieces/<name>.wasm, and
+ * the core as /core.wasm. */
+function linkedLoader(linked: LinkedConfig, pieces: { name: string; sites: number; frame?: string }[]): string {
+  const options = { ffiModule: linked.ffiModule, memory: linked.memory, allocator: linked.allocator, siteSlots: SITE_SLOTS, animate: true };
+  return `<script type="module">
+import { startLinked } from "/scriptw/profile/linked-page.js";
+const bytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const pieces = await Promise.all(${JSON.stringify(pieces)}.map(async (p) => ({ ...p, bytes: await bytes("/pieces/" + p.name + ".wasm") })));
+const page = await startLinked({ ...${JSON.stringify(options)}, pieces,${linked.core ? ` core: { bytes: await bytes("/core.wasm")${linked.core.init ? `, init: ${JSON.stringify(linked.core.init)}` : ""} },` : ""}
+  hostOptions: { error: (...x) => console.error(...x) }, log: (line) => console.error(line) });
+globalThis.__scriptwProfile = { coverage: page.coverage, dump: page.dump, text: page.text,
+  extra: () => ({ pieces: page.pieces.map((p) => ({ name: p.name, ...(p.error === undefined ? {} : { error: p.error }) })), stubbed: page.stubbed }) };
+await page.run();
+</script>`;
+}
+
+function pageHtml(sources: Iterable<string>, page: string | undefined, loader: string): string {
   if (page) { const html = readFileSync(page, "utf8"); return html.includes("</body>") ? html.replace("</body>", `${loader}\n</body>`) : html + loader; }
   // The elements the program looks up: an id lookup, or any string that is a bare id selector (`mount("#app")`). Each
   // has a size, so one the program only listens on (a button it never fills) can still be clicked.
@@ -196,14 +230,14 @@ ${loader}
 }
 
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".html": "text/html; charset=utf-8", ".json": "application/json" };
-async function serve(dir: string, html: string): Promise<{ url: string; close: () => Promise<void> }> {
+/** Serves the page, the compiler's dist under /scriptw/, and `files` (a served path to the file it is). */
+async function serve(files: ReadonlyMap<string, string>, html: string): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-store" };
     if (path === "/") { res.writeHead(200, { ...headers, "Content-Type": TYPES[".html"]! }).end(html); return; }
-    const base = path.startsWith("/scriptw/") ? DIST : dir;
-    const file = path === "/app.wasm" ? join(dir, "app.wasm") : path.startsWith("/scriptw/") ? join(DIST, path.slice("/scriptw/".length)) : null;
-    if (!file || !resolve(file).startsWith(base) || !existsSync(file)) { res.writeHead(404, headers).end(); return; }
+    const file = path.startsWith("/scriptw/") ? join(DIST, path.slice("/scriptw/".length)) : files.get(path) ?? null;
+    if (!file || (path.startsWith("/scriptw/") && !resolve(file).startsWith(DIST)) || !existsSync(file)) { res.writeHead(404, headers).end(); return; }
     res.writeHead(200, { ...headers, "Content-Type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -259,14 +293,22 @@ export async function withNodeTestRunner<T>(dir: string, build: () => Promise<T>
   try { return await build(); } finally { setSourceRewrite(outer, outerIdentity || undefined); }
 }
 
+/** A run's entry (a linked app's first piece's, unless the config names one), the root its files are named from (a
+ * linked app's: the folder its pieces' entries share), and its output directory. */
+export function projectGenPaths(config: Pick<ProjectGenConfig, "entry" | "root" | "out" | "linked">): { entry: string; root: string; out: string } {
+  const linked = config.linked;
+  const entry = resolve(config.entry ?? linked?.pieces[0]?.entry ?? "");
+  const root = config.root ?? (linked ? commonRoot(linked.pieces.map((p) => p.entry)) : dirname(entry));
+  return { entry, root, out: resolve(config.out ?? join(root, ".scriptw", "gen")) };
+}
+
 /** Runs project-gen. `compileRecord` builds the record build at the path it is given, with the config's options. */
 export async function projectGen(config: ProjectGenConfig,
   compileRecord: (entry: string, outPath: string, options: Record<string, unknown>) => Promise<{ ok: boolean; message?: string; fences?: PartialFence[]; refusals?: readonly ScrDiagnostic[] }>,
   opts: { force?: boolean; log?: (line: string) => void } = {}): Promise<ProjectGenResult> {
   const log = opts.log ?? (() => {});
-  const entry = resolve(config.entry);
-  const root = config.root ?? dirname(entry);
-  const out = resolve(config.out ?? join(root, ".scriptw", "gen"));
+  const linked = config.linked;
+  const { entry, root, out } = projectGenPaths(config);
   const deps = config.deps ?? "separate";
   const threshold = config.monomorphic ?? 0.99;
   const manifestPath = join(out, "project-gen.json");
@@ -290,17 +332,37 @@ export async function projectGen(config: ProjectGenConfig,
   setCatchSetting("project");
   try {
     const t0 = Date.now();
-    const record = () => withNodeTestRunner(dir, () => compileRecord(entry, join(dir, "app.wasm"), { ...config.compile, ...(config.partial === false ? {} : { partial: true }) }));
-    let rec = await record();
+    // What is recorded: the entry, or each piece of a linked app with its link options (profile/linked.ts).
+    const partial = config.partial === false ? {} : { partial: true };
+    const units: { name: string; entry: string; outPath: string; options: Record<string, unknown>; frame?: string }[] = linked
+      ? linked.pieces.map((p) => ({ name: p.name, entry: resolve(p.entry), outPath: join(dir, "pieces", p.name, "app.wasm"), options: { ...pieceCompileOptions(linked, p, join(dir, "link"), config.compile ?? {}), ...partial }, ...(p.frame ? { frame: p.frame } : {}) }))
+      : [{ name: "", entry, outPath: join(dir, "app.wasm"), options: { ...config.compile, ...partial } }];
     // JavaScript whose JSDoc does not type-check: with native any those types are comments (frontend/program.ts).
     const inJs = (d: ScrDiagnostic): boolean => d.code === "SC0001" && /\.[cm]?jsx?$/.test(d.loc?.file ?? "");
-    if (!rec.ok && config.compile?.["experimentalTsNativeAny"] === undefined && rec.refusals?.some(inJs)) {
-      const asked = config, typed = rec;
-      config = { ...config, compile: { ...config.compile, experimentalTsNativeAny: true } };
-      rec = await record();
-      if (rec.ok || (rec.refusals?.length ?? 0) < typed.refusals!.length) log(`project-gen: ${typed.refusals!.filter(inJs).length} type errors in JavaScript files; read again with --native-any, which a build of this program needs too`);
-      else { config = asked; rec = typed; }
+    const recs: Awaited<ReturnType<typeof compileRecord>>[] = [];
+    for (const u of units) {
+      mkdirSync(dirname(u.outPath), { recursive: true });
+      const record = () => withNodeTestRunner(dir, () => compileRecord(u.entry, u.outPath, u.options));
+      let one = await record();
+      if (!one.ok && u.options["experimentalTsNativeAny"] === undefined && one.refusals?.some(inJs)) {
+        const asked = u.options, typed = one;
+        u.options = { ...u.options, experimentalTsNativeAny: true };
+        one = await record();
+        if (one.ok || (one.refusals?.length ?? 0) < typed.refusals!.length) {
+          log(`project-gen: ${u.name ? `${u.name}: ` : ""}${typed.refusals!.filter(inJs).length} type errors in JavaScript files; read again with --native-any, which a build of this program needs too`);
+          if (!linked) config = { ...config, compile: { ...config.compile, experimentalTsNativeAny: true } };
+        } else { u.options = asked; one = typed; }
+      }
+      if (linked) log(`project-gen: ${u.name}: record build ${one.ok ? "built" : "failed"}${one.fences?.length ? `, ${one.fences.length} fenced` : ""}`);
+      recs.push(one);
     }
+    const failed = recs.map((r, i) => [r, units[i]!.name] as const).filter(([r]) => !r.ok);
+    const rec = {
+      ok: failed.length === 0,
+      ...(failed.length ? { message: failed.map(([r, name]) => `${name ? `${name}: ` : ""}${r.message ?? "the build failed"}`).join("; ") } : {}),
+      fences: recs.flatMap((r) => r.fences ?? []),
+      refusals: recs.flatMap((r) => r.refusals ?? []),
+    };
     let refused = "", refusals: RefusalReport | null = null;
     if (rec.refusals?.length) {
       const read = new Map<string, string>();
@@ -320,26 +382,45 @@ export async function projectGen(config: ProjectGenConfig,
       return { upToDate: false, out, written: [join(out, "refusals.json"), page] };
     }
     if (!rec.ok) throw new Error(`project-gen: the record build failed${rec.message ? `: ${rec.message}` : ""}${refused ? `\n${refused}` : ""}`);
-    const fences = rec.fences ?? [];
+    const fences = rec.fences;
     for (const f of fences) log(`project-gen: fenced ${f.kind} ${f.name} (${f.module ?? relative(root, f.file)}:${f.line}): ${f.code}`);
-    const table = JSON.parse(readFileSync(join(dir, "app.wasm.profile-sites.json"), "utf8")) as { sites: ProfileSiteInfo[]; texts?: Record<string, string> };
+    // The site tables, one after another in piece order (the page's dump follows the same order).
+    const tables = units.map((u) => JSON.parse(readFileSync(`${u.outPath}.profile-sites.json`, "utf8")) as { sites: ProfileSiteInfo[]; texts?: Record<string, string> });
+    let table = { sites: tables.flatMap((t) => t.sites), texts: Object.assign({}, ...tables.map((t) => t.texts ?? {})) as Record<string, string> };
     const tRecord = Date.now() - t0;
-    log(`project-gen: record build, ${table.sites.length} sites (${tRecord} ms)`);
+    log(`project-gen: record build${linked ? `s of ${units.length} pieces` : ""}, ${table.sites.length} sites (${tRecord} ms)`);
     const texts = new Map<string, string>();
     for (const file of new Set(table.sites.map((x) => x.file))) { const t = onDisk(file); if (t !== undefined) texts.set(file, t); }
-    const html = pageHtml(texts.values(), config.page ? resolve(root, config.page) : undefined);
+    const pieceSites = units.map((u, i) => ({ name: u.name, sites: tables[i]!.sites.length, ...(u.frame ? { frame: u.frame } : {}) }));
+    const html = pageHtml(texts.values(), config.page ? resolve(root, config.page) : undefined, linked ? linkedLoader(linked, pieceSites) : moduleLoader());
     const lineAt = (f: string, offset: number): number => (texts.get(f) ?? onDisk(f) ?? "").slice(0, offset).split("\n").length;
-    const fenceFile = onDisk(join(dir, "app.wasm.fences.json"));
-    const deferred = fenceFile === undefined ? [] : (JSON.parse(fenceFile) as { frontend: ScrDiagnostic[] }).frontend;
-    const server = await serve(dir, html);
+    const deferred = units.flatMap((u) => { const fenceFile = onDisk(`${u.outPath}.fences.json`); return fenceFile === undefined ? [] : (JSON.parse(fenceFile) as { frontend: ScrDiagnostic[] }).frontend; });
+    const served = new Map(linked
+      ? [...units.map((u): [string, string] => [`/pieces/${u.name}.wasm`, u.outPath]), ...(linked.core ? [["/core.wasm", linked.core.wasm] as [string, string]] : [])]
+      : [["/app.wasm", join(dir, "app.wasm")]]);
+    const server = await serve(served, html);
     let run: ExploreResult;
     try { run = await explorePage({ url: server.url, ...config.explore, ...(config.package ? { package: true } : {}), ...(config.browser ? { browser: config.browser } : {}), log }); }
     finally { await server.close(); }
     const tExplore = Date.now() - t0 - tRecord;
+    // A linked app: the pieces as the page started them, and one site per place.
+    let linkedRun: LinkedRun | undefined;
+    if (linked) {
+      const merged = mergeSites(table.sites, run.dump);
+      if (merged.sites.length < table.sites.length) log(`project-gen: ${table.sites.length - merged.sites.length} sites are in modules more than one piece compiles; each is one site with every piece's counts`);
+      table = { ...table, sites: merged.sites };
+      run = { ...run, dump: merged.dump };
+      const extra = (run.extra ?? {}) as Partial<LinkedRun>;
+      const errorOf = new Map((extra.pieces ?? []).map((p) => [p.name, p.error]));
+      linkedRun = { pieces: pieceSites.map((p) => ({ name: p.name, sites: p.sites, ...(errorOf.get(p.name) === undefined ? {} : { error: errorOf.get(p.name)! }) })), stubbed: extra.stubbed ?? {} };
+      const stubs = Object.entries(linkedRun.stubbed).sort((a, b) => b[1] - a[1]);
+      if (stubs.length) log(`project-gen: ${stubs.length} function imports nothing supplied answered 0 (${stubs.filter(([, n]) => n > 0).length} of them were called): ${stubs.slice(0, 6).map(([k, n]) => `${k} ${n}`).join(", ")}${stubs.length > 6 ? ", ..." : ""}`);
+      for (const p of linkedRun.pieces) if (p.error) log(`project-gen: ${p.name} threw: ${p.error}`);
+    }
 
     // Decide each site; route it to its scope (the program, or a dependency).
     const rel = (f: string) => relative(root, f).split(sep).join("/");
-    const keep = (f: string) => (!config.include || config.include.some((p) => f.startsWith(p))) && !config.exclude?.some((p) => f.startsWith(p));
+    const keep = (f: string) => inScope(f, config);
     const resolvers = new Map<string, (at: number) => string | null>();
     const pkgOf = (s: ProfileSiteInfo) => {
       let r = resolvers.get(s.file);
@@ -421,21 +502,28 @@ export async function projectGen(config: ProjectGenConfig,
       emit("unused-classes.json", stable(unused));
       log(`project-gen: ${unused.length} classes of the packages compiled in never ran, the largest ${unused.slice(0, 3).map((c) => `${c.class} (${c.package}, ${Math.round(c.bytes / 1024)} KB of source)`).join(", ")}; one the program never needs can go under leaveOut in an intrinsics manifest (unused-classes.json has the entries)`);
     } else rmSync(join(out, "unused-classes.json"), { force: true });
-    const { dump: _d, errors, steps, ...exploration } = run;
+    const { dump: _d, errors, steps, extra: _x, ...exploration } = run;
     // What those errors say: a package run counts every one its calls threw; a page run's reach the console.
     const thrown = (run.called?.errors ?? errors.map((e): [string, number] => [e, 1])).filter(([e]) => /\[SC\d+/.test(e)).map(([error, times]) => ({ error, times }));
     const throws: ThrowingCode | undefined = deferred.length ? { ...refusalReport(deferred, lineAt, rel), reached: thrown } : undefined;
     if (throws) log(`project-gen: ${throws.places} places in JavaScript the compiler refuses throw when they run; this run reached ${thrown.length}${thrown.length ? `, most often (${thrown[0]!.times}): ${thrown[0]!.error.slice(0, 160)}` : ""}`);
-    const report: Report = { ...(throws ? { throws } : {}), exploration: { ...exploration, sites: table.sites.length, functions, reached }, steps, errors, fences, ms: { record: tRecord, explore: tExplore, total: Date.now() - t0 } };
+    const report: Report = { ...(throws ? { throws } : {}), exploration: { ...exploration, sites: table.sites.length, functions, reached }, steps, errors, fences, ...(linkedRun ? { linked: linkedRun } : {}), ms: { record: tRecord, explore: tExplore, total: Date.now() - t0 } };
     put(join(out, "report.json"), stable(report));
-    if (config.migrate !== undefined || (config.report !== undefined && config.report !== false) || (config.apply !== undefined && config.apply !== "none")) {
+    const assistant = config.migrate !== undefined || (config.report !== undefined && config.report !== false) || (config.apply !== undefined && config.apply !== "none");
+    // A linked app's pieces are programs of their own: the assistant checks and measures each as it builds (profile/assistant.ts).
+    if (assistant) {
       const { assist } = await import("./assistant.js");
       const profiles = [...scopes].map(([name, sc]) => ({ scope: name || "program", sites: sc.sites, unreached: [...sc.fns].filter((f) => !sc.reached.has(f)) }));
       const a = await assist({ entry, root, out, options: { ...(config.migrate ? { migrate: config.migrate } : {}), ...(config.report !== undefined ? { report: config.report } : {}), ...(config.apply ? { apply: config.apply } : {}), ...(config.allowDirty ? { allowDirty: true } : {}) },
-        compile: config.compile ?? {}, sites: table.sites, texts, profiles, published, exploration: report.exploration, steps, ms: { record: tRecord, explore: tExplore }, errors, log, t0 });
+        compile: config.compile ?? {}, sites: table.sites, texts, profiles, published, exploration: report.exploration, steps, ms: { record: tRecord, explore: tExplore }, errors, log, t0,
+        ...(linked ? { pieces: units.map((u) => ({ name: u.name, entry: u.entry, compile: u.options })) } : {}),
+        ...(config.include?.length || config.exclude?.length ? { scope: { ...(config.include ? { include: config.include } : {}), ...(config.exclude ? { exclude: config.exclude } : {}) } } : {}) });
       for (const w of a.written) if (!written.includes(w)) written.push(w);
     }
     const inputs: Record<string, string> = {};
+    // A linked app's manifests and core are inputs too: a changed link changes what the pieces import.
+    const linkFiles = linked ? [...(linked.ffi ? [linked.ffi] : []), ...linked.pieces.flatMap((p) => p.manifests ?? []), ...(linked.core ? [linked.core.wasm] : [])] : [];
+    for (const file of linkFiles) { const t = onDisk(file); if (t !== undefined && !texts.has(file)) texts.set(file, t); }
     for (const [file, text] of [...texts].sort(([a], [b]) => a.localeCompare(b))) inputs[rel(file)] = sha(text);
     // `root`: the directory the inputs' (and the sites') files are named from, from this file's. `compiled`: the sha256 of
     // each site file's text as the record build read it (its source rewrites applied), which a build given this run
