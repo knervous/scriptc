@@ -1,10 +1,13 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
+import { withoutParentheses, withoutParenthesesTypeWrappers } from "../outer-expressions.js";
+import { heritageElementTarget } from "../heritage-elements.js";
 import { InternalCompilerError } from "../../errors.js";
 import { typeEquals } from "../../ir/ir.js";
 import type { IrType } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import { browserTarget } from "../browser-target.js";
+import { isValueIdentifier } from "./binding-analysis.js";
 
 /** Whether TypeScript's control-flow narrowing of a mutable reference still
  * holds when the narrowed read executes.
@@ -50,11 +53,20 @@ export class NarrowingStability {
   private readonly effects = new Map<ts.Node, boolean>();
   private readonly capturedMutable = new Map<ts.Symbol, boolean>();
   private readonly staleBindings = new Map<ts.Symbol, boolean>();
+  private readonly inherited = new Map<ts.Symbol, ts.Type | null>();
+  private readonly writes = new Map<ts.Symbol, BindingWrite[] | null>();
+  /** Bindings whose writes or inherited type are being computed, and how
+   * often a computation asked for one of them: an answer that depends on
+   * itself (`copy = keep ? copy : undefined`) is not an answer, so
+   * nothing derived from it is kept and the write counts as stale. */
+  private readonly resolving = new Set<ts.Symbol>();
+  private selfReferences = 0;
   private readonly identifierWrites = new Map<ts.SourceFile, Map<string, ts.Identifier[]>>();
   private readonly widened = new Map<ts.Node, ts.Type | null>();
   private readonly plainContainers = new Map<ts.Node, boolean>();
   /** By call: the argument its type predicate is about, -1 for `this is T`. */
   private readonly claims = new Map<ts.Node, number | null>();
+  private readonly constructorEscapes = new Map<ts.Node, boolean>();
 
   constructor(private readonly lowerer: Lowerer) {}
 
@@ -71,17 +83,81 @@ export class NarrowingStability {
     // Program-level queries before the program's files are split concern
     // declarations, never narrowed reads in function bodies.
     if (this.files === null) return null;
-    const position = widePosition(node);
-    if (position === null) return null;
     const cached = this.widened.get(node);
     if (cached !== undefined) return cached;
+    const position = widePosition(node);
+    const selfReferences = this.selfReferences;
     let result: ts.Type | null = null;
     try {
       result = this.computeWidened(node, position);
     } finally {
-      this.widened.set(node, result);
+      if (this.selfReferences === selfReferences) this.widened.set(node, result);
     }
     return result;
+  }
+
+  /** A read whose value `expression` can evaluate to (the expression
+   * itself, an arm of a conditional, an operand of `&&`, `||`, `??`, the
+   * right side of a comma or an assignment), that the checker types as
+   * nothing but `undefined` or `null` and widenedType restored to its
+   * declared type; or null. The checker computed the type of the whole
+   * expression, and of a function that returns it, from that narrowing, so
+   * a lowering that discards a value because its type is `undefined`
+   * consults this first. */
+  restoredNothingRead(expression: ts.Expression): ts.Expression | null {
+    if (this.files === null) return null;
+    const e = withoutParenthesesTypeWrappers(expression);
+    if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e)) {
+      return (this.widenedType(e) !== null || this.jsWidenedRead(e)) &&
+        isNothing(this.lowerer.checker.getTypeAtLocation(e))
+        ? e
+        : null;
+    }
+    if (ts.isConditionalExpression(e))
+      return this.restoredNothingRead(e.whenTrue) ?? this.restoredNothingRead(e.whenFalse);
+    if (ts.isBinaryExpression(e)) {
+      switch (e.operatorToken.kind) {
+        case ts.SyntaxKind.AmpersandAmpersandToken:
+        case ts.SyntaxKind.BarBarToken:
+        case ts.SyntaxKind.QuestionQuestionToken:
+          return this.restoredNothingRead(e.left) ?? this.restoredNothingRead(e.right);
+        case ts.SyntaxKind.CommaToken:
+        case ts.SyntaxKind.EqualsToken:
+          return this.restoredNothingRead(e.right);
+      }
+    }
+    return null;
+  }
+
+  /** A read of a JavaScript binding assigned values outside the type its
+   * initializer gives it (`let c = void 0; c = 4`: Lowerer
+   * analyzeJsWidenedBindings). The binding holds what the program stored, so
+   * the checker's type at the read does not describe the value. */
+  private jsWidenedRead(e: ts.Expression): boolean {
+    if (!ts.isIdentifier(e) || this.lowerer.jsWidenedBindings.size === 0) return false;
+    const symbol = this.lowerer.resolveValueSymbol(e);
+    return symbol !== null && symbol !== undefined && this.lowerer.jsWidenedBindings.has(symbol);
+  }
+
+  /** Whether `expression` can evaluate to the right operand of an `&&`
+   * whose left operand can be a read restoredNothingRead answers for: the
+   * checker typed that `&&` by its left operand alone. */
+  private restoredAndAnswers(expression: ts.Expression): boolean {
+    const e = withoutParenthesesTypeWrappers(expression);
+    if (ts.isConditionalExpression(e))
+      return this.restoredAndAnswers(e.whenTrue) || this.restoredAndAnswers(e.whenFalse);
+    if (!ts.isBinaryExpression(e)) return false;
+    switch (e.operatorToken.kind) {
+      case ts.SyntaxKind.AmpersandAmpersandToken:
+        return this.restoredNothingRead(e.left) !== null || this.restoredAndAnswers(e.right);
+      case ts.SyntaxKind.BarBarToken:
+      case ts.SyntaxKind.QuestionQuestionToken:
+        return this.restoredAndAnswers(e.left) || this.restoredAndAnswers(e.right);
+      case ts.SyntaxKind.CommaToken:
+      case ts.SyntaxKind.EqualsToken:
+        return this.restoredAndAnswers(e.right);
+    }
+    return false;
   }
 
   /** The checker narrows this reference below its declared type, and the
@@ -94,6 +170,13 @@ export class NarrowingStability {
     if (this.claimed(node)) return true;
     if (ts.isPropertyAccessExpression(node)) {
       const declared = this.declaredPropertyType(node);
+      if (declared === null) return false;
+      const declaredIr = this.lowerer.mapTypeOf(declared);
+      if (declaredIr === null || typeEquals(declaredIr, narrowed)) return false;
+      return !this.trusted(node);
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const declared = this.declaredElementType(node);
       if (declared === null) return false;
       const declaredIr = this.lowerer.mapTypeOf(declared);
       if (declaredIr === null || typeEquals(declaredIr, narrowed)) return false;
@@ -136,22 +219,24 @@ export class NarrowingStability {
   private predicateSubject(ref: ts.Expression): boolean {
     let child: ts.Node = ref;
     let parent: ts.Node = ref.parent!;
-    while (skipOuter(parent as ts.Expression) !== parent) [child, parent] = [parent, parent.parent!];
+    while (withoutParenthesesTypeWrappers(parent as ts.Expression) !== parent) [child, parent] = [parent, parent.parent!];
     const receiver = ts.isPropertyAccessExpression(parent) && parent.expression === child;
     const call = receiver ? parent.parent : parent;
     if (!ts.isCallExpression(call) || (receiver && call.expression !== parent)) return false;
-    const index = receiver ? -1 : call.arguments.findIndex((argument) => argument === child);
+    const index = receiver ? -1 : call.arguments.nodes.findIndex((argument) => argument === child);
     if (!receiver && index < 0) return false;
     let claim = this.claims.get(call);
     if (claim === undefined) {
       const signature = this.lowerer.checker.getResolvedSignature(call);
-      const declaration = signature ? this.lowerer.checker.signatureDeclaration(signature) : undefined;
-      const type = declaration && !this.lowerer.isStdlibFile(declaration.getSourceFile()) ? declaration.type : undefined;
+      const node = signature?.declaration;
+      const declaration = node !== undefined && ts.isFunctionLike(node) ? node : undefined;
+      const type =
+        declaration && !this.lowerer.isStdlibFile(ts.getSourceFileOfNode(declaration)) ? declaration.type : undefined;
       claim = null;
       if (type && ts.isTypePredicateNode(type)) {
         const { parameterName } = type;
         claim = ts.isIdentifier(parameterName)
-          ? declaration!.parameters!.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === parameterName.text)
+          ? declaration!.parameters.nodes.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === parameterName.text)
           : -1;
       }
       this.claims.set(call, claim);
@@ -168,20 +253,47 @@ export class NarrowingStability {
 
   private computeWidened(
     node: ts.PropertyAccessExpression | ts.Identifier,
-    position: WidePosition,
+    position: WidePosition | null,
   ): ts.Type | null {
     const checker = this.lowerer.checker;
+    // A narrowing to nothing but `undefined` or `null` is restored in every
+    // position, so every read reaches the declared-type lookup; the other
+    // narrowings only in the positions that can take the declared type.
+    if (position === null && !this.mayReadNothing(node)) return null;
     let declared: ts.Type | null;
     if (ts.isPropertyAccessExpression(node)) {
       declared = this.declaredPropertyType(node);
     } else {
       const symbol = this.bindingOf(node);
+      // `let y = x` with `x` such a read: the checker inferred the binding's
+      // own type from the narrowing, so `y` is nothing to it as well, and it
+      // holds what `x` held.
+      if (symbol && isNothing(checker.getTypeAtLocation(node))) {
+        // Every assignment of the binding's own that can reach this read
+        // stores that nothing (`y = undefined; return y`): it ends what an
+        // earlier initializer or assignment left in the binding, and the
+        // checker's type is right.
+        if (this.holdsNothingAt(node, symbol)) return null;
+        if (isNothing(checker.getTypeOfSymbol(symbol))) return this.inheritedType(symbol);
+      }
       declared =
         symbol && this.mayHoldStaleNarrowing(symbol) ? checker.getTypeOfSymbol(symbol) : null;
     }
     if (declared === null) return null;
     const narrowedTs = checker.getTypeAtLocation(node);
     if (narrowedTs === declared) return null;
+    // A narrowing to nothing but `undefined` or `null` has no payload a
+    // checked read could validate: a lowering that takes the checker's word
+    // drops the read and continues with "absent" (`text.slice(start)` with
+    // `start` assigned by a callback slices from 0). When that narrowing may
+    // be stale the read has its declared type wherever it stands, so its
+    // consumer lowers for the value that is stored. The declared type of a
+    // binding the checker types by flow alone (`var re;`, which is
+    // `undefined` to it until the read's own function assigns it) is `any`,
+    // as the checker itself answers for a read from a nested function
+    // (`var re; compile(); scan(re)` passes the expression `compile` stored).
+    if (isNothing(narrowedTs)) return this.trusted(node) ? null : declared;
+    if (position === null) return null;
     const declaredIr = this.lowerer.mapTypeOf(declared);
     const narrowedIr = this.lowerer.mapTypeOf(narrowedTs);
     if (declaredIr === null || narrowedIr === null || typeEquals(declaredIr, narrowedIr))
@@ -231,6 +343,275 @@ export class NarrowingStability {
     return this.trusted(node) ? null : declared;
   }
 
+  /** Whether the checker types this read as nothing but `undefined` or
+   * `null`. Asked for every identifier and property read outside the wide
+   * positions; the type is the one `Lowerer.typeOf` asks for next, from
+   * the checker's per-node memo. */
+  private mayReadNothing(node: ts.PropertyAccessExpression | ts.Identifier): boolean {
+    if (ts.isIdentifier(node) && !isValueIdentifier(node)) return false;
+    return isNothing(this.lowerer.checker.getTypeAtLocation(node));
+  }
+
+  /** The type an untyped binding holds when the checker inferred "nothing"
+   * for it from reads widenedType restored: the declared type of those
+   * reads (`let y = x` after a call that may have assigned `x`), `any`
+   * when they disagree. Null when no such read initializes or assigns it. */
+  private inheritedType(symbol: ts.Symbol): ts.Type | null {
+    const cached = this.inherited.get(symbol);
+    if (cached !== undefined) return cached;
+    if (this.resolving.has(symbol)) {
+      this.selfReferences++;
+      return null;
+    }
+    const selfReferences = this.selfReferences;
+    const writes = this.writesOf(symbol);
+    this.resolving.add(symbol);
+    let result: ts.Type | null = null;
+    try {
+      const decl = symbol.valueDeclaration;
+      if (decl !== undefined && ts.isVariableDeclaration(decl) && decl.type === undefined) {
+        for (const write of writes ?? []) {
+          if (write.value === null) continue;
+          const read = this.restoredNothingRead(write.value);
+          const restored = read === null ? null : this.widenedType(read);
+          if (restored === null) continue;
+          // `read && other` stores `other` once the read holds a value, and
+          // the checker, to which the read is nothing, never looked at what
+          // `other` is: the binding holds more than the read's declared type.
+          const held = this.restoredAndAnswers(write.value)
+            ? this.lowerer.checker.getAnyType()
+            : restored;
+          result = result === null || result === held ? held : this.lowerer.checker.getAnyType();
+        }
+      }
+    } finally {
+      this.resolving.delete(symbol);
+      if (this.selfReferences === selfReferences) this.inherited.set(symbol, result);
+    }
+    return result;
+  }
+
+  /** Every write of a variable declared by one plain declaration
+   * statement: the declaration (`value` is its initializer; a `let`
+   * without one stores `undefined`, a `var` without one is no write: it
+   * holds `undefined` from the function's entry), each `=` assignment
+   * (`value` is its
+   * right side), and every other write (destructuring, `+=`, `++`, a
+   * `for...of` target), whose stored value is unknown. `stale` says the
+   * value can be a read whose narrowing may be stale. Null for any other
+   * binding (a parameter, a pattern or loop declaration, a redeclared
+   * `var`): its writes are not all in view. */
+  private writesOf(symbol: ts.Symbol): BindingWrite[] | null {
+    const cached = this.writes.get(symbol);
+    if (cached !== undefined) return cached;
+    if (this.resolving.has(symbol)) {
+      this.selfReferences++;
+      return null;
+    }
+    this.resolving.add(symbol);
+    let result: BindingWrite[] | null = null;
+    try {
+      const decl = symbol.valueDeclaration;
+      const list = decl?.parent;
+      if (
+        decl !== undefined &&
+        ts.isVariableDeclaration(decl) &&
+        ts.isIdentifier(decl.name) &&
+        (symbol.declarations?.length ?? 1) === 1 &&
+        list !== undefined &&
+        ts.isVariableDeclarationList(list) &&
+        list.parent !== undefined &&
+        ts.isVariableStatement(list.parent)
+      ) {
+        const found: BindingWrite[] = [];
+        // A value whose judgement asked for this binding's own writes
+        // (it reads the binding, directly or through another copy) is
+        // taken to be stale.
+        const stale = (value: ts.Expression): boolean => {
+          const selfReferences = this.selfReferences;
+          const found = this.mayBeStale(value) || this.restoredNothingRead(value) !== null;
+          return found || this.selfReferences !== selfReferences;
+        };
+        // A `var` binding is initialized to `undefined` when the function is
+        // entered, not when its declaration statement runs: a declaration
+        // without a value stores nothing there, and a loop around it does
+        // not reset the binding on later iterations. A block-scoped
+        // declaration does initialize its binding each time it runs.
+        const blockScoped = (list.flags & ts.NodeFlags.BlockScoped) !== 0;
+        if (decl.initializer !== undefined)
+          found.push({
+            at: decl,
+            value: decl.initializer,
+            kind: "assigned",
+            stale: stale(decl.initializer),
+          });
+        else if (blockScoped) found.push({ at: decl, value: null, kind: "declared", stale: false });
+        for (const write of this.writesIn(ts.getSourceFileOfNode(decl)).get(
+          ts.symbolName(symbol),
+        ) ?? []) {
+          if (this.lowerer.resolveValueSymbol(write) !== symbol) continue;
+          const assignment = write.parent;
+          if (
+            ts.isBinaryExpression(assignment) &&
+            assignment.left === write &&
+            assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken
+          )
+            found.push({
+              at: assignment,
+              value: assignment.right,
+              kind: "assigned",
+              stale: stale(assignment.right),
+            });
+          else found.push({ at: write, value: null, kind: "unknown", stale: true });
+        }
+        result = found;
+      }
+    } finally {
+      this.resolving.delete(symbol);
+      this.writes.set(symbol, result);
+    }
+    return result;
+  }
+
+  /** Whether the binding certainly holds, at `read`, the nothing the
+   * checker types the read as: every write that can reach the read along
+   * the function's control flow stores that nothing, spelled as such
+   * (`undefined`, `null`, `void e`, or a declaration without a value). A
+   * forward pass over the statements on the way to the read
+   * with one fact, "the binding may hold something else". A statement
+   * that is the declaration or an assignment of the binding sets the fact
+   * from what it stores; a block passes it through its statements; an
+   * `if` joins its arms; everything else (a loop, `try`, `switch`, a
+   * label, a short-circuit or conditional expression, a write inside a
+   * larger expression) can only raise the fact, by any write in it that
+   * does not store that nothing, wherever in it the write stands. So a
+   * reset is believed only where it runs on every path, and where the
+   * pass cannot tell, the read is of the stored value. */
+  private holdsNothingAt(read: ts.Identifier, symbol: ts.Symbol): boolean {
+    // Another function's assignment is not on this function's paths.
+    if (this.isCapturedMutable(symbol)) return false;
+    const writes = this.writesOf(symbol);
+    // Only a write that is stale or unknown gives the binding something
+    // the checker does not see; without one its type stands as it is.
+    if (writes === null || !writes.some((write) => write.stale)) return false;
+    const decl = symbol.valueDeclaration!;
+    const boundary = flowBoundary(read);
+    if (flowBoundary(decl) !== boundary) return false;
+    const checker = this.lowerer.checker;
+    const expected = nothingFlags(checker.getTypeAtLocation(read));
+    const undefinedFlag = ts.TypeFlags.Undefined;
+    // A write after which the binding holds the nothing the checker
+    // expects at the read. A JavaScript binding whose inferred type is
+    // `undefined` keeps that type after `y = null` or `y = "text"`, which
+    // the checker does not report there: those do not count.
+    // A `var` is hoisted: it holds `undefined` from the function's entry,
+    // and its declaration without a value is no write (writesOf). A `let`
+    // without a value is a fresh `undefined` each time it runs.
+    const list = decl.parent;
+    const hoisted =
+      list !== undefined &&
+      ts.isVariableDeclarationList(list) &&
+      (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
+    const holdsUndefined = (undefinedFlag & ~expected) === 0;
+    const settles = (write: BindingWrite): boolean => {
+      if (write.kind === "declared") return holdsUndefined;
+      if (write.kind === "unknown" || write.stale || write.value === null) return false;
+      // Only a value that is nothing by its own spelling: any other
+      // expression the checker types as nothing (a call, a conditional, a
+      // read of another binding) may carry a value its type was inferred
+      // without, the copy's own included (`y = keep ? y : undefined`,
+      // `y = same(y)`).
+      if (!spellsNothing(write.value)) return false;
+      const spelled = withoutParenthesesTypeWrappers(write.value);
+      if (ts.isIdentifier(spelled)) {
+        // `undefined` the global, not a binding of the program's.
+        const declaration = checker.getSymbolAtLocation(spelled)?.valueDeclaration;
+        if (declaration !== undefined && !ts.getSourceFileOfNode(declaration).isDeclarationFile)
+          return false;
+      }
+      const stored = checker.getTypeAtLocation(write.value);
+      return isNothing(stored) && (nothingFlags(stored) & ~expected) === 0;
+    };
+    const inside = (node: ts.Node, write: BindingWrite): boolean => contains(node, write.at);
+    const writesIn = (node: ts.Node): boolean => writes.some((write) => inside(node, write));
+    const raises = (node: ts.Node): boolean =>
+      writes.some((write) => inside(node, write) && !settles(write));
+    /** The write a statement is, when it is exactly the declaration or an
+     * assignment of the binding and nothing else writes it. */
+    const writeOf = (statement: ts.Node): BindingWrite | null => {
+      let own: BindingWrite | null = null;
+      for (const write of writes) {
+        if (!inside(statement, write)) continue;
+        if (own !== null) return null;
+        own = write;
+      }
+      if (own === null || own.kind === "unknown") return null;
+      if (ts.isVariableStatement(statement))
+        return own.at.parent?.parent === statement ? own : null;
+      if (ts.isExpressionStatement(statement))
+        return withoutParentheses(statement.expression) === own.at ? own : null;
+      return null;
+    };
+    /** The fact after `statement` completes, from the fact before it. */
+    const after = (statement: ts.Node, may: boolean): boolean => {
+      if (!writesIn(statement)) return may;
+      if (ts.isBlock(statement)) {
+        for (const inner of statement.statements.nodes) may = after(inner, may);
+        return may;
+      }
+      const own = writeOf(statement);
+      if (own !== null) return !settles(own);
+      if (ts.isIfStatement(statement)) {
+        const entered = may || raises(statement.expression);
+        const then = after(statement.thenStatement, entered);
+        const otherwise =
+          statement.elseStatement === undefined ? entered : after(statement.elseStatement, entered);
+        return then || otherwise;
+      }
+      return may || raises(statement);
+    };
+    /** The fact where `read` is evaluated, from the fact on entry to
+     * `node`, which contains the read. */
+    const before = (node: ts.Node, may: boolean): boolean => {
+      if (ts.isBlock(node) || ts.isSourceFile(node)) {
+        for (const inner of node.statements.nodes) {
+          if (contains(inner, read)) return before(inner, may);
+          may = after(inner, may);
+        }
+        return true;
+      }
+      if (ts.isIfStatement(node)) {
+        const entered = may || raises(node.expression);
+        if (contains(node.thenStatement, read)) return before(node.thenStatement, entered);
+        if (node.elseStatement !== undefined && contains(node.elseStatement, read))
+          return before(node.elseStatement, entered);
+        return may || raises(node);
+      }
+      // Any other construct: whatever it can store reaches the read (a
+      // loop's later iteration, a `catch` entered from anywhere in its
+      // `try`, an operand evaluated before or after), and nothing in it
+      // is believed to settle the binding except inside a block of it
+      // that holds the read.
+      const entered = may || raises(node);
+      let inner: ts.Node | undefined;
+      ts.forEachChild(node, (child) => {
+        if (inner === undefined && contains(child, read)) inner = child;
+        return undefined;
+      });
+      if (inner === undefined || !(ts.isBlock(inner) || ts.isStatement(inner))) return entered;
+      return before(inner, entered);
+    };
+    const body = ts.isSourceFile(boundary)
+      ? boundary
+      : ts.isFunctionLike(boundary)
+        ? (boundary as ts.FunctionLikeDeclaration).body
+        : undefined;
+    if (body === undefined || !contains(body, read)) return false;
+    // On entry a hoisted binding holds `undefined`; a block-scoped one is
+    // not readable before its declaration and is taken to hold anything.
+    return !before(body, hoisted ? !holdsUndefined : true);
+  }
+
   /** A read in a call or construction argument (directly or inside a literal
    * argument) reaches the callee's own lowering with the declared type. User
    * callees coerce any value of their parameter type, and so do the
@@ -247,16 +628,17 @@ export class NarrowingStability {
     const { call, argument } = slot;
     const checker = this.lowerer.checker;
     const signature = checker.getResolvedSignature(call);
-    const declaration = signature ? checker.signatureDeclaration(signature) : undefined;
-    if (!declaration || !this.lowerer.isStdlibFile(declaration.getSourceFile())) return true;
-    const callee = skipOuter(call.expression);
+    const declaration = signature ? signature.declaration : undefined;
+    if (!declaration || !this.lowerer.isStdlibFile(ts.getSourceFileOfNode(declaration)))
+      return true;
+    const callee = withoutParenthesesTypeWrappers(call.expression);
     if (
       ts.isPropertyAccessExpression(callee) &&
-      this.lowerer.isStdlibGlobal(skipOuter(callee.expression), "console")
+      this.lowerer.isStdlibGlobal(withoutParenthesesTypeWrappers(callee.expression), "console")
     )
       return true;
-    const index = call.arguments?.indexOf(argument) ?? -1;
-    const params = declaration.parameters ?? [];
+    const index = call.arguments?.nodes.indexOf(argument) ?? -1;
+    const params = declaration.parameters?.nodes ?? [];
     if (index < 0 || params.length === 0) return false;
     const param = params[Math.min(index, params.length - 1)]!;
     if (index >= params.length && param.dotDotDotToken === undefined) return false;
@@ -280,8 +662,33 @@ export class NarrowingStability {
     const receiver = checker.getTypeAtLocation(node.expression);
     const property =
       checker.getPropertyOfType(receiver, node.name.text) ?? checker.getSymbolAtLocation(node.name);
-    if (!property) return null;
-    return checker.getTypeOfSymbol(property);
+    if (property) return checker.getTypeOfSymbol(property);
+    // A member read through an index signature declares no property of its
+    // own: its declared type is the signature's value type.
+    const indexes = checker.getIndexInfosOfType(receiver);
+    const index =
+      indexes.find((info) => (info.keyType.flags & ts.TypeFlags.StringLike) !== 0) ?? indexes[0];
+    return index ? index.type : null;
+  }
+
+  /** The declared type of an element read: a literal key's property when
+   * one is declared, otherwise the receiver's index-signature value. */
+  private declaredElementType(node: ts.ElementAccessExpression): ts.Type | null {
+    const checker = this.lowerer.checker;
+    const receiver = checker.getTypeAtLocation(node.expression);
+    const key = node.argumentExpression;
+    const literal =
+      ts.isStringLiteral(key) || ts.isNumericLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key)
+        ? key.text
+        : null;
+    if (literal !== null) {
+      const property = checker.getPropertyOfType(receiver, literal);
+      if (property) return checker.getTypeOfSymbol(property);
+    }
+    const indexes = checker.getIndexInfosOfType(receiver);
+    const index =
+      indexes.find((info) => (info.keyType.flags & ts.TypeFlags.StringLike) !== 0) ?? indexes[0];
+    return index ? index.type : null;
   }
 
   private trusted(node: ts.Expression): boolean {
@@ -294,7 +701,19 @@ export class NarrowingStability {
 
   private computeTrusted(node: ts.Expression): boolean {
     const chain = referenceChain(node);
-    if (chain === null) return true;
+    if (chain === null) {
+      // An expression whose receiver chain this analysis cannot name — a
+      // member read off a call's result, or a constant-index chain through
+      // one — has no reference key to match writes and reads against, so
+      // control flow between its guard and its use may have replaced the
+      // value. Only a computed index whose receiver and key are both named
+      // keeps the narrowing, and only while nothing between the two touches
+      // it.
+      const e = withoutParenthesesTypeWrappers(node);
+      if (ts.isElementAccessExpression(e) && accessName(e) === null)
+        return this.dynamicElementTrusted(e);
+      return false;
+    }
     const program = this.program();
     // A getter answers a fresh value on every read: neither its own result
     // nor anything read through it keeps a narrowing.
@@ -344,11 +763,11 @@ export class NarrowingStability {
     const last = chain.links[chain.links.length - 1];
     const refKey = last ? `.${last.name}` : (chain.root as ts.Identifier).text;
     const candidates = facts.refs.get(refKey) ?? [];
-    const useStart = node.getStart();
+    const useStart = ts.tokenStartOfNode(node);
     let start = -1;
     for (const candidate of candidates) {
       if (candidate === node) continue;
-      const candidateStart = candidate.getStart();
+      const candidateStart = ts.tokenStartOfNode(candidate);
       if (candidateStart >= useStart) break;
       if (referenceKey(candidate) !== chain.key) continue;
       start = candidateStart;
@@ -370,7 +789,7 @@ export class NarrowingStability {
     // between.
     let end = useStart;
     for (const loop of facts.loops) {
-      const loopStart = loop.getStart();
+      const loopStart = ts.tokenStartOfNode(loop);
       if (loopStart >= start && loopStart <= useStart && loop.end >= node.end)
         end = Math.max(end, loop.end);
     }
@@ -398,20 +817,98 @@ export class NarrowingStability {
     return true;
   }
 
+  /** A computed index (`o[key]`) narrowed by an earlier evaluation of the
+   * same expression: trusted while no call or store between that guard and
+   * this use can replace the entry. Its key has no reference name for
+   * `currentSinceNarrowing` to match, so the earlier guard is found by the
+   * receiver and key spelling instead. */
+  private dynamicElementTrusted(node: ts.ElementAccessExpression): boolean {
+    const receiverKey = referenceKey(node.expression);
+    const key = withoutParenthesesTypeWrappers(node.argumentExpression);
+    if (receiverKey === null || !ts.isIdentifier(key)) return false;
+    const keySymbol = this.lowerer.resolveValueSymbol(key);
+    const boundary = flowBoundary(node);
+    const facts = this.functionFacts(boundary);
+    const useStart = ts.tokenStartOfNode(node);
+    let start = -1;
+    ts.walkPreorder(boundary, (candidate) => {
+      if (candidate !== boundary && isFlowBoundary(candidate)) return "skip";
+      if (candidate === node || !ts.isElementAccessExpression(candidate)) return undefined;
+      if (ts.tokenStartOfNode(candidate) >= useStart) return undefined;
+      // A store target is not a guard: its assignment does not narrow the
+      // entry the way a read in a condition does.
+      const owner = candidate.parent;
+      if (
+        ts.isBinaryExpression(owner) &&
+        owner.left === candidate &&
+        owner.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        owner.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      )
+        return undefined;
+      if (referenceKey(candidate.expression) !== receiverKey) return undefined;
+      const other = withoutParenthesesTypeWrappers(candidate.argumentExpression);
+      if (!ts.isIdentifier(other) || other.text !== key.text) return undefined;
+      if (this.lowerer.resolveValueSymbol(other) !== keySymbol) return undefined;
+      start = Math.max(start, candidate.end);
+      return undefined;
+    });
+    if (start < 0) return false;
+    let end = useStart;
+    for (const loop of facts.loops) {
+      const loopStart = ts.tokenStartOfNode(loop);
+      if (loopStart >= start && loopStart <= useStart && loop.end >= node.end)
+        end = Math.max(end, loop.end);
+    }
+    for (const { node: effect } of between(facts.effects, start, end)) {
+      if (this.isEffect(effect)) return false;
+    }
+    // Any member store or reassignment of the receiver can replace the
+    // entry the guard narrowed.
+    for (const { node: write } of between(facts.writes, start, end)) {
+      if (ts.isPropertyAccessExpression(write) || ts.isElementAccessExpression(write)) return false;
+    }
+    return true;
+  }
+
   private isPlainContainerWrite(write: ts.Expression): boolean {
     if (!ts.isElementAccessExpression(write)) return false;
     const cached = this.plainContainers.get(write);
     if (cached !== undefined) return cached;
     const checker = this.lowerer.checker;
     const type = checker.getTypeAtLocation(write.expression);
-    const plain = isPlainContainerType(checker, type);
+    // A computed key can alias any entry of an index-signature container, so
+    // a store through it may replace the member a narrowing holds.
+    const computed = accessName(write) === null;
+    const plain =
+      computed && hasStringIndexSignature(checker, type)
+        ? false
+        : isPlainContainerType(checker, type);
     this.plainContainers.set(write, plain);
     return plain;
   }
 
+  /** A `this.p = ...` write in a constructor is invisible to a narrowing
+   * only while the constructor keeps the instance to itself: one that hands
+   * `this` to an observer (or returns or stores it) can be observed between
+   * its writes, so its stores count as ordinary mutations. */
+  private constructorStoreIsIsolated(target: ts.Expression): boolean {
+    if (!isConstructorThisStore(target)) return false;
+    const ctor = flowBoundary(target);
+    const cached = this.constructorEscapes.get(ctor);
+    if (cached !== undefined) return !cached;
+    const escapes = constructorLeaksThis(ctor);
+    this.constructorEscapes.set(ctor, escapes);
+    return !escapes;
+  }
+
   private constructionOnly(name: string): boolean {
     const program = this.program();
-    return !program.wildcard && !program.mutable.has(name) && !program.accessors.has(name);
+    return (
+      !program.wildcard &&
+      !program.dictionaryStores &&
+      !program.mutable.has(name) &&
+      !program.accessors.has(name)
+    );
   }
 
   /** A binding whose narrowed reads may observe a narrowing that no longer
@@ -431,11 +928,13 @@ export class NarrowingStability {
     this.staleBindings.set(symbol, false);
     let result = false;
     try {
-      const decl = this.lowerer.checker.valueDeclarationOf(symbol);
+      const decl = symbol.valueDeclaration;
       if (decl !== undefined && ts.isVariableDeclaration(decl)) {
         if (decl.initializer !== undefined && this.mayBeStale(decl.initializer)) result = true;
         else {
-          for (const write of this.writesIn(decl.getSourceFile()).get(symbol.name) ?? []) {
+          for (const write of this.writesIn(ts.getSourceFileOfNode(decl)).get(
+            ts.symbolName(symbol),
+          ) ?? []) {
             const assignment = write.parent;
             if (
               ts.isBinaryExpression(assignment) &&
@@ -480,7 +979,7 @@ export class NarrowingStability {
     if (cached !== undefined) return cached;
     let result = false;
     try {
-      const decl = this.lowerer.checker.valueDeclarationOf(symbol);
+      const decl = symbol.valueDeclaration;
       const mutableBinding =
         decl !== undefined &&
         ((ts.isVariableDeclaration(decl) &&
@@ -489,7 +988,7 @@ export class NarrowingStability {
           ts.isParameter(decl));
       if (decl && mutableBinding) {
         const home = flowBoundary(decl);
-        const writes = this.writesIn(decl.getSourceFile()).get(symbol.name) ?? [];
+        const writes = this.writesIn(ts.getSourceFileOfNode(decl)).get(ts.symbolName(symbol)) ?? [];
         for (const write of writes) {
           if (flowBoundary(write) === home) continue;
           if (this.lowerer.resolveValueSymbol(write) === symbol) {
@@ -510,6 +1009,10 @@ export class NarrowingStability {
     const found = new Map<string, ts.Identifier[]>();
     writes = found;
     this.identifierWrites.set(file, found);
+    // A declaration file holds no code that runs, so none of its writes
+    // happen. Its bindings (`console`, `JSON`) are read in most programs,
+    // and the walk would read every node of the file.
+    if (file.isDeclarationFile) return writes;
     const add = (target: ts.Node): void => {
       forEachWriteTarget(target, (t) => {
         if (!ts.isIdentifier(t)) return;
@@ -536,6 +1039,7 @@ export class NarrowingStability {
       wildcard: this.lowerer.dynamic,
       conversion: false,
       iteration: false,
+      dictionaryStores: false,
     };
     this.programFacts = facts;
     for (const file of this.files) {
@@ -556,7 +1060,7 @@ export class NarrowingStability {
           if (name === "toString" || name === "valueOf" || name === "toJSON")
             facts.conversion = true;
           if (ts.isComputedPropertyName(node.name)) {
-            const text = node.name.expression.getText();
+            const text = ts.getTextOfNode(node.name.expression);
             if (text.includes("toPrimitive")) facts.conversion = true;
             if (text.includes("iterator") || text.includes("asyncIterator")) facts.iteration = true;
           }
@@ -574,12 +1078,20 @@ export class NarrowingStability {
         if (target) {
           forEachWriteTarget(target, (t) => {
             if (ts.isIdentifier(t)) return;
+            // A computed key can replace any member of a dictionary, even
+            // when the scan cannot resolve which: the narrowing of a named
+            // member is no more stable than through a call.
+            if (ts.isElementAccessExpression(t) && accessName(t) === null) {
+              const receiver = this.lowerer.checker.getTypeAtLocation(t.expression);
+              if (hasStringIndexSignature(this.lowerer.checker, receiver))
+                facts.dictionaryStores = true;
+            }
             const name = accessName(t);
             if (name === null) {
               if (!this.isPlainContainerWrite(t)) facts.wildcard = true;
               return;
             }
-            if (isConstructorThisStore(t)) return;
+            if (this.constructorStoreIsIsolated(t)) return;
             facts.mutable.add(name);
           });
         }
@@ -713,6 +1225,16 @@ export class NarrowingStability {
       if (!CONVERTING_OPERATORS.has(node.operatorToken.kind)) return false;
       return !this.isPrimitive(node.left) || !this.isPrimitive(node.right);
     }
+    if (ts.isElementAccessExpression(node)) {
+      // A literal-key element read is the bracket spelling of a property
+      // read: it runs no code unless the program declares an accessor for
+      // the name (or reflective stores can define one).
+      const name = accessName(node);
+      if (name !== null) {
+        const program = this.program();
+        return program.wildcard || program.accessors.has(name);
+      }
+    }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const symbol = checker.getSymbolAtLocation(
         ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression,
@@ -724,21 +1246,22 @@ export class NarrowingStability {
       );
     }
     if (ts.isClassLikeDeclaration(node)) {
-      if (node.modifiers?.some((m) => m.kind === ts.SyntaxKind.Decorator)) return true;
-      for (const clause of node.heritageClauses ?? []) {
-        for (const heritage of clause.types) {
-          const e = heritage.expression;
-          if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return true;
+      if (node.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.Decorator)) return true;
+      for (const clause of node.heritageClauses?.nodes ?? []) {
+        for (const heritage of clause.types.nodes) {
+          const e = heritageElementTarget(heritage);
+          if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e) && !ts.isQualifiedName(e))
+            return true;
         }
       }
-      return node.members.some(
+      return node.members.nodes.some(
         (member) =>
           ts.isClassStaticBlockDeclaration(member) ||
           (member.name !== undefined && ts.isComputedPropertyName(member.name)) ||
-          member.modifiers?.some((m) => m.kind === ts.SyntaxKind.Decorator) === true ||
+          member.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.Decorator) === true ||
           (ts.isPropertyDeclaration(member) &&
             member.initializer !== undefined &&
-            member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) === true),
+            member.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) === true),
       );
     }
     return true;
@@ -747,16 +1270,28 @@ export class NarrowingStability {
   private isInertLibraryCall(call: ts.CallExpression): boolean {
     if (call.expression.kind === ts.SyntaxKind.SuperKeyword) return false;
     if (call.expression.kind === ts.SyntaxKind.ImportKeyword) return false;
-    if (!this.inertArguments(call.arguments)) return false;
-    const callee = skipOuter(call.expression);
+    const callee = withoutParenthesesTypeWrappers(call.expression);
+    // `Array.isArray(x)` only inspects the value's kind; a non-primitive
+    // argument is not a callback it could run.
+    if (ts.isPropertyAccessExpression(callee)) {
+      const receiver = withoutParenthesesTypeWrappers(callee.expression);
+      if (
+        callee.name.text === "isArray" &&
+        ts.isIdentifier(receiver) &&
+        receiver.text === "Array" &&
+        this.lowerer.isStdlibGlobal(receiver, "Array")
+      )
+        return true;
+    }
+    if (!this.inertArguments(call.arguments.nodes)) return false;
     if (ts.isIdentifier(callee)) {
       if (!INERT_GLOBAL_FUNCTIONS.has(callee.text)) return false;
       if (!this.lowerer.isStdlibGlobal(callee, callee.text)) return false;
-      return call.arguments.every((arg) => this.isPrimitive(arg));
+      return call.arguments.nodes.every((arg) => this.isPrimitive(arg));
     }
     if (!ts.isPropertyAccessExpression(callee)) return false;
     const method = callee.name.text;
-    const receiver = skipOuter(callee.expression);
+    const receiver = withoutParenthesesTypeWrappers(callee.expression);
     if (ts.isIdentifier(receiver)) {
       const members = INERT_NAMESPACE_MEMBERS.get(receiver.text);
       if (members !== undefined && this.lowerer.isStdlibGlobal(receiver, receiver.text))
@@ -770,16 +1305,16 @@ export class NarrowingStability {
     const symbol = type.getSymbol();
     return (
       symbol !== undefined &&
-      BUILTIN_COLLECTIONS.has(symbol.name) &&
+      BUILTIN_COLLECTIONS.has(ts.symbolName(symbol)) &&
       this.lowerer.isStdlibSymbol(symbol)
     );
   }
 
   private isInertConstruction(node: ts.NewExpression): boolean {
-    const callee = skipOuter(node.expression);
+    const callee = withoutParenthesesTypeWrappers(node.expression);
     if (!ts.isIdentifier(callee) || !INERT_CONSTRUCTORS.has(callee.text)) return false;
     if (!this.lowerer.isStdlibGlobal(callee, callee.text)) return false;
-    const args = node.arguments ?? [];
+    const args = node.arguments?.nodes ?? [];
     if (!this.inertArguments(args)) return false;
     return args.every((arg) => this.isPrimitive(arg) || this.isBuiltinIterable(arg));
   }
@@ -788,7 +1323,7 @@ export class NarrowingStability {
   private inertArguments(args: readonly ts.Expression[]): boolean {
     const checker = this.lowerer.checker;
     for (const arg of args) {
-      const e = skipOuter(arg);
+      const e = withoutParenthesesTypeWrappers(arg);
       if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return false;
       if (ts.isSpreadElement(e)) continue;
       if (
@@ -831,6 +1366,8 @@ interface ProgramFacts {
   conversion: boolean;
   /** The program defines generators or `Symbol.iterator` members. */
   iteration: boolean;
+  /** A keyed store can replace any member of an index-signature value. */
+  dictionaryStores: boolean;
 }
 
 /** A node and the source position at which its evaluation takes effect. */
@@ -858,6 +1395,7 @@ interface ReferenceChain {
 }
 
 export type WidePosition = "chain" | "member" | "test" | "context";
+
 
 const PRIMITIVE_FLAGS =
   ts.TypeFlags.StringLike |
@@ -963,11 +1501,64 @@ const INERT_CONSTRUCTORS = new Set([
   "Int16Array",
   "Uint32Array",
   "Int32Array",
+  "Float16Array",
   "Float32Array",
   "Float64Array",
   "BigInt64Array",
   "BigUint64Array",
 ]);
+
+/** One write of a variable: `at` is the declaration, the `=` assignment, or
+ * for any other write the identifier written. */
+interface BindingWrite {
+  at: ts.Node;
+  value: ts.Expression | null;
+  kind: "declared" | "assigned" | "unknown";
+  stale: boolean;
+}
+
+/** `undefined`, `null` or `void e`, through parentheses and assertions. */
+function spellsNothing(value: ts.Expression): boolean {
+  const e = withoutParenthesesTypeWrappers(value);
+  return (
+    e.kind === ts.SyntaxKind.NullKeyword ||
+    ts.isVoidExpression(e) ||
+    (ts.isIdentifier(e) && e.text === "undefined")
+  );
+}
+
+/** Whether `node` is `inner` or contains it. */
+function contains(node: ts.Node, inner: ts.Node): boolean {
+  for (let n: ts.Node | undefined = inner; n !== undefined; n = n.parent) {
+    if (n === node) return true;
+  }
+  return false;
+}
+
+/** Which of `undefined`, `null` and `void` a type includes. */
+function nothingFlags(type: ts.Type): number {
+  const nothing = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+  if (!type.isUnionType()) return type.flags & nothing;
+  let flags = 0;
+  for (const part of ts.constituentTypes(type)) flags |= part.flags & nothing;
+  return flags;
+}
+
+/** `undefined`, `null`, `void`, or a union of only those. */
+function isNothing(type: ts.Type): boolean {
+  const nothing = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+  if (type.flags & nothing) return true;
+  return type.isUnionType() && ts.constituentTypes(type).every((part) => part.flags & nothing);
+}
+
+/** The receiver whose type widenedType reads for `node`: a property read in
+ * a slot that accepts its declared type (an argument, a return, a typed
+ * binding or literal). Whole-program analyses batch these receivers. */
+export function widenedReceiver(node: ts.Node): ts.Expression | null {
+  return ts.isPropertyAccessExpression(node) && widePosition(node) === "context"
+    ? node.expression
+    : null;
+}
 
 /** Where a stale narrowed read can keep its declared representation: the
  * receiver of `?.`, an absence/type/truthiness test, or a slot whose
@@ -1019,7 +1610,7 @@ export function widePosition(node: ts.Expression): WidePosition | null {
   if (ts.isForStatement(parent) && parent.condition === child) return "test";
   if (
     (ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
-    parent.arguments?.some((arg) => arg === child)
+    parent.arguments?.nodes.some((arg) => arg === child)
   )
     return "context";
   // Only slots whose type IS the contextual type: an array or object
@@ -1057,7 +1648,7 @@ function enclosingArgument(
     parent = parent.parent;
   }
   if (!(ts.isCallExpression(parent) || ts.isNewExpression(parent))) return null;
-  const argument = parent.arguments?.find((arg) => arg === child);
+  const argument = parent.arguments?.nodes.find((arg) => arg === child);
   return argument ? { call: parent, argument } : null;
 }
 
@@ -1076,7 +1667,7 @@ function typedLiteral(
     if (!slot) return false;
     if (ts.isVariableDeclaration(slot)) return slot.initializer === literal && !!slot.type;
     if (ts.isCallExpression(slot) || ts.isNewExpression(slot))
-      return slot.arguments?.some((arg) => arg === literal) ?? false;
+      return slot.arguments?.nodes.some((arg) => arg === literal) ?? false;
     if (ts.isBinaryExpression(slot))
       return slot.operatorToken.kind === ts.SyntaxKind.EqualsToken && slot.right === literal;
     if (ts.isReturnStatement(slot)) {
@@ -1122,7 +1713,7 @@ function memberUse(
 function flowBoundary(node: ts.Node): ts.Node {
   let n: ts.Node | undefined = node.parent;
   while (n && !isFlowBoundary(n)) n = n.parent;
-  return n ?? node.getSourceFile();
+  return n ?? ts.getSourceFileOfNode(node);
 }
 
 function isFlowBoundary(node: ts.Node): boolean {
@@ -1132,20 +1723,6 @@ function isFlowBoundary(node: ts.Node): boolean {
     ts.isPropertyDeclaration(node) ||
     ts.isSourceFile(node)
   );
-}
-
-function skipOuter(node: ts.Expression): ts.Expression {
-  let e = node;
-  while (
-    ts.isParenthesizedExpression(e) ||
-    ts.isNonNullExpression(e) ||
-    ts.isAsExpression(e) ||
-    ts.isTypeAssertion(e) ||
-    ts.isSatisfiesExpression(e)
-  ) {
-    e = e.expression;
-  }
-  return e;
 }
 
 /** A member access's name when it is static (`o.p`, `o["p"]`, `o[0]`). */
@@ -1162,7 +1739,7 @@ function accessName(node: ts.Node): string | null {
 /** The normalized spelling TypeScript's reference matching would equate:
  * parentheses, non-null and type assertions erased, `o["p"]` as `o.p`. */
 function referenceKey(node: ts.Node): string | null {
-  const e = skipOuter(node as ts.Expression);
+  const e = withoutParenthesesTypeWrappers(node as ts.Expression);
   if (ts.isIdentifier(e)) return e.text;
   if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
   if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
@@ -1178,10 +1755,10 @@ function referenceChain(node: ts.Expression): ReferenceChain | null {
   const key = referenceKey(node);
   if (key === null) return null;
   const links: ReferenceChain["links"] = [];
-  let e = skipOuter(node);
+  let e = withoutParenthesesTypeWrappers(node);
   while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
     links.unshift({ name: accessName(e)!, node: e });
-    e = skipOuter(e.expression);
+    e = withoutParenthesesTypeWrappers(e.expression);
   }
   return { key, root: e, links };
 }
@@ -1191,23 +1768,6 @@ function memberName(name: ts.Node): string | null {
   if (ts.isNumericLiteral(name)) return String(Number(name.text));
   if (ts.isPrivateIdentifier(name)) return name.text;
   return null;
-}
-
-/** An identifier that reads or declares a binding (not a member name). */
-function isValueIdentifier(node: ts.Identifier): boolean {
-  const parent = node.parent;
-  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
-  if (
-    (ts.isPropertyAssignment(parent) ||
-      ts.isPropertyDeclaration(parent) ||
-      ts.isMethodDeclaration(parent) ||
-      ts.isPropertySignature(parent) ||
-      ts.isGetAccessorDeclaration(parent) ||
-      ts.isSetAccessorDeclaration(parent)) &&
-    parent.name === node
-  )
-    return false;
-  return true;
 }
 
 /** The store target expression of an assignment-like node. */
@@ -1234,19 +1794,19 @@ function writeTargetOf(node: ts.Node): ts.Node | null {
 
 /** Each stored-to reference in a target, through destructuring patterns. */
 function forEachWriteTarget(target: ts.Node, visit: (target: ts.Expression) => void): void {
-  const e = skipOuter(target as ts.Expression);
+  const e = withoutParenthesesTypeWrappers(target as ts.Expression);
   if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
     visit(e);
     return;
   }
   if (ts.isArrayLiteralExpression(e)) {
-    for (const element of e.elements) {
+    for (const element of e.elements.nodes) {
       forEachWriteTarget(ts.isSpreadElement(element) ? element.expression : element, visit);
     }
     return;
   }
   if (ts.isObjectLiteralExpression(e)) {
-    for (const property of e.properties) {
+    for (const property of e.properties.nodes) {
       if (ts.isPropertyAssignment(property)) forEachWriteTarget(property.initializer, visit);
       else if (ts.isShorthandPropertyAssignment(property) && ts.isIdentifier(property.name))
         visit(property.name);
@@ -1260,18 +1820,76 @@ function forEachWriteTarget(target: ts.Node, visit: (target: ts.Expression) => v
   }
 }
 
+/** Whether the constructor body hands `this` to code that outlives the
+ * write: an argument of a call or constructor, a return value, or the value
+ * stored anywhere other than a member of `this`. Receivers (`this.x`,
+ * `this["x"]`, `this.f()`) keep the instance inside the constructor. */
+function constructorLeaksThis(ctor: ts.Node): boolean {
+  let leaks = false;
+  ts.walkPreorder(ctor, (node) => {
+    if (leaks) return "skip";
+    if (node.kind !== ts.SyntaxKind.ThisKeyword) return undefined;
+    // A nested function that captures `this` can observe the instance
+    // through a callback handed to the constructor's callers.
+    let owner = node.parent;
+    while (
+      owner !== undefined &&
+      !ts.isArrowFunction(owner) &&
+      !ts.isFunctionExpression(owner) &&
+      !ts.isFunctionDeclaration(owner) &&
+      !ts.isMethodDeclaration(owner) &&
+      !ts.isGetAccessorDeclaration(owner) &&
+      !ts.isSetAccessorDeclaration(owner) &&
+      !ts.isConstructorDeclaration(owner)
+    )
+      owner = owner.parent;
+    if (owner !== ctor) {
+      leaks = true;
+      return "skip";
+    }
+    let child: ts.Node = node;
+    let parent = node.parent;
+    while (
+      parent !== undefined &&
+      (ts.isParenthesizedExpression(parent) ||
+        ts.isAsExpression(parent) ||
+        ts.isTypeAssertion(parent) ||
+        ts.isSatisfiesExpression(parent) ||
+        ts.isNonNullExpression(parent))
+    ) {
+      child = parent;
+      parent = parent.parent;
+    }
+    if (parent === undefined) {
+      leaks = true;
+      return "skip";
+    }
+    // The receiver of a member read/write or of a method call stays here.
+    if (
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+      parent.expression === child
+    )
+      return undefined;
+    if (ts.isCallExpression(parent) && parent.expression === child) return undefined;
+    leaks = true;
+    return "skip";
+  });
+  return leaks;
+}
+
 /** `this.p = ...` directly in a constructor body, before the object can
  * be observed by code that narrowed it. */
 function isConstructorThisStore(target: ts.Expression): boolean {
   if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
-  if (skipOuter(target.expression).kind !== ts.SyntaxKind.ThisKeyword) return false;
+  if (withoutParenthesesTypeWrappers(target.expression).kind !== ts.SyntaxKind.ThisKeyword)
+    return false;
   return ts.isConstructorDeclaration(flowBoundary(target));
 }
 
 /** `Object.assign(target, ...)` and similar reflective stores into an
  * existing object. */
 function reflectiveStore(call: ts.CallExpression): boolean {
-  const callee = skipOuter(call.expression);
+  const callee = withoutParenthesesTypeWrappers(call.expression);
   if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression)) return false;
   const owner = callee.expression.text;
   const method = callee.name.text;
@@ -1287,8 +1905,21 @@ function reflectiveStore(call: ts.CallExpression): boolean {
         method === "deleteProperty" ||
         method === "setPrototypeOf"));
   if (!reflective) return false;
-  const target = call.arguments[0];
-  return target === undefined || !ts.isObjectLiteralExpression(skipOuter(target));
+  const target = call.arguments.nodes[0];
+  return (
+    target === undefined || !ts.isObjectLiteralExpression(withoutParenthesesTypeWrappers(target))
+  );
+}
+
+/** Whether any arm of the type declares a string index signature: a
+ * computed key into such a container can name any member it holds. */
+function hasStringIndexSignature(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const parts = type.isUnionType() ? ts.constituentTypes(type) : [type];
+  return parts.some((part) =>
+    checker
+      .getIndexInfosOfType(part)
+      .some((info) => (info.keyType.flags & ts.TypeFlags.StringLike) !== 0),
+  );
 }
 
 function isPlainContainerType(checker: ts.TypeChecker, type: ts.Type): boolean {

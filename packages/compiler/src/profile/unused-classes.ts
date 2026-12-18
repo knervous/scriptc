@@ -16,11 +16,11 @@ const LEAST = 4096;
  * a constructor of its own among the functions: without one, nothing shows that no instance was made. */
 export function unusedClasses(file: string, text: string, functions: readonly RanFunction[]): UnusedClass[] {
   const out: UnusedClass[] = [];
-  for (const n of (parseSourceFile(file, text, /\.jsx$/.test(file) ? "jsx" : "js") as unknown as { statements: AnyNode[] }).statements) {
+  for (const n of (parseSourceFile(file, text, /\.jsx$/.test(file) ? "jsx" : "js") as unknown as { statements: { nodes: AnyNode[] } }).statements.nodes) {
     if (n.kind !== SyntaxKind.ClassDeclaration || !n["name"]) continue;
     const start = n.getStart(), bytes = n.end - start;
     if (bytes < LEAST) continue;
-    const own = (n["members"] as AnyNode[]).find((m) => m.kind === SyntaxKind.Constructor && m["body"]);
+    const own = (n["members"]["nodes"] as AnyNode[]).find((m) => m.kind === SyntaxKind.Constructor && m["body"]);
     const inside = functions.filter((f) => f.start >= start && f.start < n.end);
     if (!own || inside.some((f) => f.reached) || !inside.some((f) => f.start >= own.getStart() && f.start < own.end)) continue;
     out.push({ class: n["name"].getText(), bytes });

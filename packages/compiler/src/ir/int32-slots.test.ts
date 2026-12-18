@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { analyzeInt32Slots } from "./int32-slots.js";
+import { analyzeInt32Slots, dynamicFieldStores } from "./int32-slots.js";
 import {
   BOOL,
   DYN,
@@ -171,6 +171,49 @@ test("subclass writes share the base field and ++ disqualifies it", () => {
   expect(slots.reasons.get("field:Base\0y")).toMatch(/\+\+/);
 });
 
+test("a generic instantiation proves its own number fields, independently of another's", () => {
+  // The lowering erases a generic family to a field-less class and gives each
+  // instantiation every field its own class uses.
+  const instantiation: IrClassDef = {
+    ...cls("Box<hash>", ["count", "value"]),
+    base: "Box",
+    genericOf: "Box",
+  };
+  const erased = cls("Box", []);
+  const functions = [
+    fn(
+      "%Box<hash>.constructor",
+      [{ id: "this", type: obj("Box<hash>") }, { id: "v" }],
+      [
+        set(ref("this", obj("Box<hash>")), "Box<hash>", "value", bin("|", ref("v"), num(0))),
+        set(ref("this", obj("Box<hash>")), "Box<hash>", "count", num(1)),
+      ],
+    ),
+    fn("use", [], [stmt(newOf("Box<hash>", [num(4)]))]),
+  ];
+  const slots = analyzeInt32Slots(mod([erased, instantiation], functions));
+  expect(slots.isField("Box<hash>", "value")).toBe(true);
+  expect(slots.isField("Box<hash>", "count")).toBe(true);
+  expect(slots.family("Box<hash>", "count")).toBe("Box<hash>\0count");
+
+  // Another instantiation's fractional write drops only its own family.
+  const other: IrClassDef = {
+    ...cls("Box<text>", ["count", "value"]),
+    base: "Box",
+    genericOf: "Box",
+  };
+  const fractional = fn(
+    "%Box<text>.constructor",
+    [{ id: "this", type: obj("Box<text>") }],
+    [set(ref("this", obj("Box<text>")), "Box<text>", "count", num(0.5))],
+  );
+  const mixed = analyzeInt32Slots(mod([erased, instantiation, other], [...functions, fractional]));
+  expect(mixed.isField("Box<text>", "count")).toBe(false);
+  expect(mixed.reasons.get("field:Box<text>\0count")).toMatch(/not int32/);
+  expect(mixed.isField("Box<hash>", "count")).toBe(true);
+  expect(mixed.isField("Box<hash>", "value")).toBe(true);
+});
+
 test("results are proven per return and parameters of escaping functions stay unknown", () => {
   const functions = [
     fn("bits", [{ id: "n" }], [ret(bin("&", ref("n"), num(255)))], F64),
@@ -278,11 +321,15 @@ test("dynamic stores disqualify the field names they can reach", () => {
     "dyn.ownKeys",
     "dyn.hasOwn",
     "dyn.toString",
+    // TextEncoder.encode's argument conversion (undefined reads as "", every
+    // other value through ToString) builds a new string and stores nothing.
+    "text.encodeInput",
     "dyn.typeof",
     "insp.dyn",
     "insp.dynS",
     "insp.dynHidden",
     "dyn.objCreate",
+    "dyn.objCreateClass",
     "dyn.getPrototype",
     "dyn.nameClassPrototype",
     // Registering or removing a process event listener stores nothing either.
@@ -627,4 +674,54 @@ test("drops module globals with a write the fixpoint cannot prove", () => {
   const contract = globalModule(num(42), (l) => l);
   contract.contracts = { int32Locals: ["\0%g.e.state"] } as NonNullable<IrModule["contracts"]>;
   expect(analyzeInt32Slots(contract).hasGlobal("%g.e.state")).toBe(false);
+});
+
+test("proves a chained field store graph once per field", () => {
+  // Each layer stores the previous layer's field twice, so a proof that
+  // re-walked every store would take 2^layer visits. The empty-array base
+  // makes every layer a real array.
+  const chained = (layers: number, base: IrExpr): IrModule => {
+    const fields = Array.from({ length: layers + 1 }, (_, i) => `f${i}`);
+    const self = (): IrExpr => ref("this", obj("Chain"));
+    const ctor = fn(
+      "%Chain.constructor",
+      [{ id: "this", type: obj("Chain") }],
+      [set(self(), "Chain", "f0", base)],
+    );
+    const body: IrStmt[] = [];
+    for (let i = 1; i <= layers; i++) {
+      body.push(set(self(), "Chain", `f${i}`, get(self(), "Chain", `f${i - 1}`)));
+      body.push(set(self(), "Chain", `f${i}`, get(self(), "Chain", `f${i - 1}`)));
+    }
+    const init = fn("%Chain.init", [{ id: "this", type: obj("Chain") }], body);
+    const lengthWrite = fn(
+      "%use",
+      [],
+      [
+        stmt({
+          loc,
+          kind: "libCall",
+          fn: "dyn.arrayLengthSet",
+          // The write's receiver and value are checked-dynamic in the IR the
+          // lowering produces for a dyn-typed receiver.
+          args: [
+            { ...get(self(), "Chain", `f${layers}`), type: DYN } as IrExpr,
+            { loc, kind: "strLit", value: "length", type: STRING },
+            { ...num(3), type: DYN } as IrExpr,
+          ],
+          type: VOID,
+        } as IrExpr),
+      ],
+    );
+    return mod([cls("Chain", fields)], [ctor, init, lengthWrite]);
+  };
+  const arrayBase: IrExpr = { loc, kind: "dynArrLit", elems: [], type: DYN };
+  const proven = dynamicFieldStores(chained(30, arrayBase));
+  expect(proven.all).toBe(false);
+  // The receiver is proven a real array, so its length write is not a
+  // dynamic property store.
+  expect(proven.names.has("length")).toBe(false);
+  // A base that is not an array keeps the conservative answer.
+  const other = dynamicFieldStores(chained(30, num(0)));
+  expect(other.names.has("length")).toBe(true);
 });

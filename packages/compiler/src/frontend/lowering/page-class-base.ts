@@ -32,10 +32,11 @@ import { dynUndefinedExpr, nodeThrowExpr, varRef } from "../../ir/build.js";
 import { browserTarget, isPageOwnedDecl, nativeDyn } from "../browser-target.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import { newFnCtx } from "./function-context.js";
-import { bindingNeverReassigned } from "./lower-calls.js";
 import { lowerCompoundValueToTarget } from "./lower-exprs.js";
 import type { Lowerer } from "./lowerer.js";
 import { COMPOUND_ASSIGN_OPS } from "./surfaces.js";
+import { bindingNeverReassigned } from "../binding-writes.js";
+import { extendsElementOf } from "../heritage-elements.js";
 
 const pageBases = new WeakMap<ts.Node, boolean>();
 
@@ -57,14 +58,14 @@ function superMemberCall(n: ts.Node): boolean {
 /** The constructor's `super(...)` statement, when the constructor has the covered shape. */
 function superStatement(ctor: ts.ConstructorDeclaration | undefined): { index: number; call: ts.CallExpression } | null | undefined {
   if (!ctor) return undefined;
-  if (!ctor.body || ctor.parameters.some((p) => !ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer)) return null;
+  if (!ctor.body || ctor.parameters.nodes.some((p) => !ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer)) return null;
   let found: { index: number; call: ts.CallExpression } | null = null;
   let bad = false;
   const statements = ctor.body.statements;
-  statements.forEach((stmt, index) => {
+  statements.nodes.forEach((stmt, index) => {
     const e = ts.isExpressionStatement(stmt) ? strip(stmt.expression) : null;
     if (e && ts.isCallExpression(e) && e.expression.kind === ts.SyntaxKind.SuperKeyword) {
-      if (found || e.arguments.some(ts.isSpreadElement)) bad = true;
+      if (found || e.arguments.nodes.some(ts.isSpreadElement)) bad = true;
       found = { index, call: e };
     }
   });
@@ -77,13 +78,13 @@ function superStatement(ctor: ts.ConstructorDeclaration | undefined): { index: n
   const visit = (n: ts.Node, before: boolean, inArrow = false): boolean => {
     if (ts.isReturnStatement(n) && !inArrow) return false;
     if (n.kind === ts.SyntaxKind.SuperKeyword && !(ts.isCallExpression(n.parent) && n.parent.expression === n &&
-        ts.isExpressionStatement(n.parent.parent) && statements.indexOf(n.parent.parent) === at) && (before || !superMemberCall(n))) return false;
+        ts.isExpressionStatement(n.parent.parent) && statements.nodes.indexOf(n.parent.parent) === at) && (before || !superMemberCall(n))) return false;
     if (before && n.kind === ts.SyntaxKind.ThisKeyword) return false;
     if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || (ts.isClassDeclaration(n) || ts.isClassExpression(n))) return true;
     const arrow = inArrow || ts.isArrowFunction(n);
     return ts.forEachChild(n, (c) => visit(c, before, arrow) ? undefined : true) === undefined;
   };
-  for (let i = 0; i < statements.length; i++) if (!visit(statements[i]!, i < at)) return null;
+  for (let i = 0; i < statements.nodes.length; i++) if (!visit(statements.nodes[i]!, i < at)) return null;
   return found;
 }
 
@@ -123,7 +124,7 @@ function reachesBuiltinBase(lowerer: Lowerer, e: ts.Expression, depth = 0): bool
   if (depth > 8) return false;
   if (ts.isConditionalExpression(e)) return reachesBuiltinBase(lowerer, e.whenTrue, depth + 1) || reachesBuiltinBase(lowerer, e.whenFalse, depth + 1);
   if (ts.isClassExpression(e)) {
-    const heritage = e.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const heritage = extendsElementOf(e);
     return heritage !== undefined && reachesBuiltinBase(lowerer, heritage.expression, depth + 1);
   }
   if (!ts.isIdentifier(e)) return false;
@@ -143,7 +144,7 @@ function plainMethod(m: ts.ClassElement): m is ts.MethodDeclaration {
 
 /** An instance field with a private name (`#keys;`, `#count = 0;`): no modifiers or decorators. */
 function privateField(m: ts.ClassElement): m is ts.PropertyDeclaration & { name: ts.PrivateIdentifier } {
-  return ts.isPropertyDeclaration(m) && ts.isPrivateIdentifier(m.name) && !(m as { modifiers?: readonly ts.Node[] }).modifiers?.length &&
+  return ts.isPropertyDeclaration(m) && ts.isPrivateIdentifier(m.name) && !m.modifiers?.nodes.length &&
     !m.questionToken && !m.exclamationToken;
 }
 
@@ -181,7 +182,7 @@ function privateUseCovered(id: ts.PrivateIdentifier): boolean {
   const callee = ts.isCallExpression(up) && up.expression === top;
   // A parenthesized access is lowered only as a read.
   if (top !== p) return !target && !update && !callee;
-  if (callee) return !(up as ts.CallExpression).questionDotToken && !(up as ts.CallExpression).arguments.some(ts.isSpreadElement);
+  if (callee) return !(up as ts.CallExpression).questionDotToken && !(up as ts.CallExpression).arguments.nodes.some(ts.isSpreadElement);
   return true;
 }
 
@@ -196,7 +197,7 @@ function privateUsesCovered(decl: ts.ClassExpression, names: ReadonlySet<string>
     }
     ts.forEachChild(n, (c) => visit(c, nested || ts.isClassExpression(c) || ts.isClassDeclaration(c)));
   };
-  for (const m of decl.members) visit(m, false);
+  for (const m of decl.members.nodes) visit(m, false);
   return ok;
 }
 
@@ -207,13 +208,13 @@ export function isPageClassBase(lowerer: Lowerer, decl: ts.ClassLikeDeclaration,
   pageBases.set(decl, false); // a cycle answers no
   let answer = false;
   if (nativeDyn() && browserTarget() && ts.isClassExpression(decl) && isJsSourceFile(decl.getSourceFile()) &&
-      !decl.typeParameters && decl.members.every((m) => ts.isConstructorDeclaration(m) || plainMethod(m) || privateField(m)) &&
-      decl.members.filter(ts.isConstructorDeclaration).length <= 1) {
+      !decl.typeParameters && decl.members.nodes.every((m) => ts.isConstructorDeclaration(m) || plainMethod(m) || privateField(m)) &&
+      decl.members.nodes.filter(ts.isConstructorDeclaration).length <= 1) {
     let outside = true;
     for (let p: ts.Node | undefined = decl.parent; p !== undefined && !ts.isSourceFile(p); p = p.parent) if (ts.isFunctionLike(p) || ts.isClassDeclaration(p) || (ts.isClassExpression(p) && p !== decl)) outside = false;
-    const heritage = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-    const ctor = decl.members.find(ts.isConstructorDeclaration);
-    const fields = decl.members.filter(privateField);
+    const heritage = extendsElementOf(decl);
+    const ctor = decl.members.nodes.find(ts.isConstructorDeclaration);
+    const fields = decl.members.nodes.filter(privateField);
     const names = new Set(fields.map((f) => f.name.text));
     // Fields initialize after the constructor's super(...): a class with fields needs a constructor of its own.
     answer = outside && heritage !== undefined && !heritage.typeArguments && superStatement(ctor) !== null &&
@@ -228,10 +229,10 @@ export function isPageClassBase(lowerer: Lowerer, decl: ts.ClassLikeDeclaration,
  * its prototype. */
 export function lowerPageClassBase(lowerer: Lowerer, decl: ts.ClassExpression, name: string): IrExpr {
   const loc = locOf(decl);
-  const heritage = decl.heritageClauses!.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)!.types[0]!;
-  const methods = decl.members.filter(plainMethod);
-  const fields = decl.members.filter(privateField);
-  const ctor = decl.members.find(ts.isConstructorDeclaration);
+  const heritage = extendsElementOf(decl)!;
+  const methods = decl.members.nodes.filter(plainMethod);
+  const fields = decl.members.nodes.filter(privateField);
+  const ctor = decl.members.nodes.find(ts.isConstructorDeclaration);
   // Over Map or Set the runtime's builder makes real collections (js.builtinSubclass, js.builtinSuper): a program with no
   // such class links none of it.
   const builtin = reachesBuiltinBase(lowerer, heritage.expression);
@@ -312,12 +313,12 @@ function withPageSuper<T>(lowerer: Lowerer, baseId: string, builtin: boolean, lo
   const previous = lowerer.pageClassSuper;
   lowerer.pageClassSuper = (call, access) => {
     const loc = locOf(call);
-    if (call.arguments.some(ts.isSpreadElement)) lowerer.unsupported("SC1090", call, "spread arguments of a super method call in a class over a page constructor");
+    if (call.arguments.nodes.some(ts.isSpreadElement)) lowerer.unsupported("SC1090", call, "spread arguments of a super method call in a class over a page constructor");
     const local = lowerer.resolveThis();
     const self: IrExpr = local ? lowerer.coerceToExpected(varRef(local.id, local.type, loc), DYN) : { kind: "libCall", fn: "dyn.this", args: [], type: DYN, loc };
     return { kind: "libCall", fn: builtin ? "js.builtinSuper" : "js.pageSuper", type: DYN, loc, args: [varRef(baseId, DYN, loc), self,
       lowerer.coerceToExpected({ kind: "strLit", value: access.name.text, type: STRING, loc }, DYN),
-      { kind: "dynArrLit", elems: call.arguments.map((a) => lowerer.lowerExprExpecting(a, DYN)), type: DYN, loc }] };
+      { kind: "dynArrLit", elems: call.arguments.nodes.map((a) => lowerer.lowerExprExpecting(a, DYN)), type: DYN, loc }] };
   };
   try {
     return lower();
@@ -333,17 +334,17 @@ function lowerInit(lowerer: Lowerer, decl: ts.ClassExpression, ctor: ts.Construc
   const loc = locOf(ctor);
   const found = superStatement(ctor)!;
   const fnName = lowerer.qualify(decl.getSourceFile(), `%pageclass.${decl.getStart()}`);
-  const shapes = lowerer.paramShapes(ctor.parameters);
+  const shapes = lowerer.paramShapes(ctor.parameters.nodes);
   const fnCtx = newFnCtx(true, null, null, VOID);
   lowerer.fnStack.push(fnCtx);
   try {
     const superCall = lowerer.declareHiddenLocal("%superCall", DYN);
-    const { params, prologue } = lowerer.declareParams(ctor.parameters, shapes);
+    const { params, prologue } = lowerer.declareParams(ctor.parameters.nodes, shapes);
     const self = lowerer.declareThis(DYN);
     self.mutable = true; // bound by the super statement
     const statements = ctor.body!.statements;
-    const before = lowerer.lowerStmts(statements.slice(0, found.index));
-    const superArgs = found.call.arguments.map((a) => lowerer.lowerExprExpecting(a, DYN));
+    const before = lowerer.lowerStmts(statements.nodes.slice(0, found.index));
+    const superArgs = found.call.arguments.nodes.map((a) => lowerer.lowerExprExpecting(a, DYN));
     const bind: IrStmt = {
       kind: "assign", localId: self.id, loc: locOf(found.call),
       value: { kind: "dynCall", callee: varRef(superCall.id, DYN, loc), calleeName: "super", args: superArgs, type: DYN, loc: locOf(found.call) },
@@ -362,7 +363,7 @@ function lowerInit(lowerer: Lowerer, decl: ts.ClassExpression, ctor: ts.Construc
           { kind: "if", cond: weakHas(store, me(), at), then: [{ kind: "exprStmt", expr: nodeThrowExpr(1, "", `Cannot initialize ${field.name.text} twice on the same object`, VOID, at), loc: at }], else_: null, loc: at },
           { kind: "exprStmt", expr: weakCall(store, "set", [me(), varRef(v.id, DYN, at)], at), loc: at });
       }
-      return [...initialized, ...lowerer.lowerStmts(statements.slice(found.index + 1))];
+      return [...initialized, ...lowerer.lowerStmts(statements.nodes.slice(found.index + 1))];
     };
     const after = baseId ? withPageSuper(lowerer, baseId, builtin, rest) : rest();
     const body: IrStmt[] = [...prologue, { kind: "varDecl", localId: self.id, init: dynUndefinedExpr(loc), loc }, ...before, bind, ...after];
@@ -393,7 +394,7 @@ export function pagePrivateStore(lowerer: Lowerer, priv: ts.PrivateIdentifier): 
   if (lowerer.pageClassPrivates.size === 0) return null;
   for (let n: ts.Node | undefined = priv.parent; n; n = n.parent) {
     if (!ts.isClassDeclaration(n) && !ts.isClassExpression(n)) continue;
-    const declares = n.members.some((m) => m.name !== undefined && ts.isPrivateIdentifier(m.name) && m.name.text === priv.text);
+    const declares = n.members.nodes.some((m) => m.name !== undefined && ts.isPrivateIdentifier(m.name) && m.name.text === priv.text);
     if (!declares) continue;
     return lowerer.pageClassPrivates.get(n)?.get(priv.text) ?? null;
   }
@@ -503,7 +504,7 @@ export function lowerPagePrivateCall(lowerer: Lowerer, call: ts.CallExpression):
   const loc = locOf(call);
   const { stmts, o } = receiverLocal(lowerer, found.access, loc);
   const callee = brandChecked(found.store, found.access.name.text, o, "read", weakCall(found.store, "get", [o()], loc), DYN, loc);
-  const args = call.arguments.map((a) => lowerer.lowerExprExpecting(a, DYN));
+  const args = call.arguments.nodes.map((a) => lowerer.lowerExprExpecting(a, DYN));
   return { kind: "seqExpr", stmts, loc, type: DYN,
     result: { kind: "dynCall", callee, receiver: o(), calleeName: call.expression.getText(), args, type: DYN, loc } };
 }

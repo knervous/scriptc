@@ -45,10 +45,9 @@ test("the dispatchers and helpers the compiler generates are counted apart from 
   // Every own site is a place in the program's text, and none is at the entry's start.
   expect(sitesByFile(c)).toEqual([[file, c.own]]);
   expect(c.at.every((d) => d.start > 0)).toBe(true);
-  // The generated functions' sites are all counted as generated, wherever the functions are located: at the entry's
-  // start, or (an interned helper) at the first place that needed it.
+  // The generated functions' sites are all counted as generated, wherever the functions are located: since the rebase
+  // onto upstream, at the first place that needed them (the fork put shared helpers at the entry's 0-0 span).
   const generatedFns = mod.functions.filter((f) => /^%(dyn\.|iterator\.)/.test(f.name) && sitesIn(f) > 0);
-  expect(generatedFns.some((f) => f.loc.start === 0 && f.loc.end === 0 && f.loc.file === file)).toBe(true);
   expect(generatedFns.some((f) => programSite(f.loc))).toBe(true);
   expect(c.generated).toBeGreaterThanOrEqual(generatedFns.reduce((n, f) => n + sitesIn(f), 0));
   expect(dynamicText(c)).toBe(`${c.own} dynamic site${c.own === 1 ? "" : "s"} in its own code (and ${c.generated} in code the compiler generates)`);

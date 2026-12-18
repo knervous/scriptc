@@ -47,7 +47,7 @@ function withProof(run: (proof: SurelyKinds, fn: (name: string) => ts.FunctionDe
   try {
     const sf = program.getSourceFile(file)!;
     const fn = (name: string): ts.FunctionDeclaration => {
-      const found = sf.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name);
+      const found = sf.statements.nodes.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name);
       if (!found) throw new Error(`no function ${name}`);
       return found;
     };

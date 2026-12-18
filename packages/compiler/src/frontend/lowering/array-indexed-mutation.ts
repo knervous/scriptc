@@ -1,17 +1,59 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { BOOL, DYN, F64, NULL_T, type IrExpr, type IrStmt, type IrType, type SrcLoc, typeEquals } from "../../ir/ir.js";
 import { keyedHelperName } from "./stable-names.js";
-import { BOOL, DYN, F64, NULL_T, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
 import { numLit, varRef } from "../../ir/build.js";
 import { typeKey } from "../type-mapper.js";
 import type { Lowerer } from "./lowerer.js";
 import { arrayValueStore } from "./array-values.js";
+import { wasmGcLaneTarget } from "../browser-target.js";
 
-const add = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({ kind: "bin", op: "+", left, right, type: F64, loc });
-const sub = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({ kind: "bin", op: "-", left, right, type: F64, loc });
-const lt = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({ kind: "bin", op: "<", left, right, type: BOOL, loc });
-const eq = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({ kind: "bin", op: "===", left, right, type: BOOL, loc });
-const math = (fn: "min" | "max" | "trunc", args: IrExpr[], loc: SrcLoc): IrExpr => ({ kind: "libCall", fn: `math.${fn}`, args, type: F64, loc });
-const lengthOf = (arr: IrExpr, loc: SrcLoc): IrExpr => ({ kind: "arrIntrinsic", method: "length", receiver: arr, args: [], type: F64, loc });
+const add = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({
+  kind: "bin",
+  op: "+",
+  left,
+  right,
+  type: F64,
+  loc,
+});
+const sub = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({
+  kind: "bin",
+  op: "-",
+  left,
+  right,
+  type: F64,
+  loc,
+});
+const eq = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({
+  kind: "bin",
+  op: "===",
+  left,
+  right,
+  type: BOOL,
+  loc,
+});
+const lt = (left: IrExpr, right: IrExpr, loc: SrcLoc): IrExpr => ({
+  kind: "bin",
+  op: "<",
+  left,
+  right,
+  type: BOOL,
+  loc,
+});
+const math = (fn: "min" | "max" | "trunc", args: IrExpr[], loc: SrcLoc): IrExpr => ({
+  kind: "libCall",
+  fn: `math.${fn}`,
+  args,
+  type: F64,
+  loc,
+});
+const lengthOf = (arr: IrExpr, loc: SrcLoc): IrExpr => ({
+  kind: "arrIntrinsic",
+  method: "length",
+  receiver: arr,
+  args: [],
+  type: F64,
+  loc,
+});
 
 function relativeIndex(position: IrExpr, length: IrExpr, loc: SrcLoc): IrExpr {
   const integer: IrExpr = {
@@ -42,12 +84,56 @@ export function lowerArrayFill(
   arrType: IrType & { kind: "array" },
   loc: SrcLoc,
 ): IrExpr {
+  // The WasmGC lanes have no fill intrinsic over a typed array: they keep the lifted helper below.
+  if (
+    !wasmGcLaneTarget() &&
+    (writeUndefined ||
+      (value !== null && value.type.kind !== "nullT" && typeEquals(value.type, arrType.elem)))
+  ) {
+    if (writeUndefined && value !== null && value.kind !== "unitLit") {
+      // Evaluate a side-effectful undefined expression before both bounds.
+      const receiverLocal = lowerer.declareHiddenLocal("%fillReceiver", arrType);
+      return {
+        kind: "seqExpr",
+        stmts: [
+          { kind: "varDecl", localId: receiverLocal.id, init: receiver, loc },
+          { kind: "exprStmt", expr: value, loc },
+        ],
+        result: {
+          kind: "arrIntrinsic",
+          method: "fillUndefined",
+          receiver: varRef(receiverLocal.id, arrType, loc),
+          args: [start, end],
+          type: arrType,
+          loc,
+        },
+        type: arrType,
+        loc,
+      };
+    }
+    return {
+      kind: "arrIntrinsic",
+      method: writeUndefined ? "fillUndefined" : "fill",
+      receiver,
+      args: writeUndefined ? [start, end] : [value!, start, end],
+      type: arrType,
+      loc,
+    };
+  }
   const writeNull = value?.type.kind === "nullT";
   // Unit literals have no parameter ABI. Pass a numeric placeholder and
   // synthesize the unit inside the helper's correctly tagged store.
   const discardValue = writeUndefined || writeNull;
   const valueType = discardValue ? F64 : value!.type;
-  const key = "indexed:fill:" + typeKey(arrType.elem) + ":" + typeKey(valueType) + ":" + writeUndefined + ":" + writeNull;
+  const key =
+    "indexed:fill:" +
+    typeKey(arrType.elem) +
+    ":" +
+    typeKey(valueType) +
+    ":" +
+    writeUndefined +
+    ":" +
+    writeNull;
   let name = lowerer.arrHofHelpers.get(key);
   if (!name) {
     name = keyedHelperName(lowerer, "%arr.fill", key);
@@ -57,7 +143,18 @@ export function lowerArrayFill(
     const i = varRef("i.0", F64, loc);
     const body: IrStmt[] = writeUndefined
       ? [{ kind: "arraySetUndefined", arr: a, index: i, loc }]
-      : [arrayValueStore(lowerer, a, i, writeNull ? { kind: "unitLit", unit: "null", type: NULL_T, loc } : varRef("v.0", valueType, loc), arrType.elem, loc)];
+      : [
+          arrayValueStore(
+            lowerer,
+            a,
+            i,
+            writeNull
+              ? { kind: "unitLit", unit: "null", type: NULL_T, loc }
+              : varRef("v.0", valueType, loc),
+            arrType.elem,
+            loc,
+          ),
+        ];
     lowerer.liftedFns.push({
       name,
       params: [
@@ -79,8 +176,18 @@ export function lowerArrayFill(
       ],
       body: [
         { kind: "varDecl", localId: "n.0", init: lengthOf(a, loc), loc },
-        { kind: "varDecl", localId: "from.0", init: relativeIndex(varRef("start.0", F64, loc), n, loc), loc },
-        { kind: "varDecl", localId: "until.0", init: relativeIndex(varRef("end.0", F64, loc), n, loc), loc },
+        {
+          kind: "varDecl",
+          localId: "from.0",
+          init: relativeIndex(varRef("start.0", F64, loc), n, loc),
+          loc,
+        },
+        {
+          kind: "varDecl",
+          localId: "until.0",
+          init: relativeIndex(varRef("end.0", F64, loc), n, loc),
+          loc,
+        },
         {
           kind: "for",
           init: { kind: "varDecl", localId: "i.0", init: varRef("from.0", F64, loc), loc },
@@ -95,9 +202,23 @@ export function lowerArrayFill(
     });
   }
   const valueArg: IrExpr = discardValue
-    ? value === null || value.kind === "unitLit" ? numLit(0, loc)
-      : { kind: "seqExpr", stmts: [{ kind: "exprStmt", expr: value.type.kind === "void" ? value : lowerer.coerceToExpected(value, DYN), loc }], result: numLit(0, loc), type: F64, loc }
-    : value ?? numLit(0, loc);
+    ? value === null || value.kind === "unitLit"
+      ? numLit(0, loc)
+      : {
+          kind: "seqExpr",
+          // A call that returns undefined lowers as a void call: it evaluates for its effects.
+          stmts: [
+            {
+              kind: "exprStmt",
+              expr: value.type.kind === "void" ? value : lowerer.coerceToExpected(value, DYN),
+              loc,
+            },
+          ],
+          result: numLit(0, loc),
+          type: F64,
+          loc,
+        }
+    : (value ?? numLit(0, loc));
   return { kind: "call", callee: name, args: [receiver, valueArg, start, end], type: arrType, loc };
 }
 
@@ -110,6 +231,16 @@ export function lowerArrayCopyWithin(
   arrType: IrType & { kind: "array" },
   loc: SrcLoc,
 ): IrExpr {
+  // The WasmGC lanes have no copyWithin intrinsic over a typed array: they keep the lifted helper.
+  if (!wasmGcLaneTarget())
+    return {
+      kind: "arrIntrinsic",
+      method: "copyWithin",
+      receiver,
+      args: [target, start, end],
+      type: arrType,
+      loc,
+    };
   const key = "indexed:copyWithin:" + typeKey(arrType.elem);
   let name = lowerer.arrHofHelpers.get(key);
   if (!name) {

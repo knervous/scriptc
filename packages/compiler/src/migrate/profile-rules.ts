@@ -52,7 +52,7 @@ export function profileParamEdits(root: string, sites: readonly ObservedParam[],
     const byFn = new Map<AnyNode, { p: AnyNode; type: string }[]>();
     for (const s of list) {
       const fn = fns.get(`${s.start}:${s.end}`);
-      const p = (fn?.parameters as AnyNode[] | undefined)?.[s.index!];
+      const p = (fn?.parameters?.nodes as AnyNode[] | undefined)?.[s.index!];
       // A plain named parameter without a type of its own (a rest or destructured one, or `this`, is left as it is).
       if (!fn || !p || p.type || p.dotDotDotToken || p.name?.kind !== SyntaxKind.Identifier || p.name.getText() !== s.param) continue;
       const l = byFn.get(fn) ?? []; l.push({ p, type: TYPE_OF[s.type!]! }); byFn.set(fn, l);

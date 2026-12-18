@@ -180,10 +180,10 @@ export function rewriteCjsNamespaceImports(text: string, isCommonJs: (spec: stri
 /** Matches `require("./x.json")` (a relative JSON module). */
 const JSON_REQUIRE = /\brequire\(\s*(["'])(\.{1,2}\/[^"'\n]+\.json)\1\s*\)/g;
 
-/** A CommonJS source's requires of JSON files beside it, which a bundler answers with the document: each becomes the
- * document's text in place (an expression, as JSON is), read through `read`. A file that is missing or not JSON keeps
- * its require. Each require site gets its own copy of the data, where Node's cache shares one. Null when the source
- * has none. */
+/** A source's requires of JSON files beside it, which a bundler answers with the document: each becomes the document
+ * in place (an expression, as JSON is), read through `read`, on one line, so the lines after it keep their numbers. A
+ * file that is missing or not JSON keeps its require. Each require site gets its own copy of the data, where Node's
+ * cache shares one. Null when the source has none. */
 export function rewriteJsonRequires(path: string, text: string, read: (file: string) => string | null): string | null {
   if (!text.includes(".json")) return null;
   const dir = path.replace(/[\\/][^\\/]*$/, "");
@@ -191,12 +191,13 @@ export function rewriteJsonRequires(path: string, text: string, read: (file: str
     const file = normalizeJoin(dir, spec);
     const json = read(file);
     if (json === null) return whole;
+    let data: unknown;
     try {
-      JSON.parse(json);
+      data = JSON.parse(json);
     } catch {
       return whole;
     }
-    return `(${json.trim()})`;
+    return `(${JSON.stringify(data)})`;
   });
   return out === text ? null : out;
 }

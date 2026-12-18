@@ -16,13 +16,13 @@ const within = (node: ts.Node): ts.Node => ts.isParenthesizedExpression(node.par
 /** The constructor parameter a legacy decorator's call is for: `IClock(View, undefined, 0);` after the class, or
  * `IClock(this, undefined, 0)` in its static block (legacy-decorators.ts). */
 function decorated(checker: ts.TypeChecker, node: ts.Node): ts.ParameterDeclaration | undefined {
-  if (!ts.isCallExpression(node) || node.arguments.length !== 3 || !ts.isExpressionStatement(node.parent)) return undefined;
-  const [target, key, index] = node.arguments as unknown as [ts.Expression, ts.Expression, ts.Expression];
+  if (!ts.isCallExpression(node) || node.arguments.nodes.length !== 3 || !ts.isExpressionStatement(node.parent)) return undefined;
+  const [target, key, index] = node.arguments.nodes as readonly [ts.Expression, ts.Expression, ts.Expression];
   if (!ts.isNumericLiteral(index) || !ts.isIdentifier(key) || key.text !== "undefined") return undefined;
   const block = node.parent.parent?.parent, symbol = ts.isIdentifier(target) ? checker.getSymbolAtLocation(target) : undefined;
   const made: ts.Node | undefined = symbol ? checker.valueDeclarationOf(symbol) : block && ts.isClassStaticBlockDeclaration(block) ? block.parent : undefined;
   if (!made || !ts.isClassDeclaration(made) && !ts.isClassExpression(made)) return undefined;
-  for (const member of made.members) if (ts.isConstructorDeclaration(member) && member.body) return member.parameters[Number(index.text)];
+  for (const member of made.members.nodes) if (ts.isConstructorDeclaration(member) && member.body) return member.parameters.nodes[Number(index.text)];
   return undefined;
 }
 
@@ -38,7 +38,7 @@ export function proxiedInterfaces(files: readonly ts.SourceFile[], checker: ts.T
       if ((type.flags & ts.TypeFlags.TypeParameter) === 0) return undefined;
       proxied = true;
       const made = parameter && checker.declarationsOf(parameter)[0]?.parent;
-      if (made && ts.isFunctionLike(made)) for (const given of made.parameters) {
+      if (made && ts.isFunctionLike(made)) for (const given of made.parameters.nodes) {
         const key = given.type && checker.getTypeFromTypeNode(given.type), generic = key?.getSymbol();
         const at = key && (key.flags & ts.TypeFlags.Object) !== 0 ? checker.getTypeArguments(key as ts.TypeReference).findIndex((argument) => argument.getSymbol() === parameter) : -1;
         if (generic && at >= 0) keys.set(generic, at);
@@ -169,7 +169,7 @@ export function interfacesJavaScriptImplements(files: readonly ts.SourceFile[], 
     const signature = inner.get(node.expression.name.text);
     if (!signature) return undefined;
     const parameters = signature.getParameters();
-    node.arguments.forEach((argument, i) => { if (parameters[i] && made(argument)) given(checker.getTypeOfSymbol(parameters[i]!)); });
+    node.arguments.nodes.forEach((argument, i) => { if (parameters[i] && made(argument)) given(checker.getTypeOfSymbol(parameters[i]!)); });
     return undefined;
   });
   return found;
@@ -184,7 +184,7 @@ export function interfacesJavaScriptImplements(files: readonly ts.SourceFile[], 
 export function interfacesGivenMappedValues(files: readonly ts.SourceFile[], checker: ts.TypeChecker): Set<ts.Symbol> {
   const found = new Set<ts.Symbol>(), aliases = new Set<string>();
   const sources = files.filter((file) => !file.isDeclarationFile && !isJsSourceFile(file));
-  for (const file of sources) for (const statement of file.statements) {
+  for (const file of sources) for (const statement of file.statements.nodes) {
     if (!ts.isTypeAliasDeclaration(statement) || !ts.isMappedTypeNode(statement.type)) continue;
     const template = statement.type.type;
     if (template && !ts.isIndexedAccessTypeNode(template)) aliases.add(statement.name.text);
@@ -199,7 +199,7 @@ export function interfacesGivenMappedValues(files: readonly ts.SourceFile[], che
   const names = [...aliases];
   for (const file of sources) if (names.some((name) => file.text.includes(name))) ts.walkPreorder(file, (node) => {
     if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return undefined;
-    for (const argument of node.arguments ?? []) {
+    for (const argument of node.arguments?.nodes ?? []) {
       if (!ts.isIdentifier(argument) && !ts.isPropertyAccessExpression(argument)) continue;
       const alias = checker.getTypeAtLocation(argument).getAliasSymbol();
       if (!alias || !aliases.has(alias.name)) continue;

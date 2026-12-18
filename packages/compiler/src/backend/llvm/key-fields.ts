@@ -14,6 +14,7 @@ import { DYN, isRefCounted } from "../../ir/ir.js";
 import { BlockBuilder } from "./blocks.js";
 import { classFieldTableOf, numberedClass } from "./class-capsules.js";
 import { classFieldIndex, classStructSym, type LlClassMeta } from "./classes.js";
+import { llvmCommentText } from "./common.js";
 import { checkedConversionKey } from "./dyn.js";
 import { registerContentReplay } from "./emit-journal.js";
 import type { LlvmEmitterContext } from "./expr-context.js";
@@ -122,7 +123,7 @@ function keyedFieldOps(host: LlvmEmitterContext, meta: LlClassMeta, field: Field
   const define = (name: string, head: string, body: (B: BlockBuilder) => void): string => {
     const B = new BlockBuilder();
     body(B);
-    host.resolveThunkDefs.push(`define internal ptr @${sym}_${name}(${head}) unnamed_addr ${FN_ATTRS} { ; a field's ${name}`, B.render(), `}`, ``);
+    host.resolveThunkDefs.push(`define internal ptr @${sym}_${name}(${head}) unnamed_addr ${FN_ATTRS} { ; a field's ${llvmCommentText(name)}`, B.render(), `}`, ``);
     return `@${sym}_${name}`;
   };
   const nullable = layout === "nullable" ? host.nullableFields.get(meta.def.name, field.name)! : null;

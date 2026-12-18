@@ -34,9 +34,9 @@ function declaresIt(declaration: ts.SignatureDeclaration): boolean {
   const { type, typeParameters } = declaration;
   if (!type || !typeParameters || !ts.isTypeReferenceNode(type) || !ts.isIdentifier(type.typeName) || type.typeArguments) return false;
   const name = type.typeName.text;
-  if (!typeParameters.some((parameter) => parameter.name.text === name)) return false;
+  if (!typeParameters.nodes.some((parameter) => parameter.name.text === name)) return false;
   let mentioned = false;
-  for (const parameter of declaration.parameters) ts.walkPreorder(parameter, (node) => {
+  for (const parameter of declaration.parameters.nodes) ts.walkPreorder(parameter, (node) => {
     mentioned ||= ts.isIdentifier(node) && node.text === name && ts.isTypeReferenceNode(node.parent);
     return undefined;
   });
@@ -56,7 +56,7 @@ export function isAssertingCall(lowerer: Lowerer, expr: ts.Node): expr is ts.Cal
 /** `accept(kind: Kind, value: true): string;` over `accept(kind: Kind, value?: boolean): boolean | string { ... return false; }`:
  * an overload that leaves out the false, null or undefined its implementation answers with. */
 function hidesNothing(checker: ts.TypeChecker, overload: ts.SignatureDeclaration): boolean {
-  if ((overload as ts.FunctionDeclaration).body || !overload.name || !(ts.isFunctionDeclaration(overload) || ts.isMethodDeclaration(overload)) || overload.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) return false;
+  if ((overload as ts.FunctionDeclaration).body || !overload.name || !(ts.isFunctionDeclaration(overload) || ts.isMethodDeclaration(overload)) || overload.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) return false;
   const symbol = checker.getSymbolAtLocation(overload.name), body = symbol && checker.declarationsOf(symbol).find((d) => (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && d.body !== undefined);
   const own = checker.getSignatureFromDeclaration(overload as ts.MethodDeclaration), whole = body && checker.getSignatureFromDeclaration(body as ts.MethodDeclaration);
   if (!own || !whole) return false;

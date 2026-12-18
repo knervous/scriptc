@@ -34,7 +34,7 @@ import { bodyReadsArguments } from "../arguments-usage.js";
 import { withRootedProof, type ScalarKind } from "./js-speculative-types.js";
 import { BOOL, DYN, STRING, typeKey, type IrExpr, type IrFunction, type IrStmt, type IrType } from "../../ir/ir.js";
 import { PoisonError, type Lowerer } from "./lowerer.js";
-import type { ParamShape } from "./lower-calls.js";
+import type { ParamShape } from "./call-signatures.js";
 import { transformStmtList } from "../../ir/traverse.js";
 
 export const TYPED_CLONE_SUFFIX = "%t";
@@ -125,18 +125,18 @@ function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclar
   if (!isJsSourceFile(sf) || !decl.body || !decl.name || decl.typeParameters || decl.asteriskToken) return null;
   // A method: an instance method of a class declaration, whose receiver both versions take as their first parameter.
   const method = ts.isMethodDeclaration(decl);
-  if (method && (!ts.isClassDeclaration(decl.parent) || decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ||
+  if (method && (!ts.isClassDeclaration(decl.parent) || decl.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ||
       !ts.isIdentifier(decl.name))) return null;
-  if (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return null;
-  if (decl.parameters.length === 0) return null;
-  for (const p of decl.parameters) if (!ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer || p.questionToken) return null;
+  if (decl.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return null;
+  if (decl.parameters.nodes.length === 0) return null;
+  for (const p of decl.parameters.nodes) if (!ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer || p.questionToken) return null;
   if (bodyReadsArguments(decl)) return null;
   // The span's own text: a suppression comment hides a diagnostic the rule would count.
   const start = decl.getStart(sf), end = decl.getEnd();
   if (/@ts-(?:ignore|expect-error)\b/.test(sf.text.slice(decl.getFullStart(), end))) return null;
   // Shape: no `this`, no nested function or class, bounded size.
   let nodes = 0, shapeOk = true;
-  const params = new Set(decl.parameters.map((p) => lowerer.checker.getSymbolAtLocation(p.name)));
+  const params = new Set(decl.parameters.nodes.map((p) => lowerer.checker.getSymbolAtLocation(p.name)));
   const written = new Set<ts.Symbol | undefined>();
   const note = (target: ts.Node): void => {
     if (ts.isIdentifier(target)) { const s = lowerer.checker.getSymbolAtLocation(target); if (params.has(s)) written.add(s); return; }
@@ -160,7 +160,7 @@ function planOf(lowerer: Lowerer, decl: ts.FunctionDeclaration | ts.MethodDeclar
   const starts = diagnosticStarts(lowerer.program, sf);
   if (starts === null || starts.some((pos) => pos >= start && pos < end)) return null;
   const out = new Map<ts.ParameterDeclaration, TrustedKind>();
-  for (const p of decl.parameters) {
+  for (const p of decl.parameters.nodes) {
     if (!p.type) continue; // no JSDoc type (tsgo reparses a @param type into the parameter's type)
     const sym = lowerer.checker.getSymbolAtLocation(p.name);
     if (!sym || written.has(sym)) continue;
@@ -239,8 +239,12 @@ export function addTypedClone(lowerer: Lowerer, decl: ts.FunctionDeclaration | t
   let clone: IrFunction | null = null;
   try {
     clone = withTypedPass(lowerer, plan, () => {
-      const params = lowerer.paramShapes(decl.parameters);
-      const returnType = lowerer.declaredReturnType(decl, decl.name ?? decl);
+      const params = lowerer.paramShapes(decl.parameters.nodes);
+      // An untyped return (`any`, the page value) that F answers as a checked
+      // value (a JavaScript method returning a widened field: F's return is
+      // dyn) is the clone's too, so the clone answers what F answers.
+      const declared = lowerer.declaredReturnType(decl, decl.name ?? decl);
+      const returnType = declared.kind === "jsval" && fn.returnType.kind === "dyn" ? DYN : declared;
       if (lowerer.diags.length > diagsBefore) return null;
       return lowerTyped(params, returnType);
     });
@@ -253,8 +257,8 @@ export function addTypedClone(lowerer: Lowerer, decl: ts.FunctionDeclaration | t
   lowerer.runtimeFences.length = fencesBefore;
   if (!clone || !clean) return;
   const offset = receiver ? 1 : 0;
-  const trustedAt = decl.parameters.flatMap((p, i) => plan.has(p) ? [i + offset] : []);
-  const kinds = trustedAt.map((i) => plan.get(decl.parameters[i - offset]!)!);
+  const trustedAt = decl.parameters.nodes.flatMap((p, i) => plan.has(p) ? [i + offset] : []);
+  const kinds = trustedAt.map((i) => plan.get(decl.parameters.nodes[i - offset]!)!);
   if (!typedCloneFits(fn, clone, trustedAt, kinds)) return;
   delete (clone as { ownsPrototype?: unknown }).ownsPrototype;
   if (fn.sourceName !== undefined) clone.sourceName = fn.sourceName;

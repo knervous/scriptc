@@ -85,13 +85,13 @@ export function copyRefusal(file: string, text: string): string | null {
   let esm = false;
   // A top-level `let` or `var` is the module's own state: no importer can assign it, and the copy, which must
   // type-check, holds it as the module did.
-  for (const s of sf["statements"] as AnyNode[])
+  for (const s of sf["statements"]["nodes"] as AnyNode[])
     if (s.kind === SyntaxKind.ImportDeclaration || s.kind === SyntaxKind.ExportDeclaration || s.kind === SyntaxKind.ExportAssignment || exported(s)) esm = true;
   return esm ? null : "it is not an ES module";
 }
 
 function exported(n: AnyNode): boolean {
-  return (n["modifiers"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.ExportKeyword) === true;
+  return (n["modifiers"]?.["nodes"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.ExportKeyword) === true;
 }
 
 interface Fn { node: AnyNode; name: string | null; exported: boolean; internal: boolean }
@@ -178,7 +178,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
   const entities: Entity[] = [];
   const paramAt = (f: Fn | undefined, index: number | undefined, name: string | undefined): AnyNode | null => {
     if (f?.node.kind === SyntaxKind.ArrowFunction && text[f.node.getStart()] !== "(") return null;
-    const p = (f?.node["parameters"] as AnyNode[] | undefined)?.[index ?? -1];
+    const p = (f?.node["parameters"]?.["nodes"] as AnyNode[] | undefined)?.[index ?? -1];
     return p && !p["type"] && !p["dotDotDotToken"] && p["name"]?.kind === SyntaxKind.Identifier && p["name"].getText() === name ? p : null;
   };
   for (const s of sites) {
@@ -200,7 +200,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
   }
   for (const [f, types] of results) {
     const type = types[0];
-    const plain = !f.node["type"] && !f.node["asteriskToken"] && !(f.node["modifiers"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.AsyncKeyword);
+    const plain = !f.node["type"] && !f.node["asteriskToken"] && !(f.node["modifiers"]?.["nodes"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.AsyncKeyword);
     if (type && plain && types.every((x) => x === type) && (f.node.kind !== SyntaxKind.ArrowFunction || text[f.node.getStart()] === "("))
       entities.push({ kind: "result", fn: f, type, from: "the run saw nothing else" });
   }
@@ -228,7 +228,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
   for (const [id, d] of declOf) {
     const lit = d["initializer"] as AnyNode | undefined;
     if (typedLocals.has(d) || d["type"] || lit?.kind !== SyntaxKind.ObjectLiteralExpression || inLoopHead(d)) continue;
-    const props = lit["properties"] as AnyNode[];
+    const props = lit["properties"]["nodes"] as AnyNode[];
     if (props.length === 0 || !props.every((p) => (p.kind === SyntaxKind.PropertyAssignment || p.kind === SyntaxKind.ShorthandPropertyAssignment) && p["name"]?.kind === SyntaxKind.Identifier)) continue;
     const fields = props.map((p) => {
       const value = (p.kind === SyntaxKind.PropertyAssignment ? p["initializer"] : p["name"]) as AnyNode;
@@ -254,7 +254,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
     for (const r of usesIn(id.getText(), f.node)) {
       const call = r.parent;
       if (!within(r, f.node) || call?.kind !== SyntaxKind.CallExpression || call["expression"]?.kind !== SyntaxKind.Identifier) continue;
-      const at = (call["arguments"] as AnyNode[]).indexOf(r), t = handedTo.get(`${call["expression"].getText()}#${at}`);
+      const at = (call["arguments"]["nodes"] as AnyNode[]).indexOf(r), t = handedTo.get(`${call["expression"].getText()}#${at}`);
       if (at >= 0 && t) { into.add(t); to.push(`'${call["expression"].getText()}'`); }
     }
     if (into.size === 1) entities.push({ kind: "local", fn: f, d, name: id.getText(), type: [...into][0]!, from: `it is handed to ${[...new Set(to)].join(" and ")} as ${[...into][0]}` });
@@ -297,11 +297,11 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
         if ((q?.kind === SyntaxKind.CallExpression || q?.kind === SyntaxKind.NewExpression) && READERS.test(q["expression"].getText())) return null;
         return "spread into a call";
       }
-      if ((p.kind === SyntaxKind.CallExpression || p.kind === SyntaxKind.NewExpression) && (p["arguments"] as AnyNode[] | undefined)?.includes(e)) {
-        const target = p["expression"] as AnyNode, at = (p["arguments"] as AnyNode[]).indexOf(e);
+      if ((p.kind === SyntaxKind.CallExpression || p.kind === SyntaxKind.NewExpression) && (p["arguments"]?.["nodes"] as AnyNode[] | undefined)?.includes(e)) {
+        const target = p["expression"] as AnyNode, at = (p["arguments"]["nodes"] as AnyNode[]).indexOf(e);
         if (p.kind === SyntaxKind.NewExpression ? TYPED_ARRAYS.test(target.getText()) : READERS.test(target.getText())) return null;
         const g = target.kind === SyntaxKind.Identifier ? callee(target.getText(), p) : undefined;
-        if (g && listOf("param", g, (g.node["parameters"] as AnyNode[])[at]?.["name"]?.getText(), at)?.type === type) return null;
+        if (g && listOf("param", g, (g.node["parameters"]["nodes"] as AnyNode[])[at]?.["name"]?.getText(), at)?.type === type) return null;
         return `passed to '${target.getText().slice(0, 40)}'`;
       }
       if ((p.kind === SyntaxKind.ReturnStatement && p["expression"] === e) || (p.kind === SyntaxKind.ArrowFunction && p["body"] === e)) {
@@ -340,7 +340,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
         if (e.fn.internal) for (const r of usesIn(e.fn.name!, scopeOf(e.fn))) {
           const call = r.parent;
           if (call?.kind !== SyntaxKind.CallExpression || call["expression"] !== r) continue;
-          const arg = (call["arguments"] as AnyNode[])[e.index];
+          const arg = (call["arguments"]["nodes"] as AnyNode[])[e.index];
           if (!listsAcross && arg && !made(arg, innermost(call.getStart(), call.end), e.type)) return `a call passes '${arg.getText().slice(0, 40)}', a list the module did not make`;
         }
       } else if (!listsAcross && !made(e.d["initializer"], e.fn, e.type)) return "it holds a list the module did not make";
@@ -360,7 +360,7 @@ export function copyEdits(file: string, text: string, sites: readonly CopySite[]
   for (const e of [...scalars, ...lists]) {
     const fn = fnName(e.fn);
     if (e.kind === "result") {
-      const ps = e.fn.node["parameters"] as AnyNode[];
+      const ps = e.fn.node["parameters"]["nodes"] as AnyNode[];
       const open = ps.length ? ps[ps.length - 1]!.end : text.indexOf("(", e.fn.node["name"]?.end ?? e.fn.node.getStart()) + 1;
       const at = text.indexOf(")", open) + 1;
       if (at <= 0) continue;
@@ -656,7 +656,7 @@ function copyShape(file: string, text: string, sites: readonly CopySite[], files
   // after the module's last import, or above its first statement (and the comment that goes with it) with a blank line.
   const importEdits: MigrationEdit[] = [];
   if (imports.length) {
-    const statements = sf["statements"] as AnyNode[];
+    const statements = sf["statements"]["nodes"] as AnyNode[];
     const last = statements.filter((st) => st.kind === SyntaxKind.ImportDeclaration).pop();
     const first = statements[0];
     let at = last ? last.end : first ? first.getStart() : text.length;
@@ -706,7 +706,7 @@ function copyShape(file: string, text: string, sites: readonly CopySite[], files
     else if (s.type && (SCALAR[s.type] || LIST[s.type])) typedAt.set(f, (typedAt.get(f) ?? new Set()).add(s.index));
   }
   for (const [f, at] of omitted) {
-    const params = f["parameters"] as AnyNode[], first = Math.min(...at);
+    const params = f["parameters"]["nodes"] as AnyNode[], first = Math.min(...at);
     const rest = params.slice(first);
     if (rest.some((p, k) => typedAt.get(f)?.has(first + k) || p["name"]?.kind !== SyntaxKind.Identifier || p["initializer"] || p["questionToken"] || p["dotDotDotToken"] || p["type"])) continue;
     if (edits.some((e) => e.start < (f["body"] as AnyNode | undefined ?? f).getStart() && f.getStart() < e.end && e.rule === "arguments-rest")) continue;
@@ -752,23 +752,23 @@ function fieldTypes(copy: string, text: string, typed: readonly MigrationEdit[],
   walkPreorder(sf as never, (node) => {
     const cls = node as unknown as AnyNode;
     if (cls.kind !== SyntaxKind.ClassDeclaration) return undefined;
-    const members = cls["members"] as AnyNode[];
+    const members = cls["members"]["nodes"] as AnyNode[];
     // The fields the class writing declared (`declare f: any`, or `f!: any` where the constructor assigns them first).
-    const declared = members.filter((m) => m.kind === SyntaxKind.PropertyDeclaration && !m["initializer"] && ((m["modifiers"] as AnyNode[] | undefined)?.some((x) => x.kind === SyntaxKind.DeclareKeyword) || (m["postfixToken"] as AnyNode | undefined)?.kind === SyntaxKind.ExclamationToken) &&
+    const declared = members.filter((m) => m.kind === SyntaxKind.PropertyDeclaration && !m["initializer"] && ((m["modifiers"]?.["nodes"] as AnyNode[] | undefined)?.some((x) => x.kind === SyntaxKind.DeclareKeyword) || (m["postfixToken"] as AnyNode | undefined)?.kind === SyntaxKind.ExclamationToken) &&
       (m["type"] as AnyNode | undefined)?.getText() === "any");
     if (declared.length === 0) return "skip";
     const seen = new Map<string, Set<string>>(), merged = new Map<string, string>();
     const see = (field: string, type: string) => seen.set(field, (seen.get(field) ?? new Set()).add(type));
     for (const m of members) {
       if (m.kind !== SyntaxKind.Constructor && m.kind !== SyntaxKind.MethodDeclaration) continue;
-      const params = new Map((m["parameters"] as AnyNode[]).filter((p) => p["name"]?.kind === SyntaxKind.Identifier).map((p) => [(p["name"] as AnyNode).getText(), p]));
+      const params = new Map((m["parameters"]["nodes"] as AnyNode[]).filter((p) => p["name"]?.kind === SyntaxKind.Identifier).map((p) => [(p["name"] as AnyNode).getText(), p]));
       walkPreorder((m["body"] ?? m) as never, (inner) => {
         const n = inner as unknown as AnyNode;
         if (n.kind === SyntaxKind.FunctionExpression || n.kind === SyntaxKind.FunctionDeclaration || n.kind === SyntaxKind.ClassDeclaration || n.kind === SyntaxKind.ClassExpression) return "skip";
         // `this.f.push(v)`: a list of what v is (a local the copy types).
         if (n.kind === SyntaxKind.CallExpression && n["expression"]?.kind === SyntaxKind.PropertyAccessExpression && (n["expression"]["name"] as AnyNode).getText() === "push"
             && n["expression"]["expression"]?.kind === SyntaxKind.PropertyAccessExpression && n["expression"]["expression"]["expression"]?.kind === SyntaxKind.ThisKeyword) {
-          const field = (n["expression"]["expression"]["name"] as AnyNode).getText(), args = n["arguments"] as AnyNode[];
+          const field = (n["expression"]["expression"]["name"] as AnyNode).getText(), args = n["arguments"]["nodes"] as AnyNode[];
           const t = args.length === 1 && args[0]!.kind === SyntaxKind.Identifier ? localType(m, args[0]!.getText()) : null;
           see(field, t ? `${t.includes("|") ? `(${t})` : t}[]` : "?");
           return undefined;
@@ -835,8 +835,8 @@ function valueType(v: AnyNode, params: ReadonlyMap<string, AnyNode>, paramType: 
     case SyntaxKind.NumericLiteral: return "number";
     case SyntaxKind.StringLiteral: case SyntaxKind.NoSubstitutionTemplateLiteral: case SyntaxKind.TemplateExpression: return "string";
     case SyntaxKind.TrueKeyword: case SyntaxKind.FalseKeyword: return "boolean";
-    case SyntaxKind.ArrayLiteralExpression: return (v["elements"] as AnyNode[]).length === 0 ? "any[]" : "?";
-    case SyntaxKind.ObjectLiteralExpression: return (v["properties"] as AnyNode[]).length === 0 ? "Record<string, any>" : "?";
+    case SyntaxKind.ArrayLiteralExpression: return (v["elements"]["nodes"] as AnyNode[]).length === 0 ? "any[]" : "?";
+    case SyntaxKind.ObjectLiteralExpression: return (v["properties"]["nodes"] as AnyNode[]).length === 0 ? "Record<string, any>" : "?";
     case SyntaxKind.PrefixUnaryExpression: return v["operator"] === SyntaxKind.MinusToken && (v["operand"] as AnyNode).kind === SyntaxKind.NumericLiteral ? "number" : "?";
     case SyntaxKind.Identifier: { const p = params.get(v.getText()); return p ? paramType(p) ?? "?" : "?"; }
     case SyntaxKind.BinaryExpression: {
@@ -853,16 +853,16 @@ function valueType(v: AnyNode, params: ReadonlyMap<string, AnyNode>, paramType: 
 function mergedType(v: AnyNode, mergeOf: (call: AnyNode) => string | null): { type: string; by: string } | null {
   while (v.kind === SyntaxKind.ParenthesizedExpression) v = v["expression"];
   if (v.kind !== SyntaxKind.CallExpression) return null;
-  const callee = v["expression"] as AnyNode, args = v["arguments"] as AnyNode[];
+  const callee = v["expression"] as AnyNode, args = v["arguments"]["nodes"] as AnyNode[];
   const by = callee.getText() === "Object.assign" ? "Object.assign" : mergeOf(v);
-  if (!by || args.length < 2 || args[0]!.kind !== SyntaxKind.ObjectLiteralExpression || (args[0]!["properties"] as AnyNode[]).length) return null;
+  if (!by || args.length < 2 || args[0]!.kind !== SyntaxKind.ObjectLiteralExpression || (args[0]!["properties"]["nodes"] as AnyNode[]).length) return null;
   const keys = new Map<string, string>();
   let literal = false;
   for (const a of args.slice(1)) {
     if (a.kind === SyntaxKind.SpreadElement) return null;
     if (a.kind !== SyntaxKind.ObjectLiteralExpression) continue;
     literal = true;
-    for (const p of a["properties"] as AnyNode[]) {
+    for (const p of a["properties"]["nodes"] as AnyNode[]) {
       const name = p["name"] as AnyNode | undefined;
       if (p.kind !== SyntaxKind.PropertyAssignment || (name?.kind !== SyntaxKind.Identifier && name?.kind !== SyntaxKind.StringLiteral)) return null;
       const t = valueType(p["initializer"] as AnyNode, new Map(), () => null);
@@ -881,11 +881,11 @@ export function mergeFunctions(files: ReadonlyMap<string, string>): Map<string, 
   const out = new Map<string, Set<string>>();
   for (const [file, text] of files) {
     if (!/\.[cm]?js$/.test(file) || !/\bfor\s*\(/.test(text)) continue;
-    const sf = parseSourceFile(file, text, "js") as unknown as AnyNode, statements = sf["statements"] as AnyNode[];
+    const sf = parseSourceFile(file, text, "js") as unknown as AnyNode, statements = sf["statements"]["nodes"] as AnyNode[];
     const merges = new Set<string>();
     for (const f of statements) {
-      if (f.kind !== SyntaxKind.FunctionDeclaration || !f["name"] || !f["body"] || (f["parameters"] as AnyNode[])[0]?.["name"]?.kind !== SyntaxKind.Identifier) continue;
-      const target = ((f["parameters"] as AnyNode[])[0]!["name"] as AnyNode).getText();
+      if (f.kind !== SyntaxKind.FunctionDeclaration || !f["name"] || !f["body"] || (f["parameters"]["nodes"] as AnyNode[])[0]?.["name"]?.kind !== SyntaxKind.Identifier) continue;
+      const target = ((f["parameters"]["nodes"] as AnyNode[])[0]!["name"] as AnyNode).getText();
       let returns = 0, others = 0, copies = 0;
       walkPreorder(f["body"] as never, (node) => {
         const n = node as unknown as AnyNode;
@@ -900,7 +900,7 @@ export function mergeFunctions(files: ReadonlyMap<string, string>): Map<string, 
           for (let up = n.parent; up && up !== f; up = up.parent) {
             if (up.kind !== SyntaxKind.ForInStatement || (up["expression"] as AnyNode).getText() !== source) continue;
             const init = up["initializer"] as AnyNode;
-            const declared = init.kind === SyntaxKind.VariableDeclarationList ? ((init["declarations"] as AnyNode[])[0]?.["name"] as AnyNode | undefined)?.getText() : init.getText();
+            const declared = init.kind === SyntaxKind.VariableDeclarationList ? ((init["declarations"]["nodes"] as AnyNode[])[0]?.["name"] as AnyNode | undefined)?.getText() : init.getText();
             if (declared === key) { copies++; break; }
           }
         }
@@ -912,10 +912,10 @@ export function mergeFunctions(files: ReadonlyMap<string, string>): Map<string, 
     // The names the module exports them by.
     const names = new Set<string>();
     for (const t of statements) {
-      if (t.kind === SyntaxKind.FunctionDeclaration && merges.has((t["name"] as AnyNode | undefined)?.getText() ?? "") && (t["modifiers"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.ExportKeyword))
-        names.add((t["modifiers"] as AnyNode[]).some((m) => m.kind === SyntaxKind.DefaultKeyword) ? "default" : (t["name"] as AnyNode).getText());
+      if (t.kind === SyntaxKind.FunctionDeclaration && merges.has((t["name"] as AnyNode | undefined)?.getText() ?? "") && (t["modifiers"]?.["nodes"] as AnyNode[] | undefined)?.some((m) => m.kind === SyntaxKind.ExportKeyword))
+        names.add((t["modifiers"]["nodes"] as AnyNode[]).some((m) => m.kind === SyntaxKind.DefaultKeyword) ? "default" : (t["name"] as AnyNode).getText());
       if (t.kind === SyntaxKind.ExportDeclaration && !t["moduleSpecifier"] && t["exportClause"]?.kind === SyntaxKind.NamedExports)
-        for (const e of t["exportClause"]["elements"] as AnyNode[]) if (merges.has(((e["propertyName"] ?? e["name"]) as AnyNode).getText())) names.add((e["name"] as AnyNode).getText());
+        for (const e of t["exportClause"]["elements"]["nodes"] as AnyNode[]) if (merges.has(((e["propertyName"] ?? e["name"]) as AnyNode).getText())) names.add((e["name"] as AnyNode).getText());
     }
     out.set(file, new Set([...names, ...[...merges].map((m) => `#${m}`)]));
   }
@@ -952,7 +952,7 @@ function mapLocals(copy: string, text: string, sf: AnyNode): MigrationEdit[] {
   const empty = new Map<string, AnyNode[]>(), written = new Set<string>();
   walkPreorder(sf as never, (node) => {
     const n = node as unknown as AnyNode;
-    if (n.kind === SyntaxKind.VariableDeclaration && n["name"]?.kind === SyntaxKind.Identifier && !n["type"] && n["initializer"]?.kind === SyntaxKind.ObjectLiteralExpression && !(n["initializer"]["properties"] as AnyNode[]).length)
+    if (n.kind === SyntaxKind.VariableDeclaration && n["name"]?.kind === SyntaxKind.Identifier && !n["type"] && n["initializer"]?.kind === SyntaxKind.ObjectLiteralExpression && !(n["initializer"]["properties"]["nodes"] as AnyNode[]).length)
       empty.set((n["name"] as AnyNode).getText(), [...(empty.get((n["name"] as AnyNode).getText()) ?? []), n]);
     if (n.kind === SyntaxKind.ElementAccessExpression && n["expression"]?.kind === SyntaxKind.Identifier && n["argumentExpression"]?.kind !== SyntaxKind.StringLiteral && n["argumentExpression"]?.kind !== SyntaxKind.NumericLiteral) {
       const p = n.parent;
@@ -984,11 +984,11 @@ function classNamer(file: string, text: string, root: string, files: ReadonlyMap
     const t = files.get(module);
     if (t === undefined) return out;
     const add = (local: string, as: string) => out!.set(local, [...(out!.get(local) ?? []), as]);
-    for (const st of (parseSourceFile(module, t, "js") as unknown as AnyNode)["statements"] as AnyNode[]) {
+    for (const st of (parseSourceFile(module, t, "js") as unknown as AnyNode)["statements"]["nodes"] as AnyNode[]) {
       if (st.kind === SyntaxKind.ExportDeclaration && !st["moduleSpecifier"] && st["exportClause"]?.kind === SyntaxKind.NamedExports)
-        for (const el of st["exportClause"]["elements"] as AnyNode[]) add(((el["propertyName"] ?? el["name"]) as AnyNode).getText(), (el["name"] as AnyNode).getText());
+        for (const el of st["exportClause"]["elements"]["nodes"] as AnyNode[]) add(((el["propertyName"] ?? el["name"]) as AnyNode).getText(), (el["name"] as AnyNode).getText());
       if (st.kind === SyntaxKind.ExportAssignment && !st["isExportEquals"] && st["expression"]?.kind === SyntaxKind.Identifier) add((st["expression"] as AnyNode).getText(), "default");
-      if (exported(st) && st["name"]) add((st["name"] as AnyNode).getText(), (st["modifiers"] as AnyNode[]).some((m) => m.kind === SyntaxKind.DefaultKeyword) ? "default" : (st["name"] as AnyNode).getText());
+      if (exported(st) && st["name"]) add((st["name"] as AnyNode).getText(), (st["modifiers"]["nodes"] as AnyNode[]).some((m) => m.kind === SyntaxKind.DefaultKeyword) ? "default" : (st["name"] as AnyNode).getText());
     }
     return out;
   };
@@ -1092,7 +1092,7 @@ function emptyCollections(copy: string, base: string): MigrationEdit[] {
   const out: MigrationEdit[] = [];
   walkPreorder(parseSourceFile(copy, base, "ts") as never, (node) => {
     const n = node as unknown as AnyNode, callee = n["expression"] as AnyNode | undefined;
-    if (n.kind !== SyntaxKind.NewExpression || callee?.kind !== SyntaxKind.Identifier || n["typeArguments"] || (n["arguments"] as AnyNode[] | undefined)?.length) return;
+    if (n.kind !== SyntaxKind.NewExpression || callee?.kind !== SyntaxKind.Identifier || n["typeArguments"] || (n["arguments"]?.["nodes"] as AnyNode[] | undefined)?.length) return;
     const two = callee.getText() === "Map" || callee.getText() === "WeakMap";
     if (two || callee.getText() === "Set" || callee.getText() === "WeakSet") out.push(exactAny(copy, base, callee.end, callee.end, two ? "<any, any>" : "<any>"));
   });
@@ -1153,14 +1153,14 @@ function numberArguments(copy: string, base: string, diagnostics: readonly ScrDi
   const calls = new Map<number, AnyNode>();
   walkPreorder(parseSourceFile(copy, base, "ts") as never, (node) => {
     const n = node as unknown as AnyNode;
-    if (n.kind === SyntaxKind.CallExpression && /^(?:isNaN|isFinite)$/.test((n["expression"] as AnyNode).getText()) && (n["arguments"] as AnyNode[]).length === 1) calls.set((n["arguments"] as AnyNode[])[0]!.getStart(), n);
+    if (n.kind === SyntaxKind.CallExpression && /^(?:isNaN|isFinite)$/.test((n["expression"] as AnyNode).getText()) && (n["arguments"]["nodes"] as AnyNode[]).length === 1) calls.set((n["arguments"]["nodes"] as AnyNode[])[0]!.getStart(), n);
   });
   const out: MigrationEdit[] = [];
   for (const d of diagnostics) {
     if (!d.loc?.file || resolve(d.loc.file) !== copy || !/^Argument of type '(?:string|boolean|true|false|"[^"]*")' is not assignable to parameter of type 'number'/.test(d.message)) continue;
     const call = calls.get(back(d.loc.start));
     if (!call) continue;
-    const arg = (call["arguments"] as AnyNode[])[0]!;
+    const arg = (call["arguments"]["nodes"] as AnyNode[])[0]!;
     if (taken.has(`number-argument@${arg.getStart()}`)) continue;
     taken.add(`number-argument@${arg.getStart()}`);
     const name = (call["expression"] as AnyNode).getText();

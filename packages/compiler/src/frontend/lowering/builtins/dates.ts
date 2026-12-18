@@ -1,0 +1,557 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import * as ts from "../../ts7/adapter.js";
+import { type Lowerer, own } from "../lowerer.js";
+import { isJsSourceFile, locOf } from "../../program.js";
+import { tryLowerExpression } from "../expressions/try-lower-expression.js";
+import { lowerToNumberArguments } from "../lower-exprs.js";
+import { programDeclaresDateClass } from "./date-classes.js";
+import { isDateLocaleMethod, lowerDateToLocale } from "./intl-formatters.js";
+import { programAddsHandleProperties, refuseShadowedImplicitReader } from "../handle-properties.js";
+import { browserTarget, llvmLaneTarget } from "../../browser-target.js";
+import { DATE_HOST_MEMBERS } from "../../../ir/date-host.js";
+import { varRef } from "../../../ir/build.js";
+import {
+  BOOL,
+  DATE_T,
+  F64,
+  type IrExpr,
+  type IrLibFn,
+  type IrLocal,
+  type IrNumBinOp,
+  type IrStmt,
+  type IrType,
+  NULL_T,
+  type SrcLoc,
+  STRING,
+  sortArms,
+} from "../../../ir/ir.js";
+
+const DATE_GETTER_FNS: Readonly<Record<string, IrLibFn>> = {
+  getFullYear: "date.getFullYear",
+  getUTCFullYear: "date.getUTCFullYear",
+  getMonth: "date.getMonth",
+  getUTCMonth: "date.getUTCMonth",
+  getDate: "date.getDate",
+  getUTCDate: "date.getUTCDate",
+  getDay: "date.getDay",
+  getUTCDay: "date.getUTCDay",
+  getHours: "date.getHours",
+  getUTCHours: "date.getUTCHours",
+  getMinutes: "date.getMinutes",
+  getUTCMinutes: "date.getUTCMinutes",
+  getSeconds: "date.getSeconds",
+  getUTCSeconds: "date.getUTCSeconds",
+  getMilliseconds: "date.getMilliseconds",
+  getUTCMilliseconds: "date.getUTCMilliseconds",
+  getTimezoneOffset: "date.getTimezoneOffset",
+};
+
+/** The setters that change calendar fields: the field code
+ * scr_date_set_fields takes (scr_number.h SCR_DATE_SET_*; 8 marks the UTC
+ * forms) and the most arguments each takes. */
+const DATE_FIELD_SETTERS: ReadonlyMap<string, { code: number; max: number }> = new Map([
+  ["setMilliseconds", { code: 0, max: 1 }],
+  ["setSeconds", { code: 1, max: 2 }],
+  ["setMinutes", { code: 2, max: 3 }],
+  ["setHours", { code: 3, max: 4 }],
+  ["setDate", { code: 4, max: 1 }],
+  ["setMonth", { code: 5, max: 2 }],
+  ["setFullYear", { code: 6, max: 3 }],
+  ["setUTCMilliseconds", { code: 8, max: 1 }],
+  ["setUTCSeconds", { code: 9, max: 2 }],
+  ["setUTCMinutes", { code: 10, max: 3 }],
+  ["setUTCHours", { code: 11, max: 4 }],
+  ["setUTCDate", { code: 12, max: 1 }],
+  ["setUTCMonth", { code: 13, max: 2 }],
+  ["setUTCFullYear", { code: 14, max: 3 }],
+]);
+
+/** Whether `name` is a Date setter scriptc lowers: setTime or a field
+ * setter. */
+export function isDateSetter(name: string): boolean {
+  return name === "setTime" || DATE_FIELD_SETTERS.has(name);
+}
+
+const DATE_TEXT_FNS: ReadonlyMap<string, IrLibFn> = new Map([
+  ["toString", "date.toString"],
+  ["toDateString", "date.toDateString"],
+  ["toTimeString", "date.toTimeString"],
+]);
+
+export const DATE_METHOD_HINT =
+  "getTime(), valueOf(), toISOString(), toUTCString(), toJSON(), toString(), toDateString(), toTimeString(), toLocaleString(), toLocaleDateString(), toLocaleTimeString() (with the default locale or a string locale tag, and options), the local/UTC calendar getters and setters, setTime(), and getTimezoneOffset() are supported";
+
+/** Date statics and methods on Date objects (a TimeClip'd millisecond
+ * time value with identity): getters, text forms and setters.
+ * Construction lives in lowerNew. */
+export function lowerDateCall(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  access: ts.PropertyAccessExpression,
+): IrExpr | null {
+  // An optional chain lowers the call again once it has narrowed the
+  // receiver (Lowerer.chainHandled).
+  if (
+    (call.questionDotToken && !lowerer.chainHandled.has(call)) ||
+    (access.questionDotToken && !lowerer.chainHandled.has(access))
+  )
+    return null;
+  const loc = locOf(call);
+  const member = lowerer.stdlibGlobalMember(access, "Date");
+  if (member === "now" || member === "parse" || member === "UTC")
+    return lowerDateStaticCall(lowerer, call, member);
+  // `Date.prototype` is typed Date by the lib declarations but is not a Date:
+  // its methods are read as members of the prototype OBJECT (a
+  // checked-dynamic value), so a call on one takes the ordinary dynamic
+  // method path — `Date.prototype.hasOwnProperty("getTime")` is
+  // Object.prototype's, and `Date.prototype.getTime()` throws the TypeError
+  // of a method whose receiver has no [[DateValue]].
+  if (
+    ts.isPropertyAccessExpression(access.expression) &&
+    lowerer.stdlibGlobalMember(access.expression, "Date") === "prototype"
+  )
+    return null;
+  if (lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind !== "date") return null;
+  if (!lowerer.isStdlibMember(access)) return null;
+  const name = access.name.text;
+  // Browser target: a Date is the host's own Date; every member is a typed host call (js.date.<name>.<arity>).
+  const hostMember = browserTarget() ? own(DATE_HOST_MEMBERS, name) : undefined;
+  if (hostMember !== undefined) {
+    if (call.arguments.nodes.some((a) => ts.isSpreadElement(a)) || !hostMember.arities.includes(call.arguments.nodes.length)) {
+      lowerer.noLowering(`Date.prototype.${name} with ${call.arguments.nodes.length} arguments`, call);
+    }
+    const raw = lowerer.lowerExpr(access.expression);
+    const receiver: IrExpr = raw.type.kind === "dyn"
+      ? { kind: "libCall", fn: "date.checkedValue", args: [raw], type: { kind: "date" }, loc } : raw;
+    if (receiver.type.kind !== "date") lowerer.badType(access.expression, lowerer.typeOf(access.expression));
+    if (llvmLaneTarget() && call.arguments.nodes.length === 0 && (name === "toLocaleString" || name === "toLocaleDateString" || name === "toLocaleTimeString")) {
+      return dateLocaleEnUs(lowerer, name, receiver, loc);
+    }
+    // (toLocale*String locales / options keep their own types: the emitter snapshots a record or array into a fresh page object.)
+    const args = call.arguments.nodes.map((a) => hostMember.arg === "f64" ? lowerer.lowerExprExpecting(a, F64) : lowerer.lowerExpr(a));
+    return { kind: "libCall", fn: hostMember.ret === "f64" ? "date.hostNum" : "date.hostStr",
+      args: [{ kind: "strLit", value: name, type: STRING, loc }, receiver, ...args],
+      type: hostMember.ret === "f64" ? F64 : STRING, loc };
+  }
+  // Object.prototype's inherited probes are not Date methods: in a
+  // JavaScript program that adds properties to handles they answer from
+  // the handle's property table, so lowerObjectOwnMethodCall claims them.
+  if (
+    (name === "hasOwnProperty" || name === "propertyIsEnumerable") &&
+    isJsSourceFile(ts.getSourceFileOfNode(access)) &&
+    programAddsHandleProperties(lowerer)
+  )
+    return null;
+  // A Date a JavaScript file constructs is a checked-dynamic value; a
+  // setter on it takes the dynamic method call, which changes the Date the
+  // handle holds. So does every Date method on a
+  // checked-dynamic receiver when the program declares a class that extends
+  // Date: the value can be an instance, whose class may declare the method.
+  if (
+    (isDateSetter(name) || programDeclaresDateClass(lowerer)) &&
+    tryLowerExpression(lowerer, access.expression)?.type.kind === "dyn"
+  )
+    return null;
+  if (name === "toJSON") return lowerDateToJson(lowerer, call, access);
+  if (isDateSetter(name)) return lowerDateSetter(lowerer, call, access, name);
+  // The locale formatters take a locale and options; the two forms with
+  // neither that the default-locale formatter answers keep it.
+  const localeForm =
+    isDateLocaleMethod(name) &&
+    (call.arguments.nodes.length !== 0 || name === "toLocaleDateString");
+  if (call.arguments.nodes.length !== 0 && !localeForm) {
+    lowerer.noLowering(`Date.prototype.${name} with arguments`, call, DATE_METHOD_HINT);
+  }
+  const raw = lowerer.lowerExpr(access.expression);
+  const receiver: IrExpr =
+    raw.type.kind === "dyn"
+      ? { kind: "libCall", fn: "date.checkedValue", args: [raw], type: { kind: "date" }, loc }
+      : raw;
+  if (receiver.type.kind !== "date")
+    lowerer.badType(access.expression, lowerer.typeOf(access.expression));
+  if (localeForm)
+    return lowerDateToLocale(
+      lowerer,
+      call,
+      name,
+      raw.type.kind === "dyn" ? { dynSource: raw } : receiver,
+    );
+  const result = dateValueMethod(name, receiver, loc);
+  if (result) return result;
+  lowerer.noLowering(
+    `Date.prototype.${name}`,
+    call,
+    DATE_METHOD_HINT,
+    lowerer.checker.getSymbolAtLocation(access.name),
+  );
+}
+
+/** `d.toLocaleString()`, `d.toLocaleDateString()` and `d.toLocaleTimeString()` without a locale in a native page program
+ * (the LLVM lane's browser target). The native host has no ICU data and no page locale; its default locale is en-US, as
+ * for Number.prototype.toLocaleString() there and in Node built with small-icu. The forms are Node's en-US ones over the
+ * local time parts: "12/6/2026", "3:05:09 PM" and "12/6/2026, 3:05:09 PM", and "Invalid Date" for an invalid Date. The
+ * receiver is evaluated once. */
+function dateLocaleEnUs(lowerer: Lowerer, name: string, receiver: IrExpr, loc: SrcLoc): IrExpr {
+  const dateT: IrType = { kind: "date" };
+  const held = lowerer.declareHiddenLocal("%localeDate", dateT);
+  const stmts: IrStmt[] = [{ kind: "varDecl", localId: held.id, init: receiver, loc }];
+  const part = (member: string): (() => IrExpr) => {
+    const local = lowerer.declareHiddenLocal(`%locale.${member}`, F64);
+    const read: IrExpr = { kind: "libCall", fn: "date.hostNum", args: [{ kind: "strLit", value: member, type: STRING, loc }, varRef(held.id, dateT, loc)], type: F64, loc };
+    stmts.push({ kind: "varDecl", localId: local.id, init: read, loc });
+    return () => varRef(local.id, F64, loc);
+  };
+  const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
+  const str = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
+  const text = (value: IrExpr): IrExpr => ({ kind: "toString", operand: value, type: STRING, loc });
+  const join = (...pieces: IrExpr[]): IrExpr => pieces.reduce((left, right) => ({ kind: "strConcat", left, right, type: STRING, loc }));
+  const bin = (op: IrNumBinOp, left: IrExpr, right: IrExpr, type: IrType): IrExpr => ({ kind: "bin", op, left, right, type, loc });
+  const pick = (cond: IrExpr, then: IrExpr, else_: IrExpr): IrExpr => ({ kind: "ternary", cond, then, else_, type: then.type, loc });
+  const time = part("getTime");
+  const dateText = (): IrExpr => {
+    const month = part("getMonth"), day = part("getDate"), year = part("getFullYear");
+    return join(text(bin("+", month(), num(1), F64)), str("/"), text(day()), str("/"), text(year()));
+  };
+  const timeText = (): IrExpr => {
+    const hours = part("getHours"), minutes = part("getMinutes"), seconds = part("getSeconds");
+    const pad = (value: () => IrExpr): IrExpr => pick(bin("<", value(), num(10), BOOL), join(str("0"), text(value())), text(value()));
+    const hour12 = pick(bin("===", bin("%", hours(), num(12), F64), num(0), BOOL), num(12), bin("%", hours(), num(12), F64));
+    return join(text(hour12), str(":"), pad(minutes), str(":"), pad(seconds), str(" "), pick(bin("<", hours(), num(12), BOOL), str("AM"), str("PM")));
+  };
+  const form = name === "toLocaleDateString" ? dateText() : name === "toLocaleTimeString" ? timeText() : join(dateText(), str(", "), timeText());
+  const result = pick(bin("!==", time(), time(), BOOL), str("Invalid Date"), form);
+  return { kind: "seqExpr", stmts, result, type: STRING, loc };
+}
+
+/** Date.now(), Date.parse(text) and Date.UTC(...), also called through a
+ * class declared `extends Date`, which inherits them. Null for other
+ * names. */
+export function lowerDateStaticCall(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  name: string,
+): IrExpr | null {
+  const loc = locOf(call);
+  if (name === "now") {
+    if (call.arguments.nodes.length !== 0) {
+      lowerer.noLowering(`Date.now with ${call.arguments.nodes.length} arguments`, call);
+    }
+    return { kind: "libCall", fn: "date.now", args: [], type: F64, loc };
+  }
+  // Date.parse uses the same date-string parser as new Date(dateString)
+  // (V8's grammar in the runtime), so their NaN and TimeClip behavior agree.
+  if (name === "parse") {
+    if (call.arguments.nodes.length !== 1 || ts.isSpreadElement(call.arguments.nodes[0]!)) {
+      lowerer.noLowering(`Date.parse with ${call.arguments.nodes.length} arguments`, call);
+    }
+    const input = lowerer.lowerExprExpecting(call.arguments.nodes[0]!, STRING);
+    return { kind: "libCall", fn: "date.parse", args: [input], type: F64, loc };
+  }
+  // Date.UTC(year[, month[, date[, hours[, minutes[, seconds[, ms]]]]]]):
+  // a pure function of its numbers — the runtime's MakeDay/MakeTime/
+  // TimeClip. Omitted trailing arguments complete with the spec's
+  // defaults (month 0, date 1, time parts 0); tsc pins every present
+  // argument to number, so the seven-f64 ABI is exact.
+  if (name === "UTC") {
+    if (
+      call.arguments.nodes.length < 1 ||
+      call.arguments.nodes.length > 7 ||
+      call.arguments.nodes.some((a) => ts.isSpreadElement(a))
+    ) {
+      lowerer.noLowering(`Date.UTC with ${call.arguments.nodes.length} arguments`, call);
+    }
+    // Browser target: the host's own Date.UTC, at the call's own arity (js.date.UTC.<n>).
+    if (browserTarget()) return { kind: "libCall", fn: "date.hostNum", args: [{ kind: "strLit", value: "UTC", type: STRING, loc },
+      ...call.arguments.nodes.map((a) => lowerer.lowerExprExpecting(a, F64))], type: F64, loc };
+    const defaults = [0, 0, 1, 0, 0, 0, 0]; // year is always present (arity ≥ 1)
+    const args: IrExpr[] = [];
+    for (let i = 0; i < 7; i++) {
+      const a = call.arguments.nodes[i];
+      args.push(
+        a !== undefined
+          ? lowerer.lowerExprExpecting(a, F64)
+          : { kind: "numLit", value: defaults[i]!, type: F64, loc },
+      );
+    }
+    return { kind: "libCall", fn: "date.utc", args, type: F64, loc };
+  }
+  return null;
+}
+
+/** The Date methods without arguments that have a lowering, applied to the
+ * time value `value` (a `date`): getTime, valueOf, toISOString,
+ * toUTCString, the calendar getters and the text forms. Null for other
+ * names. */
+export function dateValueMethod(name: string, value: IrExpr, loc: SrcLoc): IrExpr | null {
+  if (name === "getTime" || name === "valueOf") {
+    return {
+      kind: "libCall",
+      fn: name === "getTime" ? "date.getTime" : "date.valueOf",
+      args: [value],
+      type: F64,
+      loc,
+    };
+  }
+  if (name === "toISOString") {
+    return { kind: "libCall", fn: "date.toISOStringValue", args: [value], type: STRING, loc };
+  }
+  if (name === "toUTCString") {
+    return { kind: "libCall", fn: "date.toUTCString", args: [value], type: STRING, loc };
+  }
+  const fn = own(DATE_GETTER_FNS, name);
+  if (fn !== undefined) {
+    return { kind: "libCall", fn, args: [value], type: F64, loc };
+  }
+  const textFn = DATE_TEXT_FNS.get(name);
+  if (textFn !== undefined) {
+    return { kind: "libCall", fn: textFn, args: [value], type: STRING, loc };
+  }
+  // The default locale's forms. The spec makes them DateTimeFormat(locale,
+  // options).format(this); with neither argument that is ICU's default
+  // locale over the host time zone, which scr_intl.c formats over the
+  // ICU release exactly as V8 does.
+  if (name === "toLocaleString" || name === "toLocaleTimeString") {
+    return {
+      kind: "libCall",
+      fn: name === "toLocaleString" ? "icu.dateLocaleString" : "icu.dateLocaleTimeString",
+      args: [value],
+      type: STRING,
+      loc,
+    };
+  }
+  return null;
+}
+
+/** `d.toJSON(key?)`: Node answers null for an invalid date and the
+ * `toISOString()` string otherwise, as `string | null` (the lib types say
+ * `string`). The argument is evaluated and ignored, as the built-in does. */
+function lowerDateToJson(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  access: ts.PropertyAccessExpression,
+): IrExpr {
+  const loc = locOf(call);
+  if (call.arguments.nodes.length > 1 || call.arguments.nodes.some((a) => ts.isSpreadElement(a)))
+    lowerer.noLowering(`Date.prototype.toJSON with ${call.arguments.nodes.length} arguments`, call);
+  // Node's Date.prototype.toJSON is ToPrimitive(this, number) followed by
+  // this.toISOString(): it reads the own valueOf (and toString when valueOf
+  // answers an object), which the native lowering would skip. An own
+  // toISOString is a denied grant (handle-properties.ts), so this is the
+  // remaining silent reader.
+  refuseShadowedImplicitReader(lowerer, call, DATE_T, "valueOf", "toJSON conversion");
+  refuseShadowedImplicitReader(lowerer, call, DATE_T, "toString", "toJSON conversion");
+  const raw = lowerer.lowerExpr(access.expression);
+  const receiver: IrExpr =
+    raw.type.kind === "dyn"
+      ? { kind: "libCall", fn: "date.checkedValue", args: [raw], type: { kind: "date" }, loc }
+      : raw;
+  if (receiver.type.kind !== "date")
+    lowerer.badType(access.expression, lowerer.typeOf(access.expression));
+  const date = lowerer.declareHiddenLocal("%date", receiver.type);
+  const stmts: IrStmt[] = [{ kind: "varDecl", localId: date.id, init: receiver, loc }];
+  const key = call.arguments.nodes[0];
+  if (key) stmts.push({ kind: "exprStmt", expr: lowerer.lowerExpr(key), loc });
+  const value: IrExpr = { kind: "varRef", localId: date.id, type: receiver.type, loc };
+  const time: IrExpr = { kind: "libCall", fn: "date.getTime", args: [value], type: F64, loc };
+  const type = dateJsonType(lowerer);
+  return {
+    kind: "seqExpr",
+    stmts,
+    result: {
+      kind: "ternary",
+      // An invalid date's time value is NaN, the one value unequal to itself.
+      cond: { kind: "bin", op: "!==", left: time, right: time, type: BOOL, loc },
+      then: lowerer.coerceToExpected({ kind: "unitLit", unit: "null", type: NULL_T, loc }, type),
+      else_: lowerer.coerceToExpected(
+        { kind: "libCall", fn: "date.toISOStringValue", args: [value], type: STRING, loc },
+        type,
+      ),
+      type,
+      loc,
+    },
+    type,
+    loc,
+  };
+}
+
+/** `string | null`, the type of a Date's `toJSON()` result. */
+export function dateJsonType(lowerer: Lowerer): IrType {
+  const arms = sortArms([STRING, NULL_T]);
+  return { kind: "union", unionId: lowerer.unions.intern(arms) };
+}
+
+/** A Date `toJSON()` call, or a binding initialized by one
+ * (Lowerer.dateJsonBindings): its value can be null where the lib types
+ * say string. */
+export function isDateJsonSource(lowerer: Lowerer, node: ts.Node): boolean {
+  while (ts.isParenthesizedExpression(node)) node = node.expression;
+  if (ts.isIdentifier(node)) {
+    const symbol =
+      node.parent && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+        ? lowerer.checker.getShorthandAssignmentValueSymbol(node.parent)
+        : lowerer.checker.getSymbolAtLocation(node);
+    return symbol !== undefined && lowerer.dateJsonBindings.has(symbol);
+  }
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  const access = node.expression;
+  return (
+    access.name.text === "toJSON" &&
+    !node.questionDotToken &&
+    !access.questionDotToken &&
+    lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind === "date" &&
+    lowerer.isStdlibMember(access)
+  );
+}
+
+/** `d.setTime(t)` and the field setters (`d.setHours(h, m?, s?, ms?)` ...)
+ * on a Date object: the receiver, then the arguments in order, then the
+ * new time value (scr_date_set_fields over the time value the Date holds
+ * once the arguments have run) stored into the Date and answered. Missing
+ * optional arguments keep their fields; arguments past a setter's last
+ * one are evaluated and ignored. A Date local that holds its time value
+ * (date-values.ts) takes the new time value itself. */
+function lowerDateSetter(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  access: ts.PropertyAccessExpression,
+  name: string,
+): IrExpr {
+  const loc = locOf(call);
+  const nodes = call.arguments.nodes;
+  if (nodes.some((node) => ts.isSpreadElement(node)))
+    lowerer.noLowering(`Date.prototype.${name} with spread arguments`, call, DATE_METHOD_HINT);
+  const timeLocal = timeValueLocalOf(lowerer, access.expression);
+  const stmts: IrStmt[] = [];
+  let receiver: IrExpr | null = null;
+  if (timeLocal === null) {
+    // A checked-dynamic receiver takes the dynamic method call
+    // (lowerDateCall), so the value here is a Date object.
+    const value = lowerer.lowerExpr(access.expression);
+    if (value.type.kind !== "date")
+      lowerer.badType(access.expression, lowerer.typeOf(access.expression));
+    const date = lowerer.declareHiddenLocal("%date", DATE_T);
+    stmts.push({ kind: "varDecl", localId: date.id, init: value, loc });
+    receiver = { kind: "varRef", localId: date.id, type: DATE_T, loc };
+  }
+  const time: IrExpr =
+    receiver === null
+      ? { kind: "varRef", localId: timeLocal!.id, type: F64, loc }
+      : { kind: "libCall", fn: "date.getTime", args: [receiver], type: F64, loc };
+  const next = dateSetterTime(lowerer, call, name, stmts, time);
+  if (receiver === null) {
+    stmts.push({ kind: "assign", localId: timeLocal!.id, value: next, loc });
+    return {
+      kind: "seqExpr",
+      stmts,
+      result: { kind: "varRef", localId: timeLocal!.id, type: F64, loc },
+      type: F64,
+      loc,
+    };
+  }
+  return {
+    kind: "seqExpr",
+    stmts,
+    result: { kind: "libCall", fn: "date.store", args: [receiver, next], type: F64, loc },
+    type: F64,
+    loc,
+  };
+}
+
+/** The new time value of setter `name` called with `call`'s arguments on a
+ * Date whose time value `time` reads: the arguments evaluate into
+ * temporaries appended to `stmts` (ToNumber of each, an undefined one is
+ * NaN), and the result reads `time` after them. A missing first argument
+ * is NaN; missing optional arguments keep their fields; arguments past a
+ * setter's last one are evaluated and ignored. */
+export function dateSetterTime(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  name: string,
+  stmts: IrStmt[],
+  time: IrExpr,
+): IrExpr {
+  const loc = locOf(call);
+  const converted = lowerToNumberArguments(
+    lowerer,
+    call.arguments.nodes as readonly ts.Expression[],
+  );
+  stmts.push(...converted.stmts);
+  const args: IrExpr[] = converted.values.map((value) => {
+    if (value.kind === "numLit") return value;
+    const arg = lowerer.declareHiddenLocal("%dateArg", F64);
+    stmts.push({ kind: "varDecl", localId: arg.id, init: value, loc });
+    return { kind: "varRef", localId: arg.id, type: F64, loc };
+  });
+  const number = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
+  if (name === "setTime")
+    return {
+      kind: "libCall",
+      fn: "date.timeClip",
+      args: [args[0] ?? number(Number.NaN)],
+      type: F64,
+      loc,
+    };
+  const setter = DATE_FIELD_SETTERS.get(name)!;
+  // The first argument is required: a missing one is undefined, so NaN.
+  const used = args.length === 0 ? [number(Number.NaN)] : args.slice(0, setter.max);
+  const operands = [...used];
+  while (operands.length < 4) operands.push(number(0));
+  return {
+    kind: "libCall",
+    fn: "date.setFields",
+    args: [time, number(setter.code), number(used.length), ...operands],
+    type: F64,
+    loc,
+  };
+}
+
+/** The local a Date binding that holds its time value lowers to, for an
+ * identifier `node` that names one (date-values.ts); null otherwise. */
+function timeValueLocalOf(lowerer: Lowerer, node: ts.Expression): IrLocal | null {
+  while (ts.isParenthesizedExpression(node)) node = node.expression;
+  if (!ts.isIdentifier(node)) return null;
+  const local = lowerer.resolveLocal(node);
+  return local !== undefined && local !== null && lowerer.timeValueDateLocals.has(local)
+    ? local
+    : null;
+}
+
+/** `d[Symbol.toPrimitive](hint)` on a Date with a literal hint: "number"
+ * answers the time value, "string" and "default" the toString() text (a
+ * Date's default hint is a string). Null for other calls. */
+export function lowerDateToPrimitiveCall(
+  lowerer: Lowerer,
+  call: ts.CallExpression,
+  access: ts.ElementAccessExpression,
+): IrExpr | null {
+  const key = access.argumentExpression;
+  if (
+    !ts.isPropertyAccessExpression(key) ||
+    key.name.text !== "toPrimitive" ||
+    !ts.isIdentifier(key.expression) ||
+    !lowerer.isStdlibGlobal(key.expression, "Symbol") ||
+    lowerer.mapTypeOf(lowerer.typeOf(access.expression))?.kind !== "date"
+  )
+    return null;
+  const loc = locOf(call);
+  const hint = call.arguments.nodes.length === 1 ? call.arguments.nodes[0]! : null;
+  const text = hint !== null && ts.isStringLiteralLike(hint) ? hint.text : null;
+  if (text !== "number" && text !== "string" && text !== "default")
+    return lowerer.noLowering(
+      'Date.prototype[Symbol.toPrimitive] without a "number", "string" or "default" literal hint',
+      call,
+    );
+  const raw = lowerer.lowerExpr(access.expression);
+  const date: IrExpr =
+    raw.type.kind === "dyn"
+      ? { kind: "libCall", fn: "date.checkedValue", args: [raw], type: DATE_T, loc }
+      : raw;
+  if (text === "number") {
+    refuseShadowedImplicitReader(lowerer, call, DATE_T, "valueOf", "ToPrimitive");
+    return { kind: "libCall", fn: "date.valueOf", args: [date], type: F64, loc };
+  }
+  // The string and default hints read toString, which the program may have
+  // replaced with an own property this typed path cannot see.
+  refuseShadowedImplicitReader(lowerer, call, DATE_T, "toString", "ToPrimitive");
+  return { kind: "libCall", fn: "date.toString", args: [date], type: STRING, loc };
+}

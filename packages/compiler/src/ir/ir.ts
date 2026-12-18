@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, runtimeModuleId } from "../frontend/browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, runtimeModuleId, wasmGcEmitterTarget } from "../frontend/browser-target.js";
 import { InternalCompilerError } from "../errors.js";
 import type { IrLibFn } from "./builtin-signatures.js";
 export type { IrLibFn } from "./builtin-signatures.js";
@@ -822,9 +822,14 @@ export function isIdentityCollectionKey(t: IrType): boolean {
     // object each for their whole life, so pointer identity is JS identity
     // (their runtime families already carry the ref-slot adapters this table
     // needs: scr_map_retain/release/trace_v serve Maps and Sets, and a typed
-    // array is a leaf, scr_bytes_retain/release_v, no trace).
+    // array is a leaf, scr_bytes_retain/release_v, no trace). The same holds
+    // for a spawned child, a net Socket and an http ClientRequest (upstream):
+    // each drops its listener closures at its terminal event, and
+    // scr_child_retain/release_v, scr_net_sock_retain/release_v and
+    // scr_http_client_retain/release_v serve the ref slot.
     (!browserTarget() &&
-      (t.kind === "date" || t.kind === "map" || t.kind === "set" || t.kind === "bytes"));
+      (t.kind === "date" || t.kind === "map" || t.kind === "set" || t.kind === "bytes" ||
+        t.kind === "child" || t.kind === "netSocket" || t.kind === "httpClientReq"));
 }
 
 /** Primitive keys compare by value and reference keys by identity. Union
@@ -1015,17 +1020,18 @@ export function primitiveConstructorType(ret: IrType): IrType & { kind: "func" }
   };
 }
 
-/** Maps, sets and promises may share a union with null/undefined only.
- * Unit tag tests can narrow nullable containers without losing identity;
- * arbitrary data siblings require a separate runtime narrowing operation.
- * Share this rule across checker mapping, synthesized unions and validation.
- * (Upstream's LLVM lane gives maps and sets tagged union storage and admits
- * them beside data arms; this fork's frontend and WasmGC backend keep the
- * nullable-only rule, so the shared predicate stays the fork's.) */
+/** On the WasmGC emitter maps, sets and promises may share a union with
+ * null/undefined only (the fork's rule): unit tag tests can narrow
+ * nullable containers without losing identity, and arbitrary data siblings
+ * would need a runtime narrowing that emitter does not have. Elsewhere
+ * upstream's rule: its LLVM lane gives maps and sets tagged union storage and
+ * admits them beside data arms, and only promises stay nullable-only.
+ * Shared by checker mapping and synthesized unions. */
 export function unionContainerArmsOk(arms: IrType[]): boolean {
+  const nullableOnly = wasmGcEmitterTarget();
   return arms.every(
     (a, i) =>
-      (a.kind !== "map" && a.kind !== "set" && a.kind !== "promise") ||
+      (a.kind !== "promise" && (!nullableOnly || (a.kind !== "map" && a.kind !== "set"))) ||
       arms.every((b, j) => j === i || isUnitType(b)),
   );
 }
@@ -1046,6 +1052,30 @@ export function maybePromiseUnionArmsOk(arms: IrType[]): boolean {
  * Nested records/unions are represented by their (already interned, already
  * canonical) shapeId/unionId, so keys stay finite and comparable. Lives in
  * the IR (not the frontend) because both ends need it. */
+/** Value kinds a record view's source may hold without the pair being
+ * refused: a value of any other kind can reference an arbitrary object (a
+ * function, a class instance, an untyped value, a promise or a handle), so
+ * the record that holds it counts as holding every record type
+ * (backend/llvm/record-views.ts, the frontend's view eligibility in
+ * frontend/lowering/width-copies.ts). */
+export const RECORD_VIEW_LEAF_KINDS: ReadonlySet<IrType["kind"]> = new Set<IrType["kind"]>([
+  "f64",
+  "bool",
+  "string",
+  "bigint",
+  "date",
+  "regex",
+  "bytes",
+  "symbol",
+  "url",
+  "searchParams",
+  "stats",
+  "bigintStats",
+  "undefinedT",
+  "nullT",
+  "void",
+]);
+
 export function typeKey(t: IrType): string {
   if (HANDLE_KINDS.has(t.kind)) return t.kind;
   switch (t.kind) {
@@ -1320,8 +1350,23 @@ export interface IrModule {
   unions?: IrUnionDef[];
   /** Name of the synthetic function holding top-level statements. */
   entry: string;
-  /** Executable roots run in isolated native worker contexts. */
+  /** The program links the worker-mode runtime units: it uses `Worker` or
+   * another thread API, or the web `MessageChannel`/`MessagePort` pair the
+   * worker unit serves. Selecting the units does not by itself mean compiled
+   * code runs on more than one thread (`workerThreads`). */
   workers?: boolean;
+  /** Compiled code can run on more than one thread: the program constructs a
+   * `Worker`, is a worker entry, or can obtain `worker_threads` at run time
+   * (`process.getBuiltinModule`). The emitter then puts the program's own
+   * mutable storage — module globals, closure globals, class objects, IC
+   * sites, the FFI callback table — in thread-local storage. A program that
+   * only uses `MessageChannel`, `MessagePort`, `BroadcastChannel` or the
+   * other port APIs links the worker runtime units (`workers`) but never runs
+   * compiled code on another thread, so it keeps ordinary storage.
+   *
+   * Absent on IR from before the fact existed, and then `workers === true`
+   * is the answer: those programs were compiled thread-local. */
+  workerThreads?: boolean;
   /** The program has declaration-typed boundary casts (decl-projection.ts):
    * closures boxed for package code return records and arrays as live
    * capsules, so a value that comes back keeps its identity. */
@@ -1393,6 +1438,9 @@ export interface IrModule {
    * their dyn.keySet/keySetComputed calls ignore an assignment that strict
    * mode refuses with a TypeError. */
   sloppyDynWrites?: string[];
+  /** Array element writes in sloppy-mode code (loc keys): a write to a
+   * frozen array is ignored there, where strict code throws. */
+  sloppyArrayWrites?: string[];
   /** The program freezes, seals or prevents extensions of untyped values
    * (frontend frozen-records.ts noteUntypedIntegrity). Class hierarchies
    * that can be held there carry an integrity word, which the runtime sets
@@ -1472,6 +1520,11 @@ export interface IrModule {
    * modules keep their custom sections (otherwise they carry none, and
    * debug sections cost nothing). */
   wasmCustomSections?: boolean;
+  /** Element kinds (SCR_ELEM_* numbers) whose arrays the program can give a
+   * prototype: those arrays are allocated with the collector header, so a
+   * prototype whose closure captures the array forms a cycle the collector
+   * can reclaim. Only programs that prototype an array of the kind pay. */
+  prototypeOverrideArrayKinds?: number[];
   /** The program's intrinsic libraries: modules whose leading comment is the
    * pragma `@scriptc-intrinsics <library>/<version>` (packages/intrinsics,
    * packages/simd). Recognised by content, never by file name. A backend may
@@ -1912,7 +1965,11 @@ export interface IrClassDef {
   /** Stable symbol identities for public instance layout fields: the
    * module global holding the key, or the name of the well-known symbol
    * (`toStringTag` for `Symbol.toStringTag`). */
-  symbolFields?: ({ field: string } & ({ globalId: string } | { wellKnown: string }))[];
+  symbolFields?: ({ field: string } & (
+    | { globalId: string }
+    | { wellKnown: string }
+    | { registry: string }
+  ))[];
   /** RUNTIME-PROVIDED class (the builtin Error hierarchy): the struct, RC
    * helpers, and vtable live in the runtime (ScrError / scr_error_*), so
    * backends emit no definitions for it — only the preorder-interval
@@ -2852,7 +2909,17 @@ export type IrStmt =
    * `try` block of a `try`/`catch` of the same function, in the source: the
    * program has its own handler for the statement, so the build names the
    * site (SC6012) and the run reports it only when asked to. */
-  | { kind: "runtimeFence"; code: string; message: string; guarded?: true; loc: SrcLoc }
+  | {
+      kind: "runtimeFence";
+      code: string;
+      message: string;
+      guarded?: true;
+      /** A parameter boundary the compiler guards Node's way: throws a
+       * TypeError (a value outside the declared parameter type) rather
+       * than the generic Error a deferred compiler fence throws. */
+      errorClass?: "type";
+      loc: SrcLoc;
+    }
   /** Rethrow of a catch binding (`throw e` where e is the binding):
    * re-raises the SAVED exception exactly — kind and payload preserved,
    * payload retained (the binding stays live until its scope exits).
@@ -2977,6 +3044,10 @@ export const MAY_THROW_ARR_METHODS: ReadonlySet<IrArrIntrinsicMethod> = new Set(
   "withUndefined",
   "sortValues",
   "sortDense",
+  // A join past the maximum string length throws Node's RangeError, and an
+  // element's ToString can throw; callers of a helper that joins must keep
+  // their exception check.
+  "join",
 ]);
 
 /** Element types whose comparator sort can run in the runtime over raw
@@ -3941,7 +4012,10 @@ export type IrExpr =
    * adopts its settlement through a then job: one microtask turn before
    * the await proper. Any enclosing finally runs first, and a rejection
    * leaves the function without reaching its catch handlers. */
-  | { kind: "awaitExpr"; value: IrExpr; type: IrType; adopt?: true; loc: SrcLoc }
+  /** `unobserved` marks an internal await (the module-namespace mapper):
+   * it extracts the settlement without marking the promise handled, so the
+   * program still sees an unhandled rejection it never awaited. */
+  | { kind: "awaitExpr"; value: IrExpr; type: IrType; adopt?: true; unobserved?: true; loc: SrcLoc }
   /** Await of a promise-or-absent union (`Promise<T> | undefined`, the
    * mapped `Promise<T> | void`): `value` is a union whose arm `promiseTag`
    * is a promise and whose other arms are all units. The promise arm awaits
@@ -4390,9 +4464,12 @@ export type IrExpr =
    * a nullish value — the property form "Cannot destructure property
    * 'FIRSTPROP' of 'SPELLING' …" when `firstProp` is set (V8 names the
    * pattern's first property) — and yields the value unchanged otherwise.
-   * `spelling` is the RHS's compile-time source spelling. Value and type
-   * are dyn (the dyn helper) or jsval (the island's prelude guard —
-   * engine-thrown, catchable like every boundary throw). */
+   * `spelling` is the RHS's compile-time source spelling. `firstProp` is
+   * message text, so a quoted key's embedded NUL bytes belong to it and
+   * the dyn helper takes it length-prefixed, never as a C string (the
+   * island's guard takes it as C text). Value and type are dyn (the dyn
+   * helper) or jsval (the island's prelude guard — engine-thrown,
+   * catchable like every boundary throw). */
   | {
       kind: "dynDestrCheck";
       value: IrExpr;
@@ -4656,7 +4733,9 @@ export type IrExpr =
         | "console.error"
         /* console.trace: the stderr line "Trace[: args]" and then the
          * captured frames, through the same ScrLogArg protocol as
-         * console.error. Never throws; a write failure is discarded. */
+         * console.error. Formatting the frames refuses a program's own
+         * Error.prepareStackTrace by name (the named Error SC2020 leaves
+         * pending); a write failure is discarded. */
         | "console.trace"
         | "promise.race"
         | "promise.all"
@@ -4858,6 +4937,11 @@ export type IrExpr =
       refOnly?: true;
       adopt?: true;
       shared?: true;
+      /** A collection key's conversion: the adoption must make the source
+       * one object with the built key, and a value it cannot adopt is
+       * refused (SC2020) instead of leaving a copy the collection and the
+       * program's other name do not share. */
+      keyIdentity?: true;
       exact?: true;
       partialView?: true;
       /** Shape inference's overlay: this conversion checks an
@@ -4870,6 +4954,10 @@ export type IrExpr =
        * path (`$[0]`), where a standalone check names only the root
        * (`$`). */
       pathIndex?: number;
+      /** The member a dynamic read validated: a failure names that member
+       * in its path (`$.projectId`), where a standalone check names only
+       * the root (`$`). */
+      pathKey?: string;
       type: IrType;
       loc: SrcLoc;
     }
@@ -5529,6 +5617,7 @@ export function canMarshalTypedFuncIntoIsland(
 export const DYN_HANDLE_KINDS: ReadonlyMap<string, { tag: string; cls: string }> = new Map([
   ["child", { tag: "SCR_DYNH_CHILD", cls: "ChildProcess" }],
   ["fileHandle", { tag: "SCR_DYNH_FILE_HANDLE", cls: "FileHandle" }],
+  ["utf8Stream", { tag: "SCR_DYNH_UTF8_STREAM", cls: "Utf8Stream" }],
   ["httpReq", { tag: "SCR_DYNH_HTTP_REQ", cls: "IncomingMessage" }],
   ["httpRes", { tag: "SCR_DYNH_HTTP_RES", cls: "ServerResponse" }],
   ["netSocket", { tag: "SCR_DYNH_NET_SOCKET", cls: "Socket" }],
@@ -5670,24 +5759,113 @@ export function classDynViewSupported(
   );
 }
 
+/* The checked-dynamic domain: canConvertToDyn (dynFrom), dynHoldable, the composite walk (canBoxDynComposite),
+ * canDynCheckTo (dynCheck), canBoxFuncIntoDyn and canAdaptDynFuncTo. Each answers through the others, so one question
+ * walks the type graph its type reaches, and a type graph can loop: a record whose method takes the record, a callback
+ * that returns another callback. A recursion back to a frame in progress answers that frame's assumption: true, except
+ * a checked record or array on the browser target, which answers false (the fork's inductive rule, checkedBackEdge).
+ *
+ * The predicates' bodies below are written once, over a DynDomainWalk that makes their recursive calls. Two walks run
+ * them, and they remember the same things, the successes of the composite walk (`boxed:`) and of the check
+ * (`checked:`), recomputing every failure:
+ *
+ *  - LegacyDynWalk, the walk every target had until 12-18: one Set holds the frames in progress and the remembered
+ *    successes, and each failure forgets every success (clearDynConversionResults), since some may have leaned on an
+ *    assumption the failure refuted. On a graph of interfaces whose methods name each other, failures are everywhere
+ *    and each sends the walk round the graph again: exponential in the graph. Over eight such interfaces, mapping
+ *    Array's `find` took over 100 s, and a generic overloaded method held as a value did not finish in six minutes
+ *    (test/interface-arms-function-types.test.ts).
+ *  - DynDomainSession, the WasmGC emitter's walk: it remembers each success with the lowest frame in progress it
+ *    leaned on (Tarjan's low link). One that leaned on none is final for the question. One that leaned on an open
+ *    frame is provisional: when the frame closes with the answer its back-edges assumed, what leaned on it leans on
+ *    what the frame leaned on (and is final when that is nothing); when it closes with the other answer, every success
+ *    reached inside it is forgotten. So a failure forgets only what leaned on it.
+ *
+ * Same answers: the walks differ only where the legacy walk forgot a success that did not lean on the failure and, asked
+ * again, answered differently: the same type graph entered from another frame (a checked record behind a map that
+ * holds it, entered from the map or from the record). The legacy walk's answer there depends on whether an unrelated
+ * failure came between, so neither is the graph's answer. SCRIPTC_DYN_DOMAIN=verify runs both walks on the WasmGC
+ * emitter and stops the compile at the first question they answer differently; SCRIPTC_DYN_DOMAIN=legacy runs the
+ * legacy walk there too. Other targets keep the legacy walk (upstream's, with the native page lane's failure memo). */
+
+type GetRecord = (shapeId: string) => IrRecordShape | undefined;
+type GetUnion = (unionId: string) => IrUnionDef | undefined;
+
+/** The recursive calls of the checked-dynamic predicates (see above). */
+interface DynDomainWalk {
+  readonly getRecord: GetRecord;
+  readonly getUnion: GetUnion;
+  /** canConvertToDyn. */
+  convert(t: IrType): boolean;
+  /** dynHoldable. */
+  holdable(t: IrType): boolean;
+  /** canBoxDynComposite. */
+  box(t: IrType): boolean;
+  /** canDynCheckTo. */
+  check(t: IrType): boolean;
+  /** canDynCheckToAt: the check without its memo (a promise's payload). */
+  checkAt(t: IrType): boolean;
+  /** canBoxFuncIntoDyn. */
+  boxFn(t: IrType): boolean;
+  /** canAdaptDynFuncTo. */
+  adaptFn(t: IrType): boolean;
+  /** isJsonSafeType. */
+  jsonSafe(t: IrType): boolean;
+  /** isJsonSafeAt over native fields (the check's JSON-shaped fast answer). */
+  jsonSafeNative(t: IrType): boolean;
+  /** Runs `compute` as the frame `key` (null: no frame). A recursion back to an open frame answers `assume`. */
+  frame(key: string | null, assume: boolean, compute: () => boolean): boolean;
+}
+
+const DYN_DOMAIN_MODE: string =
+  (typeof process !== "undefined" && process.env?.["SCRIPTC_DYN_DOMAIN"]) || "";
+
+/** One top-level question of the checked-dynamic domain: `ask` on the walk this target uses. A caller's own Set (none
+ * outside this file passes one) keeps the legacy walk over it. */
+function askDynDomain(
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting: Set<string> | undefined,
+  name: string,
+  t: IrType,
+  ask: (walk: DynDomainWalk) => boolean,
+): boolean {
+  if (visiting !== undefined || DYN_DOMAIN_MODE === "legacy" || !wasmGcEmitterTarget())
+    return ask(new LegacyDynWalk(getRecord, getUnion, visiting ?? new Set()));
+  const answer = ask(new DynDomainSession(getRecord, getUnion));
+  if (DYN_DOMAIN_MODE === "verify") {
+    const legacy = ask(new LegacyDynWalk(getRecord, getUnion, new Set()));
+    if (legacy !== answer)
+      throw new InternalCompilerError(
+        `SCRIPTC_DYN_DOMAIN=verify: ${name}(${typeKey(t)}) is ${answer} in the session walk and ${legacy} in the legacy walk`,
+      );
+  }
+  return answer;
+}
+
 /** A static type that CONVERTS into a dyn value — the dynFrom domain:
  * JSON-safe data, numeric typed arrays (retained views), identity-preserving class
  * references, undefined-armed unions of those arms, boxable function types,
  * and the runtime HANDLE kinds (boxed by reference — DYN_HANDLE_KINDS). */
 export function canConvertToDyn(
   t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting?: Set<string>,
 ): boolean {
-  if (isJsonSafeType(t, getRecord, getUnion)) return true;
+  return askDynDomain(getRecord, getUnion, visiting, "canConvertToDyn", t, (walk) => walk.convert(t));
+}
+
+function convertBody(w: DynDomainWalk, t: IrType): boolean {
+  const { getRecord, getUnion } = w;
+  if (w.jsonSafe(t)) return true;
   if (textCodecRecordClass(t, getRecord) !== null) return true;
   // numeric typed arrays and boxable functions are dyn kinds the walker boxes
   // ANYWHERE (bytes and functions held by identity), including nested
   // in records/arrays/unions. isJsonSafeType rejects them, but dynFrom
   // needs only that the walker can build the dyn value, so this composite
   // fold extends the JSON-safe core.
-  if (canBoxDynComposite(t, getRecord, getUnion, visiting)) return true;
+  if (w.box(t)) return true;
   if (t.kind === "bytes") return true;
   // Built-in errors convert as the checked-dynamic tree's error encoding ({%error, name, message,
   // code?} — the caughtToDyn shape, scr_dyn_from_error): the dyn 'error'
@@ -5698,7 +5876,7 @@ export function canConvertToDyn(
   // Browser target: a Date is the host's own Date, an opaque page value that crosses by reference.
   if (t.kind === "date" && browserTarget()) return true;
   if (t.kind === "classval") return true;
-  if (t.kind === "func") return canBoxFuncIntoDyn(t, getRecord, getUnion, visiting);
+  if (t.kind === "func") return w.boxFn(t);
   if (DYN_HANDLE_KINDS.has(t.kind)) return true;
   // Promises box by REFERENCE (SCR_DYN_PROMISE): promise<dyn> carries its
   // ScrPromise directly (the payload is already a dyn value), any other
@@ -5707,11 +5885,7 @@ export function canConvertToDyn(
   // are dynamically tagged). The dc tracePromise boundary and dyn-boxed
   // async closures are the crossings.
   if (t.kind === "promise") {
-    return (
-      t.inner.kind === "dyn" ||
-      t.inner.kind === "void" ||
-      canConvertToDyn(t.inner, getRecord, getUnion, visiting)
-    );
+    return t.inner.kind === "dyn" || t.inner.kind === "void" || w.convert(t.inner);
   }
   if (t.kind === "union") {
     const def = getUnion(t.unionId);
@@ -5720,30 +5894,27 @@ export function canConvertToDyn(
     // next step). The back-edge answers coinductively, as in the composite
     // walk: the arms decide.
     // Browser targets keep the fork's walk, which marks no union.
-    const key = browserTarget() ? null : `converting:${t.unionId}`;
-    if (key !== null && visiting.has(key)) return true;
-    if (key !== null) visiting.add(key);
     // JSON-safe arms box as before; BOXABLE FUNCTION and PROMISE arms join them (the
     // invalid-input probes iterate `[1, null, () => {}, true]` — the
     // union's func arm crosses through the checked-dynamic function
     // boundary exactly like a bare func dynFrom).
-    const result = def.arms.every(
-      (a) =>
-        a.kind === "undefinedT" ||
-        isJsonSafeType(a, getRecord, getUnion) ||
-        // Composite arms (records holding dyn, Map or Set members) box
-        // through the walker beside the promise arm: a method answering
-        // either its result or a promise of it.
-        canBoxDynComposite(a, getRecord, getUnion, visiting) ||
-        isDynTypedRefType(a) ||
-        textCodecRecordClass(a, getRecord) !== null ||
-        a.kind === "classval" ||
-        DYN_HANDLE_KINDS.has(a.kind) ||
-        (a.kind === "func" && canBoxFuncIntoDyn(a, getRecord, getUnion, visiting)) ||
-        (a.kind === "promise" && canConvertToDyn(a, getRecord, getUnion, visiting)),
+    return w.frame(browserTarget() ? null : `converting:${t.unionId}`, true, () =>
+      def.arms.every(
+        (a) =>
+          a.kind === "undefinedT" ||
+          w.jsonSafe(a) ||
+          // Composite arms (records holding dyn, Map or Set members) box
+          // through the walker beside the promise arm: a method answering
+          // either its result or a promise of it.
+          w.box(a) ||
+          isDynTypedRefType(a) ||
+          textCodecRecordClass(a, getRecord) !== null ||
+          a.kind === "classval" ||
+          DYN_HANDLE_KINDS.has(a.kind) ||
+          (a.kind === "func" && w.boxFn(a)) ||
+          (a.kind === "promise" && w.convert(a)),
+      ),
     );
-    if (key !== null) visiting.delete(key);
-    return result;
   }
   return false;
 }
@@ -5760,55 +5931,40 @@ const NATIVE_HOLD_KINDS: ReadonlySet<string> = new Set([
  * (JSON.stringify, structuredClone, island marshalling) keep canConvertToDyn / their own predicates. */
 export function dynHoldable(
   t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting?: Set<string>,
 ): boolean {
-  if (canConvertToDyn(t, getRecord, getUnion, visiting)) return true;
+  return askDynDomain(getRecord, getUnion, visiting, "dynHoldable", t, (walk) => walk.holdable(t));
+}
+
+function holdableBody(w: DynDomainWalk, t: IrType): boolean {
+  if (w.convert(t)) return true;
   if (!nativeDyn()) return false;
   // A function holds by reference only when untyped code can call it: its parameters must have a by-reference check (canBoxFuncIntoDyn).
-  if (t.kind === "func") return canBoxFuncIntoDyn(t, getRecord, getUnion, visiting);
+  if (t.kind === "func") return w.boxFn(t);
   if (t.kind === "union") {
-    const def = getUnion(t.unionId);
-    return !!def && def.arms.every((a) => a.kind === "union" || a.kind === "func" ? dynHoldable(a, getRecord, getUnion, visiting) : NATIVE_HOLD_KINDS.has(a.kind));
+    const def = w.getUnion(t.unionId);
+    return !!def && def.arms.every((a) => a.kind === "union" || a.kind === "func" ? w.holdable(a) : NATIVE_HOLD_KINDS.has(a.kind));
   }
   return NATIVE_HOLD_KINDS.has(t.kind);
 }
 
 const REF_PARAM_KINDS: ReadonlySet<string> = new Set(["array", "record", "map", "set", "object", "generator", "classval", "f64", "bool", "string", "bytes", "bigint", "symbol", "date", "undefinedT", "nullT"]);
 /** Native model: a parameter the dyn invoker checks by type test (the kinds its by-reference checker covers; a module namespace never). */
-function refCheckableParam(p: IrType, getUnion: (unionId: string) => IrUnionDef | undefined): boolean {
+function refCheckableParam(p: IrType, getUnion: GetUnion): boolean {
   if (p.kind === "union") return !!getUnion(p.unionId)?.arms.every((a) => a.kind !== "union" && REF_PARAM_KINDS.has(a.kind));
   return REF_PARAM_KINDS.has(p.kind);
 }
 
-/** The composite extension of the dynFrom domain: JSON-safe scalars plus
+/** The composite extension of the dynFrom domain (canBoxDynComposite, `box` of a walk): JSON-safe scalars plus
  * numeric typed arrays and boxable functions anywhere, recursing through records
  * (fields + index value), arrays, and unit-armed unions — exactly the
  * sc_td_* walker's capability. Map and Set payloads must also support
  * checked extraction back into native storage. Other unsupported nested
  * kinds retain their conversion fence. */
-function canBoxDynComposite(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
-): boolean {
-  const key = `boxed:${typeKey(t)}`;
-  if (visiting.has(key)) return true;
-  if (visiting.has(`failed:${key}`)) return false;
-  const result = canBoxDynCompositeAt(t, getRecord, getUnion, visiting);
-  if (result) visiting.add(key);
-  else dynConversionFailed(key, visiting);
-  return result;
-}
-
-function canBoxDynCompositeAt(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string>,
-): boolean {
+function boxBody(w: DynDomainWalk, t: IrType): boolean {
+  const { getRecord, getUnion } = w;
   switch (t.kind) {
     case "procStream":
     case "f64":
@@ -5831,10 +5987,14 @@ function canBoxDynCompositeAt(
       // A generator boxes by identity wherever the walker meets it, exactly
       // as at the top level: a method whose result is a union with a
       // generator arm (a promise settled with one, a record field holding
-      // one) still has a checked-dynamic form.
-      return true;
+      // one) still has a checked-dynamic form. Off the browser target only
+      // an ASYNC one does (upstream): a SYNCHRONOUS generator's native read
+      // answers undefined for its typeof, a different identity and an empty
+      // iteration, so it keeps the conversion fence. The browser target
+      // keeps the fork's answer, which the WasmGC lane reads.
+      return browserTarget() || t.async === true;
     case "func":
-      return canBoxFuncIntoDyn(t, getRecord, getUnion, visiting);
+      return w.boxFn(t);
     case "promise":
       // Promises box by REFERENCE wherever the walker meets them, nested in
       // records, arrays and unions exactly like a bare promise: promise<dyn>
@@ -5843,63 +6003,39 @@ function canBoxDynCompositeAt(
       // (scr_dyn_new_promise_adapting). Native targets: the WasmGC lowering
       // keeps the fork's answer.
       if (browserTarget()) return DYN_HANDLE_KINDS.has(t.kind);
-      return (
-        t.inner.kind === "dyn" ||
-        t.inner.kind === "void" ||
-        canConvertToDyn(t.inner, getRecord, getUnion, visiting)
-      );
+      return t.inner.kind === "dyn" || t.inner.kind === "void" || w.convert(t.inner);
     case "set":
-      return (
-        canConvertToDyn(t.elem, getRecord, getUnion, visiting) &&
-        canDynCheckTo(t.elem, getRecord, getUnion, visiting)
-      );
+      return w.convert(t.elem) && w.check(t.elem);
     case "map":
-      return (
-        canConvertToDyn(t.key, getRecord, getUnion, visiting) &&
-        canDynCheckTo(t.key, getRecord, getUnion, visiting) &&
-        canConvertToDyn(t.value, getRecord, getUnion, visiting) &&
-        canDynCheckTo(t.value, getRecord, getUnion, visiting)
-      );
+      return w.convert(t.key) && w.check(t.key) && w.convert(t.value) && w.check(t.value);
     case "object":
       return RUNTIME_ERROR_CLASSES.has(t.className) || isDynTypedRefType(t);
     case "array":
       // Process streams have scalar storage only in fields, closures and
       // unions. A direct procStream array has no native ScrArr layout.
-      return (
-        t.elem.kind !== "procStream" && canBoxDynComposite(t.elem, getRecord, getUnion, visiting)
-      );
+      return t.elem.kind !== "procStream" && w.box(t.elem);
     case "record": {
       const shape = getRecord(t.shapeId);
       if (!shape) return false;
       // A codec boxes as its own handle wherever it sits (toDynHelper).
       if (recordTextCodecClass(shape) !== null) return true;
       // Recursive shapes answer coinductively, like isJsonSafeType.
-      if (visiting.has(t.shapeId)) return true;
-      visiting.add(t.shapeId);
-      try {
+      return w.frame(t.shapeId, true, () => {
         for (const field of shape.fields) {
-          if (!canBoxDynComposite(field.type, getRecord, getUnion, visiting)) return false;
+          if (!w.box(field.type)) return false;
         }
-        return (
-          !shape.indexValue || canBoxDynComposite(shape.indexValue, getRecord, getUnion, visiting)
-        );
-      } finally {
-        visiting.delete(t.shapeId);
-      }
+        return !shape.indexValue || w.box(shape.indexValue);
+      });
     }
     case "union": {
       const def = getUnion(t.unionId);
       if (!def) return false;
-      if (visiting.has(t.unionId)) return true;
-      visiting.add(t.unionId);
-      try {
+      return w.frame(t.unionId, true, () => {
         for (const arm of def.arms) {
-          if (!canBoxDynComposite(arm, getRecord, getUnion, visiting)) return false;
+          if (!w.box(arm)) return false;
         }
         return true;
-      } finally {
-        visiting.delete(t.unionId);
-      }
+      });
     }
     default:
       // Runtime handles (a socket in a diagnostics message) box by
@@ -5915,17 +6051,11 @@ function canBoxDynCompositeAt(
  * DYN_HANDLE_KINDS). */
 export function canDynCheckTo(
   t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting?: Set<string>,
 ): boolean {
-  const key = `checked:${typeKey(t)}`;
-  if (visiting.has(key)) return true;
-  if (visiting.has(`failed:${key}`)) return false;
-  const result = canDynCheckToAt(t, getRecord, getUnion, visiting);
-  if (result) visiting.add(key);
-  else dynConversionFailed(key, visiting);
-  return result;
+  return askDynDomain(getRecord, getUnion, visiting, "canDynCheckTo", t, (walk) => walk.check(t));
 }
 
 /** The in-progress key of a checked composite. Marking it for the duration of
@@ -5941,6 +6071,229 @@ function checkedVisitKey(t: IrType): string {
 /** A recursion back-edge's answer (see checkedVisitKey). */
 function checkedBackEdge(): boolean {
   return !browserTarget();
+}
+
+/** The check (canDynCheckTo's answer without its memo, canDynCheckToAt). */
+function checkBody(w: DynDomainWalk, t: IrType): boolean {
+  const { getRecord, getUnion } = w;
+  if (t.kind === "procStream") return true;
+  // Unknown fields keep an owned dyn subtree; checking the surrounding
+  // record/array still validates its layout. This is broader than the
+  // stringify/island JSON domain, which cannot assume opaque slots are
+  // serializable. Backends already retain dyn fields and fill missing
+  // unknown record fields with the undefined value.
+  if (w.jsonSafeNative(t)) return true;
+  if (t.kind === "bigint" || t.kind === "symbol" || t.kind === "date" || t.kind === "searchParams")
+    return true;
+  if (t.kind === "map" || t.kind === "set") return w.box(t);
+  if (t.kind === "bytes") return true;
+  if (t.kind === "classval") return true;
+  if (t.kind === "generator") return true;
+  // Browser target: a page value slot (an element, a React node, a DOM event) takes any value as it is.
+  if (t.kind === "jsval" && browserTarget()) return true;
+  if (t.kind === "promise") return t.inner.kind === "dyn" || t.inner.kind === "void" || w.checkAt(t.inner);
+  if (t.kind === "object" && t.className === "%Error") return true;
+  // Native class capsules already support checked extraction at ordinary
+  // boundaries. Callable adapters use the same identity/brand check.
+  if (isDynTypedRefType(t)) return true;
+  if (t.kind === "array") {
+    if (t.elem.kind === "procStream") return false;
+    return w.frame(checkedVisitKey(t), checkedBackEdge(), () => w.check(t.elem));
+  }
+  // A codec handle unboxes to the record it holds.
+  if (textCodecRecordClass(t, getRecord) !== null) return true;
+  if (t.kind === "record") {
+    // Recursive shapes answer COINDUCTIVELY, like the composite dynFrom
+    // walk: assume the back-edge checks and verify every reachable field at
+    // its first visit. A recursion through a checked slot is ordinary in a
+    // callback-options graph — a method's options object takes a context
+    // whose methods take the same options — and refusing the back-edge
+    // would fence types whose every leaf is checkable.
+    return w.frame(checkedVisitKey(t), checkedBackEdge(), () => {
+      const shape = getRecord(t.shapeId);
+      if (!shape || shapeHasAccessorSlots(shape)) return false;
+      return (
+        shape.fields.every((field) => w.check(field.type)) &&
+        (!shape.indexValue || w.check(shape.indexValue))
+      );
+    });
+  }
+  if (t.kind === "func") return w.adaptFn(t);
+  if (DYN_HANDLE_KINDS.has(t.kind)) return true;
+  if (t.kind === "union") {
+    const def = getUnion(t.unionId);
+    if (!def) return false;
+    // A function arm can return this union again; the back-edge answers
+    // coinductively, like a recursive record. Browser targets keep the fork's
+    // walk, which marks no union.
+    // Optional native callbacks and handles retain the same checked
+    // conversion as their bare value. The union matcher selects the arm
+    // before its adapter/extractor runs.
+    return w.frame(browserTarget() ? null : checkedVisitKey(t), true, () =>
+      def.arms.every((a) => isUnitType(a) || (a.kind !== "union" && w.check(a))),
+    );
+  }
+  return false;
+}
+
+/** How many hidden trailing native parameters a function VALUE's lifted
+ * signature carries after the ones `params` spells: the checked-dynamic
+ * rest array, or the actual-argument array an `argumentsAll` value
+ * receives (one slot serves both when the type is checked-dynamic
+ * variadic), or the actual-argument array that follows a typed rest
+ * array. */
+export function funcHiddenParamCount(t: IrType & { kind: "func" }): number {
+  return t.argumentsAll === true || (t.rest === true && t.restAbi === undefined) ? 1 : 0;
+}
+
+/** A closure type that can BOX into the checked-dynamic tree's function kind (dynFrom):
+ * every param dyn or dynCheckable (the thunk validates dyn arguments into
+ * them), return void, dyn, or dyn-convertible (the thunk converts it
+ * back). Recursive function types: coinductive, as in canAdaptDynFuncTo. */
+export function canBoxFuncIntoDyn(
+  t: IrType,
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting?: Set<string>,
+): boolean {
+  return askDynDomain(getRecord, getUnion, visiting, "canBoxFuncIntoDyn", t, (walk) => walk.boxFn(t));
+}
+
+function boxFnBody(w: DynDomainWalk, t: IrType): boolean {
+  return (
+    t.kind === "func" &&
+    // Typed rest occupies the final native array parameter; its thunk
+    // checks a fresh array containing all remaining call arguments.
+    // Island rest keeps its separate engine host-callback adapter.
+    (t.rest !== true ||
+      t.restAbi === undefined ||
+      (t.restAbi === "typed" && t.params.at(-1)?.kind === "array")) &&
+    // A jsval (island) param converts through scr_jsval_from_dyn in the
+    // thunk (wrapped cells unwrap by reference, dyn data deep-copies) —
+    // the checker-'any' callback params of the routed-dispatch lane
+    // (`bag.list.map((x) => ...)` with x typed any).
+    t.params.every((p) => p.kind === "dyn" || p.kind === "jsval" || w.check(p) ||
+      // Native object model: a parameter the invoker cannot rebuild from data takes the value only when it IS that typed value.
+      (nativeDyn() && refCheckableParam(p, w.getUnion))) &&
+    // A jsval return converts through the by-reference wrap
+    // (dynFromJsval — the thunk's result conversion), so engine-returning
+    // callbacks box too: the routed-dispatch lane's flatMap shape.
+    (t.ret.kind === "void" || t.ret.kind === "dyn" || t.ret.kind === "jsval" || w.holdable(t.ret))
+  );
+}
+
+/** A closure type a dyn function value can ADAPT to (dynCheck): every
+ * param dyn or dyn-convertible (the adapter converts typed arguments into
+ * dyn), return void, dyn, or dynCheckable (the adapter validates the dyn
+ * result). A recursive function type (`type Callback = (didTimeout: boolean) => Callback | null`) reaches itself
+ * through its own params or result: answered coinductively, it adapts when the rest of its graph does. */
+export function canAdaptDynFuncTo(
+  t: IrType,
+  getRecord: GetRecord,
+  getUnion: GetUnion,
+  visiting?: Set<string>,
+): boolean {
+  return askDynDomain(getRecord, getUnion, visiting, "canAdaptDynFuncTo", t, (walk) => walk.adaptFn(t));
+}
+
+function adaptBody(w: DynDomainWalk, t: IrType): boolean {
+  return (
+    t.kind === "func" &&
+    // Checked rest and arguments packs retain all actual arguments; typed
+    // rest is one trailing native array in `params`, which the adapter
+    // spreads into the dyn call's argument vector element by element (native
+    // targets; browser targets keep the fork's rule). Island rest ABIs still
+    // require their own conversion plan.
+    (t.rest !== true ||
+      t.restAbi === undefined ||
+      (!browserTarget() && t.restAbi === "typed" && t.params.at(-1)?.kind === "array")) &&
+    // (Browser target: a page value parameter, an event or an element, enters dyn as itself.)
+    t.params.every((p) => p.kind === "dyn" || (p.kind === "jsval" && browserTarget()) || w.holdable(p)) &&
+    // Native object model: a result that cannot be rebuilt from data is accepted when it IS the typed value (checked by type test).
+    (t.ret.kind === "void" || t.ret.kind === "dyn" || w.check(t.ret) ||
+      (nativeDyn() && refCheckableParam(t.ret, w.getUnion)))
+  );
+}
+
+/** The walk every target had until 12-18 (see the top of this section): one Set of frame keys and memo entries,
+ * cleared of its memo at each failure. */
+class LegacyDynWalk implements DynDomainWalk {
+  constructor(
+    readonly getRecord: GetRecord,
+    readonly getUnion: GetUnion,
+    private readonly visiting: Set<string>,
+  ) {}
+
+  convert(t: IrType): boolean {
+    return convertBody(this, t);
+  }
+
+  holdable(t: IrType): boolean {
+    return holdableBody(this, t);
+  }
+
+  box(t: IrType): boolean {
+    const visiting = this.visiting;
+    const key = `boxed:${typeKey(t)}`;
+    if (visiting.has(key)) return true;
+    if (visiting.has(`failed:${key}`)) return false;
+    // The composite being walked: a recursion back to it (`type Tags = Map<string, Tags> | undefined`, whose value
+    // union the browser target's walk leaves unmarked) answers coinductively. Not the `boxed:` memo, which a failed
+    // branch clears (clearDynConversionResults): a frame that lost its mark would be entered again without end.
+    const active = `boxing:${typeKey(t)}`;
+    if (visiting.has(active)) return true;
+    visiting.add(active);
+    const result = boxBody(this, t);
+    visiting.delete(active);
+    if (result) visiting.add(key);
+    else dynConversionFailed(key, visiting);
+    return result;
+  }
+
+  check(t: IrType): boolean {
+    const visiting = this.visiting;
+    const key = `checked:${typeKey(t)}`;
+    if (visiting.has(key)) return true;
+    if (visiting.has(`failed:${key}`)) return false;
+    const result = checkBody(this, t);
+    if (result) visiting.add(key);
+    else dynConversionFailed(key, visiting);
+    return result;
+  }
+
+  checkAt(t: IrType): boolean {
+    return checkBody(this, t);
+  }
+
+  boxFn(t: IrType): boolean {
+    if (t.kind !== "func") return false;
+    return this.frame(`boxfn:${typeKey(t)}`, true, () => boxFnBody(this, t));
+  }
+
+  adaptFn(t: IrType): boolean {
+    if (t.kind !== "func") return false;
+    return this.frame(`adapt:${typeKey(t)}`, true, () => adaptBody(this, t));
+  }
+
+  jsonSafe(t: IrType): boolean {
+    return isJsonSafeType(t, this.getRecord, this.getUnion);
+  }
+
+  jsonSafeNative(t: IrType): boolean {
+    return isJsonSafeAt(t, this.getRecord, this.getUnion, false, false, new Set(), true);
+  }
+
+  frame(key: string | null, assume: boolean, compute: () => boolean): boolean {
+    if (key === null) return compute();
+    const visiting = this.visiting;
+    if (visiting.has(key)) return assume;
+    visiting.add(key);
+    try {
+      return compute();
+    } finally {
+      visiting.delete(key);
+    }
+  }
 }
 
 /** Reuse completed subgraphs within one conversion query. A failed branch
@@ -5962,187 +6315,173 @@ function dynConversionFailed(key: string, visiting: Set<string>): void {
   if (nativePageWithoutEngine()) visiting.add(`failed:${key}`);
 }
 
-function canDynCheckToAt(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string>,
-): boolean {
-  if (t.kind === "procStream") return true;
-  // Unknown fields keep an owned dyn subtree; checking the surrounding
-  // record/array still validates its layout. This is broader than the
-  // stringify/island JSON domain, which cannot assume opaque slots are
-  // serializable. Backends already retain dyn fields and fill missing
-  // unknown record fields with the undefined value.
-  if (isJsonSafeAt(t, getRecord, getUnion, false, false, new Set(), true)) return true;
-  if (t.kind === "bigint" || t.kind === "symbol" || t.kind === "date" || t.kind === "searchParams")
+/** A frame in progress in a DynDomainSession. */
+interface DynDomainFrame {
+  readonly depth: number;
+  readonly assume: boolean;
+  /** Whether a recursion came back to this frame (and so leaned on `assume`). */
+  hit: boolean;
+  /** The provisional log's length when the frame opened. */
+  readonly logStart: number;
+}
+
+/** A provisional success: it leaned on the open frame at depth `low` (and maybe on deeper ones, opened after it). */
+interface DynDomainProvisional {
+  low: number;
+  readonly index: number;
+}
+
+/** The WasmGC emitter's walk of one question (see the top of this section). It remembers what the legacy walk
+ * remembers, the composite walk's and the check's successes, and recomputes everything else as the legacy walk does.
+ * What differs is forgetting: the legacy walk forgets every success at each failure, this walk only the successes that
+ * leaned on an assumption the failure refuted. */
+class DynDomainSession implements DynDomainWalk {
+  private readonly frames: DynDomainFrame[] = [];
+  private readonly open = new Map<string, DynDomainFrame>();
+  /** Successes that leaned on no open frame: final for the question. */
+  private readonly final = new Set<string>();
+  /** Successes that leaned on an open frame, and the order they were made in. */
+  private readonly provisional = new Map<string, DynDomainProvisional>();
+  private readonly log: string[] = [];
+  /** The lowest open frame the computation in progress leaned on (Infinity: none). */
+  private low = Infinity;
+  private readonly keys = new Map<IrType, string>();
+  private readonly jsonSafeAnswers = new Map<string, boolean>();
+  private readonly jsonSafeNativeAnswers = new Map<string, boolean>();
+
+  constructor(
+    readonly getRecord: GetRecord,
+    readonly getUnion: GetUnion,
+  ) {}
+
+  private key(t: IrType): string {
+    let key = this.keys.get(t);
+    if (key === undefined) {
+      key = typeKey(t);
+      this.keys.set(t, key);
+    }
+    return key;
+  }
+
+  /** `compute`, unless `key` is a success already remembered; a success is remembered with the lowest open frame it
+   * leaned on (final when it leaned on none). A failure is not remembered, as in the legacy walk. */
+  private remember(key: string, compute: () => boolean): boolean {
+    if (this.final.has(key)) return true;
+    const pending = this.provisional.get(key);
+    if (pending !== undefined) {
+      if (pending.low < this.low) this.low = pending.low;
+      return true;
+    }
+    const outer = this.low;
+    this.low = Infinity;
+    const value = compute();
+    const low = this.low;
+    this.low = Math.min(outer, low);
+    if (!value) return false;
+    if (low === Infinity) this.final.add(key);
+    else {
+      this.provisional.set(key, { low, index: this.log.length });
+      this.log.push(key);
+    }
     return true;
-  if (t.kind === "map" || t.kind === "set")
-    return canBoxDynComposite(t, getRecord, getUnion, visiting);
-  if (t.kind === "bytes") return true;
-  if (t.kind === "classval") return true;
-  if (t.kind === "generator") return true;
-  // Browser target: a page value slot (an element, a React node, a DOM event) takes any value as it is.
-  if (t.kind === "jsval" && browserTarget()) return true;
-  if (t.kind === "promise") return t.inner.kind === "dyn" || t.inner.kind === "void" || canDynCheckToAt(t.inner, getRecord, getUnion, visiting);
-  if (t.kind === "object" && t.className === "%Error") return true;
-  // Native class capsules already support checked extraction at ordinary
-  // boundaries. Callable adapters use the same identity/brand check.
-  if (isDynTypedRefType(t)) return true;
-  if (t.kind === "array") {
-    if (t.elem.kind === "procStream") return false;
-    const key = checkedVisitKey(t);
-    if (visiting.has(key)) return checkedBackEdge();
-    visiting.add(key);
-    const result = canDynCheckTo(t.elem, getRecord, getUnion, visiting);
-    visiting.delete(key);
-    return result;
   }
-  // A codec handle unboxes to the record it holds.
-  if (textCodecRecordClass(t, getRecord) !== null) return true;
-  if (t.kind === "record") {
-    // Recursive shapes answer COINDUCTIVELY, like the composite dynFrom
-    // walk: assume the back-edge checks and verify every reachable field at
-    // its first visit. A recursion through a checked slot is ordinary in a
-    // callback-options graph — a method's options object takes a context
-    // whose methods take the same options — and refusing the back-edge
-    // would fence types whose every leaf is checkable.
-    const key = checkedVisitKey(t);
-    if (visiting.has(key)) return checkedBackEdge();
-    const shape = getRecord(t.shapeId);
-    if (!shape || shapeHasAccessorSlots(shape)) return false;
-    visiting.add(key);
-    const result =
-      shape.fields.every((field) => canDynCheckTo(field.type, getRecord, getUnion, visiting)) &&
-      (!shape.indexValue || canDynCheckTo(shape.indexValue, getRecord, getUnion, visiting));
-    visiting.delete(key);
-    return result;
+
+  convert(t: IrType): boolean {
+    return convertBody(this, t);
   }
-  if (t.kind === "func") return canAdaptDynFuncTo(t, getRecord, getUnion, visiting);
-  if (DYN_HANDLE_KINDS.has(t.kind)) return true;
-  if (t.kind === "union") {
-    const def = getUnion(t.unionId);
-    if (!def) return false;
-    // A function arm can return this union again; the back-edge answers
-    // coinductively, like a recursive record. Browser targets keep the fork's
-    // walk, which marks no union.
-    const key = browserTarget() ? null : checkedVisitKey(t);
-    if (key !== null && visiting.has(key)) return true;
-    if (key !== null) visiting.add(key);
-    // Optional native callbacks and handles retain the same checked
-    // conversion as their bare value. The union matcher selects the arm
-    // before its adapter/extractor runs.
-    const result = def.arms.every(
-      (a) =>
-        isUnitType(a) || (a.kind !== "union" && canDynCheckTo(a, getRecord, getUnion, visiting)),
-    );
-    if (key !== null) visiting.delete(key);
-    return result;
+
+  holdable(t: IrType): boolean {
+    return holdableBody(this, t);
   }
-  return false;
-}
 
-/** How many hidden trailing native parameters a function VALUE's lifted
- * signature carries after the ones `params` spells: the checked-dynamic
- * rest array, or the actual-argument array an `argumentsAll` value
- * receives (one slot serves both when the type is checked-dynamic
- * variadic), or the actual-argument array that follows a typed rest
- * array. */
-export function funcHiddenParamCount(t: IrType & { kind: "func" }): number {
-  return t.argumentsAll === true || (t.rest === true && t.restAbi === undefined) ? 1 : 0;
-}
+  box(t: IrType): boolean {
+    const key = this.key(t);
+    return this.remember(`boxed:${key}`, () => this.frame(`boxing:${key}`, true, () => boxBody(this, t)));
+  }
 
-/** A closure type that can BOX into the checked-dynamic tree's function kind (dynFrom):
- * every param dyn or dynCheckable (the thunk validates dyn arguments into
- * them), return void, dyn, or dyn-convertible (the thunk converts it
- * back). */
-export function canBoxFuncIntoDyn(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
-): boolean {
-  // Recursive function types: coinductive, as in canAdaptDynFuncTo.
-  if (t.kind !== "func") return false;
-  const key = `boxfn:${typeKey(t)}`;
-  if (visiting.has(key)) return true;
-  visiting.add(key);
-  const result = canBoxFuncIntoDynAt(t, getRecord, getUnion, visiting);
-  visiting.delete(key);
-  return result;
-}
+  check(t: IrType): boolean {
+    return this.remember(`checked:${this.key(t)}`, () => checkBody(this, t));
+  }
 
-function canBoxFuncIntoDynAt(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string>,
-): boolean {
-  return (
-    t.kind === "func" &&
-    // Typed rest occupies the final native array parameter; its thunk
-    // checks a fresh array containing all remaining call arguments.
-    // Island rest keeps its separate engine host-callback adapter.
-    (t.rest !== true ||
-      t.restAbi === undefined ||
-      (t.restAbi === "typed" && t.params.at(-1)?.kind === "array")) &&
-    // A jsval (island) param converts through scr_jsval_from_dyn in the
-    // thunk (wrapped cells unwrap by reference, dyn data deep-copies) —
-    // the checker-'any' callback params of the routed-dispatch lane
-    // (`bag.list.map((x) => ...)` with x typed any).
-    t.params.every((p) => p.kind === "dyn" || p.kind === "jsval" || canDynCheckTo(p, getRecord, getUnion, visiting) ||
-      // Native object model: a parameter the invoker cannot rebuild from data takes the value only when it IS that typed value.
-      (nativeDyn() && refCheckableParam(p, getUnion))) &&
-    // A jsval return converts through the by-reference wrap
-    // (dynFromJsval — the thunk's result conversion), so engine-returning
-    // callbacks box too: the routed-dispatch lane's flatMap shape.
-    (t.ret.kind === "void" || t.ret.kind === "dyn" || t.ret.kind === "jsval" || dynHoldable(t.ret, getRecord, getUnion, visiting))
-  );
-}
+  checkAt(t: IrType): boolean {
+    return checkBody(this, t);
+  }
 
-/** A closure type a dyn function value can ADAPT to (dynCheck): every
- * param dyn or dyn-convertible (the adapter converts typed arguments into
- * dyn), return void, dyn, or dynCheckable (the adapter validates the dyn
- * result). */
-export function canAdaptDynFuncTo(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string> = new Set(),
-): boolean {
-  // A recursive function type (`type Callback = (didTimeout: boolean) => Callback | null`) reaches itself through its
-  // own params or result: answered coinductively, it adapts when the rest of its graph does.
-  if (t.kind !== "func") return false;
-  const key = `adapt:${typeKey(t)}`;
-  if (visiting.has(key)) return true;
-  visiting.add(key);
-  const result = canAdaptDynFuncToAt(t, getRecord, getUnion, visiting);
-  visiting.delete(key);
-  return result;
-}
+  boxFn(t: IrType): boolean {
+    if (t.kind !== "func") return false;
+    return this.frame(`boxfn:${this.key(t)}`, true, () => boxFnBody(this, t));
+  }
 
-function canAdaptDynFuncToAt(
-  t: IrType,
-  getRecord: (shapeId: string) => IrRecordShape | undefined,
-  getUnion: (unionId: string) => IrUnionDef | undefined,
-  visiting: Set<string>,
-): boolean {
-  return (
-    t.kind === "func" &&
-    // Checked rest and arguments packs retain all actual arguments; typed
-    // rest is one trailing native array in `params`, which the adapter
-    // spreads into the dyn call's argument vector element by element (native
-    // targets; browser targets keep the fork's rule). Island rest ABIs still
-    // require their own conversion plan.
-    (t.rest !== true ||
-      t.restAbi === undefined ||
-      (!browserTarget() && t.restAbi === "typed" && t.params.at(-1)?.kind === "array")) &&
-    // (Browser target: a page value parameter, an event or an element, enters dyn as itself.)
-    t.params.every((p) => p.kind === "dyn" || (p.kind === "jsval" && browserTarget()) || dynHoldable(p, getRecord, getUnion, visiting)) &&
-    // Native object model: a result that cannot be rebuilt from data is accepted when it IS the typed value (checked by type test).
-    (t.ret.kind === "void" || t.ret.kind === "dyn" || canDynCheckTo(t.ret, getRecord, getUnion, visiting) ||
-      (nativeDyn() && refCheckableParam(t.ret, getUnion)))
-  );
+  adaptFn(t: IrType): boolean {
+    if (t.kind !== "func") return false;
+    return this.frame(`adapt:${this.key(t)}`, true, () => adaptBody(this, t));
+  }
+
+  jsonSafe(t: IrType): boolean {
+    const key = this.key(t);
+    let answer = this.jsonSafeAnswers.get(key);
+    if (answer === undefined) {
+      answer = isJsonSafeType(t, this.getRecord, this.getUnion);
+      this.jsonSafeAnswers.set(key, answer);
+    }
+    return answer;
+  }
+
+  jsonSafeNative(t: IrType): boolean {
+    const key = this.key(t);
+    let answer = this.jsonSafeNativeAnswers.get(key);
+    if (answer === undefined) {
+      answer = isJsonSafeAt(t, this.getRecord, this.getUnion, false, false, new Set(), true);
+      this.jsonSafeNativeAnswers.set(key, answer);
+    }
+    return answer;
+  }
+
+  frame(key: string | null, assume: boolean, compute: () => boolean): boolean {
+    if (key === null) return compute();
+    const open = this.open.get(key);
+    if (open !== undefined) {
+      open.hit = true;
+      if (open.depth < this.low) this.low = open.depth;
+      return open.assume;
+    }
+    const frame: DynDomainFrame = { depth: this.frames.length, assume, hit: false, logStart: this.log.length };
+    this.frames.push(frame);
+    this.open.set(key, frame);
+    const outer = this.low;
+    this.low = Infinity;
+    const value = compute();
+    this.frames.pop();
+    this.open.delete(key);
+    // What the frame's answer leaned on outside it: the frames below it. Its own back-edges are settled here.
+    const leaned = this.low < frame.depth ? this.low : Infinity;
+    if (frame.hit && value !== assume) this.forgetSince(frame.logStart);
+    else this.settle(frame, leaned);
+    this.low = Math.min(outer, leaned);
+    return value;
+  }
+
+  /** The frame closed with the answer its back-edges assumed: what leaned on it now leans on what it leaned on. */
+  private settle(frame: DynDomainFrame, leaned: number): void {
+    for (let i = frame.logStart; i < this.log.length; i++) {
+      const key = this.log[i]!;
+      const entry = this.provisional.get(key);
+      if (entry === undefined || entry.index !== i || entry.low < frame.depth) continue;
+      if (leaned === Infinity) {
+        this.provisional.delete(key);
+        this.final.add(key);
+      } else entry.low = leaned;
+    }
+  }
+
+  /** The frame closed with the other answer: every success reached inside it may have leaned on the wrong one. */
+  private forgetSince(logStart: number): void {
+    for (let i = logStart; i < this.log.length; i++) {
+      const key = this.log[i]!;
+      if (this.provisional.get(key)?.index === i) this.provisional.delete(key);
+    }
+    this.log.length = logStart;
+  }
 }
 
 /** The MARSHAL-direction boundary (jsMarshal): everything that can cross

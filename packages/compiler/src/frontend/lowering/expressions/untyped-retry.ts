@@ -7,20 +7,21 @@
  * operands' untyped values. If that refuses too, the first refusal stands. */
 import * as ts from "../../ts7/adapter.js";
 import { BOOL, DYN, VOID, isUnitType, type IrExpr, type IrStmt } from "../../../ir/ir.js";
-import { strLit, varRef } from "../../../ir/build.js";
+import { dynUndefinedExpr, strLit, varRef } from "../../../ir/build.js";
 import { llvmLaneTarget, nativeAnyEnabled, tsUntyped } from "../../browser-target.js";
 import { isJsSourceFile, locOf } from "../../program.js";
 import type { ScrDiagnostic } from "../../../diagnostics/diagnostic.js";
 import { isConstAssertionTypeNode } from "../../type-mapper.js";
-import { PoisonError, dynUndefinedExpr, type Lowerer } from "../lowerer.js";
+import { PoisonError, type Lowerer } from "../lowerer.js";
 import { checkedIterableSpread } from "../checked-iterable-spread.js";
 import { checkedPromiseAll } from "../checked-promise-all.js";
-import { dynCallArgs, lowerSpreadArgsCall } from "../lower-calls.js";
+import { dynCallArgs } from "../lower-calls.js";
 import { lowerDynObjectLiteral } from "./object-literals.js";
 import { isNarrowedCollection, isUntypedVariable, untypedVariablesOf } from "../untyped-slots.js";
 import { isTested } from "./tested.js";
 import { isAssertingCall } from "../generic-results.js";
 import { goesToHeldSlot } from "../null-slots.js";
+import { lowerSpreadArgsCall } from "../call-arguments.js";
 
 const isUpdate = (n: ts.Node | undefined): n is ts.PrefixUnaryExpression | ts.PostfixUnaryExpression =>
   n !== undefined && (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken);
@@ -55,10 +56,10 @@ function probedMember(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
 /** `allowed.indexOf(value as T)` with `value` unknown: a value of any kind is looked for, so the assertion checks nothing.
  * Null for any other call. */
 function askedForAny(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
-  if (!ts.isCallExpression(expr) || expr.questionDotToken || !ts.isPropertyAccessExpression(expr.expression) || expr.expression.questionDotToken || expr.arguments.length !== 1) return null;
+  if (!ts.isCallExpression(expr) || expr.questionDotToken || !ts.isPropertyAccessExpression(expr.expression) || expr.expression.questionDotToken || expr.arguments.nodes.length !== 1) return null;
   const { name, expression: list } = expr.expression;
   if (!/^(indexOf|lastIndexOf|includes|has)$/.test(name.text)) return null;
-  let value: ts.Expression = expr.arguments[0]!, asserted = false;
+  let value: ts.Expression = expr.arguments.nodes[0]!, asserted = false;
   while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isTypeAssertion(value)) { asserted ||= !ts.isParenthesizedExpression(value); value = value.expression; }
   const kind = asserted && lowerer.mapTypeOf(lowerer.typeOf(value))?.kind === "dyn" ? lowerer.mapTypeOf(lowerer.typeOf(list))?.kind : undefined;
   if (kind !== "array" && kind !== "set" && kind !== "map") return null;
@@ -133,7 +134,7 @@ function eitherWay(lowerer: Lowerer, expr: ts.Expression, typed: () => IrExpr): 
     });
   }
   // `{ ...(typeof o === "function" ? o() : o), target }`
-  if (tsUntyped() && ts.isObjectLiteralExpression(expr) && expr.properties.some(ts.isSpreadAssignment) && !isJsSourceFile(expr.getSourceFile())) return retrying(lowerer, expr, typed, () => lowerDynObjectLiteral(lowerer, expr));
+  if (tsUntyped() && ts.isObjectLiteralExpression(expr) && expr.properties.nodes.some(ts.isSpreadAssignment) && !isJsSourceFile(expr.getSourceFile())) return retrying(lowerer, expr, typed, () => lowerDynObjectLiteral(lowerer, expr));
   const operands = tsUntyped() ? untypedOperands(expr) : [];
   if (operands.length > 0) return retrying(lowerer, expr, typed, () => withUntyped(lowerer, operands, typed));
   if (!enabledFor(expr) || !(ts.isCallExpression(expr) || ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) || writtenMember(expr))) return typed();
@@ -142,7 +143,7 @@ function eitherWay(lowerer: Lowerer, expr: ts.Expression, typed: () => IrExpr): 
     // `Object.defineProperty(typed, …)`, `Object.assign(typed, …)`: the library's function over the untyped arguments.
     if (tsUntyped() && ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) &&
         (lowerer.stdlibGlobalMember(expr.expression, "Object") ?? lowerer.stdlibGlobalMember(expr.expression, "Reflect")) !== null) {
-      return withUntyped(lowerer, expr.arguments.filter((a) => !ts.isSpreadElement(a) && !ts.isFunctionLike(a)), typed);
+      return withUntyped(lowerer, expr.arguments.nodes.filter((a) => !ts.isSpreadElement(a) && !ts.isFunctionLike(a)), typed);
     }
     return untyped(lowerer, expr);
   });
@@ -240,15 +241,15 @@ export function retrying<T>(lowerer: Lowerer, node: ts.Node, typed: () => T, fal
 /** Local variables whose declaration was refused, declared again as untyped ones (or a pattern's, read from the untyped
  * value); null when there is none to change. `boxes`: the variables that functions above the statement captured. */
 function untypedVariables<S>(lowerer: Lowerer, stmt: ts.VariableStatement, typed: () => S, boxes: Lowerer["ctx"]["tdzPredeclared"]): S | IrStmt | null {
-  const taken = stmt.declarationList.declarations.filter((d) => !ts.isIdentifier(d.name) && d.initializer);
+  const taken = stmt.declarationList.declarations.nodes.filter((d) => !ts.isIdentifier(d.name) && d.initializer);
   if (taken.length > 0) return withUntyped(lowerer, taken.map((d) => d.initializer!), typed);
   let changed = false;
-  for (const { name } of stmt.declarationList.declarations) {
+  for (const { name } of stmt.declarationList.declarations.nodes) {
     if (!ts.isIdentifier(name) || lowerer.globalOf(name)) return null;
     const symbol = lowerer.checker.getSymbolAtLocation(name), box = symbol && boxes.get(symbol);
     if (box) {
       // Those functions read the variable by its type: its value is checked as that type.
-      const decl = stmt.declarationList.declarations[0]!, init = decl.initializer, value = init && stmt.declarationList.declarations.length === 1 ? untypedValue(lowerer, init) : null;
+      const decl = stmt.declarationList.declarations.nodes[0]!, init = decl.initializer, value = init && stmt.declarationList.declarations.nodes.length === 1 ? untypedValue(lowerer, init) : null;
       return value && { kind: "assign", localId: box.id, value: lowerer.coerceInto(init!, value, box.type), initializes: true, loc: locOf(decl) };
     }
     if (symbol && !untypedVariablesOf(lowerer).has(symbol)) {
@@ -311,7 +312,7 @@ function untyped(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
   if (ts.isCallExpression(expr)) {
     const callee = expr.expression;
     if ((expr.flags & ts.NodeFlags.OptionalChain) !== 0) return untypedChain(lowerer, expr);
-    if (expr.arguments.some(ts.isSpreadElement)) {
+    if (expr.arguments.nodes.some(ts.isSpreadElement)) {
       const member = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.name);
       if (!member && !ts.isIdentifier(callee)) return null;
       const object = dyn(member ? callee.expression : callee);
@@ -325,14 +326,14 @@ function untyped(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
       if (!ts.isIdentifier(callee.name)) return null;
       // A Promise static over values the typed forms do not take (a thenable, a plain value, an untyped iterable).
       const combinator = lowerer.stdlibGlobalMember(callee, "Promise");
-      if (combinator !== null && expr.arguments.length === 1) {
-        const arg = dyn(expr.arguments[0]!);
+      if (combinator !== null && expr.arguments.nodes.length === 1) {
+        const arg = dyn(expr.arguments.nodes[0]!);
         if (arg === null) return null;
         const type = { kind: "promise" as const, inner: DYN }, none = dynUndefinedExpr(loc);
         if (combinator === "resolve") return { kind: "libCall", fn: "dyn.promiseResolve", args: [arg, none], type, loc };
         if (combinator === "all") return checkedPromiseAll(lowerer, arg, loc);
         const fn = combinator === "allSettled" ? "dyn.promiseAllSettled" : combinator === "any" ? "dyn.promiseAny" : combinator === "race" ? "dyn.promiseRace" : null;
-        return fn && { kind: "libCall", fn, args: [checkedIterableSpread(lowerer, arg, expr.arguments[0]!.getText(), loc), none], type, loc };
+        return fn && { kind: "libCall", fn, args: [checkedIterableSpread(lowerer, arg, expr.arguments.nodes[0]!.getText(), loc), none], type, loc };
       }
       const recv = dyn(callee.expression);
       return recv && { kind: "dynInvoke", recv, method: callee.name.text, calleeName: callee.getText(), args: dynCallArgs(lowerer, expr), type: DYN, loc };
@@ -375,7 +376,7 @@ function untypedChain(lowerer: Lowerer, expr: ts.Expression): IrExpr | null {
   const links: Link[] = [];
   let root: ts.Expression = expr;
   while (inChain(root) && (isLink(root) || ts.isNonNullExpression(root))) {
-    if (ts.isCallExpression(root) && root.arguments.some(ts.isSpreadElement) || ts.isPropertyAccessExpression(root) && !ts.isIdentifier(root.name)) return null;
+    if (ts.isCallExpression(root) && root.arguments.nodes.some(ts.isSpreadElement) || ts.isPropertyAccessExpression(root) && !ts.isIdentifier(root.name)) return null;
     if (isLink(root)) links.unshift(root);
     root = root.expression;
   }

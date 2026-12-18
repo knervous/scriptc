@@ -60,3 +60,53 @@ test("a page program's templates over compiled and page strings lower on the LLV
   expect(r.text).not.toMatch(/SC3001/);
   expect(r.ok).toBe(true);
 }, 120_000);
+
+// What a page's bundler answers, in a browser build: a package's stylesheet imported for its effect (as a relative one
+// is), and an ES module's `require` of a JSON file (Node refuses require in an ES module; webpack, esbuild and Vite
+// answer it with the document). Both stopped a WasmGC browser build at the module (SC1010, SC1013), where a partial
+// build has nothing to fence.
+test("a package stylesheet import and an ES module's JSON require build on the WasmGC browser lane", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scriptc-bundler-answers-"));
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(dir, "node_modules", "gridpkg", "css"), { recursive: true });
+    await writeFile(join(dir, "node_modules", "gridpkg", "package.json"), JSON.stringify({ name: "gridpkg", main: "index.js" }));
+    await writeFile(join(dir, "node_modules", "gridpkg", "index.js"), "module.exports = 1;\n");
+    await writeFile(join(dir, "node_modules", "gridpkg", "css", "styles.css"), ".cell { color: red }\n");
+    await writeFile(join(dir, "styles.d.ts"), "declare module '*.css';\n");
+    await writeFile(join(dir, "list.json"), "[\n  { \"code\": \"USD\" },\n  { \"code\": \"EUR\" }\n]\n");
+    await writeFile(join(dir, "currency.js"), "const currency = require('./list.json');\n\nexport default currency;\n");
+    await writeFile(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { allowJs: true, esModuleInterop: true }, include: ["*.ts", "*.js"] }));
+    const entry = join(dir, "main.ts");
+    await writeFile(entry, "import 'gridpkg/css/styles.css';\nimport currency from './currency.js';\nconsole.log(currency.length);\n");
+    const r = await compile(entry, {
+      outputKind: "wasmgc", browser: true, dynModel: "native", experimentalTsNativeAny: true, outDir: dir, outPath: join(dir, "main.wasm"), objectIrSink: () => {},
+    } as never) as unknown as { ok: boolean; diagnostics?: { code: string; message: string }[] };
+    expect(r.diagnostics ?? []).toEqual([]);
+    expect(r.ok).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+// A package the tsconfig lists in compilerOptions.types is a program root in a browser build, as tsc makes it: its global
+// declarations (emscripten's `FS` namespace) are there for a module that imports nothing of it. "node" stays out of a
+// page program (only a Node realm, nodeHost, has @types/node).
+test("a browser build's tsconfig types are program roots, but for node", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scriptc-browser-types-"));
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(dir, "node_modules", "@types", "fslib"), { recursive: true });
+    await writeFile(join(dir, "node_modules", "@types", "fslib", "package.json"), JSON.stringify({ name: "@types/fslib", types: "index.d.ts" }));
+    await writeFile(join(dir, "node_modules", "@types", "fslib", "index.d.ts"), "declare namespace FsLib { interface Entry { name: string } }\n");
+    await writeFile(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, types: ["fslib", "node"] }, include: ["*.ts"] }));
+    const entry = join(dir, "main.ts");
+    await writeFile(entry, "let entry: FsLib.Entry | undefined;\nconsole.log(typeof entry);\n");
+    const r = await compile(entry, {
+      outputKind: "wasmgc", browser: true, dynModel: "native", experimentalTsNativeAny: true, outDir: dir, outPath: join(dir, "main.wasm"), objectIrSink: () => {},
+    } as never) as unknown as { ok: boolean; diagnostics?: { code: string; message: string }[] };
+    expect((r.diagnostics ?? []).map((d) => d.message)).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 120_000);

@@ -1,5 +1,4 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { browserTarget, tsUntyped } from "../browser-target.js";
 /* The lib-boundary pass: the checked-coercion chokepoint between lowered
  * statements and the validator's libCall/intrinsic signature tables.
  *
@@ -14,7 +13,7 @@ import { browserTarget, tsUntyped } from "../browser-target.js";
  * This pass runs once per lowered statement (lowerStmts calls it inside the
  * per-statement poison window) and re-checks every libCall / strIntrinsic /
  * regexIntrinsic / arrIntrinsic / callValue argument against the SAME
- * signature tables the validator enforces (exported from ir/validate.ts —
+ * signature tables the validator enforces (owned by the IR contract —
  * one table, two consumers, no drift):
  *
  *   - a dyn argument whose slot dynCheck can validate (JSON-safe types,
@@ -38,11 +37,27 @@ import { browserTarget, tsUntyped } from "../browser-target.js";
  * The pass never rewrites a well-typed argument: typeEquals matches are
  * untouched, so byte-stability holds for every program that lowered
  * cleanly before. The validator stays the backstop for anything else. */
+import { browserTarget, tsUntyped, wasmGcLaneTarget } from "../browser-target.js";
 import { everyExprChild, everyStmtChild, mapExprChildren, mapStmtChildren } from "../../ir/traverse.js";
 import type { Lowerer } from "./lowerer.js";
 import { PoisonError } from "./lowerer.js";
-import { canAdaptDynFuncTo, canMarshalTypedFuncIntoIsland, DYN, DYN_HANDLE_KINDS, type IrExpr, type IrStmt, type IrType, JSVAL, type SrcLoc, STRING, isDynTypedRefType, isUnitType, typeEquals } from "../../ir/ir.js";
-import { libFnSignatures } from "../../ir/builtin-signatures.js";
+import {
+  canAdaptDynFuncTo,
+  canMarshalTypedFuncIntoIsland,
+  DYN,
+  DYN_HANDLE_KINDS,
+  type IrExpr,
+  type IrStmt,
+  type IrType,
+  JSVAL,
+  type SrcLoc,
+  STRING,
+  isDynTypedRefType,
+  isUnitType,
+  typeEquals,
+  funcHiddenParamCount,
+} from "../../ir/ir.js";
+import { libFnSignature } from "../../ir/builtin-signatures.js";
 import { REGEX_INTRINSIC_SIGS, STR_INTRINSIC_SIGS } from "../../ir/intrinsic-signatures.js";
 import { unionMismatchDiag, unsupportedDiag } from "../../diagnostics/diagnostic.js";
 
@@ -62,16 +77,23 @@ function dynCheckable(lowerer: Lowerer, want: IrType): boolean {
   if (want.kind === "object" && want.className === "%Error") return true;
   if (isDynTypedRefType(want) || DYN_HANDLE_KINDS.has(want.kind)) return true;
   if (want.kind === "func") {
-    return canAdaptDynFuncTo(want, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id));
+    return canAdaptDynFuncTo(
+      want,
+      (id) => lowerer.shapes.get(id),
+      (id) => lowerer.unions.get(id),
+    );
   }
   if (want.kind === "union") {
     const def = lowerer.unions.get(want.unionId);
-    return !!def && def.arms.every(
-      (a) =>
-        a.kind === "undefinedT" ||
-        lowerer.jsonSafe(a) ||
-        isDynTypedRefType(a) ||
-        DYN_HANDLE_KINDS.has(a.kind),
+    return (
+      !!def &&
+      def.arms.every(
+        (a) =>
+          a.kind === "undefinedT" ||
+          lowerer.jsonSafe(a) ||
+          isDynTypedRefType(a) ||
+          DYN_HANDLE_KINDS.has(a.kind),
+      )
     );
   }
   return false;
@@ -99,25 +121,53 @@ function coerceSlot(lowerer: Lowerer, arg: IrExpr, want: IrType, what: string): 
       lowerer.refusePageViewExit(arg, want);
       return { kind: "jsExit", value: arg, type: want, loc: arg.loc };
     }
-    fence(lowerer, "SC1100", arg.loc, `passing 'any'-typed values where '${lowerer.fmt(want)}' is expected (${what})`);
+    fence(
+      lowerer,
+      "SC1100",
+      arg.loc,
+      `passing 'any'-typed values where '${lowerer.fmt(want)}' is expected (${what})`,
+    );
   }
   if (arg.type.kind === "dyn" && want.kind !== "dyn") {
     if (dynCheckable(lowerer, want)) {
       return { kind: "dynCheck", value: arg, type: want, loc: arg.loc };
     }
-    fence(lowerer, "SC1100", arg.loc, `passing 'unknown' values where '${lowerer.fmt(want)}' is expected (${what})`);
+    fence(
+      lowerer,
+      "SC1100",
+      arg.loc,
+      `passing 'unknown' values where '${lowerer.fmt(want)}' is expected (${what})`,
+    );
   }
   if (isUnitType(arg.type) && want.kind !== "union" && !isUnitType(want)) {
-    fence(lowerer, "SC1090", arg.loc, `'${arg.type.kind === "undefinedT" ? "undefined" : "null"}' values where '${lowerer.fmt(want)}' is expected (${what})`);
+    fence(
+      lowerer,
+      "SC1090",
+      arg.loc,
+      `'${arg.type.kind === "undefinedT" ? "undefined" : "null"}' values where '${lowerer.fmt(want)}' is expected (${what})`,
+    );
   }
   if (arg.type.kind === "union" && want.kind !== "union" && !containsDynOrUnit(want)) {
-    // `T | undefined` (or null) where the slot wants `T`: the checker narrowed the site (tsc accepted the call), but
-    // the IR value still carries the declaration's union. The checked extraction `x!` uses: the arm's payload, or the
-    // catchable TypeError should the value be a unit after all.
+    // WasmGC lanes: `T | undefined` (or null) where the slot wants `T`: the checker narrowed the site (tsc accepted the
+    // call), but the IR value still carries the declaration's union. The checked extraction `x!` uses: the arm's
+    // payload, or the catchable TypeError should the value be a unit after all.
     const arms = lowerer.unions.get(arg.type.unionId)?.arms ?? [];
-    if (!isUnitType(want) && lowerer.armTag(arg.type.unionId, want) >= 0 && arms.every((arm) => isUnitType(arm) || typeEquals(arm, want))) {
+    if (wasmGcLaneTarget() && !isUnitType(want) && lowerer.armTag(arg.type.unionId, want) >= 0 && arms.every((arm) => isUnitType(arm) || typeEquals(arm, want))) {
       const helper = lowerer.narrowedArmHelper(arg.type.unionId, want, arg.loc);
       if (helper) return { kind: "call", callee: helper, args: [arg], type: want, loc: arg.loc };
+    }
+    // A stored union at a slot whose signature names one concrete type: the
+    // checker approved the call, so the SITE's type is that slot type and the
+    // stored union is the declaration's wider one — an absence arm the
+    // compiler itself carries (a checked-dynamic JSON stringify's
+    // `string | undefined`), a stale capture, a widened inferred return.
+    // That is coerceToExpected's checked ARM rule, not a refusal to lay the
+    // union out: the proven arm's payload comes out, every other arm throws
+    // the existing catchable TypeError (divergence 38 — sound narrowing
+    // never reaches them). A union with no such arm keeps the refusal.
+    if (lowerer.armTag(arg.type.unionId, want) >= 0) {
+      const narrowed = lowerer.coerceToExpected(arg, want);
+      if (typeEquals(narrowed.type, want)) return narrowed;
     }
     lowerer.pushDiag(unionMismatchDiag(lowerer.fmt(want), lowerer.fmt(arg.type), arg.loc));
     throw new PoisonError();
@@ -148,7 +198,10 @@ export function enforceLibBoundary(lowerer: Lowerer, node: IrStmt | IrStmt[]): v
     enforceExprBoundary(lowerer, value);
     return true;
   };
-  if (Array.isArray(node)) node.forEach((value) => { stmt(value); });
+  if (Array.isArray(node))
+    node.forEach((value) => {
+      stmt(value);
+    });
   else stmt(node);
 }
 
@@ -156,8 +209,8 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
   const kind = node.kind;
   if (kind === "libCall") {
     const e = node;
-    const sig = libFnSignatures()[e.fn];
-    if (!sig) return;
+    const sig = libFnSignature(e.fn);
+    if (sig === undefined) return;
     e.args.forEach((a, i) => {
       const want = sig.argTypes[i];
       if (want) e.args[i] = coerceSlot(lowerer, a, want, `argument ${i + 1} of ${e.fn}`);
@@ -188,7 +241,11 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
   }
   if (kind === "arrIntrinsic") {
     const e = node;
-    if (e.receiver.type.kind === "dyn" || e.receiver.type.kind === "jsval" || isUnitType(e.receiver.type)) {
+    if (
+      e.receiver.type.kind === "dyn" ||
+      e.receiver.type.kind === "jsval" ||
+      isUnitType(e.receiver.type)
+    ) {
       // No element type exists to validate a dyn receiver against — the
       // honest answer is the operations-on-unknown fence. An island
       // (jsval) receiver fences too: the exit would COPY the engine
@@ -197,38 +254,55 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
       // own methods instead. Other non-array receivers stay the
       // validator's ICE (frontend breakage, not a checked-dynamic
       // escape).
-      fence(lowerer, "SC1100", e.receiver.loc, `'.${e.method}()' on '${lowerer.fmt(e.receiver.type)}' array receivers`);
+      fence(
+        lowerer,
+        "SC1100",
+        e.receiver.loc,
+        `'.${e.method}()' on '${lowerer.fmt(e.receiver.type)}' array receivers`,
+      );
     }
     return;
   }
   if (kind === "callValue") {
     const e = node;
-    if (e.callee.type.kind === "dyn" || e.callee.type.kind === "jsval" || isUnitType(e.callee.type)) {
+    if (
+      e.callee.type.kind === "dyn" ||
+      e.callee.type.kind === "jsval" ||
+      isUnitType(e.callee.type)
+    ) {
       fence(lowerer, "SC1100", e.loc, `calling '${lowerer.fmt(e.callee.type)}' values`);
     }
     if (e.callee.type.kind !== "func") return; // validator's ICE otherwise
     const params = e.callee.type.params;
-    // Missing trailing arguments whose parameters admit undefined (optional
-    // parameters of the function value) are undefined, as in JavaScript.
-    if (e.args.length < params.length) {
-      const missing = params.slice(e.args.length).map((t) => lowerer.unassignedSlotInit(t, e.loc));
-      if (missing.every((m): m is IrExpr => m !== null)) e.args = [...e.args, ...missing];
+    // A checked-dynamic variadic value hides one trailing dyn array after
+    // its declared parameters (the slot its lifted signature carries). That
+    // same array is the body's `arguments` when it reads one (argumentsAll),
+    // so the two never add up to two slots. A typed rest keeps its array in
+    // the parameters; only the actual-argument array is hidden then.
+    const hidden = funcHiddenParamCount(e.callee.type);
+    if (hidden === 0) {
+      // Missing trailing arguments whose parameters admit undefined (optional
+      // parameters of the function value) are undefined, as in JavaScript.
+      if (e.args.length < params.length) {
+        const missing = params.slice(e.args.length).map((t) => lowerer.unassignedSlotInit(t, e.loc));
+        if (missing.every((m): m is IrExpr => m !== null)) e.args = [...e.args, ...missing];
+      }
+      // A function type drops a parameter of type void (`listener(e)` in an Emitter<void>): so does the call, when reading
+      // the argument has no effect.
+      if (e.args.length > params.length) {
+        const kept = e.args.filter((a) => !(a.kind === "varRef" || a.kind === "unitLit") || !(isUnitType(a.type) || lowerer.unitOnlyElem(a.type)));
+        if (kept.length === params.length) e.args = kept;
+      }
+      // A type argument's function can take fewer arguments than the constraint's (`T extends { update(value: T): void }`
+      // over `{ update(): void }`), and ignores the rest.
+      if (tsUntyped() && !e.callee.type.rest && e.args.length > params.length && e.args.slice(params.length).every(plainRead)) e.args = e.args.slice(0, params.length);
     }
-    // A function type drops a parameter of type void (`listener(e)` in an Emitter<void>): so does the call, when reading
-    // the argument has no effect.
-    if (e.args.length > params.length) {
-      const kept = e.args.filter((a) => !(a.kind === "varRef" || a.kind === "unitLit") || !(isUnitType(a.type) || lowerer.unitOnlyElem(a.type)));
-      if (kept.length === params.length) e.args = kept;
-    }
-    // A type argument's function can take fewer arguments than the constraint's (`T extends { update(value: T): void }`
-    // over `{ update(): void }`), and ignores the rest.
-    if (tsUntyped() && !e.callee.type.rest && e.args.length > params.length && e.args.slice(params.length).every(plainRead)) e.args = e.args.slice(0, params.length);
-    if (e.args.length !== params.length) {
+    if (e.args.length !== params.length + hidden) {
       fence(
         lowerer,
         "SC1090",
         e.loc,
-        `calling a function value with ${e.args.length} argument${e.args.length === 1 ? "" : "s"} where its lowered signature takes ${params.length}`,
+        `calling a function value with ${e.args.length} argument${e.args.length === 1 ? "" : "s"} where its lowered signature takes ${params.length + hidden}`,
       );
     }
     e.args.forEach((a, i) => {
@@ -249,7 +323,13 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
     e.args.forEach((a, i) => {
       if (a.type.kind === "jsval") return;
       if (isUnitType(a.type)) {
-        e.args[i] = { kind: "jsOp", op: a.type.kind === "undefinedT" ? "undefLit" : "nullLit", args: [], type: JSVAL, loc: a.loc };
+        e.args[i] = {
+          kind: "jsOp",
+          op: a.type.kind === "undefinedT" ? "undefLit" : "nullLit",
+          args: [],
+          type: JSVAL,
+          loc: a.loc,
+        };
         return;
       }
       // Browser target: dyn and island values are both engine values, and
@@ -259,16 +339,31 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
         return;
       }
       if (a.type.kind === "dyn") {
-        fence(lowerer, "SC1100", a.loc, "passing 'unknown' values into dynamically-executed ('any'-typed) code (validate with 'as <type>' first)");
+        fence(
+          lowerer,
+          "SC1100",
+          a.loc,
+          "passing 'unknown' values into dynamically-executed ('any'-typed) code (validate with 'as <type>' first)",
+        );
       }
       if (
         lowerer.boundarySafe(a.type) ||
-        (a.type.kind === "func" && canMarshalTypedFuncIntoIsland(a.type, (id) => lowerer.shapes.get(id), (id) => lowerer.unions.get(id)))
+        (a.type.kind === "func" &&
+          canMarshalTypedFuncIntoIsland(
+            a.type,
+            (id) => lowerer.shapes.get(id),
+            (id) => lowerer.unions.get(id),
+          ))
       ) {
         e.args[i] = { kind: "jsMarshal", value: a, type: JSVAL, loc: a.loc };
         return;
       }
-      fence(lowerer, "SC1090", a.loc, `'${lowerer.fmt(a.type)}' values crossing into dynamically-executed ('any'-typed) code`);
+      fence(
+        lowerer,
+        "SC1090",
+        a.loc,
+        `'${lowerer.fmt(a.type)}' values crossing into dynamically-executed ('any'-typed) code`,
+      );
     });
     return;
   }
@@ -280,10 +375,16 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
     const e = node;
     if (kind === "dynInvoke") {
       const inv = e as Extract<IrExpr, { kind: "dynInvoke" }>;
+      // Browser target: an island or typed receiver is an engine value, so it crosses into the checked-dynamic call.
       if (inv.recv.type.kind === "jsval" && browserTarget()) inv.recv = { kind: "dynFromJsval", value: inv.recv, type: DYN, loc: inv.recv.loc };
       else if (inv.recv.type.kind !== "dyn" && browserTarget()) inv.recv = lowerer.dynFromValue(inv.recv, inv.recv.loc);
       else if (inv.recv.type.kind !== "dyn") {
-        fence(lowerer, "SC1100", inv.recv.loc, `'.${inv.method}()' calls through '${lowerer.fmt(inv.recv.type)}' receivers in checked-dynamic positions`);
+        fence(
+          lowerer,
+          "SC1100",
+          inv.recv.loc,
+          `'.${inv.method}()' calls through '${lowerer.fmt(inv.recv.type)}' receivers in checked-dynamic positions`,
+        );
       }
     }
     e.args.forEach((a, i) => {
@@ -299,7 +400,12 @@ function enforceExprBoundary(lowerer: Lowerer, node: IrExpr): void {
         e.args[i] = lowerer.dynFromValue(a, a.loc);
         return;
       }
-      fence(lowerer, "SC1100", a.loc, `passing '${lowerer.fmt(a.type)}' values into calls through 'unknown' values`);
+      fence(
+        lowerer,
+        "SC1100",
+        a.loc,
+        `passing '${lowerer.fmt(a.type)}' values into calls through 'unknown' values`,
+      );
     });
     return;
   }
@@ -315,23 +421,36 @@ export function lowerSurplusCalls(lowerer: Lowerer, body: IrStmt[]): IrStmt[] {
     let needed = false;
     const inspectStmt = (node: IrStmt): boolean => everyStmtChild(node, inspectExpr, inspectStmt);
     const inspectExpr = (node: IrExpr): boolean => {
-      if (node.kind === "callValue" && node.callee.type.kind === "func" &&
-          node.args.length > node.callee.type.params.length && surplus(node)) needed = true;
+      // A checked-dynamic variadic's trailing argument IS part of its
+      // lowered signature (the hidden rest array), not a surplus one.
+      if (
+        node.kind === "callValue" &&
+        node.callee.type.kind === "func" &&
+        !(node.callee.type.rest === true && node.callee.type.restAbi === undefined) &&
+        node.args.length > node.callee.type.params.length &&
+        surplus(node)
+      )
+        needed = true;
       return everyExprChild(node, inspectExpr, inspectStmt);
     };
     inspectStmt(value);
     if (!needed) return value;
     const next = mapStmtChildren(value, expr, stmt);
-    if (next.kind === "return") for (const entry of lowerer.ctx.inferReturn?.entries ?? []) {
-      if (entry.stmt === value) entry.stmt = next;
-    }
+    if (next.kind === "return")
+      for (const entry of lowerer.ctx.inferReturn?.entries ?? []) {
+        if (entry.stmt === value) entry.stmt = next;
+      }
     return next;
   };
   const expr = (value: IrExpr): IrExpr => {
     const e = mapExprChildren(value, expr, stmt);
     if (e.kind !== "callValue" || e.callee.type.kind !== "func") return e;
     const params = e.callee.type.params;
-    if (e.args.length > params.length && surplus(e)) {
+    if (
+      e.args.length > params.length &&
+      !(e.callee.type.rest === true && e.callee.type.restAbi === undefined) &&
+      surplus(e)
+    ) {
       const callee = lowerer.declareHiddenLocal("%surplusCallee", e.callee.type);
       const stmts: IrStmt[] = [{ kind: "varDecl", localId: callee.id, init: e.callee, loc: e.loc }];
       let receiver = e.receiver;
@@ -345,9 +464,15 @@ export function lowerSurplusCalls(lowerer: Lowerer, body: IrStmt[]): IrStmt[] {
         stmts.push({ kind: "varDecl", localId: local.id, init: value, loc: value.loc });
         return { kind: "varRef" as const, localId: local.id, type: local.type, loc: value.loc };
       });
-      const result: IrExpr = { ...e, callee: { kind: "varRef", localId: callee.id, type: e.callee.type, loc: e.loc }, args: args.slice(0, params.length) };
+      const result: IrExpr = {
+        ...e,
+        callee: { kind: "varRef", localId: callee.id, type: e.callee.type, loc: e.loc },
+        args: args.slice(0, params.length),
+      };
       if (receiver) result.receiver = receiver;
-      result.args.forEach((value, i) => { result.args[i] = coerceSlot(lowerer, value, params[i]!, `argument ${i + 1} of the call`); });
+      result.args.forEach((value, i) => {
+        result.args[i] = coerceSlot(lowerer, value, params[i]!, `argument ${i + 1} of the call`);
+      });
       return { kind: "seqExpr", stmts, result, type: e.type, loc: e.loc };
     }
     return e;

@@ -280,7 +280,7 @@ function syntaxSites(sf: ts.SourceFile): { spec: string; kind: "import" | "requi
         if (spec !== null) out.push({ spec, kind: "require", node: n.moduleReference.expression });
       }
     } else if (ts.isCallExpression(n)) {
-      const arg = n.arguments[0];
+      const arg = n.arguments.nodes[0];
       const spec = text(arg);
       if (spec === null) return undefined;
       const callee = n.expression;

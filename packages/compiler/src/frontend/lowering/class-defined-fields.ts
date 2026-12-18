@@ -24,7 +24,7 @@ const usableName = (name: string): boolean => name !== "__proto__" && name !== "
 
 /** A descriptor literal of the form the class descriptor lowering takes (data and accessor keys only). */
 const descriptorLiteral = (node: ts.Expression): node is ts.ObjectLiteralExpression => ts.isObjectLiteralExpression(node) &&
-  node.properties.every((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isMethodDeclaration(p)) &&
+  node.properties.nodes.every((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isMethodDeclaration(p)) &&
     ["value", "writable", "enumerable", "configurable", "get", "set"].includes(literalName(p.name) ?? ""));
 
 /** A data descriptor whose property cannot be written: `value` and `enumerable` as given, `writable` absent or the
@@ -33,7 +33,7 @@ const descriptorLiteral = (node: ts.Expression): node is ts.ObjectLiteralExpress
 const dataDescriptorKind = (node: ts.Expression): "fixed" | "configurable" | null => {
   if (!descriptorLiteral(node)) return null;
   let kind: "fixed" | "configurable" = "fixed";
-  for (const p of node.properties) {
+  for (const p of node.properties.nodes) {
     if (!ts.isPropertyAssignment(p)) return null;
     const name = literalName(p.name);
     if (name === "value" || name === "enumerable") continue;
@@ -59,14 +59,14 @@ export function definitionNames(e: ts.Expression): { all: string[]; copied: stri
   if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || !ts.isIdentifier(e.expression.expression) ||
     e.expression.expression.text !== "Object") return none;
   const member = e.expression.name.text, args = e.arguments;
-  if (args.some((a) => ts.isSpreadElement(a)) || args[0]?.kind !== ts.SyntaxKind.ThisKeyword) return none;
+  if (args.nodes.some((a) => ts.isSpreadElement(a)) || args.nodes[0]?.kind !== ts.SyntaxKind.ThisKeyword) return none;
   const kinds = new Map<string, "fixed" | "configurable" | null>(), twice = new Set<string>();
-  if (member === "defineProperty" && args.length === 3) {
-    const key = args[1]!;
-    if (!ts.isStringLiteral(key) || !descriptorLiteral(args[2]!)) return none;
-    kinds.set(key.text, usableName(key.text) ? slotKind(args[2]!) : null);
-  } else if (member === "defineProperties" && args.length === 2 && ts.isObjectLiteralExpression(args[1]!)) {
-    for (const p of args[1].properties) {
+  if (member === "defineProperty" && args.nodes.length === 3) {
+    const key = args.nodes[1]!;
+    if (!ts.isStringLiteral(key) || !descriptorLiteral(args.nodes[2]!)) return none;
+    kinds.set(key.text, usableName(key.text) ? slotKind(args.nodes[2]!) : null);
+  } else if (member === "defineProperties" && args.nodes.length === 2 && ts.isObjectLiteralExpression(args.nodes[1]!)) {
+    for (const p of args.nodes[1].properties.nodes) {
       const name = ts.isPropertyAssignment(p) ? literalName(p.name) : null;
       if (!ts.isPropertyAssignment(p) || name === null || name === "__proto__" || !descriptorLiteral(p.initializer)) return none;
       if (kinds.has(name)) twice.add(name);
@@ -82,7 +82,7 @@ export function definitionNames(e: ts.Expression): { all: string[]; copied: stri
 export function definedFieldSlots(ctor: ts.ConstructorDeclaration | null | undefined): string[] {
   if (!ctor?.body || !definedFieldsOn()) return [];
   const out: string[] = [];
-  for (const st of ctor.body.statements) {
+  for (const st of ctor.body.statements.nodes) {
     if (!ts.isExpressionStatement(st)) continue;
     for (const name of definitionNames(st.expression).copied) if (!out.includes(DEFINED_FIELD_PREFIX + name)) out.push(DEFINED_FIELD_PREFIX + name);
   }

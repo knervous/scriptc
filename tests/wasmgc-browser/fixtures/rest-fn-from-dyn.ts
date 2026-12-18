@@ -1,5 +1,3 @@
-// @known-defect(engine): the engine lane has no array representation for unknown elements (a rest of unknown)
-// @known-defect-expect: compile: 'unknown' elements have no array representation yet
 // A function held in an unknown slot taken back out as a rest signature (React's useEffectEvent: `(...args) =>
 // unknown`), called with several arguments and none; and a rest function boxed into unknown and called back the
 // same way. Same output as Node.

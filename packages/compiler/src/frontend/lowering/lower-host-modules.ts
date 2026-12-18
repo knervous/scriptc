@@ -17,9 +17,9 @@ function ambientModules(lowerer: Lowerer): Map<string, ts.ModuleDeclaration> {
   if (found) return found;
   found = new Map();
   for (const file of lowerer.program.getSourceFiles()) {
-    for (const stmt of file.statements) {
+    for (const stmt of file.statements.nodes) {
       if (ts.isModuleDeclaration(stmt) && ts.isStringLiteral(stmt.name) && stmt.body !== undefined && ts.isModuleBlock(stmt.body) &&
-          stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) {
+          stmt.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) {
         found.set(stmt.name.text, stmt);
       }
     }
@@ -42,11 +42,11 @@ export function hostModuleDeclaration(lowerer: Lowerer, spec: string): ts.Module
 
 const expressible = new WeakMap<ts.ModuleDeclaration, boolean>();
 function moduleExpressible(lowerer: Lowerer, owner: ts.ModuleDeclaration): boolean {
-  for (const stmt of (owner.body as ts.ModuleBlock).statements) {
+  for (const stmt of (owner.body as ts.ModuleBlock).statements.nodes) {
     if (ts.isImportDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) continue;
     if (!ts.isFunctionDeclaration(stmt) || stmt.name === undefined || stmt.type === undefined) return false;
-    if (stmt.typeParameters !== undefined && stmt.typeParameters.length > 0) return false;
-    if (stmt.parameters.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined || abiType(lowerer, p.name, false) === null)) return false;
+    if (stmt.typeParameters !== undefined && stmt.typeParameters.nodes.length > 0) return false;
+    if (stmt.parameters.nodes.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined || abiType(lowerer, p.name, false) === null)) return false;
     if (abiType(lowerer, stmt.type, true) === null) return false;
   }
   return true;
@@ -84,12 +84,12 @@ export function checkHostModuleImport(lowerer: Lowerer, stmt: ts.ImportDeclarati
   const bindings = clause.namedBindings;
   if (bindings !== undefined && ts.isNamespaceImport(bindings)) refuse(lowerer, stmt, `a namespace import of the host module '${spec}' (import its functions by name)`);
   if (bindings !== undefined && ts.isNamedImports(bindings)) {
-    for (const element of bindings.elements) {
+    for (const element of bindings.elements.nodes) {
       if (element.isTypeOnly || clause.phaseModifier === ts.SyntaxKind.TypeKeyword) continue;
       const exported = (element.propertyName ?? element.name).text;
-      const declared = (owner.body as ts.ModuleBlock).statements.filter((s) =>
+      const declared = (owner.body as ts.ModuleBlock).statements.nodes.filter((s) =>
         (ts.isFunctionDeclaration(s) && s.name?.text === exported) ||
-        ((ts.isVariableStatement(s)) && s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === exported)) ||
+        ((ts.isVariableStatement(s)) && s.declarationList.declarations.nodes.some((d) => ts.isIdentifier(d.name) && d.name.text === exported)) ||
         ((ts.isClassDeclaration(s) || ts.isEnumDeclaration(s)) && s.name?.text === exported));
       if (declared.length === 0) continue; // an interface/type alias (type-only use) or an undeclared name: tsc reports it
       if (!declared.every((s) => ts.isFunctionDeclaration(s))) {
@@ -153,17 +153,17 @@ export function lowerHostModuleCall(lowerer: Lowerer, call: ts.CallExpression): 
   if (host === null) return null;
   const { decl, module, name } = host;
   const where = `${module}.${name}`;
-  if (call.arguments.some(ts.isSpreadElement)) lowerer.unsupported("SC1090", call, `a spread argument in the host call ${where}`);
-  if (decl.typeParameters !== undefined && decl.typeParameters.length > 0) lowerer.unsupported("SC1090", decl, `a generic host function ${where}`);
-  if (call.arguments.length !== decl.parameters.length || decl.parameters.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined)) {
-    lowerer.unsupported("SC1090", call, `the host call ${where} must pass exactly its ${decl.parameters.length} declared parameters (no optional or rest parameters cross a host module)`);
+  if (call.arguments.nodes.some(ts.isSpreadElement)) lowerer.unsupported("SC1090", call, `a spread argument in the host call ${where}`);
+  if (decl.typeParameters !== undefined && decl.typeParameters.nodes.length > 0) lowerer.unsupported("SC1090", decl, `a generic host function ${where}`);
+  if (call.arguments.nodes.length !== decl.parameters.nodes.length || decl.parameters.nodes.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined)) {
+    lowerer.unsupported("SC1090", call, `the host call ${where} must pass exactly its ${decl.parameters.nodes.length} declared parameters (no optional or rest parameters cross a host module)`);
   }
   const loc = locOf(call);
   const args: IrExpr[] = [];
-  decl.parameters.forEach((p, i) => {
+  decl.parameters.nodes.forEach((p, i) => {
     const t = abiType(lowerer, p.name, false);
     if (t === null) lowerer.unsupported("SC1090", p, `the parameter type of the host function ${where} (host module parameters are number, boolean, string, a page object, Uint8Array, or a callback over those)`);
-    args.push(lowerer.lowerExprExpecting(call.arguments[i]!, t!));
+    args.push(lowerer.lowerExprExpecting(call.arguments.nodes[i]!, t!));
   });
   const resultNode = decl.type;
   if (resultNode === undefined) lowerer.unsupported("SC1090", decl, `the host function ${where} needs a declared result type`);
@@ -179,7 +179,7 @@ export function lowerHostModuleCall(lowerer: Lowerer, call: ts.CallExpression): 
  * (a `Promise<Uint8Array>` result of a host module function). */
 function ensureHostBytesPromise(lowerer: Lowerer, module: string, name: string, params: IrType[], loc: SrcLoc): string {
   const fnName = `%hostbytes.${module}.${name}`;
-  if (lowerer.liftedFns.some((fn) => fn.name === fnName)) return fnName;
+  if (lowerer.liftedFnNamed(fnName) !== undefined) return fnName;
   const funcType: IrType & { kind: "func" } = { kind: "func", params, ret: { kind: "promise", inner: BYTES_U8 } };
   const fnCtx = newFnCtx(true, null, funcType, BYTES_U8);
   fnCtx.isAsync = true;
@@ -209,11 +209,11 @@ export function lowerHostModuleValue(lowerer: Lowerer, ident: ts.Identifier): Ir
   if (host === null) return null;
   const { decl, module, name } = host;
   const where = `${module}.${name}`, loc = locOf(ident);
-  if (decl.typeParameters !== undefined && decl.typeParameters.length > 0) lowerer.unsupported("SC1090", decl, `a generic host function ${where}`);
-  if (decl.parameters.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined)) {
+  if (decl.typeParameters !== undefined && decl.typeParameters.nodes.length > 0) lowerer.unsupported("SC1090", decl, `a generic host function ${where}`);
+  if (decl.parameters.nodes.some((p) => p.questionToken !== undefined || p.initializer !== undefined || p.dotDotDotToken !== undefined)) {
     lowerer.unsupported("SC1090", decl, `the host function ${where} has optional or rest parameters (none cross a host module)`);
   }
-  const params: IrType[] = decl.parameters.map((p) => {
+  const params: IrType[] = decl.parameters.nodes.map((p) => {
     const t = abiType(lowerer, p.name, false);
     if (t === null) lowerer.unsupported("SC1090", p, `the parameter type of the host function ${where} (host module parameters are number, boolean, string, a page object, Uint8Array, or a callback over those)`);
     return t!;
@@ -226,7 +226,7 @@ export function lowerHostModuleValue(lowerer: Lowerer, ident: ts.Identifier): Ir
   }
   const fnName = `%host.${module}.${name}`;
   const type: IrType = { kind: "func", params, ret: ret! };
-  if (!lowerer.liftedFns.some((fn) => fn.name === fnName)) {
+  if (lowerer.liftedFnNamed(fnName) === undefined) {
     const ids = params.map((_, i) => `a.${i}`);
     lowerer.liftedFns.push({
       name: fnName,

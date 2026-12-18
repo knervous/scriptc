@@ -14,10 +14,18 @@
  * finished, and every module after it that it can name is a DFS ancestor stuck at its import statements — none of its body has run. So
  * for the code a member's body runs (the same reachability walk, now following imported functions, methods and classes across the cycle),
  * a binding of the same module is early when its declaration is at or after the running statement, and a binding of a LATER module is
- * always early; bindings of earlier modules are initialized. */
+ * always early; bindings of earlier modules are initialized.
+ *
+ * TWO MECHANISMS, ONE PER BINDING. Upstream's cycle-initialization.ts owns the cycles its exact initialization rule
+ * admits (exactCycleMembers, flagged by cycleEarlyBindings) and the single-module early bindings its own walk finds
+ * (moduleEarlyBindings). This analysis covers what those leave: the ES-module cycles the exact rule refuses and this
+ * fork still admits (makeCycleAdmission), with their per-root evaluation orders and their early `var` reads, and the
+ * early bindings outside them that upstream's walk does not report. Every binding gets exactly one flag: both
+ * mechanisms name a flag after its binding (`<global>%initialized`, `%g.class.<C>%initialized`). */
 import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
-import { orderedImportsOf } from "../program.js";
+import { exactCycleMembers, moduleEarlyBindings, orderedImportsOf } from "../program.js";
+import { wasmGcEmitterTarget } from "../browser-target.js";
 
 export interface EarlyTdz {
   /** Lexical (`let`/`const`) bindings with an initializer, read or written early. */
@@ -38,12 +46,20 @@ interface Candidate {
 
 export function earlyTdzBindings(lowerer: Lowerer, sourceFiles: readonly ts.SourceFile[]): EarlyTdz {
   const out: EarlyTdz = { lexical: new Set(), classes: new Map(), vars: new Set() };
+  // The exactly-initialized cycles are cycle-initialization.ts's (see the header).
+  const exact = exactCycleMembers(lowerer.program);
   for (const sf of sourceFiles) {
-    if (sf.isDeclarationFile) continue;
+    if (sf.isDeclarationFile || exact.has(sf)) continue;
     analyze(lowerer, sf, out);
   }
   const roots = [lowerer.entry, ...lowerer.forkTargets, ...lowerer.workerTargets];
   for (const cluster of importCycles(lowerer, sourceFiles)) {
+    // An exactly-initialized cycle is cycle-initialization.ts's, except its early `var` reads on the WasmGC emitter:
+    // a module global exists from instantiation there, so the fork's undefined-armed slot reads Node's undefined
+    // (markCycleEarlyBindings leaves those vars to this analysis).
+    const exactCycle = cluster.some((member) => exact.has(member));
+    if (exactCycle && !wasmGcEmitterTarget()) continue;
+    const into: EarlyTdz = exactCycle ? { lexical: new Set(), classes: new Map(), vars: out.vars } : out;
     // Each root (the entry, a fork or worker entry) evaluates its own module graph, entering a cycle where its depth-first walk
     // first reaches it, so the cycle's order can differ between roots: the analysis runs once per order, and a binding early in
     // any of them is checked.
@@ -53,7 +69,12 @@ export function earlyTdzBindings(lowerer: Lowerer, sourceFiles: readonly ts.Sour
       if (order !== null) orders.set(order.map((f) => f.fileName).join("\0"), order);
     }
     if (orders.size === 0) orders.set("", cluster);
-    for (const order of orders.values()) analyzeCluster(lowerer, order, out);
+    for (const order of orders.values()) analyzeCluster(lowerer, order, into);
+  }
+  // A binding upstream's single-module walk reports gets its flag there (markCycleEarlyBindings).
+  for (const binding of moduleEarlyBindings(lowerer.program, lowerer.moduleOrder)) {
+    out.lexical.delete(binding.symbol);
+    out.classes.delete(binding.symbol);
   }
   return out;
 }
@@ -151,12 +172,12 @@ function collectDecls(
   candidates: Map<ts.Symbol, Candidate>, unitNames: Set<string>, unitsBySymbol: Map<ts.Symbol, ts.Node>,
 ): void {
   const statements = sf.statements;
-  statements.forEach((s, index) => {
+  statements.nodes.forEach((s, index) => {
     if (isDeclare(s)) return;
     if (ts.isVariableStatement(s)) {
       const flags = s.declarationList.flags;
       const lexical = (flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0 && (flags & ts.NodeFlags.Using) === 0;
-      for (const d of s.declarationList.declarations) {
+      for (const d of s.declarationList.declarations.nodes) {
         if (!ts.isIdentifier(d.name)) continue;
         const symbol = checker.getSymbolAtLocation(d.name);
         if (symbol === undefined) continue;
@@ -233,7 +254,7 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
   };
   let indexOfStatement: Map<ts.Node, number> | undefined;
   const statementIndex = (top: ts.Node): number => {
-    indexOfStatement ??= new Map(statements.map((s, i) => [s as ts.Node, i]));
+    indexOfStatement ??= new Map(statements.nodes.map((s, i) => [s as ts.Node, i]));
     return indexOfStatement.get(top) ?? -1;
   };
   const reach = (node: ts.Node): void => {
@@ -292,13 +313,13 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
     let parent = node.parent;
     while (parent !== undefined && ts.isParenthesizedExpression(parent)) { child = parent; parent = parent.parent; }
     if (parent === undefined) return false;
-    if (ts.isCallExpression(parent)) return parent.expression === child || parent.arguments.some((a) => a === child);
-    if (ts.isNewExpression(parent)) return parent.arguments?.some((a) => a === child) ?? false;
+    if (ts.isCallExpression(parent)) return parent.expression === child || parent.arguments.nodes.some((a) => a === child);
+    if (ts.isNewExpression(parent)) return parent.arguments?.nodes.some((a) => a === child) ?? false;
     return false;
   };
   const visitClass = (node: ts.ClassLikeDeclaration, deep: boolean): void => {
-    for (const h of node.heritageClauses ?? []) for (const t of h.types) visit(t.expression, deep);
-    for (const member of node.members) {
+    for (const h of node.heritageClauses?.nodes ?? []) for (const t of h.types.nodes) if (ts.isExpressionWithTypeArguments(t)) visit(t.expression, deep);
+    for (const member of node.members.nodes) {
       if (member.name !== undefined && ts.isComputedPropertyName(member.name)) visit(member.name.expression, deep);
       const isStatic = (ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ?? false);
       if (ts.isClassStaticBlockDeclaration(member)) { visit(member.body, true); continue; }
@@ -317,7 +338,7 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
       const name = (node as { name?: ts.Node }).name;
       if (name !== undefined && ts.isComputedPropertyName(name) && !(ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) visit(name.expression, deep);
       if (deep || ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && immediatelyRun(node))) {
-        for (const p of (node as ts.FunctionLikeDeclaration).parameters ?? []) if (p.initializer !== undefined) visit(p.initializer, true);
+        for (const p of node.parameters?.nodes ?? []) if (p.initializer !== undefined) visit(p.initializer, true);
         const body = (node as ts.FunctionLikeDeclaration).body;
         if (body !== undefined) visit(body, true);
       } else if (!ts.isConstructorDeclaration(node) && !(ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) {
@@ -344,8 +365,8 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
   /** Naming a class runs nothing but an instantiation's code: constructors and instance field initializers (and the base class's);
    * methods, accessors and static members run only when named themselves (reachMember). */
   const visitInstantiation = (node: ts.ClassLikeDeclaration): void => {
-    for (const h of node.heritageClauses ?? []) for (const t of h.types) visit(t.expression, true);
-    for (const member of node.members) {
+    for (const h of node.heritageClauses?.nodes ?? []) for (const t of h.types.nodes) if (ts.isExpressionWithTypeArguments(t)) visit(t.expression, true);
+    for (const member of node.members.nodes) {
       const isStatic = (ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ?? false);
       if (isStatic) continue;
       if (ts.isConstructorDeclaration(member)) visit(member, true);
@@ -357,20 +378,20 @@ function analyze(lowerer: Lowerer, sf: ts.SourceFile, out: EarlyTdz, cluster?: C
       const unit = queue.pop()!;
       if (ts.isClassDeclaration(unit) || ts.isClassExpression(unit)) visitInstantiation(unit);
       else {
-        for (const p of (unit as ts.FunctionLikeDeclaration).parameters ?? []) if (p.initializer !== undefined) visit(p.initializer, true);
+        for (const p of unit.parameters?.nodes ?? []) if (p.initializer !== undefined) visit(p.initializer, true);
         const body = (unit as ts.FunctionLikeDeclaration).body;
         if (body !== undefined) visit(body, true);
       }
     }
   };
-  statements.forEach((s, index) => {
+  statements.nodes.forEach((s, index) => {
     current = index;
     if (isDeclare(s) || ts.isFunctionDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isImportDeclaration(s) || ts.isExportDeclaration(s) ||
         ts.isModuleDeclaration(s) || ts.isEnumDeclaration(s)) { drain(); return; }
     if (ts.isClassDeclaration(s)) visitClass(s, false);
     else if (ts.isVariableStatement(s)) {
       // Each declaration initializes in order (`var a = {}, b = f(a)` reads `a` after its store).
-      for (const d of s.declarationList.declarations) { running = d; visit(d, false); drain(); }
+      for (const d of s.declarationList.declarations.nodes) { running = d; visit(d, false); drain(); }
       running = undefined;
     } else visit(s, false);
     drain();
@@ -392,10 +413,10 @@ export function earlyClassReferences(
     if (sf.isDeclarationFile) continue;
     // The names the class can go by in this file: its own, and those of renaming imports.
     const names = new Set<string>([declared]);
-    for (const s of sf.statements) {
+    for (const s of sf.statements.nodes) {
       const bindings = ts.isImportDeclaration(s) ? s.importClause?.namedBindings : undefined;
       if (bindings !== undefined && ts.isNamedImports(bindings)) {
-        for (const e of bindings.elements) if ((e.propertyName ?? e.name).text === declared || e.propertyName?.text === "default") names.add(e.name.text);
+        for (const e of bindings.elements.nodes) if ((e.propertyName ?? e.name).text === declared || e.propertyName?.text === "default") names.add(e.name.text);
       }
       if (ts.isImportDeclaration(s) && s.importClause?.name !== undefined) names.add(s.importClause.name.text);
     }

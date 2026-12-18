@@ -66,8 +66,10 @@ export function resolveImportMetaRuntime(
 ): RuntimeResolveResult | null {
   const base = targetFileUrl(fromFile, targetPlatform);
   if (
-    specifier.startsWith("./") || specifier.startsWith("../") ||
-    isAbsolute(specifier) || urlLike(specifier)
+    specifier.startsWith("./") ||
+    specifier.startsWith("../") ||
+    isAbsolute(specifier) ||
+    urlLike(specifier)
   ) {
     try {
       return { ok: true, value: new URL(specifier, base).href };
@@ -80,7 +82,8 @@ export function resolveImportMetaRuntime(
   }
   if (specifier.startsWith("#")) return null;
 
-  if (services === undefined) throw new Error("package runtime resolution requires frontend services");
+  if (services === undefined)
+    throw new Error("package runtime resolution requires frontend services");
   const builder = new NpmGraphBuilder(services);
   const key = builder.resolveForIntrospection(fromFile, specifier, "import");
   if (key !== null) return { ok: true, value: targetFileUrl(key, targetPlatform) };
@@ -94,6 +97,17 @@ export function resolveImportMetaRuntime(
   return null;
 }
 
+/* What a build-time require.resolve depends on. The compiler's own resolver
+ * (cjs-resolve.ts) asks the tracked filesystem about every candidate, and
+ * records the host facts its legacy global lookup locations come from (the
+ * home directory, NODE_PATH, the compiler's installation prefix), so the
+ * frontend's input snapshot is complete and its result can be cached. A
+ * resolver the host supplies looks where it likes (its own global paths,
+ * loader hooks, its module cache) and reports none of it: a build that
+ * consults one declines cache publication. */
+const HOST_RESOLVER =
+  "a require.resolve call was answered by the host's module resolver, which does not report what it read";
+
 /** require.resolve under the containing file's CommonJS resolver. */
 export function resolveRequireRuntime(
   fromFile: string,
@@ -102,16 +116,20 @@ export function resolveRequireRuntime(
   paths?: readonly string[],
   services?: FrontendServices,
 ): RuntimeResolveResult {
-  // Legacy global lookup locations depend on the process environment and
-  // executable prefix, which are not part of the filesystem snapshot.
-  markFrontendInputsUnstable();
+  const resolver = services?.runtimeModuleResolver;
+  if (resolver !== undefined) markFrontendInputsUnstable(HOST_RESOLVER);
   try {
-    const resolver = services?.runtimeModuleResolver;
-    const result: RuntimeResolveResult = resolver === undefined
-      ? resolveCjsRuntime(fromFile, specifier, paths)
-      : { ok: true, value: resolver.resolve(fromFile, specifier, paths) };
+    const result: RuntimeResolveResult =
+      resolver === undefined
+        ? resolveCjsRuntime(fromFile, specifier, paths)
+        : { ok: true, value: resolver.resolve(fromFile, specifier, paths) };
     if (!result.ok) return result;
-    return { ok: true, value: isAbsolute(result.value) ? runtimePathForTarget(result.value, targetPlatform) : result.value };
+    return {
+      ok: true,
+      value: isAbsolute(result.value)
+        ? runtimePathForTarget(result.value, targetPlatform)
+        : result.value,
+    };
   } catch (error) {
     return { ok: false, error: errorShape(error) };
   }
@@ -124,10 +142,13 @@ export function requireResolvePathsRuntime(
   targetPlatform: string,
   services?: FrontendServices,
 ): readonly string[] | null | RuntimeResolveError {
-  markFrontendInputsUnstable();
+  const resolver = services?.runtimeModuleResolver;
+  if (resolver !== undefined) markFrontendInputsUnstable(HOST_RESOLVER);
   try {
-    const resolver = services?.runtimeModuleResolver;
-    const paths = resolver === undefined ? cjsResolvePaths(fromFile, specifier) : resolver.lookupPaths(fromFile, specifier);
+    const paths =
+      resolver === undefined
+        ? cjsResolvePaths(fromFile, specifier)
+        : resolver.lookupPaths(fromFile, specifier);
     return paths?.map((path) => runtimePathForTarget(path, targetPlatform)) ?? null;
   } catch (error) {
     return errorShape(error);

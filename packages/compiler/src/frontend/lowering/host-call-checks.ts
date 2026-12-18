@@ -23,7 +23,7 @@ export function checkHostCall(lowerer: Lowerer, expr: ts.CallExpression): void {
   const owners = new Set(lowerer.checker.declarationsOf(symbol).map((d) => packageNameOfPath(d.getSourceFile().fileName)));
   for (const check of relevant) {
     if (!owners.has(check.module)) continue;
-    const first = expr.arguments[0];
+    const first = expr.arguments.nodes[0];
     const text = first !== undefined && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) ? first.text : null;
     if (text !== null && new RegExp(check.source).test(text)) continue;
     lowerer.pushDiag(hostCallRefusedDiag(expr.getText(), check.message, check.hint, locOf(expr)));

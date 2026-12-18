@@ -48,8 +48,8 @@ export function isUntypedVariable(lowerer: Lowerer, name: ts.Node): boolean {
   if (ts.isParameter(name.parent)) return name.parent.name === name && onlyPassedOn(lowerer, name.parent, name);
   if (!ts.isVariableDeclaration(name.parent) || name.parent.name !== name) return false;
   // `let list: [] | undefined`, then `list = JSON.parse(text)`: a list with elements.
-  const declared = name.parent.type, empty = (type: ts.TypeNode): boolean => ts.isTupleTypeNode(type) && type.elements.length === 0;
-  if (declared && (empty(declared) || ts.isUnionTypeNode(declared) && declared.types.some(empty))) return true;
+  const declared = name.parent.type, empty = (type: ts.TypeNode): boolean => ts.isTupleTypeNode(type) && type.elements.nodes.length === 0;
+  if (declared && (empty(declared) || ts.isUnionTypeNode(declared) && declared.types.nodes.some(empty))) return true;
   const refused = untypedVariablesOf(lowerer), symbol = refused.size > 0 ? lowerer.checker.getSymbolAtLocation(name) : undefined;
   return symbol !== undefined && refused.has(symbol) || holdsOwnLiteral(lowerer, name);
 }
@@ -86,8 +86,8 @@ function narrowedCollections(lowerer: Lowerer): Set<ts.Node> {
   for (const file of lowerer.program.getSourceFiles()) {
     if (file.isDeclarationFile || isJsSourceFile(file) || !/\bextends\b/.test(file.text)) continue;
     ts.walkPreorder(file, (node) => {
-      if (!ts.isClassDeclaration(node) && !ts.isClassExpression(node) || !node.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)) return undefined;
-      const fields = node.members.filter((member): member is ts.PropertyDeclaration => ts.isPropertyDeclaration(member) && ts.isIdentifier(member.name));
+      if (!ts.isClassDeclaration(node) && !ts.isClassExpression(node) || !node.heritageClauses?.nodes.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)) return undefined;
+      const fields = node.members.nodes.filter((member): member is ts.PropertyDeclaration => ts.isPropertyDeclaration(member) && ts.isIdentifier(member.name));
       if (fields.length === 0) return undefined;
       const bases = checker.getBaseTypes(checker.getTypeAtLocation(node) as ts.InterfaceType);
       for (const field of fields) {
@@ -163,7 +163,7 @@ function assertedLiteral(node: ts.Node): ts.ObjectLiteralExpression | null {
   if (!ts.isAsExpression(node) && !ts.isTypeAssertion(node)) return null;
   let inner = node.expression;
   while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
-  return ts.isObjectLiteralExpression(inner) && inner.properties.every((p) => p.name !== undefined && !ts.isComputedPropertyName(p.name)) ? inner : null;
+  return ts.isObjectLiteralExpression(inner) && inner.properties.nodes.every((p) => p.name !== undefined && !ts.isComputedPropertyName(p.name)) ? inner : null;
 }
 
 /** Whether a node is `Object.create(…)`. */
@@ -270,8 +270,8 @@ function mapMadeAsArray(checker: ts.TypeChecker, node: ts.Node): ts.Identifier |
 /** The variable of `const handler = { get: … }; new Proxy(target, handler)`: the runtime reads the traps from a plain
  * object, as it does for a handler written in place. */
 function proxyHandler(checker: ts.TypeChecker, node: ts.Node): ts.Identifier | null {
-  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== "Proxy" || node.arguments?.length !== 2) return null;
-  const handler = node.arguments[1], variable = ts.isIdentifier(handler) ? checker.getSymbolAtLocation(handler) : undefined;
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== "Proxy" || node.arguments?.nodes.length !== 2) return null;
+  const handler = node.arguments.nodes[1], variable = ts.isIdentifier(handler) ? checker.getSymbolAtLocation(handler) : undefined;
   const declaration = variable && checker.valueDeclarationOf(variable);
   return declaration && ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) && declaration.initializer &&
     ts.isObjectLiteralExpression(declaration.initializer) ? declaration.name : null;
@@ -309,12 +309,12 @@ function holdsOwnLiteral(lowerer: Lowerer, name: ts.Identifier): boolean {
         if (!create) return undefined;
       }
       const asserted = assertedLiteral(node);
-      if (!asserted && !(ts.isObjectLiteralExpression(node) && node.properties.some(ts.isAccessor))) return undefined;
+      if (!asserted && !(ts.isObjectLiteralExpression(node) && node.properties.nodes.some(ts.isAccessor))) return undefined;
       const variable = storedIn(node as ts.Expression), symbol = variable && checker.getSymbolAtLocation(variable);
       if (!symbol) return undefined;
       const type = checker.getTypeOfSymbol(symbol);
       if (asserted) {
-        const has = new Set(asserted.properties.map((p) => p.name!.getText().replace(/^['"]|['"]$/g, "")));
+        const has = new Set(asserted.properties.nodes.map((p) => p.name!.getText().replace(/^['"]|['"]$/g, "")));
         const target = checker.getTypeAtLocation(node);
         if ((target.flags & ts.TypeFlags.Object) !== 0 && checker.getPropertiesOfType(target).some((p) =>
           (p.flags & ts.SymbolFlags.Property) !== 0 && (p.flags & ts.SymbolFlags.Optional) === 0 && !has.has(p.name))) found!.add(symbol);
@@ -322,7 +322,7 @@ function holdsOwnLiteral(lowerer: Lowerer, name: ts.Identifier): boolean {
       }
       const declaration = checker.valueDeclarationOf(symbol);
       if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.type) return undefined;
-      if ((node as ts.ObjectLiteralExpression).properties.some((p) => ts.isAccessor(p) && ts.isIdentifier(p.name) &&
+      if ((node as ts.ObjectLiteralExpression).properties.nodes.some((p) => ts.isAccessor(p) && ts.isIdentifier(p.name) &&
           ((checker.getPropertyOfType(type, p.name.text)?.flags ?? ts.SymbolFlags.Accessor) & ts.SymbolFlags.Accessor) === 0)) found!.add(symbol);
       return undefined;
     });

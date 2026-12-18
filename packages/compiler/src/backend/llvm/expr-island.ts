@@ -18,7 +18,7 @@ import {
 } from "../../ir/ir.js";
 import { FN_ATTRS, releaseSym } from "./shapes.js";
 import type { LlvmEmitterContext, LlValue } from "./expr-context.js";
-import { f64Lit } from "./common.js";
+import { f64Lit, llvmCommentText } from "./common.js";
 import { nativeDyn } from "../../frontend/browser-target.js";
 
 export function emitJsMarshal(
@@ -718,7 +718,7 @@ export function islandAdapter(
   host.resolveThunks.set(key, sym);
   host.declare(`declare ptr @scr_jsval_retain_v(ptr)`);
   const d: string[] = [
-    `define internal ptr @${sym}(ptr %c, ptr %argv) ${FN_ATTRS} { ; island host-call adapter (${arity} arg${arity === 1 ? "" : "s"}, ${retKind})`,
+    `define internal ptr @${sym}(ptr %c, ptr %argv) ${FN_ATTRS} { ; island host-call adapter (${llvmCommentText(arity)} arg${llvmCommentText(arity === 1 ? "" : "s")}, ${llvmCommentText(retKind)})`,
     `entry:`,
   ];
   const passed: string[] = ["ptr %c"];
@@ -799,7 +799,7 @@ export function islandTypedAdapter(
   sym = `sc_ita_${host.resolveThunks.size}`;
   host.resolveThunks.set(key, sym);
   const d: string[] = [
-    `define internal ptr @${sym}(ptr %c, ptr %argv) ${FN_ATTRS} { ; typed island host-call adapter: ${key}`,
+    `define internal ptr @${sym}(ptr %c, ptr %argv) ${FN_ATTRS} { ; typed island host-call adapter: ${llvmCommentText(key)}`,
     `entry:`,
   ];
   // One slot per param: scalars hold the converted value; refs start
@@ -1141,7 +1141,7 @@ export function islandPayloadConverter(host: LlvmEmitterContext, t: IrType): str
   host.declare(`declare ptr @scr_jsval_from_dyn(ptr)`);
   host.declare(`declare void @scr_dyn_release(ptr)`);
   const ty = host.llType(t);
-  const d: string[] = [`define internal ptr @${sym}(ptr %p) ${FN_ATTRS} { ; island promise payload converter: ${key}`, `entry:`];
+  const d: string[] = [`define internal ptr @${sym}(ptr %p) ${FN_ATTRS} { ; island promise payload converter: ${llvmCommentText(key)}`, `entry:`];
   if (t.kind === "dyn") {
     d.push(`  %j = call ptr @scr_jsval_from_dyn(ptr %p)`, `  call void @scr_dyn_release(ptr %p)`, `  ret ptr %j`);
   } else {

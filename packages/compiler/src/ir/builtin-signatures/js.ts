@@ -28,4 +28,8 @@ export const jsSignatures = defineLibFnSignatures({
   "js.increment": { argTypes: [JSWORD, BOOL], result: JSWORD },
   "js.negate": { argTypes: [JSWORD], result: JSWORD },
   "js.toNumberCoerce": { argTypes: [JSWORD], result: F64 },
+  /** ToNumber whose undefined value is NaN inline (a missing dictionary
+   * key) and whose present number takes js.toF64's inline unbox; every
+   * other value keeps js.toF64's checked TypeError. */
+  "js.toNumberOrNaN": { argTypes: [JSWORD], result: F64 },
 });

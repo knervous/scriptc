@@ -26,13 +26,13 @@ export function publishedSignatures(files: Iterable<readonly [string, string]>):
   for (const [file, text] of files) {
     walkPreorder(parseSourceFile(file, text, "ts") as never, (node) => {
       const n = node as unknown as AnyNode, own = nameOf(n);
-      if (own === null || !Array.isArray(n["parameters"])) return;
+      if (own === null || !Array.isArray(n["parameters"]?.nodes)) return;
       const method = n.kind === SyntaxKind.MethodDeclaration || n.kind === SyntaxKind.MethodSignature;
       if (!method && n.kind !== SyntaxKind.FunctionDeclaration) return;
       const owner = method ? nameOf(n.parent) : null;
       if (method && owner === null) return;
       const key = method ? `${owner}.${own}` : own;
-      const types = (n["parameters"] as AnyNode[]).map((p) => (p.questionToken || p.dotDotDotToken || !p.type ? null : PRIMITIVE[p.type.kind] ?? null));
+      const types = (n["parameters"].nodes as AnyNode[]).map((p) => (p.questionToken || p.dotDotDotToken || !p.type ? null : PRIMITIVE[p.type.kind] ?? null));
       const before = found.get(key);
       found.set(key, before ? before.map((t, i) => (types[i] === t ? t : null)) : types);
     });
@@ -61,7 +61,7 @@ export function publishedParams(file: string, text: string, published: Published
     if (!types) return;
     const before = text.slice(0, n.getStart()).trimEnd(), doc = before.endsWith("*/") ? before.slice(before.lastIndexOf("/**")) : "";
     const typed = new Set([...doc.matchAll(/@param\s*\{[^}]*\}\s*\[?([\w$]+)/g)].map((m) => m[1]!));
-    (n["parameters"] as AnyNode[]).forEach((p, index) => {
+    (n["parameters"].nodes as AnyNode[]).forEach((p, index) => {
       const type = types[index], param = nameOf(p);
       if (type && param && !p.initializer) out.push({ file, start: n.getStart(), end: n.end, index, param, kind: "param", type, ...(typed.has(param) ? { documented: true as const } : {}) });
     });

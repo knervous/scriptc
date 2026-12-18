@@ -4,7 +4,7 @@ import { varRef } from "../../ir/build.js";
 import { tsUntyped } from "../browser-target.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import type { ClassMethodSignature } from "./lower-classes.js";
-import type { ParamShape } from "./lower-calls.js";
+import type { ParamShape } from "./call-signatures.js";
 import type { Lowerer } from "./lowerer.js";
 import { checkedDowncast } from "./shared-type-params.js";
 import { untypedVariablesOf } from "./untyped-slots.js";
@@ -29,7 +29,7 @@ const erased = new WeakSet<ts.Node>();
  * any other method (`getValue<T>(key)`, which a class below answers for some keys). */
 export const isErasedOverride = (member: ts.Node): boolean => erased.has(member);
 
-const isAsync = (m: ts.MethodDeclaration): boolean => m.modifiers?.some((x) => x.kind === ts.SyntaxKind.AsyncKeyword) === true;
+const isAsync = (m: ts.MethodDeclaration): boolean => m.modifiers?.nodes.some((x) => x.kind === ts.SyntaxKind.AsyncKeyword) === true;
 
 function returnsValue(m: ts.MethodDeclaration): boolean {
   if (m.type) return m.type.kind !== ts.SyntaxKind.VoidKeyword;
@@ -50,9 +50,9 @@ export function noteOverride(lowerer: Lowerer, member: ts.MethodDeclaration, bas
   if (member.typeParameters || base.typeParameters) for (const m of [member, base]) if (m.typeParameters) erased.add(m);
   if (isAsync(member) || isAsync(base)) for (const m of [member, base]) if (isAsync(m) && !m.asteriskToken) asyncOverrides.add(m);
   const own = member.parameters, theirs = base.parameters, need = needs.get(base) ?? { wider: new Set<number>(), arity: 0, value: false };
-  if (!theirs.some((p) => p.dotDotDotToken) && !own.some((p) => p.dotDotDotToken)) need.arity = Math.max(need.arity, own.length);
-  for (let i = 0; i < Math.min(own.length, theirs.length); i++) {
-    const p = own[i]!, q = theirs[i]!;
+  if (!theirs.nodes.some((p) => p.dotDotDotToken) && !own.nodes.some((p) => p.dotDotDotToken)) need.arity = Math.max(need.arity, own.nodes.length);
+  for (let i = 0; i < Math.min(own.nodes.length, theirs.nodes.length); i++) {
+    const p = own.nodes[i]!, q = theirs.nodes[i]!;
     if (p.dotDotDotToken || q.dotDotDotToken) break;
     if (need.wider.has(i) || (p.questionToken || p.initializer ? q.questionToken || q.initializer : true) && p.type?.getText() === q.type?.getText() && p.type) continue;
     if (!lowerer.checker.isTypeAssignableTo(lowerer.typeOf(p), lowerer.typeOf(q))) need.wider.add(i);
@@ -84,7 +84,7 @@ export class JsAsyncOverrides {
     const [over, own] = [this.result(base), this.result(derived)];
     const mixed = !isAsync(base) && over?.getSymbol()?.name !== "Promise" || !isAsync(derived) && own?.getSymbol()?.name !== "Promise";
     if (mixed) this.untyped.add(base);
-    if (mixed || over !== own || base.parameters.length !== derived.parameters.length || [...base.parameters, ...derived.parameters].some((p) => p.initializer)) this.joined.add(base);
+    if (mixed || over !== own || base.parameters.nodes.length !== derived.parameters.nodes.length || [...base.parameters.nodes, ...derived.parameters.nodes].some((p) => p.initializer)) this.joined.add(base);
   }
 
   private result(m: ts.MethodDeclaration): ts.Type | undefined {

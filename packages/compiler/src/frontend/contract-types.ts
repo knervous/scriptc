@@ -152,7 +152,7 @@ function markerOf(checker: ts.TypeChecker, ref: ts.TypeReferenceNode): MarkerRes
   const name = ref.typeName;
   if (ts.isIdentifier(name)) return markerNamed(checker, name, false);
   if (ts.isQualifiedName(name) && ts.isIdentifier(name.left))
-    return markerNamed(checker, name.left, true, name.right.text, name.right);
+    return markerNamed(checker, name.left, true, name.right.text);
   return null;
 }
 
@@ -165,7 +165,7 @@ function markerOfHeritage(checker: ts.TypeChecker, node: HeritageElement): Marke
   const e = node.expression;
   if (ts.isIdentifier(e)) return markerNamed(checker, e, false);
   if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && ts.isIdentifier(e.name))
-    return markerNamed(checker, e.expression, true, e.name.text, e.name);
+    return markerNamed(checker, e.expression, true, e.name.text);
   return null;
 }
 
@@ -209,24 +209,6 @@ export function isIntLibraryFile(fileName: string): boolean {
   return known;
 }
 
-/** A module symbol's exports by name. */
-function exportsOf(symbol: ts.Symbol): ReadonlyMap<string, ts.Symbol> {
-  try {
-    return symbol.getExports();
-  } catch {
-    return new Map();
-  }
-}
-
-/** A symbol's first declaration, resolved to its node. */
-function declarationOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Node | undefined {
-  try {
-    return checker.declarationsOf(symbol)[0];
-  } catch {
-    return undefined;
-  }
-}
-
 function symbolAt(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {
   try {
     return checker.getSymbolAtLocation(node);
@@ -260,7 +242,6 @@ function markerNamed(
   ident: ts.Identifier,
   qualified: boolean,
   member?: string,
-  memberNode?: ts.Node,
 ): MarkerResolution | null {
   const symbol = symbolAt(checker, ident);
   if (symbol === undefined) return null;
@@ -269,25 +250,21 @@ function markerNamed(
   for (let step = 0; current !== undefined && step < 8; step++) {
     if (seen.has(current)) break;
     seen.add(current);
-    // The TypeScript 7 checker hands out declarations as handles that name
-    // their file and syntax kind; the node itself is resolved only when the
-    // chain needs it.
-    const handle = current.declarations[0];
-    if (handle === undefined) break;
-    if (handle.kind === ts.SyntaxKind.SourceFile || handle.kind === ts.SyntaxKind.ModuleDeclaration) {
+    const decl = current.declarations?.[0];
+    if (decl === undefined) break;
+    if (ts.isSourceFile(decl) || ts.isModuleDeclaration(decl)) {
       // A module (or a namespace import of one): the marker is the export
       // `member` names, whether the module is the package or re-exports it.
       const name = qualified ? member : undefined;
       if (name === undefined) return null;
-      // The module's own export table leaves out `export * from`
-      // re-exports; the checker resolves the written member through them.
-      const exported: ts.Symbol | undefined =
-        exportsOf(current).get(name) ?? (memberNode !== undefined ? symbolAt(checker, memberNode) : undefined);
+      const exported: ts.Symbol | undefined = checker
+        .getExportsOfModule(current)
+        .find((s) => ts.symbolName(s) === name);
       if (exported === undefined) return null;
       current = exported;
       continue;
     }
-    const module = contractModuleOfFile(handle.path);
+    const module = contractModuleOfFile(decl.getSourceFile().fileName);
     if (module !== null) {
       // An export alias (`export type { Immutable as Frozen }`) names the
       // declaration it aliases; follow it so the marker is read from the
@@ -296,7 +273,7 @@ function markerNamed(
         current = aliasOf(checker, current);
         continue;
       }
-      const name = current.name;
+      const name = ts.symbolName(current);
       if (!MARKERS.has(name) || !markerModules(name).includes(module)) return null;
       return { kind: "marker", marker: name as ContractMarker };
     }
@@ -308,7 +285,7 @@ function markerNamed(
   // does not resolve at all, so the chain cannot reach the package — but
   // following the alias stopped short: report it rather than treating the
   // annotation as ordinary.
-  const decl = declarationOf(checker, symbol) ?? ident;
+  const decl = symbol.declarations?.[0] ?? ident;
   const imported = importedFrom(decl);
   const resolves = importResolves(checker, decl);
   if (
@@ -375,7 +352,7 @@ function contractFiles(
     if (sf.isDeclarationFile) continue;
     // An int intrinsic library module declares the integer markers itself.
     if (isIntLibraryFile(sf.fileName)) add(sf);
-    for (const statement of sf.statements) {
+    for (const statement of sf.statements.nodes) {
       const specifier = moduleSpecifierOf(statement);
       if (specifier === null) continue;
       if (specifier === CONTRACT_TYPES_MODULE || specifier === EXPERIMENTAL_MODULE) {
@@ -413,8 +390,8 @@ function resolvedModuleFile(
       : undefined;
   const symbol = moduleSpecifier !== undefined ? symbolAt(checker, moduleSpecifier) : undefined;
   for (const decl of symbol?.declarations ?? []) {
-    if (decl.kind !== ts.SyntaxKind.SourceFile) continue;
-    const target = byPath.get(resolve(decl.path));
+    if (!ts.isSourceFile(decl)) continue;
+    const target = byPath.get(resolve(decl.fileName));
     if (target !== undefined) return target;
   }
   const answer = resolveProjectModule(from.fileName, specifier);
@@ -468,7 +445,7 @@ function moduleSpecifierOf(statement: ts.Node): string | null {
 function nameText(node: ts.Node | undefined): string {
   if (node === undefined) return "<anonymous>";
   if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) return node.text;
-  return node.getText();
+  return ts.getTextOfNode(node);
 }
 
 function contractDiag(
@@ -499,6 +476,10 @@ export function collectContractAnnotations(
     diagnostics: [],
     count: 0,
   };
+  const kinds = new Set<ts.SyntaxKind>([
+    ts.SyntaxKind.TypeReference,
+    ts.SyntaxKind.ExpressionWithTypeArguments,
+  ]);
   const interesting = contractFiles(checker, files);
   for (const sf of files) {
     if (!interesting.has(sf)) continue;
@@ -529,6 +510,7 @@ export function collectContractAnnotations(
         else if (marker === INLINE_ARRAY_MARKER) placeInlineArray(out, node);
         else place(out, checker, node, marker);
       },
+      kinds,
     );
   }
   return out;
@@ -653,7 +635,7 @@ function placeHeritage(
     return unsupported(out, node, marker);
   // `implements Acyclic<C>` would make the class implement C's own type,
   // which the lowering treats as a protocol of C.
-  if ((node.typeArguments?.length ?? 0) > 0) return unsupported(out, node, marker);
+  if ((node.typeArguments?.nodes.length ?? 0) > 0) return unsupported(out, node, marker);
   const note = (name: string): ContractNote => ({ marker, loc: locOf(node), name });
   if (
     (ts.isClassDeclaration(owner) || ts.isClassExpression(owner)) &&
@@ -678,7 +660,7 @@ function placeInlineArray(out: ContractAnnotations, ref: ts.TypeReferenceNode): 
     parent === undefined ||
     !ts.isPropertyDeclaration(parent) ||
     parent.type !== ref ||
-    ref.typeArguments?.length !== 1 ||
+    ref.typeArguments?.nodes.length !== 1 ||
     ts.getModifiers(parent)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) === true ||
     !(ts.isIdentifier(parent.name) || ts.isPrivateIdentifier(parent.name))
   )
@@ -737,8 +719,8 @@ function place(
       ts.isTypeReferenceNode(parent) &&
       ts.isIdentifier(parent.typeName) &&
       (parent.typeName.text === "Array" || parent.typeName.text === "ReadonlyArray") &&
-      parent.typeArguments?.length === 1 &&
-      parent.typeArguments[0] === ref
+      parent.typeArguments?.nodes.length === 1 &&
+      parent.typeArguments.nodes[0] === ref
     ) {
       node = parent;
       parent = parent.parent;
@@ -749,7 +731,7 @@ function place(
   // contract of the function the NoThrow annotates.
   if (marker !== "NoThrow" && parent !== undefined && ts.isTypeReferenceNode(parent)) {
     const wrapper = markerTypeOf(checker, parent);
-    if (wrapper === "NoThrow" && parent.typeArguments?.[0] === node) {
+    if (wrapper === "NoThrow" && parent.typeArguments?.nodes[0] === node) {
       node = parent;
       parent = parent.parent;
     }

@@ -22,13 +22,13 @@ export class TagLiterals {
     if (ts.isAsExpression(node) && isConstAssertionTypeNode(node.type)) constant = true;
     else if (ts.isFunctionLike(node)) constant = false;
     if (ts.isObjectLiteralExpression(node)) this.noteObject(node, constant);
-    else if (ts.isTypeLiteralNode(node) || (ts.isInterfaceDeclaration(node) && !node.heritageClauses)) this.noteType(node.members);
+    else if (ts.isTypeLiteralNode(node) || (ts.isInterfaceDeclaration(node) && !node.heritageClauses)) this.noteType(node.members.nodes);
     ts.forEachChild(node, (child) => { this.visit(child, constant); });
   }
 
   private noteObject(node: ts.ObjectLiteralExpression, constant: boolean): void {
     const names: string[] = [], literals: [string, UnionLiteral][] = [];
-    for (const property of node.properties) {
+    for (const property of node.properties.nodes) {
       const name = property.name && nameOf(property.name);
       if (name === undefined || ts.isSpreadAssignment(property)) return;
       names.push(name);
@@ -51,7 +51,7 @@ export class TagLiterals {
       if (name === undefined) return;
       names.push(name);
       const type = ts.isPropertySignature(member) ? member.type : undefined;
-      for (const part of type === undefined ? [] : ts.isUnionTypeNode(type) ? type.types : [type]) {
+      for (const part of type === undefined ? [] : ts.isUnionTypeNode(type) ? type.types.nodes : [type]) {
         const literal = ts.isLiteralTypeNode(part) ? literalOf(part.literal) : undefined;
         if (literal !== undefined) literals.push([name, literal]);
       }

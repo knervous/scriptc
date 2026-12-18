@@ -20,7 +20,7 @@ type Parse = (fileName: string, source: string, kind: "ts" | "tsx" | "js" | "jsx
 interface AnyNode { readonly kind: number; readonly pos: number; readonly end: number; getStart(): number; getText(): string; readonly parent: AnyNode | undefined; readonly [field: string]: any }
 interface Edit { start: number; end: number; text: string }
 
-const list = (nodes: unknown): AnyNode[] => Array.from((nodes ?? []) as Iterable<AnyNode>);
+const list = (nodes: { readonly nodes: readonly AnyNode[] } | undefined): AnyNode[] => [...(nodes?.nodes ?? [])];
 const isStatic = (member: AnyNode): boolean => list(member.modifiers).some((m) => m.kind === SyntaxKind.StaticKeyword);
 
 /** `helper([...], Class.prototype, "name", 1 | null)`, the statement that decorates a method or an accessor. */

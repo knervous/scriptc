@@ -23,15 +23,15 @@ export function collectProgramGlobals(lowerer: Lowerer, parts: readonly FilePart
   if (browserTarget() || lowerer.objectUnit) return;
   const assigned = (name: string): boolean => {
     const write = new RegExp(`\\bglobalThis\\s*\\.\\s*${name.replace(/\$/g, "\\$")}\\s*(\\?\\?=|\\|\\|=|=(?![=>]))`);
-    return parts.some((part) => write.test(part.sf.text));
+    return parts.some((part) => ts.sourceTextMatches(part.sf, write));
   };
   for (const { sf } of parts) {
-    if (!sf.text.includes("declare global")) continue;
-    for (const augmentation of sf.statements) {
+    if (!ts.sourceTextIncludes(sf, "declare global")) continue;
+    for (const augmentation of sf.statements.nodes) {
       if (!ts.isModuleDeclaration(augmentation) || !ts.isIdentifier(augmentation.name) || augmentation.name.text !== "global" || !augmentation.body || !ts.isModuleBlock(augmentation.body)) continue;
-      for (const statement of augmentation.body.statements) {
+      for (const statement of augmentation.body.statements.nodes) {
         if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.BlockScoped) !== 0) continue;
-        for (const { name } of statement.declarationList.declarations) {
+        for (const { name } of statement.declarationList.declarations.nodes) {
           const symbol = ts.isIdentifier(name) ? lowerer.checker.getSymbolAtLocation(name) : undefined;
           if (!ts.isIdentifier(name) || !symbol || lowerer.globalsBySymbol.has(symbol) || lowerer.isStdlibSymbol(symbol) || !assigned(name.text)) continue;
           const declared = lowerer.mapTypeOf(lowerer.checker.getTypeOfSymbol(symbol));

@@ -19,7 +19,7 @@ function isValueUse(node: ts.Identifier): boolean {
 function scan(lowerer: Lowerer): Map<ts.Node, ts.ClassDeclaration> {
   const { checker } = lowerer, byName = new Map<string, ts.ClassDeclaration[]>(), twins = new Map<ts.Node, ts.ClassDeclaration>();
   const files = lowerer.program.getSourceFiles().filter((file) => !file.isDeclarationFile && !isJsSourceFile(file));
-  for (const file of files) for (const statement of file.statements) {
+  for (const file of files) for (const statement of file.statements.nodes) {
     if (!ts.isClassDeclaration(statement) || !statement.name || statement.typeParameters) continue;
     const known = byName.get(statement.name.text);
     if (known) known.push(statement); else byName.set(statement.name.text, [statement]);
@@ -65,7 +65,7 @@ function extendedClasses(lowerer: Lowerer): Set<ts.Node> {
   extended.set(lowerer, bases = new Set());
   for (const file of lowerer.program.getSourceFiles()) if (!file.isDeclarationFile) ts.walkPreorder(file, (node) => {
     if (!ts.isHeritageClause(node) || node.token !== ts.SyntaxKind.ExtendsKeyword || ts.isInterfaceDeclaration(node.parent)) return undefined;
-    for (const { expression } of node.types) {
+    for (const { expression } of node.types.nodes) {
       const symbol = ts.isIdentifier(expression) ? lowerer.resolveValueSymbol(expression) : undefined, base = symbol && lowerer.checker.valueDeclarationOf(symbol);
       if (base) bases!.add(base);
     }
@@ -74,14 +74,14 @@ function extendedClasses(lowerer: Lowerer): Set<ts.Node> {
   return bases;
 }
 
-const modified = (node: ts.Node, ...kinds: ts.SyntaxKind[]): boolean => (node as ts.ClassLikeDeclaration).modifiers?.some((m) => kinds.includes(m.kind)) === true;
+const modified = (node: ts.Node, ...kinds: ts.SyntaxKind[]): boolean => node.modifiers?.nodes.some((m) => kinds.includes(m.kind)) === true;
 const HIDDEN = [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword];
 
 /** Whether a class holds public data only: fields, and a constructor whose parameters are public. */
 function publicDataOnly(decl: ts.ClassLikeDeclaration): boolean {
-  return !decl.heritageClauses && !decl.typeParameters && decl.members.every((m) => modified(m, ts.SyntaxKind.StaticKeyword) ||
+  return !decl.heritageClauses && !decl.typeParameters && decl.members.nodes.every((m) => modified(m, ts.SyntaxKind.StaticKeyword) ||
     ts.isPropertyDeclaration(m) && !modified(m, ...HIDDEN) && !ts.isPrivateIdentifier(m.name) ||
-    ts.isConstructorDeclaration(m) && m.parameters.every((p) => !modified(p, ...HIDDEN)));
+    ts.isConstructorDeclaration(m) && m.parameters.nodes.every((p) => !modified(p, ...HIDDEN)));
 }
 
 const asserted = new WeakMap<Lowerer, Set<ts.Node>>();
@@ -120,12 +120,12 @@ export function takesPlainObjects(lowerer: Lowerer, decl: ts.ClassLikeDeclaratio
 export function hasNoInstances(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): boolean {
   const known = described.get(decl);
   if (known !== undefined) return known;
-  const has = (node: ts.Node, ...kinds: ts.SyntaxKind[]): boolean => (node as ts.ClassLikeDeclaration).modifiers?.some((m) => kinds.includes(m.kind)) === true;
+  const has = (node: ts.Node, ...kinds: ts.SyntaxKind[]): boolean => node.modifiers?.nodes.some((m) => kinds.includes(m.kind)) === true;
   const hidden = [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword], data = (m: ts.Node): boolean => has(m, ts.SyntaxKind.StaticKeyword) ||
     ts.isPropertyDeclaration(m) && !has(m, ...hidden) && !ts.isPrivateIdentifier(m.name) ||
-    ts.isConstructorDeclaration(m) && m.parameters.every((p) => !has(p, ...hidden)) ||
+    ts.isConstructorDeclaration(m) && m.parameters.nodes.every((p) => !has(p, ...hidden)) ||
     has(m, ts.SyntaxKind.AbstractKeyword) && !has(m, ...hidden) && m.name !== undefined && !ts.isPrivateIdentifier(m.name);
-  let answer = has(decl, ts.SyntaxKind.AbstractKeyword) && !decl.heritageClauses && !decl.typeParameters && decl.members.every(data);
+  let answer = has(decl, ts.SyntaxKind.AbstractKeyword) && !decl.heritageClauses && !decl.typeParameters && decl.members.nodes.every(data);
   if (answer) answer = !extendedClasses(lowerer).has(decl);
   described.set(decl, answer);
   return answer;

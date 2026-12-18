@@ -2,6 +2,13 @@
 /** The pinned TypeScript 7 synchronous API uses MessagePack triples:
  * [message kind, binary method name, binary payload]. Keep framing separate
  * from process creation so the same client runs in Node and native scriptc. */
+/** A closing channel can race the server's teardown: the end-of-stream error
+ * asks the transport again for a moment, bounded well under a quarter second,
+ * so a crashed helper is still named without stalling on a live one. */
+const SERVER_EXIT_RETRIES = 20;
+const SERVER_EXIT_RETRY_MS = 10;
+const serverExitWait = new Int32Array(new SharedArrayBuffer(4));
+
 export const TS7_REQUEST = 1;
 export const TS7_CALLBACK_RESPONSE = 2;
 export const TS7_CALLBACK_ERROR = 3;
@@ -18,6 +25,14 @@ export interface Ts7WireMessage {
 /** Transfers may be short. A zero-byte read denotes EOF, and a zero-byte
  * write is an error: neither is allowed to spin the synchronous client. */
 export interface Ts7WireIo {
+  /** The server process's ID where the transport knows it: the frontend reads
+   * that process's resident memory to decide whether to keep the server for
+   * the next load (services.ts). */
+  readonly pid?: number | undefined;
+  /** Whether the server process has exited, where the transport can tell.
+   * A read that meets end of stream asks once for the error message; a
+   * transport that cannot tell leaves it out. */
+  readonly serverExited?: (() => boolean) | undefined;
   read: (buffer: Uint8Array, offset: number, length: number) => number;
   write: (buffer: Uint8Array, offset: number, length: number) => number;
   close: () => void;
@@ -25,12 +40,26 @@ export interface Ts7WireIo {
    * Unset: the client's own windows. 1: the peer cannot write a reply the client has not read yet, so nothing is
    * written ahead. */
   readonly pipelineDepth?: number | undefined;
+  /** How many request bytes the transport holds unread by the server: a pipelined batch stays within it, so the
+   * client never blocks writing a batch while the server blocks writing a reply the client has not read yet.
+   * Unset: the client's own 16 KB window. */
+  readonly pipelineBytes?: number | undefined;
 }
 
 export class Ts7ProtocolError extends Error {
   constructor(message: string) {
     super(`TypeScript API protocol: ${message}`);
     this.name = "Ts7ProtocolError";
+  }
+}
+
+/** A response frame larger than the channel limit. The frame was read and
+ * dropped, so the channel stays open: the caller can ask again in smaller
+ * pieces. Any other protocol error poisons the stream. */
+export class Ts7FrameLimitError extends Ts7ProtocolError {
+  constructor(message: string) {
+    super(message);
+    this.name = "Ts7FrameLimitError";
   }
 }
 
@@ -61,6 +90,7 @@ function writeBinHeader(buffer: Uint8Array, offset: number, length: number): num
  * would let one request consume another request's response. */
 export class Ts7Wire {
   private readonly input = new Uint8Array(65536);
+  private readonly output = new Uint8Array(4096);
   private inputOffset = 0;
   private inputLength = 0;
   private closed = false;
@@ -70,13 +100,29 @@ export class Ts7Wire {
     return this.io.pipelineDepth;
   }
 
+  /** The transport's Ts7WireIo.pipelineBytes. */
+  get pipelineBytes(): number | undefined {
+    return this.io.pipelineBytes;
+  }
+
+  /** The server process's ID, when the transport knows it. */
+  get pid(): number | undefined {
+    return this.io.pid;
+  }
+
   constructor(
     private readonly io: Ts7WireIo,
     readonly maxPayloadBytes = 512 * 1024 * 1024,
     readonly maxMethodBytes = 65536,
   ) {
-    if (!Number.isSafeInteger(maxPayloadBytes) || maxPayloadBytes < 0 || maxPayloadBytes > 0xffffffff ||
-        !Number.isSafeInteger(maxMethodBytes) || maxMethodBytes < 0 || maxMethodBytes > 0xffffffff) {
+    if (
+      !Number.isSafeInteger(maxPayloadBytes) ||
+      maxPayloadBytes < 0 ||
+      maxPayloadBytes > 0xffffffff ||
+      !Number.isSafeInteger(maxMethodBytes) ||
+      maxMethodBytes < 0 ||
+      maxMethodBytes > 0xffffffff
+    ) {
       throw new RangeError("TypeScript API frame limits must be unsigned 32-bit lengths");
     }
   }
@@ -95,8 +141,41 @@ export class Ts7Wire {
 
   private fail(message: string): never {
     // Preserve the protocol failure if cleanup also fails.
-    try { this.close(); } catch { /* cleanup cannot repair framing */ }
+    try {
+      this.close();
+    } catch {
+      /* cleanup cannot repair framing */
+    }
     throw new Ts7ProtocolError(message);
+  }
+
+  /** Whether the transport's server has exited, asked again a few times for a
+   * channel that closed before the process's teardown became observable: the
+   * wait is bounded, so a live server whose channel broke cannot stall the
+   * error. */
+  private serverExited(): boolean {
+    const probe = this.io.serverExited;
+    if (probe === undefined) return false;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (probe()) return true;
+      } catch {
+        // The probe cannot mask the end of stream it describes.
+        return false;
+      }
+      if (attempt >= SERVER_EXIT_RETRIES) return false;
+      Atomics.wait(serverExitWait, 0, 0, SERVER_EXIT_RETRY_MS);
+    }
+  }
+
+  /** The end-of-stream message. A transport that can tell its server is gone
+   * names the process, so a crashed helper does not read as framing damage. */
+  private endOfStream(): string {
+    const message = "unexpected end of stream";
+    if (this.io.serverExited === undefined) return message;
+    const pid = this.io.pid;
+    if (pid === undefined || !this.serverExited()) return message;
+    return `${message}: the TypeScript server process (pid ${pid}) has exited`;
   }
 
   private readByte(): number {
@@ -105,14 +184,14 @@ export class Ts7Wire {
       if (!Number.isSafeInteger(count) || count < 0 || count > this.input.length) {
         this.fail("invalid read count");
       }
-      if (count === 0) this.fail("unexpected end of stream");
+      if (count === 0) this.fail(this.endOfStream());
       this.inputOffset = 0;
       this.inputLength = count;
     }
     return this.input[this.inputOffset++]!;
   }
 
-  private readLength(limit: number, label: string): number {
+  private readLength(label: string): number {
     const marker = this.readByte();
     let length = 0;
     if (marker === 0xc4) {
@@ -121,12 +200,40 @@ export class Ts7Wire {
       length = this.readByte() * 256 + this.readByte();
     } else if (marker === 0xc6) {
       // Arithmetic keeps the unsigned upper half positive.
-      length = this.readByte() * 16777216 + this.readByte() * 65536 + this.readByte() * 256 + this.readByte();
+      length =
+        this.readByte() * 16777216 +
+        this.readByte() * 65536 +
+        this.readByte() * 256 +
+        this.readByte();
     } else {
       this.fail(`expected binary ${label}, got marker ${marker}`);
     }
-    if (length > limit) this.fail(`${label} exceeds ${limit} bytes`);
     return length;
+  }
+
+  /** Consume `length` bytes without allocating them: a frame over the limit
+   * is read and dropped so the channel stays usable for a smaller request.
+   * The peer already serialized the frame; the client keeps its memory
+   * bounded instead of closing the connection. */
+  private discardBytes(length: number): void {
+    let offset = 0;
+    while (offset < length) {
+      const buffered = this.inputLength - this.inputOffset;
+      if (buffered > 0) {
+        const take = Math.min(buffered, length - offset);
+        this.inputOffset += take;
+        offset += take;
+        continue;
+      }
+      // The buffered input is empty, so the input buffer is free as a
+      // scratch destination; the next fill resets its offsets.
+      const take = Math.min(this.input.length, length - offset);
+      const count = this.io.read(this.input, 0, take);
+      if (!Number.isSafeInteger(count) || count < 0 || count > take)
+        this.fail("invalid read count");
+      if (count === 0) this.fail(this.endOfStream());
+      offset += count;
+    }
   }
 
   private readBytes(length: number): Uint8Array {
@@ -141,8 +248,9 @@ export class Ts7Wire {
         offset += take;
       } else if (length - offset >= this.input.length) {
         const count = this.io.read(result, offset, length - offset);
-        if (!Number.isSafeInteger(count) || count < 0 || count > length - offset) this.fail("invalid read count");
-        if (count === 0) this.fail("unexpected end of stream");
+        if (!Number.isSafeInteger(count) || count < 0 || count > length - offset)
+          this.fail("invalid read count");
+        if (count === 0) this.fail(this.endOfStream());
         offset += count;
       } else {
         result[offset++] = this.readByte();
@@ -151,11 +259,12 @@ export class Ts7Wire {
     return result;
   }
 
-  private writeBytes(bytes: Uint8Array): void {
+  private writeBytes(bytes: Uint8Array, length: number): void {
     let offset = 0;
-    while (offset < bytes.length) {
-      const count = this.io.write(bytes, offset, bytes.length - offset);
-      if (!Number.isSafeInteger(count) || count <= 0 || count > bytes.length - offset) this.fail("invalid write count");
+    while (offset < length) {
+      const count = this.io.write(bytes, offset, length - offset);
+      if (!Number.isSafeInteger(count) || count <= 0 || count > length - offset)
+        this.fail("invalid write count");
       offset += count;
     }
   }
@@ -168,32 +277,70 @@ export class Ts7Wire {
       let kind = this.readByte();
       if (kind === 0xcc) kind = this.readByte();
       if (kind < TS7_REQUEST || kind > TS7_CALLBACK) this.fail(`invalid message kind ${kind}`);
-      const name = this.readBytes(this.readLength(this.maxMethodBytes, "method"));
-      const payload = this.readBytes(this.readLength(this.maxPayloadBytes, "payload"));
-      return { kind, method: Buffer.from(name).toString("utf8"), payload };
+      const nameLength = this.readLength("method");
+      if (nameLength > this.maxMethodBytes)
+        this.fail(`method exceeds ${this.maxMethodBytes} bytes`);
+      const name = this.readBytes(nameLength);
+      const payloadLength = this.readLength("payload");
+      if (payloadLength > this.maxPayloadBytes) {
+        // Read past the frame so the next request on this channel can be
+        // answered, then tell the caller a smaller request is needed. A
+        // length far beyond the limit is a broken peer, not a large
+        // answer: close instead of reading gigabytes of nothing.
+        if (payloadLength > this.maxPayloadBytes * 4)
+          this.fail(`payload exceeds ${this.maxPayloadBytes} bytes`);
+        this.discardBytes(payloadLength);
+        throw new Ts7FrameLimitError(
+          `payload exceeds ${this.maxPayloadBytes} bytes (got ${payloadLength})`,
+        );
+      }
+      const payload = this.readBytes(payloadLength);
+      return {
+        kind,
+        method: Buffer.from(name.buffer, name.byteOffset, name.byteLength).toString("utf8"),
+        payload,
+      };
     } catch (error) {
-      try { this.close(); } catch { /* preserve the original read failure */ }
+      if (error instanceof Ts7FrameLimitError) throw error;
+      try {
+        this.close();
+      } catch {
+        /* preserve the original read failure */
+      }
       throw error;
     }
   }
 
   write(kind: number, method: string, payload: Uint8Array): void {
     this.ensureOpen();
-    if (!Number.isInteger(kind) || kind < TS7_REQUEST || kind > TS7_CALLBACK) throw new Ts7ProtocolError(`invalid message kind ${kind}`);
+    if (!Number.isInteger(kind) || kind < TS7_REQUEST || kind > TS7_CALLBACK)
+      throw new Ts7ProtocolError(`invalid message kind ${kind}`);
     const name = Buffer.from(method, "utf8");
-    if (name.length > this.maxMethodBytes || payload.length > this.maxPayloadBytes) throw new Ts7ProtocolError("outgoing frame exceeds channel limits");
-    const header = new Uint8Array(2 + binHeaderSize(name.length) + name.length + binHeaderSize(payload.length));
+    if (name.length > this.maxMethodBytes || payload.length > this.maxPayloadBytes)
+      throw new Ts7ProtocolError("outgoing frame exceeds channel limits");
+    const headerLength =
+      2 + binHeaderSize(name.length) + name.length + binHeaderSize(payload.length);
+    const length = headerLength + payload.length;
+    // Small synchronous requests need one transfer and reuse bounded
+    // framing storage. Large payloads keep the direct, uncopied write path.
+    const combined = length <= this.output.length;
+    const header = combined ? this.output : new Uint8Array(headerLength);
     header[0] = 0x93;
     header[1] = kind;
     let offset = writeBinHeader(header, 2, name.length);
     header.set(name, offset);
     offset += name.length;
     writeBinHeader(header, offset, payload.length);
+    if (combined) header.set(payload, headerLength);
     try {
-      this.writeBytes(header);
-      this.writeBytes(payload);
+      this.writeBytes(header, combined ? length : headerLength);
+      if (!combined) this.writeBytes(payload, payload.length);
     } catch (error) {
-      try { this.close(); } catch { /* preserve the original write failure */ }
+      try {
+        this.close();
+      } catch {
+        /* preserve the original write failure */
+      }
       throw error;
     }
   }

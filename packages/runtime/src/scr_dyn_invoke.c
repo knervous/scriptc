@@ -84,6 +84,15 @@ static void scr_dyn_display_buf(ScrJsonBuf *b, const ScrDyn *d, bool to_string) 
     scr_jb_write(b, d->v.str->data, d->v.str->len);
     return;
   case SCR_DYN_ARR: {
+    if (to_string) {
+      /* ToString of an array can run a Symbol.toPrimitive member before the
+       * join; the shared protocol applies it once and renders the answer. */
+      ScrStr *text = scr_dyn_string_coerce_js(d);
+      if (!text) return;
+      scr_jb_write(b, text->data, text->len);
+      scr_str_release(text);
+      return;
+    }
     /* The length is read once, as join reads it; an element's toString can
      * append to or shrink the array (scr_dyn_arr_at answers undefined past
      * its current end). */
@@ -118,6 +127,15 @@ static void scr_dyn_display_buf(ScrJsonBuf *b, const ScrDyn *d, bool to_string) 
     return;
   }
   case SCR_DYN_BYTES:
+    if (to_string) {
+      /* A byte view's Symbol.toPrimitive member answers before its decode or
+       * join, as it does for every object-like kind. */
+      ScrStr *text = scr_dyn_string_coerce_js(d);
+      if (!text) return;
+      scr_jb_write(b, text->data, text->len);
+      scr_str_release(text);
+      return;
+    }
     if (d->buffer) {
       /* Buffer-flavored values (stream chunks) coerce utf8 (Node's
        * Buffer.toString); plain Uint8Array joins its elements. */
@@ -146,6 +164,15 @@ static void scr_dyn_display_buf(ScrJsonBuf *b, const ScrDyn *d, bool to_string) 
     }
     return;
   case SCR_DYN_FUNC: {
+    if (to_string) {
+      /* A function's Symbol.toPrimitive member answers before its source
+       * text, as it does for every object-like kind. */
+      ScrStr *text = scr_dyn_string_coerce_js(d);
+      if (!text) return;
+      scr_jb_write(b, text->data, text->len);
+      scr_str_release(text);
+      return;
+    }
     /* A program function's printed text where the module keeps it, else the
      * native-code form (scr_json.c's scr_dyn_fn_source_text). */
     const char *source = scr_dyn_fn_source_text(d);
@@ -159,7 +186,10 @@ static void scr_dyn_display_buf(ScrJsonBuf *b, const ScrDyn *d, bool to_string) 
     return;
   }
   case SCR_DYN_HANDLE: {
-    ScrStr *s = scr_dyn_to_string(d, NULL);
+    /* ToString runs the handle's Symbol.toPrimitive member; a message form
+     * answers the class's own text without reading it. */
+    ScrStr *s = to_string ? scr_dyn_string_coerce_js(d) : scr_dyn_to_string(d, NULL);
+    if (!s) return;
     scr_jb_write(b, s->data, s->len);
     scr_str_release(s);
     return;
@@ -219,6 +249,18 @@ ScrStr *scr_dyn_display(const ScrDyn *d) {
   scr_jb_init(&b);
   scr_dyn_display_buf(&b, d, false);
   return scr_jb_finish(&b);
+}
+
+/* Whether `fn` is one of the Function.prototype call/apply values this
+ * runtime interns (their signature tag is "native:Function.prototype" and
+ * their name is the member). Invoking one of them with a non-callable
+ * `this` is V8's "<callee> is not a function" TypeError, whose text is the
+ * call site's callee spelling the compiler passes as `what`; bind and
+ * toString keep their own exact messages. */
+static bool dyn_function_proto_call_apply(const ScrDyn *fn) {
+  return fn->kind == SCR_DYN_FUNC && fn->v.fn.sig != NULL &&
+         strcmp(fn->v.fn.sig, "native:Function.prototype") == 0 && fn->v.fn.name != NULL &&
+         (strcmp(fn->v.fn.name, "call") == 0 || strcmp(fn->v.fn.name, "apply") == 0);
 }
 
 static void dyn_throw_not_fn(const char *what) {
@@ -1147,6 +1189,10 @@ static ScrDyn *dyn_string_pattern_method(ScrDyn *recv, const char *method, ScrDy
   return out;
 }
 
+__attribute__((constructor)) static void scr_dyn_install_invoke_fn(void) {
+  scr_dyn_invoke_fn = scr_dyn_invoke;
+}
+
 ScrDyn *scr_dyn_invoke(ScrDyn *recv, const char *method,
                        ScrDyn *const *args, size_t argc,
                        const char *what) {
@@ -1736,11 +1782,21 @@ static ScrDyn *scr_dyn_invoke_impl(
      * scr_dyn_prepare_method for a call site and by scr_dyn_invoke for a
      * caller that has none, so what follows is the inherited builtin. */
     if ((mid == DYN_M_apply)) {
-      return scr_dyn_apply_array_like(recv, argc ? args[0] : scr_dyn_undefined(),
-        argc > 1 ? args[1] : scr_dyn_undefined(), what);
+      ScrDyn *this_arg = argc ? args[0] : scr_dyn_undefined();
+      if (dyn_function_proto_call_apply(recv) && !scr_dyn_is_callable(this_arg)) {
+        dyn_throw_not_fn(what);
+        return NULL;
+      }
+      return scr_dyn_apply_array_like(recv, this_arg, argc > 1 ? args[1] : scr_dyn_undefined(),
+        what);
     }
     if ((mid == DYN_M_call)) {
-      scr_dyn_this_push_dyn(argc >= 1 ? args[0] : scr_dyn_undefined());
+      ScrDyn *this_arg = argc >= 1 ? args[0] : scr_dyn_undefined();
+      if (dyn_function_proto_call_apply(recv) && !scr_dyn_is_callable(this_arg)) {
+        dyn_throw_not_fn(what);
+        return NULL;
+      }
+      scr_dyn_this_push_dyn(this_arg);
       ScrDyn *r = scr_dyn_call(recv, argc > 1 ? args + 1 : NULL, argc > 1 ? argc - 1 : 0, what);
       scr_dyn_this_pop();
       return r;
@@ -2259,7 +2315,12 @@ static ScrDyn *scr_dyn_invoke_impl(
       /* Every callback runs with `this` bound to the thisArg, or undefined
        * when there is none. */
       scr_dyn_this_push_dyn(argc > 1 ? args[1] : scr_dyn_undefined());
+      /* While the native loop is suspended in a callback, a checked
+       * conversion of the receiver must not adopt it in place: the loop
+       * keeps reading the dynamic payload. */
+      scr_dyn_arr_iter_enter(recv);
       ScrDyn *result = dyn_arr_callback_method(recv, mid, args, argc, len, callback_recv);
+      scr_dyn_arr_iter_leave();
       scr_dyn_this_pop();
       return result;
     }
@@ -3361,6 +3422,17 @@ static void dyn_unsupported_constructor(const char *name, ScrDyn **result) {
   *result = NULL;
 }
 
+/* The constructor families a dynamic `new` builds from another unit. NULL
+ * until the compiler's main() emits the family's install call (defined
+ * below); a program that never reaches one keeps the family's unit out of
+ * the link. */
+static ScrDynGlobalCtorFn scr_dyn_ctor_date_fn;
+static ScrDynGlobalCtorFn scr_dyn_ctor_map_fn;
+static ScrDynGlobalCtorFn scr_dyn_ctor_set_fn;
+static ScrDynGlobalCtorFn scr_dyn_ctor_weakmap_fn;
+static ScrDynGlobalCtorFn scr_dyn_ctor_weakset_fn;
+static ScrDynGlobalCtorFn scr_dyn_ctor_weakref_fn;
+
 static bool dyn_global_construct(const ScrDyn *callee, const ScrDyn *args, ScrDyn **result) {
   if (callee->kind != SCR_DYN_FUNC || callee->v.fn.thunk != dyn_global_ctor_call) return false;
   const char *name = callee->v.fn.clo->fn;
@@ -3370,17 +3442,32 @@ static bool dyn_global_construct(const ScrDyn *callee, const ScrDyn *args, ScrDy
   bool primitive = first->kind == SCR_DYN_NUM || first->kind == SCR_DYN_STR || first->kind == SCR_DYN_BOOL ||
                    first->kind == SCR_DYN_BIGINT || first->kind == SCR_DYN_SYMBOL;
   if (strcmp(name, dyn_s26) == 0 && !primitive) *result = dyn_global_ctor_call(callee->v.fn.clo, items, argc);
-  else if (strcmp(name, dyn_s29) == 0)
-    *result = argc == 0 ? scr_dyn_native_date_new(args)
-            : argc == 1 ? scr_dyn_native_date_new_value(args)
-            : scr_dyn_native_date_new_fields(args);
+  else if (strcmp(name, dyn_s29) == 0) {
+    if (scr_dyn_ctor_date_fn) *result = scr_dyn_ctor_date_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
   else if (strcmp(name, dyn_s25) == 0)
     *result = dyn_regex_construct(first, argc > 1 ? items[1] : scr_dyn_undefined(), false);
-  else if (strcmp(name, dyn_s30) == 0) *result = scr_dyn_native_map_new(first);
-  else if (strcmp(name, dyn_s31) == 0) *result = scr_dyn_native_set_new(first);
-  else if (strcmp(name, dyn_s22) == 0) *result = scr_weak_map_new((ScrDyn *)first);
-  else if (strcmp(name, dyn_s24) == 0) *result = scr_weak_set_new((ScrDyn *)first);
-  else if (strcmp(name, dyn_s49) == 0) *result = scr_weak_ref_new((ScrDyn *)first);
+  else if (strcmp(name, dyn_s30) == 0) {
+    if (scr_dyn_ctor_map_fn) *result = scr_dyn_ctor_map_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
+  else if (strcmp(name, dyn_s31) == 0) {
+    if (scr_dyn_ctor_set_fn) *result = scr_dyn_ctor_set_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
+  else if (strcmp(name, dyn_s22) == 0) {
+    if (scr_dyn_ctor_weakmap_fn) *result = scr_dyn_ctor_weakmap_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
+  else if (strcmp(name, dyn_s24) == 0) {
+    if (scr_dyn_ctor_weakset_fn) *result = scr_dyn_ctor_weakset_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
+  else if (strcmp(name, dyn_s49) == 0) {
+    if (scr_dyn_ctor_weakref_fn) *result = scr_dyn_ctor_weakref_fn(args, argc);
+    else dyn_unsupported_constructor(name, result);
+  }
   else if (strcmp(name, dyn_s50) == 0) {
     /* One construction: a probe call in the condition built a second channel, and the first
      * was never released. Without a worker build there is no channel, and the construction is
@@ -3454,11 +3541,37 @@ ScrDyn *scr_dyn_global_constructor(const ScrStr *name) {
   return ctor;
 }
 
+/* The same lookup over a C string, answering NULL instead of trapping when
+ * Node has no interned constructor of that name: a handle's `.constructor`
+ * read asks for its class, and only the classes with an interned value
+ * answer one (scr_json.c's scr_dyn_handle_key_get). */
+ScrDyn *scr_dyn_global_constructor_opt(const char *name) {
+  if (strcmp(name, dyn_s20) == 0) return dyn_function_constructor();
+  ScrDyn *error = scr_dyn_error_constructor(name);
+  if (error) return error;
+  return dyn_global_ctor(name);
+}
+
+void scr_dyn_ctor_date_install(void) { scr_dyn_ctor_date_fn = scr_dyn_ctor_date_vtable(); }
+
+void scr_dyn_ctor_collections_install(void) {
+  ScrDynGlobalCtorFn fns[5];
+  scr_dyn_ctor_collections_vtable(fns);
+  scr_dyn_ctor_map_fn = fns[0];
+  scr_dyn_ctor_set_fn = fns[1];
+  scr_dyn_ctor_weakmap_fn = fns[2];
+  scr_dyn_ctor_weakset_fn = fns[3];
+  scr_dyn_ctor_weakref_fn = fns[4];
+}
+
 /* A value's `constructor` (a DataView's, a DOMException's) is answered through
  * this hook (scr_json.c) with the global's own interned value. A program that
- * never asks does not link this unit, and the read keeps its named refusal. */
-__attribute__((constructor)) static void dyn_global_constructor_hook_install(void) {
+ * never asks does not link this unit, and the read keeps its named refusal.
+ * main() emits this call for every program that links the unit
+ * (features.dynInvoke), where the startup constructor used to run. */
+void scr_dyn_global_constructor_install(void) {
   scr_dyn_global_constructor_hook = scr_dyn_global_constructor;
+  scr_dyn_global_constructor_opt_hook = scr_dyn_global_constructor_opt;
 }
 
 /* Object.prototype.toString's tag: errors answer "[object Error]" (the

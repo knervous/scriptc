@@ -45,7 +45,7 @@ function untypedInSource(file: string, text: string): Set<number> {
   const isAny = (type: AnyNode | undefined, absent: boolean): boolean => (type === undefined ? absent : type.kind === SyntaxKind.AnyKeyword);
   walkPreorder(parseSourceFile(file, text, kindOf(file)) as never, (node) => {
     const n = node as unknown as AnyNode;
-    if (n["body"] && Array.isArray(n["parameters"]) && (isAny(n["type"], false) || (n["parameters"] as AnyNode[]).some((p) => isAny(p["type"], js)))) found.add(n.getStart());
+    if (n["body"] && Array.isArray(n["parameters"]?.["nodes"]) && (isAny(n["type"], false) || (n["parameters"]["nodes"] as AnyNode[]).some((p) => isAny(p["type"], js)))) found.add(n.getStart());
   });
   return found;
 }

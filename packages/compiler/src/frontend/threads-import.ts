@@ -1,4 +1,3 @@
-// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Provenance of the @scriptc/threads exports. The package is scriptc's own
  * (packages/threads): Node.js runs its JavaScript implementation, scriptc
  * builds lower its exports to intrinsics and never compile its body. */
@@ -12,7 +11,7 @@ export type ThreadsMember = "publish" | "sharesPublishedGraphs";
 export function threadsImportOf(program: ts.Program, ident: ts.Identifier): ThreadsMember | null {
   const checker = program.getTypeChecker();
   const symbol = checker.getSymbolAtLocation(ident);
-  const decl = symbol ? checker.declarationsOf(symbol)[0] : undefined;
+  const decl = symbol ? symbol.declarations[0] : undefined;
   if (decl === undefined || !ts.isImportSpecifier(decl)) return null;
   const importDecl = decl.parent?.parent?.parent;
   if (

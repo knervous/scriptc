@@ -7,11 +7,17 @@
  * So the property is one program-wide slot, undefined until that definition (or an assignment) writes it, and every
  * read of `Symbol.metadata` answers the slot. */
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, STRING, type IrExpr, type IrStmt, type SrcLoc } from "../../ir/ir.js";
-import { varRef } from "../../ir/build.js";
+import {
+  BOOL,
+  DYN,
+  STRING,
+  type IrExpr,
+  type IrStmt,
+  type SrcLoc,
+} from "../../ir/ir.js";
+import { dynUndefinedExpr, varRef } from "../../ir/build.js";
 import { locOf } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
-import { dynUndefinedExpr } from "./lowerer.js";
 import { stdlibGlobalNameOf } from "./surfaces.js";
 
 const VALUE = "%g.%Symbol.metadata", SET = "%g.%Symbol.metadata.set";
@@ -40,11 +46,11 @@ function write(value: IrExpr, loc: SrcLoc): IrStmt[] {
 /** `Object.defineProperty(Symbol, "metadata", { ..., value })` as a statement: the slot takes the descriptor's value.
  * An accessor descriptor, or a call whose result is used, declines (the generic path fences it). */
 export function lowerSymbolMetadataDefine(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
-  const [target, key, descriptor] = call.arguments;
-  if (!target || !key || !descriptor || call.arguments.length !== 3) return null;
+  const [target, key, descriptor] = call.arguments.nodes;
+  if (!target || !key || !descriptor || call.arguments.nodes.length !== 3) return null;
   if (stdlibGlobalNameOf(lowerer, target) !== "Symbol" || !ts.isStringLiteral(key) || key.text !== "metadata") return null;
   if (!ts.isExpressionStatement(call.parent!) || !ts.isObjectLiteralExpression(descriptor)) return null;
-  const names = descriptor.properties.map((p) => (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null));
+  const names = descriptor.properties.nodes.map((p) => (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null));
   if (names.some((n) => n === null || n === "get" || n === "set" || n === "__proto__")) return null;
   ensureSlot(lowerer);
   const loc = locOf(call);

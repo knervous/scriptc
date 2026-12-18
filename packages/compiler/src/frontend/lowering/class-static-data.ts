@@ -1,29 +1,80 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
-import { BOOL, DYN, STRING, type IrExpr, type IrFunction, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
-import { varRef } from "../../ir/build.js";
+import {
+  BOOL,
+  DYN,
+  type IrExpr,
+  type IrFunction,
+  type SrcLoc,
+  STRING,
+  type IrStmt,
+  type IrType,
+} from "../../ir/ir.js";
+import { dynUndefinedExpr, varRef } from "../../ir/build.js";
 import { isJsSourceFile } from "../program.js";
-import { classValueRef, findStaticOn, findGenericStaticOn, genericClassValue, type ClassInfo } from "./lower-classes.js";
-import { hasRuntimeStatics } from "./class-runtime-statics.js";
-import { dynUndefinedExpr, type Lowerer } from "./lowerer.js";
+import {
+  findStaticOn,
+  findGenericStaticOn,
+  type ClassInfo,
+  classValueRef,
+  genericClassValue,
+} from "./lower-classes.js";
+import type { Lowerer } from "./lowerer.js";
 import { llvmLaneTarget, tsUntyped } from "../browser-target.js";
+import { hasRuntimeStatics } from "./class-runtime-statics.js";
+import { extendsElementOf } from "../heritage-elements.js";
 
 const constructorMembers = new Set([
-  "name", "length", "prototype", "__proto__", "constructor", "call", "apply", "bind",
-  "arguments", "caller", "toString", "toLocaleString", "valueOf", "hasOwnProperty",
-  "isPrototypeOf", "propertyIsEnumerable", "__defineGetter__", "__defineSetter__",
-  "__lookupGetter__", "__lookupSetter__",
+  "name",
+  "length",
+  "prototype",
+  "__proto__",
+  "constructor",
+  "call",
+  "apply",
+  "bind",
+  "arguments",
+  "caller",
+  "toString",
+  "toLocaleString",
+  "valueOf",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
 ]);
 
 /** Expando data on an exact JS constructor. Declared statics and Function
  * members retain their existing lowering; this bag cannot replace them. */
-export function classStaticDataFor(lowerer: Lowerer, info: ClassInfo, name: string, loc: SrcLoc): IrExpr | null {
-  if (!info.decl || !isJsSourceFile(info.decl.getSourceFile()) || name.startsWith("#") || constructorMembers.has(name)) return null;
+export function classStaticDataFor(
+  lowerer: Lowerer,
+  info: ClassInfo,
+  name: string,
+  loc: SrcLoc,
+): IrExpr | null {
+  if (
+    !info.decl ||
+    !isJsSourceFile(ts.getSourceFileOfNode(info.decl)) ||
+    name.startsWith("#") ||
+    constructorMembers.has(name)
+  )
+    return null;
   if (findStaticOn(lowerer, info, name) || findGenericStaticOn(lowerer, info, name)) return null;
   for (let c: ClassInfo | null = info; c; c = c.base) {
-    if (c.decl?.members.some((m) => m.name &&
-      ts.canHaveModifiers(m) && ts.getModifiers(m)?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword) &&
-      (ts.isComputedPropertyName(m.name) || ((ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text === name)))) return null;
+    if (
+      c.decl?.members?.nodes.some(
+        (m) =>
+          m.name &&
+          ts.canHaveModifiers(m) &&
+          ts.getModifiers(m)?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword) &&
+          (ts.isComputedPropertyName(m.name) ||
+            ((ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text === name)),
+      )
+    )
+      return null;
   }
   return classStaticData(lowerer, info, loc);
 }
@@ -50,7 +101,11 @@ export function classStaticData(lowerer: Lowerer, info: ClassInfo, loc: SrcLoc):
     lowerer.globalsList.push({ id: globalId, name: `${info.def.name}.staticData`, type: DYN, mutable: true });
     lowerer.globalsList.push({ id: readyId, name: `${info.def.name}.staticDataReady`, type: BOOL, mutable: true });
     const helper: IrFunction = {
-      name, params: [], returnType: DYN, locals: [], loc,
+      name,
+      params: [],
+      returnType: DYN,
+      locals: [],
+      loc,
       body: [
         { kind: "if", cond: { kind: "unary", op: "!", operand: varRef(readyId, BOOL, loc), type: BOOL, loc }, then: [
           { kind: "assign", localId: globalId, value: live
@@ -107,7 +162,7 @@ function liveStatics(info: ClassInfo): boolean {
 function compiledStaticFences(lowerer: Lowerer, info: ClassInfo, table: IrExpr, loc: SrcLoc): IrStmt[] {
   const display = info.decl && "name" in info.decl && info.decl.name ? info.decl.name.text : info.def.name.replace(/^%|^%m\d+\./, "");
   const keys = new Set<string>();
-  for (const member of info.decl?.members ?? []) {
+  for (const member of info.decl?.members.nodes ?? []) {
     if (!(ts.isMethodDeclaration(member) || ts.isAccessor(member)) || !member.name || !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) continue;
     if (!ts.getModifiers(member)?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword) || constructorMembers.has(member.name.text)) continue;
     keys.add(member.name.text);
@@ -116,7 +171,7 @@ function compiledStaticFences(lowerer: Lowerer, info: ClassInfo, table: IrExpr, 
   for (const key of keys) {
     const fence = (access: "read" | "written", params: number): IrExpr => {
       const name = `%static.fence.${info.def.name}.${key}.${access === "read" ? "get" : "set"}`;
-      if (!lowerer.liftedFns.some((fn) => fn.name === name)) {
+      if (lowerer.liftedFnNamed(name) === undefined) {
         const message = `the static '${key}' of class '${display}' ${access} through an untyped reference is not supported yet ` +
           `(its calls are compiled: use ${display}.${key} where the class is named, or assign ${display}.${key} outside the class body, which keeps the class's statics on the class object)`;
         const locals = params ? [{ id: "value", name: "value", type: DYN, mutable: false }] : [];
@@ -141,7 +196,7 @@ function compiledStaticFences(lowerer: Lowerer, info: ClassInfo, table: IrExpr, 
  * on answering the declaration's body. A decorator helper's call on the class (`__decorateClass([memoize], Device, "isTouch", 1)`)
  * redefines the member the same way. */
 export function collectReassignedJsStatics(lowerer: Lowerer, files: readonly ts.SourceFile[]): void {
-  const declaredStatic = (decl: ts.ClassLikeDeclaration, name: string): boolean => decl.members.some((m) =>
+  const declaredStatic = (decl: ts.ClassLikeDeclaration, name: string): boolean => decl.members.nodes.some((m) =>
     (ts.isMethodDeclaration(m) || ts.isAccessor(m)) && m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) &&
     m.name.text === name && ts.getModifiers(m)?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword));
   // The class a name holds: its declaration, `const Device = class Device { ... }` (a bundler's decorated class that names
@@ -175,7 +230,7 @@ export function collectReassignedJsStatics(lowerer: Lowerer, files: readonly ts.
     return found;
   };
   const baseDeclOf = (decl: ts.ClassLikeDeclaration): ts.ClassDeclaration | ts.ClassExpression | null => {
-    const heritage = decl.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const heritage = extendsElementOf(decl);
     return heritage ? classDeclOf(heritage.expression) : null;
   };
   const reassigned = (owner: ts.Identifier, name: string): void => {
@@ -194,7 +249,7 @@ export function collectReassignedJsStatics(lowerer: Lowerer, files: readonly ts.
     if (!isJsSourceFile(file)) continue;
     ts.walkPreorder(file, (node) => {
       if (ts.isCallExpression(node)) {
-        const [, owner, key] = node.arguments;
+        const [, owner, key] = node.arguments.nodes;
         if (owner && key && ts.isIdentifier(node.expression) && /^__decorate(Class)?\d*$/.test(node.expression.text) && ts.isIdentifier(owner) && ts.isStringLiteral(key)) {
           reassigned(owner, key.text);
         }
@@ -203,7 +258,7 @@ export function collectReassignedJsStatics(lowerer: Lowerer, files: readonly ts.
         // `__decorateElement(init, flags, "key", decorators, _X)` (flags with 8 set).
         // A static no class of its chain declares (a field lowered out of the body, `name`) is written on the class object
         // itself: the class's statics live there too.
-        const written = ts.isIdentifier(node.expression) ? esbuildStaticWrite(node.expression.text, node.arguments) : null;
+        const written = ts.isIdentifier(node.expression) ? esbuildStaticWrite(node.expression.text, node.arguments.nodes) : null;
         if (written) {
           reassigned(written.owner, written.key);
           const own = classDeclOf(written.owner);

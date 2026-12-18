@@ -41,15 +41,47 @@ describe("the link features of a program", () => {
     (kind) => {
       const mod = holding({ kind });
       // The type alone is not the node:http surface: main installs nothing
-      // for it. The http unit is linked because scr_http2.c calls into it.
+      // for it. The http unit is linked because scr_http2.c calls into it;
+      // #4343 routes its TLS connect options through the connection, which
+      // also links the HTTP body async-iterator bridge (dynAsync) and the
+      // event-loop timing source (perfLoop).
       expect(moduleRuntimeFeatures(mod).http).toBe(false);
-      expect(on(mod)).toEqual(["net", "http", "http2"]);
+      expect(on(mod)).toEqual(["dynAsync", "net", "http", "http2", "perfLoop"]);
     },
   );
 
   test("the other network handles keep the features their own rules give", () => {
     expect(on(holding({ kind: "netSocket" }))).toEqual(["net"]);
     expect(on(holding({ kind: "httpReq" }))).toEqual(["net", "http"]);
-    expect(on(holding({ kind: "secureCtx" }))).toEqual(["net", "http", "tls"]);
+    // #4343 passes TLS connect options through the connection, which reads
+    // X509Certificate's members: the tls unit now links the x509 unit.
+    expect(on(holding({ kind: "secureCtx" }))).toEqual(["net", "http", "tls", "x509"]);
+  });
+
+  test("a Windows async program links the events unit its process listeners call", () => {
+    // A held http2 session type links the checked-dynamic async unit, and a
+    // program's dynamic values (util.parseArgs) link the dyn-invoke unit,
+    // with no events fact of their own. scr_async_dyn.c, which both select,
+    // has process-listener functions that call the scr_events.c registries,
+    // and COFF keeps those functions in a selected object, so the pack link
+    // needs the unit. ELF and Mach-O drop the unreachable callers and keep
+    // the pay-for-use floor.
+    const async = executableLinkFeatures(holding({ kind: "http2Session" }), false);
+    expect(async).toMatchObject({ dynAsync: true, events: false });
+    expect(
+      executableLinkFeatures(holding({ kind: "http2Session" }), false, false, false, true),
+    ).toMatchObject({
+      dynAsync: true,
+      events: true,
+    });
+    const dynamic = { ...moduleRuntimeFeatures(holding(null)), dynInvoke: true };
+    expect(executableLinkFeatures(holding(null), false, false, false, false, dynamic)).toMatchObject({
+      dynInvoke: true,
+      events: false,
+    });
+    expect(executableLinkFeatures(holding(null), false, false, false, true, dynamic)).toMatchObject({
+      dynInvoke: true,
+      events: true,
+    });
   });
 });

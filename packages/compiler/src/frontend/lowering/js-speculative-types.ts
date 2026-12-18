@@ -187,7 +187,7 @@ export class SurelyKinds {
     const sym = this.checker.getSymbolAtLocation(callee);
     const decl = sym ? this.checker.valueDeclarationOf(sym) : undefined;
     if (!decl || !ts.isFunctionDeclaration(decl) || !isJsSourceFile(decl.getSourceFile()) || decl.asteriskToken ||
-        decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return null;
+        decl.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return null;
     // A function declaration's name is a binding too: a reassigned one may be any callable.
     if (this.writesOf(sym!).length > 0) return null;
     return this.returnKinds(decl, hint);
@@ -210,7 +210,7 @@ export class SurelyKinds {
         ts.forEachChild(n, visit);
       };
       ts.forEachChild(body, visit);
-      const last = body.statements[body.statements.length - 1];
+      const last = body.statements.nodes[body.statements.nodes.length - 1];
       if (last && (ts.isReturnStatement(last) || ts.isThrowStatement(last))) fallsOff = false;
       return fallsOff ? union(out, UNIT) : out;
     } finally {
@@ -323,7 +323,7 @@ export function jsSpeculativeReturn(
   arms: (unionId: string) => readonly IrType[] | undefined,
 ): IrType | null {
   if (!jsSpeculativeTypes() || !isJsSourceFile(decl.getSourceFile())) return null;
-  if (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) || (decl as ts.FunctionLikeDeclaration).asteriskToken) return null;
+  if (decl.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) || (decl as ts.FunctionLikeDeclaration).asteriskToken) return null;
   const allowed = scalarKindsOf(mapped, arms);
   if (allowed === null) return null;
   return proof.returnsWithin(decl, allowed) ? null : DYN;
@@ -402,7 +402,7 @@ export function jsContextualDescription(checker: ts.TypeChecker, expr: ts.Expres
     if (prop && checker.declarationsOf(prop).some((d) => isJsSourceFile(d.getSourceFile()))) return true;
     return jsContextualDescription(checker, parent.parent);
   }
-  if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments?.some((a) => a === node)) {
+  if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments?.nodes.some((a) => a === node)) {
     const sig = checker.getResolvedSignature(parent);
     const decl = sig ? checker.signatureDeclaration(sig) : undefined;
     return decl !== undefined && isJsSourceFile(decl.getSourceFile());

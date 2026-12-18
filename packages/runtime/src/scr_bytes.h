@@ -201,6 +201,10 @@ ScrDyn *scr_worker_new(double root, ScrStr *filename, ScrDyn *options);
  * (scr_worker_events.c); a piece's entry and its worker entry call it first. */
 void scr_worker_piece_enter(int (*entry)(uint32_t root));
 #endif
+/* worker.getHeapStatistics(): the worker thread's heap figures in V8's
+ * field names, a promise that rejects with ERR_WORKER_NOT_RUNNING before
+ * the worker's 'online' event and after it exits (scr_worker_events.c). */
+ScrPromise *scr_worker_heap_statistics(ScrDyn *worker);
 bool scr_shared_array_buffer_is(const ScrDyn *);
 bool scr_buffer_storage_is(const ScrDyn *);
 ScrBytes *scr_bytes_from_external(void *data, size_t length);
@@ -374,7 +378,6 @@ bool scr_bytes_view_usable(const ScrBytes *b);
  * in a build without the JavaScript object model. */
 bool scr_bytes_view_byte_length(const ScrBytes *b, double *length);
 
-#ifdef SCR_JS_OBJECT_MODEL
 /* ── mutable buffers (t262-dc) ────────────────────────────────────────
  * A JavaScript program with the `mutableBuffers` fact may resize, grow or
  * detach an ArrayBuffer, so a view's header (its length and data pointer)
@@ -385,7 +388,10 @@ bool scr_bytes_view_byte_length(const ScrBytes *b, double *length);
  * reach it through this one per-thread table, so a program without the fact
  * links no part of the registry: the pointer stays NULL and each hook below
  * costs one branch. scr_js_buffers_arm, lowered into the top of %main, sets
- * the table. */
+ * the table. The table and its pointer are declared in every build because
+ * a unit built once (scr_wasm.c, for a program whose memory may grow) asks
+ * the build of this unit the program links; only an object-model build
+ * defines the pointer. */
 typedef struct ScrJsBufferOps {
   /* Record (or update) a view over its owner (`view->backing`) with the
    * view's declared byte offset and either its fixed element count or, for
@@ -416,10 +422,19 @@ typedef struct ScrJsBufferOps {
    * false with the exception pending on a bad receiver or argument. */
   bool (*resize)(ScrBytes *owner, double length);
   bool (*grow)(ScrBytes *owner, double length);
+  /* The clone of a SharedArrayBuffer: a fresh owner over the same store at
+   * the source's current byte length, and a growable source's capacity and
+   * growable flag (+1). NULL for a source that has no shared store. */
+  ScrBytes *(*shared_clone)(const ScrBytes *source);
+  /* Detaches `owner` (and the views over it) in place: Node's WebAssembly
+   * memory growth does this to every ArrayBuffer it handed out. The
+   * caller's storage stays where it is; only the views stop being usable. */
+  void (*detach)(ScrBytes *owner);
 } ScrJsBufferOps;
 
 extern SCR_TL const ScrJsBufferOps *scr_js_buffer_ops;
 
+#ifdef SCR_JS_OBJECT_MODEL
 /* `new ArrayBuffer(len, options)` / `new SharedArrayBuffer(len, options)`
  * (the options object's maxByteLength; undefined or a non-object is a
  * fixed buffer). +1. */
@@ -618,6 +633,7 @@ ScrBytes *scr_buffer_transcode(const ScrDyn *source, const ScrDyn *from, const S
 ScrBytes *scr_bytes_buffer_source(const ScrDyn *value);
 ScrBytes *scr_text_decoder_input(const ScrDyn *value, double encoding, const ScrDyn *state, bool stream);
 bool scr_text_decoder_flag(const ScrDyn *options, const ScrStr *name);
+ScrStr *scr_text_encode_input(const ScrDyn *value); /* encode() input: "" for undefined, else ToString */
 bool scr_text_decode_stream_option(const ScrDyn *options);
 double scr_text_decoder_encoding_options(const ScrDyn *label, const ScrDyn *options);
 ScrStr *scr_text_decode_buffer_source(const ScrDyn *value);

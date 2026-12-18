@@ -23,7 +23,7 @@ import { SyntaxKind } from "./ts7/enums.js";
 type Parse = (fileName: string, source: string, kind: "js") => ts.SourceFile;
 interface AnyNode { readonly kind: number; readonly pos: number; readonly end: number; getStart(): number; getText(): string; readonly parent: AnyNode | undefined; readonly [field: string]: any }
 
-const list = (nodes: Iterable<AnyNode> | undefined): AnyNode[] => nodes ? Array.from(nodes) : [];
+const list = (nodes: { readonly nodes: readonly AnyNode[] } | undefined): AnyNode[] => nodes ? [...nodes.nodes] : [];
 
 const unwrap = (node: AnyNode): AnyNode => {
   while (node.kind === SyntaxKind.ParenthesizedExpression) node = node.expression as AnyNode;

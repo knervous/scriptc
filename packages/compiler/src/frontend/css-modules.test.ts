@@ -59,6 +59,10 @@ test("a CommonJS require of a JSON file beside it becomes the document in place"
   const files: Record<string, string> = { "/p/lib/refs/schema.json": ` {"$id": "s", "n": [1, 2]}\n`, "/p/bad.json": "{nope" };
   const read = (f: string) => files[f] ?? null;
   expect(rewriteJsonRequires("/p/lib/core.js", `const s = require("./refs/schema.json"), b = require('../bad.json'), m = require("./missing.json");`, read))
-    .toBe(`const s = ({"$id": "s", "n": [1, 2]}), b = require('../bad.json'), m = require("./missing.json");`);
+    .toBe(`const s = ({"$id":"s","n":[1,2]}), b = require('../bad.json'), m = require("./missing.json");`);
   expect(rewriteJsonRequires("/p/a.js", `require("pkg")`, read)).toBeNull();
+  // A document on several lines is put on one, so the lines after the require keep their numbers.
+  files["/p/list.json"] = `[\n  { "code": "USD" },\n  { "code": "EUR" }\n]\n`;
+  expect(rewriteJsonRequires("/p/currency.js", `const list = require('./list.json');\nexport default list;`, read))
+    .toBe(`const list = ([{"code":"USD"},{"code":"EUR"}]);\nexport default list;`);
 });

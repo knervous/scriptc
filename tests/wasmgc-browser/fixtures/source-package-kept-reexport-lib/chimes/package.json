@@ -1,0 +1,5 @@
+{
+  "name": "chimes",
+  "type": "module",
+  "sideEffects": ["./src/bell.ts"]
+}

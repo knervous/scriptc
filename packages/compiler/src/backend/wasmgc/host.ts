@@ -260,6 +260,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "str.toUpperCase": (value: string) => value.toUpperCase(),
     "str.toLowerCase": (value: string) => value.toLowerCase(),
     "str.normalize": (value: string, form: string) => value.normalize(form),
+    "str.replaceLiteral": (value: string, search: string, replacement: string, all: number) =>
+      (all ? value.replaceAll(search, replacement) : value.replace(search, replacement)),
+    "str.localeCase": (value: string, locales: any, upper: number) =>
+      (upper ? value.toLocaleUpperCase(locales) : value.toLocaleLowerCase(locales)),
     "str.isWellFormedNot": (value: string) => ((value as unknown as { isWellFormed(): boolean }).isWellFormed() ? 0 : 1),
     "num.toFixed": (value: number, digits: number) => value.toFixed(digits),
     "num.toExponential": (value: number, digits: number) => value.toExponential(digits),
@@ -1032,6 +1036,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   // The traps of every record facade of one shape (module accessors `${base}Get`
   // / `Set` / `Adopt`, field names in JS own-key order as `name:index`).
   const recordHandlers = new Map<string, ProxyHandler<object>>();
+  // Set while js.facadeHide defines a record's hidden property on its facade's target (no reshape).
+  let facadeHiding = false;
   const recordFacadeHandler = (base: string, names: string, tuple: number): ProxyHandler<object> => {
     const get = state.exports![`${base}Get`] as (s: object, i: number) => unknown;
     const set = state.exports![`${base}Set`] as (s: object, i: number, v: unknown) => void;
@@ -1142,7 +1148,12 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         return Reflect.getOwnPropertyDescriptor(t, k);
       },
       deleteProperty: (t, k) => { if (field(t, k) !== undefined) adopt(t); return Reflect.deleteProperty(t, k); },
-      defineProperty: (t, k, d) => { if (field(t, k) !== undefined || typeof k === "string" && !RecordTarget.adopted(t)) adopt(t); return Reflect.defineProperty(t, k, d); },
+      defineProperty: (t, k, d) => {
+        // A hidden property of the compiled record (js.facadeHide): it lives on the target as it is, never on a field.
+        if (facadeHiding) return field(t, k) === undefined && Reflect.defineProperty(t, k, d);
+        if (field(t, k) !== undefined || typeof k === "string" && !RecordTarget.adopted(t)) adopt(t);
+        return Reflect.defineProperty(t, k, d);
+      },
       preventExtensions: (t) => { adopt(t); return Reflect.preventExtensions(t); },
     };
   };
@@ -1981,6 +1992,8 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.is.object": (v: any) => (typeof v === "object" ? 1 : 0), "js.is.function": (v: any) => (typeof v === "function" ? 1 : 0),
     "js.is.truthy": (v: any) => (v ? 1 : 0), "js.is.symbol": (v: any) => (typeof v === "symbol" ? 1 : 0),
     "js.is.bigint": (v: any) => (typeof v === "bigint" ? 1 : 0), "js.isView": (v: unknown) => (ArrayBuffer.isView(v) ? 1 : 0), "js.is.error": (v: any) => (v instanceof Error ? 1 : 0),
+    // Engine dyn: `x instanceof Promise` over a page value (a compiled promise crosses as the page's).
+    "js.is.promise": (v: any) => (v instanceof Promise ? 1 : 0),
     // A compiled record by reference: one Proxy per struct, reads/writes
     // through the module's per-shape accessors; unknown keys live on the target.
     // The traps are one handler per record shape (recordFacadeHandler); each
@@ -1988,6 +2001,13 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // experimentalOpaquePageExpandos: a typed value stored on a page object
     // is its facade when one exists, else the opaque struct itself.
     "js.setOpaque": (o: any, k: string, struct: object) => { o[k] = facades.get(struct) ?? struct; },
+    // A non-enumerable data property Object.defineProperty gave a typed record (the module keeps it in its hidden
+    // bag): the record's facade holds it with the same descriptor, so page code (JSON.stringify's toJSON) finds it.
+    "js.facadeHide": (p: object, k: string, d: PropertyDescriptor) => {
+      if (NATIVE_SIM || p === null || typeof p !== "object" || FacadeBrand.structOf(p) === undefined) return;
+      facadeHiding = true;
+      try { Reflect.defineProperty(p, K(k), d); } finally { facadeHiding = false; }
+    },
     "js.recordFacade": (struct: object, base: string, names: string, tuple: number) => {
       if (NATIVE_SIM) return struct;
       let p = facades.get(struct);

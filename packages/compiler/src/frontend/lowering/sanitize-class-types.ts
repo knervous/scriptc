@@ -1,5 +1,12 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { F64, type IrModule, type IrType } from "../../ir/ir.js";
+import {
+  F64,
+  UNDEFINED_T,
+  type IrExpr,
+  type IrModule,
+  type IrType,
+  typeEquals,
+} from "../../ir/ir.js";
 import { everyStmtList } from "../../ir/traverse.js";
 
 /** Replace inert instance slots left by runtime-fenced class declarations.
@@ -10,7 +17,11 @@ import { everyStmtList } from "../../ir/traverse.js";
  * copies its records and makes this pass costly in the native compiler.
  * `stubs` (partial TypeScript builds, where a refused class is often one arm of a union beside others) declares each
  * such class without members instead, so every arm keeps its own type. */
-export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name: string) => boolean, stubs = false): void {
+export function sanitizeUnregisteredClassTypes(
+  module: IrModule,
+  hasClass: (name: string) => boolean,
+  stubs = false,
+): void {
   const missing = new Set<string>();
   const rewrite = (type: IrType): IrType => {
     switch (type.kind) {
@@ -20,6 +31,8 @@ export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name
         missing.add(type.className);
         return type;
       case "array":
+        type.elem = rewrite(type.elem);
+        break;
       case "set":
         type.elem = rewrite(type.elem);
         break;
@@ -44,6 +57,65 @@ export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name
     // without following those edges through recursive type graphs.
     return type;
   };
+  // Every unregistered class becomes f64, so a union whose arms were all
+  // such classes ends with several IDENTICAL arms, which the validator
+  // refuses ("arms N and M are identical") and a runtime tag could no
+  // longer select. Keep the first arm of each equal type and remember how
+  // the surviving tags moved: the tags in unionWrap, unionNarrow,
+  // unionFuncEq and unionIsTag exprs are arm indices.
+  const tagMoves = new Map<string, Map<number, number>>();
+  for (const union of module.unions ?? []) {
+    const arms: IrType[] = [];
+    const moves = new Map<number, number>();
+    for (const [oldTag, arm] of union.arms.entries()) {
+      const rewritten = rewrite(arm);
+      const at = arms.findIndex((other) => typeEquals(other, rewritten));
+      if (at >= 0) {
+        moves.set(oldTag, at);
+        continue;
+      }
+      moves.set(oldTag, arms.length);
+      arms.push(rewritten);
+    }
+    // Nothing merged: the rewritten arms keep every position.
+    if (arms.length === union.arms.length) {
+      union.arms = arms;
+      continue;
+    }
+    // A union of nothing but unregistered classes cannot hold a value at
+    // all, but its id stays referenced by signatures. One arm plus an
+    // undefined arm keeps the definition valid and every reference intact;
+    // the undefined arm is never built (no code wraps it).
+    if (arms.length === 1) arms.push(arms[0]!.kind === "undefinedT" ? F64 : UNDEFINED_T);
+    union.arms = arms;
+    tagMoves.set(union.id, moves);
+    if (union.discriminant) {
+      const cases = union.discriminant.cases.map((c) => ({ ...c, tag: moves.get(c.tag)! }));
+      const seen = new Set<number>();
+      const oneCasePerTag = cases.every((c) => {
+        if (seen.has(c.tag)) return false;
+        seen.add(c.tag);
+        return true;
+      });
+      // Two former arms that became one share a case now: the field can no
+      // longer select an arm, and the tag values no longer name one case.
+      if (oneCasePerTag) union.discriminant.cases = cases;
+      else delete union.discriminant;
+    }
+  }
+  // The tags inside expressions index the (possibly shortened) arm list.
+  const retag = (expr: IrExpr): void => {
+    if (
+      expr.kind === "unionWrap" ||
+      expr.kind === "unionNarrow" ||
+      expr.kind === "unionFuncEq" ||
+      expr.kind === "unionIsTag"
+    ) {
+      const moves = tagMoves.get(expr.unionId);
+      const moved = moves?.get(expr.tag);
+      if (moved !== undefined) expr.tag = moved;
+    }
+  };
   for (const global of module.globals ?? []) global.type = rewrite(global.type);
   for (const cls of module.classes ?? []) {
     for (const field of cls.fields) field.type = rewrite(field.type);
@@ -52,9 +124,6 @@ export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name
   for (const record of module.records ?? []) {
     for (const field of record.fields) field.type = rewrite(field.type);
     if (record.indexValue) record.indexValue = rewrite(record.indexValue);
-  }
-  for (const union of module.unions ?? []) {
-    for (let i = 0; i < union.arms.length; i++) union.arms[i] = rewrite(union.arms[i]!);
   }
   for (const fn of module.functions) {
     fn.returnType = rewrite(fn.returnType);
@@ -68,7 +137,11 @@ export function sanitizeUnregisteredClassTypes(module: IrModule, hasClass: (name
       // resultType is a record reference; its fields are visited above.
     }
     everyStmtList(fn.body, {
-      expr: (expr) => { expr.type = rewrite(expr.type); return true; },
+      expr: (expr) => {
+        retag(expr);
+        expr.type = rewrite(expr.type);
+        return true;
+      },
       stmt: () => true,
     });
   }

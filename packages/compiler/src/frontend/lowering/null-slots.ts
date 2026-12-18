@@ -49,8 +49,8 @@ function destinationOf(lowerer: Lowerer, node: ts.Node): ts.Node | undefined {
   }
   if (ts.isBinaryExpression(parent)) return parent.right === at && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(parent.left) ? declarationAt(lowerer, parent.left.name) : undefined;
   if (!ts.isCallExpression(parent) && !ts.isNewExpression(parent)) return undefined;
-  const index = parent.arguments?.indexOf(at as ts.Expression) ?? -1, signature = index < 0 ? undefined : checker.getResolvedSignature(parent);
-  const declaration = signature && checker.signatureDeclaration(signature), parameter = declaration && ts.isFunctionLike(declaration) ? declaration.parameters[index] : undefined;
+  const index = parent.arguments?.nodes.indexOf(at as ts.Expression) ?? -1, signature = index < 0 ? undefined : checker.getResolvedSignature(parent);
+  const declaration = signature && checker.signatureDeclaration(signature), parameter = declaration && ts.isFunctionLike(declaration) ? declaration.parameters.nodes[index] : undefined;
   return parameter && !parameter.dotDotDotToken && ts.isIdentifier(parameter.name) ? parameter : undefined;
 }
 
@@ -84,13 +84,13 @@ function implementations(lowerer: Lowerer): (parameter: ts.ParameterDeclaration)
         return undefined;
       });
     }
-    const index = method.parameters.indexOf(parameter as never), declared = checker.getTypeAtLocation(owner.name);
+    const index = method.parameters.nodes.indexOf(parameter as never), declared = checker.getTypeAtLocation(owner.name);
     return (methods.get(method.name.getText()) ?? []).filter((found) => found !== method && checker.isTypeAssignableTo(checker.getTypeAtLocation((found.parent as ts.ClassDeclaration).name!), declared))
-      .flatMap((found) => found.parameters[index] && !found.parameters[index]!.dotDotDotToken ? [found.parameters[index]!] : []);
+      .flatMap((found) => found.parameters.nodes[index] && !found.parameters.nodes[index]!.dotDotDotToken ? [found.parameters.nodes[index]!] : []);
   };
 }
 
-const mayBeUndefined = (type: ts.TypeNode): boolean => type.kind === ts.SyntaxKind.UndefinedKeyword || ts.isUnionTypeNode(type) && type.types.some(mayBeUndefined);
+const mayBeUndefined = (type: ts.TypeNode): boolean => type.kind === ts.SyntaxKind.UndefinedKeyword || ts.isUnionTypeNode(type) && type.types.nodes.some(mayBeUndefined);
 
 function scan(lowerer: Lowerer): Held {
   const held: Held = new Map(), implementing = implementations(lowerer);
@@ -124,10 +124,10 @@ function scan(lowerer: Lowerer): Held {
   // `accept(kind?: Kind): boolean;` over `accept(kind: Kind, value?: boolean) { if (kind === undefined ...`: what an overload
   // lets the caller leave out, the implementation gets.
   for (const file of own) ts.walkPreorder(file, (node) => {
-    if (!ts.isMethodDeclaration(node) && !ts.isFunctionDeclaration(node) || node.body || !node.name || !node.parameters.some((p) => p.questionToken || p.type && mayBeUndefined(p.type))) return undefined;
+    if (!ts.isMethodDeclaration(node) && !ts.isFunctionDeclaration(node) || node.body || !node.name || !node.parameters.nodes.some((p) => p.questionToken || p.type && mayBeUndefined(p.type))) return undefined;
     const symbol = lowerer.checker.getSymbolAtLocation(node.name), body = symbol && lowerer.checker.declarationsOf(symbol).find((d) => (ts.isMethodDeclaration(d) || ts.isFunctionDeclaration(d)) && d.body !== undefined) as ts.MethodDeclaration | undefined;
-    node.parameters.forEach((p, i) => {
-      const to = body?.parameters[i];
+    node.parameters.nodes.forEach((p, i) => {
+      const to = body?.parameters.nodes[i];
       if (to && (p.questionToken || p.type && mayBeUndefined(p.type)) && !to.questionToken && !to.initializer && !to.dotDotDotToken && to.type && !mayBeUndefined(to.type) &&
           (lowerer.checker.getTypeAtLocation(to.name).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0) hold(to, "undefinedT");
     });

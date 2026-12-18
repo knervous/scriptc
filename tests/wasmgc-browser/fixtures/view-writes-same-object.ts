@@ -1,5 +1,3 @@
-// @known-defect(native-any): one declared type is stored in two layouts, so the record a field was given is not === to the binding it came from
-// @known-defect-expect: stdout: another drag
 // @native-any-only: the production recipe's lane
 interface Box { left: number; width: number }
 interface Handle extends Box { id: string; label: string; stick: boolean }

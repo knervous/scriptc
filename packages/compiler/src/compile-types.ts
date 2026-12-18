@@ -1,15 +1,22 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import type { TargetCpu } from "./backend/target-cpu.js";
+import type { ObjectUnit } from "./link/module-tag.js";
+import type { HostCallCheck } from "./frontend/browser-target.js";
 import type { WindowsSubsystem } from "./backend/targets.js";
 import type { NativeLinkInfo } from "./backend/native-link-info.js";
 import type { EarlyExecutableNativeFeatures } from "./executable/executable-cache.js";
+import type { NativeOptimization } from "./backend/optimization.js";
+import type { NativeProfileMatch } from "./backend/native-profile.js";
 import type { ScrDiagnostic } from "./diagnostics/diagnostic.js";
 import type { CoverageInput } from "./coverage/report.js";
 import type { WasmOptReceipt } from "./backend/wasmgc/emitter.js";
 import type { CapabilityRequest, CapabilityUses, Requirement, ResolvedCapabilities } from "./backend/wasmgc/capabilities.js";
-import type { TargetCpu } from "./backend/target-cpu.js";
+import type { LowerStats } from "./frontend/lowering/lowerer.js";
+import type { WidthCopyFact } from "./frontend/lowering/width-copies.js";
+import type { TierMode } from "./frontend/tier-analysis.js";
+import type { NodeIslandOptions } from "./node-islands/policy.js";
+import type { Defines } from "./frontend/defines.js";
 import type { IrModule } from "./ir/ir.js";
-import type { ObjectUnit } from "./link/module-tag.js";
-import type { HostCallCheck } from "./frontend/browser-target.js";
 
 export type CompileOutputKind = "ir" | "wasmgc" | "llvm" | "asm" | "obj" | "exe";
 
@@ -43,6 +50,9 @@ export type WasmGcTransform = (parts: Readonly<WasmGcArtifactParts>, context: Wa
   Partial<WasmGcArtifactParts> | void | Promise<Partial<WasmGcArtifactParts> | void>;
 
 export interface CompileBaseOptions {
+  /** The Node island policy's command-line half (`--node-islands`,
+   * `--node-island`, `--native`): which npm packages run in Node islands. */
+  nodeIslands?: NodeIslandOptions;
   /** Primary artifact path. The CLI supplies the output-kind default. */
   outPath: string;
   /** The persistent build cache's directory for this compile, in place of
@@ -170,16 +180,128 @@ export interface CompileBaseOptions {
    * of the counted guard hits, of each counted operation kind's when the
    * profile has per-operation counts; the rest keep the generic path. */
   experimentalJsSpecializeCoverage?: number;
-  /** Bundler-style constant definitions, as esbuild's and Vite's `define`:
-   * each key a free dotted name (`process.env.NODE_ENV`, `__DEV__`), each
-   * value JSON text (`'"production"'`, `'{"commit":"abc"}'`). A read of the
-   * name whose root is not a program binding (undeclared, or declared only
-   * ambiently: a declaration file, `declare const`) compiles as that value,
-   * so libraries' NODE_ENV branches fold as their bundled form does; an
-   * object or array is JSON.parse of its text, checked into the type the
-   * name is declared with. Off by default (the oracle is Node, where
-   * `process.env.NODE_ENV` is whatever the environment holds). */
-  define?: Readonly<Record<string, string>>;
+  /** LLVM is the production code generator. */
+  backend?: "llvm";
+  /** Native optimization posture. Release is the shipped -O2 default; dev
+   * uses -O0, source line tables, and stable multi-TU object caching for
+   * large LLVM programs. Darwin executables include an adjacent .dSYM. Speed
+   * is -O2 plus size-for-speed optimizations (larger executables, longer
+   * builds); release output never depends on them. */
+  optimization?: NativeOptimization;
+  /** A native release build whose program functions are compiled for size (LLVM's minsize, and reference counting as
+   * calls): a large untyped program is about a quarter smaller, and its hot loops about a quarter slower. With a `profile`
+   * that has counted functions, the hot ones stay fast. */
+  smallCode?: boolean;
+  /** Remove symbol/debug payload from an executable at link time. */
+  strip?: boolean;
+  /** How much debug info a dev build carries: "line-tables" (the default)
+   * keeps source lines for breakpoints and steps, "full" adds local
+   * variables and types for debugger inspection. Other profiles ignore it. */
+  debugInfo?: "full" | "line-tables";
+  /** Link the C library and the other system libraries into the executable
+   * (`--static`). glibc executables link as static PIE and need the C
+   * library's static archives on the build host; musl executables are always
+   * static. Linux executables only. */
+  staticLink?: boolean;
+  /** Windows PE executable subsystem. Console is the default; GUI suppresses
+   * automatic console-window creation. Only valid for Windows executables. */
+  windowsSubsystem?: WindowsSubsystem;
+  /** On Linux, hand the address-space teardown after `process.exit` to a
+   * helper process so the parent sees the exit sooner. The helper keeps the
+   * executable mapped and the memory charged for up to ~100 ms after exit.
+   * Executables only; no effect on other platforms. */
+  detachedExit?: boolean;
+  /** Keep JavaScript-visible stdout in the runtime's 64 KiB buffer when fd 1
+   * is not a terminal, settling it when the buffer fills and at every point
+   * the runtime has to publish output (a stderr write, the event loop's
+   * sleep, a blocking stdin read, process.kill, process.exit, an uncaught
+   * exception, exit). A terminal keeps one submission per call. Executables
+   * only; the observable contract on a pipe or file is the opting build's. */
+  stdoutBuffering?: boolean;
+  /** Where a program that calls into Node.js (@scriptc/node) loads Node
+   * from: a libnode pack directory recorded into the executable, or
+   * "beside" to copy the pack next to the executable. Default: the pack in
+   * SCRIPTC_LIBNODE at build time. SCRIPTC_LIBNODE overrides the recorded
+   * directory at run time (node-islands/libnode.ts). */
+  libnode?: string;
+  /** On Linux, move the executable's code onto 2 MiB transparent huge pages
+   * at startup when the system allows them. The moved code stays resident.
+   * Executables only; no effect on other platforms. */
+  largePages?: boolean;
+  /** Internal: `false` links a Linux executable with 4 KiB segment alignment
+   * even when its program code is large enough for text on huge pages
+   * (backend/huge-text.ts). The scriptc CLI is linked this way
+   * (scripts/build-native-cli.mts): most of its runs are short, and a short
+   * run maps every 2 MiB text window it touches whole. */
+  hugeText?: false;
+  /** How often the program throws (`--exceptions`). `rare` puts recursive
+   * functions and those near a `throw` on the unwinding exception ABI too:
+   * calls to them need no pending-flag test, and an exception that crosses
+   * them costs a native unwind. Linux executables only; `common` (the
+   * default) and other targets keep the default rules. */
+  exceptions?: "common" | "rare";
+
+  /** The x86-64 microarchitecture level the executable's code may require
+   * (`x86-64-v2` to `x86-64-v4`). The program's functions are compiled for
+   * that level, and the executable then runs only on CPUs that support it.
+   * Unset or `baseline`, the code runs on any x86-64 CPU. x86-64 targets
+   * only; the runtime pack keeps its baseline code. */
+  targetCpu?: TargetCpu;
+
+  /** Give the executable an x86-64-v3 copy of each program function, which
+   * it runs instead of the baseline code on CPUs that support that level
+   * (`SCRIPTC_CPU_LEVEL` caps the level at run time). Executables for x86-64
+   * targets without a `targetCpu` only; off by default. */
+  cpuDispatch?: boolean;
+
+  /** Instrument the executable for profile-guided optimization. Each run
+   * writes a raw profile to this path pattern (`%p` expands to the process
+   * id; `LLVM_PROFILE_FILE` overrides the pattern at run time). Linux
+   * executables only. */
+  profileGenerate?: string;
+  /** Optimize the executable with this indexed profile (`scriptc
+   * merge-profiles`). Code the profile does not describe, or describes
+   * from an older version of the program, is optimized as without one. */
+  profileUse?: string;
+  /** Compiler development: also write the lowered program, what the frontend
+   * hands the backend, to this file (executable/lowered.ts). */
+  emitLowered?: string;
+  /** Compiler development: build from the lowered program in this file
+   * instead of running the frontend. The build refuses a file whose
+   * compiler, options or inputs differ from its own. */
+  fromLowered?: string;
+  /** The differences a `fromLowered` build accepts: "compiler", "options",
+   * "inputs". */
+  fromLoweredAccept?: readonly string[];
+  /** A function layout (scripts/refresh-cli-layout.mjs; gzip-compressed when
+   * the name ends in .gz): the listed functions are written first, by tier,
+   * so the code that runs together sits together in the executable. The
+   * native compiler's build uses it. Executables and LLVM output. */
+  functionLayout?: string;
+  /** --npm-static: package names whose shipped, unminified JS compiles
+   * STATICALLY as program modules (inference types the bodies; statements
+   * the lowering cannot prove become runtime fences). "auto" opts in every
+   * directly-imported package passing the eligibility heuristics (own
+   * .d.ts, unminified JS, no build-transform markers). A package whose
+   * preflight refuses marks itself an offender and falls back to the
+   * island (--dynamic) or the requires-dynamic diagnostic (static builds)
+   * — never a silent misbuild. Off by default: nothing changes without
+   * the flag. */
+  npmStatic?: readonly string[] | "auto";
+
+  /** `--define` and bundler-style constant definitions (esbuild's and Vite's
+   * `define`): each key a free dotted name (`process.env.NODE_ENV`,
+   * `__DEV__`), each value JSON text (`'"production"'`, `'{"commit":"abc"}'`).
+   * The executable sets each defined `process.env.NAME` when it starts,
+   * whatever its environment holds, and JavaScript `if` statements the
+   * values decide compile only their taken branches (the untaken branches'
+   * modules never load). A read of any other defined name whose root is not
+   * a program binding (undeclared, or declared only ambiently: a declaration
+   * file, `declare const`) compiles as that value, so libraries' branches
+   * fold as their bundled form does; an object or array is JSON.parse of its
+   * text, checked into the type the name is declared with. */
+  define?: Defines;
+
   /** Extra package resolution conditions, as Vite's `resolve.conditions`
    * and TypeScript's `customConditions`: matched (in the package.json's key
    * order, like the defaults) by project `imports`/`exports` maps, so a
@@ -375,6 +497,13 @@ export interface CompileBaseOptions {
    * subclass). Every other JSDoc type is a description, as under SCRIPTC_JS_SPECULATIVE_TYPES=1. Also
    * SCRIPTC_WASMGC_CHECKED_JSDOC=1. */
   experimentalCheckedJsdoc?: boolean;
+  /** Browser target: JSX is read by the checker as tsc reads it (`jsx: "react-jsx"`, the project's jsxImportSource) and
+   * lowered to the page runtime's calls (`jsx`, `jsxs`, `Fragment`), in place of rewriting it into calls before the
+   * checker reads the file. Attributes then take their contextual types (`onChange={(e) => ...}` types `e`), generic
+   * components their inferred type arguments, and the checker reports JSX errors as tsc does. For a runtime that is page
+   * JavaScript (React in a browser build); a file whose runtime only a bundler names keeps the rewrite. Also
+   * SCRIPTC_JSX_LOWERING=1. Off by default. */
+  experimentalJsxLowering?: boolean;
   /** Browser target: check the program against the libraries its tsconfig's `lib` names (itself or through `extends`),
    * in place of ESNext and the DOM. A class that implements `Map<K, V>` or `Set<T>` as an older ES version declares them
    * is an error against ESNext, which adds members to both. Off by default. */
@@ -509,40 +638,11 @@ export interface CompileBaseOptions {
   /** Called with the lowered program before code generation, which then goes on (the project-gen check, profile/check.ts).
    * A build restored from the build cache lowers nothing and does not call it. */
   onLowered?: (mod: IrModule) => void;
-  /** LLVM is the production code generator. */
-  backend?: "llvm";
-  /** Native optimization posture. Release is the shipped -O2 default; dev
-   * uses -O0, source line tables, and stable multi-TU object caching for
-   * large LLVM programs. Darwin executables include an adjacent .dSYM. */
-  optimization?: "release" | "dev";
-  /** A native release build whose program functions are compiled for size (LLVM's minsize, and reference counting as
-   * calls): a large untyped program is about a quarter smaller, and its hot loops about a quarter slower. With a `profile`
-   * that has counted functions, the hot ones stay fast. */
-  smallCode?: boolean;
-  /** Remove symbol/debug payload from an executable at link time. */
-  strip?: boolean;
-  /** Compile the program's code for an x86-64 microarchitecture level: the code may use the instructions of that
-   * level, and the executable then runs only on CPUs that support it. Unset or `baseline`, the code runs on any
-   * x86-64 CPU. x86-64 targets only; the runtime pack keeps its baseline code. */
-  targetCpu?: TargetCpu;
-  /** Give the executable an x86-64-v3 copy of each program function, which
-   * it runs instead of the baseline code on CPUs that support that level
-   * (`SCRIPTC_CPU_LEVEL` caps the level at run time). Executables for x86-64
-   * targets only; off by default. */
-  cpuDispatch?: boolean;
-  /** Windows PE executable subsystem. Console is the default; GUI suppresses
-   * automatic console-window creation. Only valid for Windows executables. */
-  windowsSubsystem?: WindowsSubsystem;
-  /** --npm-static: package names whose shipped, unminified JS compiles
-   * STATICALLY as program modules (inference types the bodies; statements
-   * the lowering cannot prove become runtime fences). "auto" opts in every
-   * directly-imported package passing the eligibility heuristics (own
-   * .d.ts, unminified JS, no build-transform markers). A package whose
-   * preflight refuses marks itself an offender and falls back to the
-   * island (--dynamic) or the requires-dynamic diagnostic (static builds)
-   * — never a silent misbuild. Off by default: nothing changes without
-   * the flag. */
-  npmStatic?: readonly string[] | "auto";
+  /** Shape inference's typed overlay for opted-in packages' JavaScript.
+   * True enables it, false disables it (`--no-shape-overlay`); unset
+   * follows SCRIPTC_SHAPE_OVERLAY. A package opts out with
+   * `"scriptc": { "packages": { "<name>": { "shapes": false } } }`. */
+  shapeOverlay?: boolean;
   /** Outbound native FFI manifest. Its signature-only TypeScript bindings
    * lower to direct C ABI calls. Source outputs retain those declarations;
    * archive/system-library inputs join only an executable link. */
@@ -590,6 +690,16 @@ export interface CompileBaseOptions {
    * they don't. One program builds the shared modules once (smaller, and faster to build when they share much); for
    * workers that share little it saves little and takes more time and memory to build. */
   pageWorkersTogether?: boolean;
+  /** `--tier` (frontend/tier-analysis.ts). "static-only" keeps every demotion
+   * request a refusal (design invariant I2). Until demotion lands both modes
+   * compile exactly as before. */
+  tier?: TierMode;
+  /** `--strict`: Node islands are refused and untyped values fail, so under
+   * --provenance-sources a mapped source's published dependencies compile
+   * from their shipped JavaScript (typed by the app's declarations) instead
+   * of becoming islands or refusals. Outside strict the default build is
+   * unchanged. */
+  strict?: boolean;
 }
 
 /** Executable compile options. This remains the compatibility type for the
@@ -658,7 +768,8 @@ export type CompileArtifact =
       path: string;
       translationUnitPath: string;
       backend: "llvm";
-
+      /** How a `profileUse` build's profile matched the program's functions. */
+      profileMatch?: NativeProfileMatch;
     };
 
 /** What the build decided on its own that its author should hear about, one line each, whether the build passed or
@@ -678,8 +789,36 @@ export type CompileFailure = {
  * installs the executable ships each at its mapped path there. Omitted when there are none. */
 type ProgramAssets = { assets?: readonly string[] };
 
+/** Non-failing findings of a successful build: divergence warnings
+ * (SC6xxx — sites that compile but can behave differently from Node), with
+ * the sources they point into. Present only when the build lowered the
+ * program and found at least one; a cache hit that skips lowering carries
+ * none (`scriptc coverage` always reports them). */
+export interface CompileWarnings {
+  warnings?: ScrDiagnostic[];
+  sourceTexts?: Map<string, string>;
+  /** The Node islands the build ran: the npm packages and the program
+   * modules (absolute file paths). Reported again on an executable cache
+   * hit, so a runner can tell an island result from a native one. */
+  islands?: { packages: string[]; modules: string[] };
+  /** What the build's frontend pass lowered (lowerer.ts's coverage stats):
+   * statements attempted, statements that could not be lowered, functions
+   * whose signatures were skipped, and how many statements compile into
+   * dynamic-tier functions. The build measured these on the program it
+   * compiled, so a caller can assert its lowering quality without a second
+   * `analyze()` pass over the same program. Absent on an executable cache
+   * hit, which skips the frontend; `scriptc coverage` reports coverage from
+   * the analysis that always lowers. */
+  stats?: LowerStats;
+}
+
 export type CompileSourceResult =
-  | ({ ok: true; artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }> } & ProgramAssets & BuildNotes)
+  | ({
+      ok: true;
+      artifact: Extract<CompileArtifact, { kind: "ir" | "wasmgc" | "llvm" | "asm" | "obj" }>;
+    } & ProgramAssets &
+      BuildNotes &
+      CompileWarnings)
   | CompileFailure;
 
 /** Historical executable result shape retained for source compatibility. */
@@ -690,7 +829,6 @@ export type CompileResult =
       llvmPath: string;
       irPath?: string;
       backend: "llvm";
-
     }
   | CompileFailure;
 
@@ -698,7 +836,7 @@ export type CompileExecutableResult =
   /** The generated LLVM source is retained beside the executable. */
   | (Extract<CompileResult, { ok: true }> & ProgramAssets & BuildNotes & {
       artifact: Extract<CompileArtifact, { kind: "exe" }>;
-    })
+    } & CompileWarnings)
   | CompileFailure;
 
 /** Result union for callers that choose outputKind dynamically. */
@@ -718,17 +856,36 @@ export type CompileLibraryResult =
   /** `sidecarPath` is present exactly when the profile declares a
    * `sidecar` section: the contract JSON written beside the archive by
    * the same invocation (ask 2). */
-  | { ok: true; archivePath: string; llvmPath: string; backend: "llvm"; irPath?: string; sidecarPath?: string }
+  | {
+      ok: true;
+      archivePath: string;
+      llvmPath: string;
+      backend: "llvm";
+      irPath?: string;
+      sidecarPath?: string;
+    }
   | { ok: false; diagnostics: ScrDiagnostic[]; sourceTexts: Map<string, string> };
+
+/** What a coverage analysis lowers. "full" lowers the unreached remainder
+ * in a throwaway pass; "reached" skips it, so the report covers the entry
+ * path only. */
+export type CoverageMode = "full" | "reached";
 
 export interface AnalyzeOptions {
   /** Analyze as a --dynamic build (island constructs lower instead of
    * producing requires-dynamic diagnostics). */
   dynamic?: boolean;
+  /** `--coverage`: "full" (the default) also lowers the code the entry never
+   * reaches, in a throwaway pass. "reached" skips it: the report has no
+   * unreached group, its statement totals count reached statements only,
+   * and it says the unreached code was not analyzed. */
+  coverage?: CoverageMode;
   /** --npm-static (see CompileOptions.npmStatic): the analysis compiles
    * opted-in packages' JS as program modules and the coverage report
    * carries each package's static/fallback status. */
   npmStatic?: readonly string[] | "auto";
+  /** `--define` (see CompileBaseOptions.define). */
+  define?: Defines;
   /** Analyze with the outbound native bindings from this FFI manifest. */
   ffiProfilePath?: string;
   /** Coverage-only external host type surfaces: exact bare module
@@ -750,11 +907,30 @@ export interface AnalyzeOptions {
   /** As `compile`'s `experimentalTsNativeAny` (needs `browser` and the native `dynModel`):
    * the production recipe's TS `any` representation, so a census matches the shipped build. */
   experimentalTsNativeAny?: boolean;
+  /** `--tier` (see CompileBaseOptions.tier). */
+  tier?: TierMode;
+  /** `--explain-dynamic`: attach the tier-assignment report
+   * (CoverageInput.tiers). Such analyses bypass the verdict cache. */
+  explainDynamic?: boolean;
+  /** `--wasm <file>`: WebAssembly module files the program loads that its
+   * sources do not name (absolute paths); reported with the discovered ones. */
+  wasm?: readonly string[];
+  /** The Node island policy's command-line half (report-only: coverage
+   * reports which packages and modules would run in a Node island). */
+  nodeIslands?: NodeIslandOptions;
+  /** `--strict` (see CompileBaseOptions.strict): with --provenance-sources,
+   * a mapped source's published dependencies compile from their shipped
+   * JavaScript so the analysis reports what they cost, instead of the
+   * island the default build would give them. */
+  strict?: boolean;
 }
 
 export interface AnalyzeResult {
   coverage: CoverageInput;
   sourceTexts: Map<string, string>;
+  /** The conversions of the lowered program that build a new object
+   * (frontend/lowering/width-copies.ts), present when it has any. */
+  widthCopies?: WidthCopyFact[];
 }
 
 /** A build-time check of a host method's calls (CompileBaseOptions.hostCallChecks), declared in

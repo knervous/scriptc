@@ -83,3 +83,22 @@ test("a cached partial build lists its fences, and is not the plain build's", as
     expect((await build(false)).ok).toBe(false);
   } finally { delete process.env["SCRIPTC_CACHE_DIR"]; }
 }, 120_000);
+
+// Refusals arrive in waves: a function's compile stops at its first refusal, so fencing it shows the next. A partial
+// build's refusals (project-gen's refusals.json, the dry run's refused places) are every wave's, not the first round's;
+// a use of a fenced declaration (SC2004) is the fence's doing and is left out.
+test("a partial build's refusals are every round's, without the fences' own follow-ons", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "partial-waves-")), "main.ts");
+  const text = Array.from({ length: 3 }, (_, i) => `export function f${i}(): number {\n  return ${i};\n}\n`).join("") + "f0();\n";
+  writeFileSync(file, text);
+  const r = await buildPartial(async (rewrite) => {
+    const now = rewrite?.(file, text) ?? text;
+    const next = [0, 1, 2].find((i) => now.includes(`return ${i};`));
+    if (next === undefined) return { ok: true, diagnostics: [] };
+    const start = now.indexOf(`return ${next};`), call = now.indexOf("f0();");
+    const diagnostics = [{ code: "SC1090", message: `refused ${next}`, loc: { file, start, end: start + 1 } }];
+    if (next > 0) diagnostics.push({ code: "SC2004", message: "inherits the blocker", loc: { file, start: call, end: call + 1 } });
+    return { ok: false, diagnostics: diagnostics as never };
+  }, (path) => readFileSync(path, "utf8"));
+  expect(r.refusals.map((d) => [d.code, d.message])).toEqual([["SC1090", "refused 0"], ["SC1090", "refused 1"], ["SC1090", "refused 2"]]);
+});

@@ -1,20 +1,25 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { compile, deserializeModule, validateModule } from "../../../index.js";
+import { compile, deserializeModule, serializeModule, validateModule } from "../../../index.js";
 import type { IrModule } from "../../../ir/ir.js";
 
+/** The WasmGC lane's IR (plain IR output lowers for the LLVM lane, where `ArrayBufferView` is upstream's checked
+ * dynamic value and isView asks it). */
 async function lower(source: string): Promise<IrModule> {
   const dir = await mkdtemp(join(tmpdir(), "scriptc-bytes-is-view-"));
   try {
     const entry = join(dir, "main.ts"),
-      output = join(dir, "main.ir.json");
+      output = join(dir, "main.wasm");
     await writeFile(entry, source);
-    const result = await compile(entry, { outDir: dir, outPath: output, outputKind: "ir" });
+    let lowered: IrModule | undefined;
+    const result = await compile(entry, {
+      outDir: dir, outPath: output, outputKind: "wasmgc", objectIrSink: (m: IrModule) => { lowered = m; },
+    });
     if (!result.ok)
       throw new Error(result.diagnostics.map((item) => `${item.code}: ${item.message}`).join("\n"));
-    const module = deserializeModule(await readFile(output, "utf8"));
+    const module = deserializeModule(serializeModule(lowered!));
     expect(validateModule(module)).toEqual([]);
     return module;
   } finally {

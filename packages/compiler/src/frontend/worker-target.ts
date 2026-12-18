@@ -1,4 +1,3 @@
-// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "./ts7/adapter.js";
@@ -8,10 +7,45 @@ import {
   isBuiltinNamespaceImport,
   staticForkString,
 } from "./fork-target.js";
+import { moduleSourceCandidates } from "./module-source-candidates.js";
 import { canonicalBuiltinModule } from "./builtin-modules.js";
 import { resolveWorkerEntrySource } from "./resolve.js";
+import {
+  boundLoadValues,
+  specifierBoundContextOf,
+  type SpecifierBoundContext,
+  type SpecifierValue,
+} from "./specifier-bounds.js";
 
-function strip(expression: ts.Expression): ts.Expression {
+function workerNamespace(program: ts.Program, expression: ts.Expression): boolean {
+  if (
+    ts.isCallExpression(expression) &&
+    ts.isIdentifier(expression.expression) &&
+    expression.expression.text === "require" &&
+    isNodeGlobal(program, expression.expression) &&
+    expression.arguments.nodes.length === 1 &&
+    ts.isStringLiteralLike(expression.arguments.nodes[0]!)
+  )
+    return canonicalBuiltinModule(expression.arguments.nodes[0]!.text) === "worker_threads";
+  if (!ts.isIdentifier(expression)) return false;
+  if (isBuiltinNamespaceImport(program, expression, "worker_threads")) return true;
+  const checker = program.getTypeChecker(),
+    symbol = checker.getSymbolAtLocation(expression);
+  const declaration = symbol ? symbol.declarations[0] : undefined;
+  return (
+    declaration !== undefined &&
+    ts.isVariableDeclaration(declaration) &&
+    ts.isVariableDeclarationList(declaration.parent) &&
+    (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
+    declaration.initializer !== undefined &&
+    ts.isCallExpression(declaration.initializer) &&
+    workerNamespace(program, declaration.initializer)
+  );
+}
+
+/** Share constructor provenance between root discovery and lowering. Local
+ * classes and shadowed require functions must never add native worker roots. */
+export function isWorkerConstructor(program: ts.Program, expression: ts.Expression): boolean {
   while (
     ts.isParenthesizedExpression(expression) ||
     ts.isAsExpression(expression) ||
@@ -19,81 +53,47 @@ function strip(expression: ts.Expression): ts.Expression {
     ts.isNonNullExpression(expression)
   )
     expression = expression.expression;
-  return expression;
-}
-
-function firstDeclaration(program: ts.Program, expression: ts.Expression): ts.Node | undefined {
-  const checker = program.getTypeChecker();
-  const symbol = checker.getSymbolAtLocation(expression);
-  return symbol ? checker.declarationsOf(symbol)[0] : undefined;
-}
-
-function constVariable(declaration: ts.Node | undefined): declaration is ts.VariableDeclaration {
-  return (
-    declaration !== undefined &&
-    ts.isVariableDeclaration(declaration) &&
-    ts.isVariableDeclarationList(declaration.parent) &&
-    (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
-    declaration.initializer !== undefined
-  );
-}
-
-function workerNamespace(program: ts.Program, expression: ts.Expression): boolean {
-  expression = strip(expression);
-  if (
-    ts.isCallExpression(expression) &&
-    ts.isIdentifier(expression.expression) &&
-    expression.expression.text === "require" &&
-    isNodeGlobal(program, expression.expression) &&
-    expression.arguments.length === 1 &&
-    ts.isStringLiteralLike(expression.arguments[0]!)
-  )
-    return canonicalBuiltinModule(expression.arguments[0]!.text) === "worker_threads";
-  if (!ts.isIdentifier(expression)) return false;
-  if (isBuiltinNamespaceImport(program, expression, "worker_threads")) return true;
-  const declaration = firstDeclaration(program, expression);
-  return (
-    constVariable(declaration) &&
-    ts.isCallExpression(declaration.initializer!) &&
-    workerNamespace(program, declaration.initializer!)
-  );
-}
-
-/** Share constructor provenance between root discovery and lowering. Local
- * classes and shadowed require functions must never add native worker roots. */
-export function isWorkerConstructor(program: ts.Program, expression: ts.Expression): boolean {
-  expression = strip(expression);
   if (ts.isPropertyAccessExpression(expression))
     return expression.name.text === "Worker" && workerNamespace(program, expression.expression);
   if (!ts.isIdentifier(expression)) return false;
   if (isBuiltinMemberImport(program, expression, "worker_threads", "Worker")) return true;
-  const declaration = firstDeclaration(program, expression);
-  if (declaration && ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
+  const checker = program.getTypeChecker(),
+    symbol = checker.getSymbolAtLocation(expression);
+  const declaration = symbol ? symbol.declarations[0] : undefined;
+  if (
+    declaration &&
+    ts.isBindingElement(declaration) &&
+    ts.isObjectBindingPattern(declaration.parent)
+  ) {
     const variable = declaration.parent.parent;
     const member = declaration.propertyName ?? declaration.name;
     return (
       ts.isIdentifier(member) &&
       member.text === "Worker" &&
-      constVariable(variable) &&
-      workerNamespace(program, variable.initializer!)
+      ts.isVariableDeclaration(variable) &&
+      ts.isVariableDeclarationList(variable.parent) &&
+      (variable.parent.flags & ts.NodeFlags.Const) !== 0 &&
+      variable.initializer !== undefined &&
+      workerNamespace(program, variable.initializer)
     );
   }
   return (
-    constVariable(declaration) &&
-    ts.isPropertyAccessExpression(declaration.initializer!) &&
-    isWorkerConstructor(program, declaration.initializer!)
+    declaration !== undefined &&
+    ts.isVariableDeclaration(declaration) &&
+    ts.isVariableDeclarationList(declaration.parent) &&
+    (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
+    declaration.initializer !== undefined &&
+    ts.isPropertyAccessExpression(declaration.initializer) &&
+    isWorkerConstructor(program, declaration.initializer)
   );
 }
 
-/** The absolute path a Worker filename names at build time: `__filename`, a
- * file URL (`new URL(import.meta.url)`, `new URL("./w.ts", import.meta.url)`)
- * or an absolute path, through the fork-target string evaluator. Null for a
- * computed or cwd-relative entry. */
 export function workerModulePath(program: ts.Program, expression: ts.Expression): string | null {
-  const current = strip(expression);
-  if (ts.isIdentifier(current) && current.text === "__filename" && isNodeGlobal(program, current))
-    return resolve(current.getSourceFile().fileName);
-  const value = staticForkString(program, current);
+  if (ts.isIdentifier(expression) && expression.text === "__filename") {
+    if (isNodeGlobal(program, expression))
+      return resolve(ts.getSourceFileOfNode(expression).fileName);
+  }
+  const value = staticForkString(program, expression);
   if (value === null) return null;
   try {
     if (value.startsWith("file:")) return fileURLToPath(value);
@@ -112,25 +112,70 @@ export function workerSourcePath(path: string): string {
   return resolveWorkerEntrySource(path) ?? path;
 }
 
-/** Source-order Worker entry sources the supplied files construct,
- * deduplicated. Only entries the build can resolve statically become roots;
- * lowering refuses the rest by name. */
+/** The path a bounded Worker entry value names, as Node resolves the Worker
+ * filename: a URL through fileURLToPath, an absolute path as itself. A
+ * relative string is resolved against the invocation's cwd in Node, so it
+ * fixes no build-time file and stays in the residual arm. */
+export function workerEntryValuePath(value: SpecifierValue): string | null {
+  try {
+    if (value.kind === "url") return fileURLToPath(value.href);
+    return isAbsolute(value.text) ? resolve(value.text) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The compiled sources a computed Worker entry may name (wave2 §4.2): every
+ * value the shared specifier bounder answers, resolved the way Node resolves
+ * the filename. Values that name no build-time file — the Top residual, a
+ * cwd-relative string — are absent, and so is a bounded value whose file
+ * does not exist: a bound is a superset of what the site loads, so a missing
+ * file is the site's run-time ERR_SCRIPTC_WORKER_ENTRY arm (boundedWorkerArms
+ * gives it no native arm), not a root whose absence fails the build. A
+ * written literal keeps reporting its missing file (workerSourcePath). */
+function boundedWorkerEntrySources(
+  ctx: SpecifierBoundContext,
+  expression: ts.Expression,
+): string[] {
+  const bound = boundLoadValues(ctx, expression);
+  if (bound.kind === "top") return [];
+  const sources: string[] = [];
+  for (const value of bound.values) {
+    const path = workerEntryValuePath(value);
+    const source = path === null ? null : resolveWorkerEntrySource(path);
+    if (source !== null && !sources.includes(source)) sources.push(source);
+  }
+  return sources;
+}
+
 export function workerTargetPaths(program: ts.Program, files: readonly ts.SourceFile[]): string[] {
   const targets = new Set<string>();
+  const checker = program.getTypeChecker();
+  let ctx: SpecifierBoundContext | null = null;
   for (const source of files) {
     if (source.isDeclarationFile || source.fileName.endsWith(".json")) continue;
-    // A constructor spelled Worker appears in the text of every file that can
-    // construct one; skipping the rest keeps symbol queries out of programs
-    // without workers.
-    if (!source.text.includes("Worker")) continue;
-    ts.walkPreorder(source, (node) => {
-      if (!ts.isNewExpression(node)) return undefined;
-      const first = node.arguments?.[0];
-      if (first === undefined || !isWorkerConstructor(program, node.expression)) return undefined;
-      const path = workerModulePath(program, first);
-      if (path !== null) targets.add(workerSourcePath(path));
-      return undefined;
-    });
+    const constructions = moduleSourceCandidates(program, source).constructions;
+    checker.prefetchSymbolNodesExact(
+      constructions.flatMap(({ expression }) =>
+        ts.isIdentifier(expression)
+          ? [expression]
+          : ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)
+            ? [expression.expression]
+            : [],
+      ),
+    );
+    for (const construction of constructions) {
+      const expression = construction.expression;
+      if (!isWorkerConstructor(program, expression) || !construction.arguments?.nodes[0]) continue;
+      const path = workerModulePath(program, construction.arguments.nodes[0]);
+      if (path !== null) {
+        targets.add(workerSourcePath(path));
+        continue;
+      }
+      ctx ??= specifierBoundContextOf(program);
+      for (const source of boundedWorkerEntrySources(ctx, construction.arguments.nodes[0]))
+        targets.add(source);
+    }
   }
   return [...targets];
 }

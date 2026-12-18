@@ -760,3 +760,14 @@ test("the host island units build only their SCR_DYNAMIC object", () => {
     expect(variantsFor(unit), unit).toEqual([{ id: "dynamic", when: { dynamic: true }, defines: ["SCR_DYNAMIC"] }]);
   }
 });
+
+test("assert.ifError's inspect build carries the style unit its color table reads", () => {
+  // The SCR_ASSERT_INSPECT_OPS build of scr_inspect.c still answers
+  // inspect.colors through scr_util_style.c, so the pack ships the style unit
+  // for the assert.ifError fact alone as well, exactly as the executable's
+  // source build does (executable.test.ts).
+  const unit = matrix.runtime_units.find(
+    (candidate: { source: string }) => candidate.source === "scr_util_style.c",
+  );
+  expect(unit.predicate).toEqual({ any: ["inspect", "assertIfErrorDyn"] });
+});

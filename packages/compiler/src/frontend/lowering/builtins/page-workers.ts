@@ -14,7 +14,7 @@ import type { Lowerer } from "../lowerer.js";
 function pageWorkerSpecifier(arg: ts.Expression): string | null {
   while (ts.isParenthesizedExpression(arg)) arg = arg.expression;
   if (!ts.isNewExpression(arg) || !ts.isIdentifier(arg.expression) || arg.expression.text !== "URL") return null;
-  const [spec, base] = arg.arguments ?? [];
+  const [spec, base] = arg.arguments?.nodes ?? [];
   if (spec === undefined || base === undefined || !ts.isStringLiteralLike(spec) || !/^\.{1,2}\//.test(spec.text)) return null;
   if (!ts.isPropertyAccessExpression(base) || base.name.text !== "url" || !isImportMeta(base.expression)) return null;
   return spec.text;
@@ -29,7 +29,7 @@ export function lowerPageWorkerNew(lowerer: Lowerer, expr: ts.NewExpression): Ir
   const declarations = symbol ? lowerer.checker.declarationsOf(symbol) : [];
   const isLib = (d: ts.Node): boolean => isDomLibFile(d.getSourceFile().fileName) || lowerer.isStdlibFile(d.getSourceFile());
   if (!declarations.some(isLib) || !declarations.every((d) => isLib(d) || ts.isInterfaceDeclaration(d))) return null;
-  const args = expr.arguments ?? [];
+  const args = expr.arguments?.nodes ?? [];
   if (args.length === 0 || args.some(ts.isSpreadElement)) return null;
   const spec = pageWorkerSpecifier(args[0]!);
   if (spec === null) return null;

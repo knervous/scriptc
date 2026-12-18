@@ -148,7 +148,7 @@ function fenceAt(file: string, text: string, sf: AnyNode, offset: number, code: 
   const first = t.getText().split("\n")[0]!.slice(0, 80);
   if (t.kind === SyntaxKind.ClassDeclaration && t.name) {
     // Its type parameters stay: without them every `Name<T>` elsewhere is a TypeScript error.
-    const typeParameters = Array.from((t.typeParameters ?? []) as Iterable<AnyNode>);
+    const typeParameters = Array.from((t.typeParameters?.nodes ?? []) as Iterable<AnyNode>);
     const name = t.name.getText() + (typeParameters.length > 0 ? `<${typeParameters.map((p) => p.getText().replace(/\s+/g, " ")).join(", ")}>` : "");
     const exp = /^export\s/.test(t.getText()) ? "export " : "";
     const ts = !/\.[cm]?jsx?$/.test(file);
@@ -160,7 +160,7 @@ function fenceAt(file: string, text: string, sf: AnyNode, offset: number, code: 
     // Each declarator keeps its name (other code still refers to it); the initializers go.
     const list = t.declarationList as AnyNode;
     const keyword = /^(\s*export\s+)?(const|let|var)\b/.exec(t.getText());
-    const names = (list.declarations as AnyNode[]).map((d) => d.name.getText());
+    const names = (list.declarations.nodes as AnyNode[]).map((d) => d.name.getText());
     const kw = keyword?.[2] === "const" ? "let" : keyword?.[2] ?? "var";
     // In TypeScript each is declared `any`: without a type, a strict project refuses the name itself (an implicit any).
     const declare = (type: string): string => `${keyword?.[1] ?? ""}${kw} ${names.map((nm) => (/^[\w$]+$/.test(nm) ? `${nm}${type}` : `${nm}${type} = {}`)).join(", ")};`;
@@ -177,11 +177,11 @@ function fencedMembers(cls: AnyNode): string {
   const seen = new Set<string>();
   let out = "";
   const add = (key: string, text: string): void => { if (!seen.has(key)) { seen.add(key); out += ` ${text}`; } };
-  for (const m of Array.from(cls.members as Iterable<AnyNode>)) {
-    const mods = Array.from((m.modifiers ?? []) as Iterable<AnyNode>).map((x) => x.getText());
+  for (const m of Array.from(cls.members.nodes as Iterable<AnyNode>)) {
+    const mods = Array.from((m.modifiers?.nodes ?? []) as Iterable<AnyNode>).map((x) => x.getText());
     if (m.kind === SyntaxKind.Constructor) {
-      for (const p of Array.from(m.parameters as Iterable<AnyNode>)) {
-        const own = Array.from((p.modifiers ?? []) as Iterable<AnyNode>).map((x) => x.getText());
+      for (const p of Array.from(m.parameters.nodes as Iterable<AnyNode>)) {
+        const own = Array.from((p.modifiers?.nodes ?? []) as Iterable<AnyNode>).map((x) => x.getText());
         if (own.some((x) => /^(public|protected|readonly|override)$/.test(x)) && !own.includes("private")) add(p.name.getText(), `declare ${own.includes("protected") ? "protected " : ""}${p.name.getText()}: any;`);
       }
       continue;
@@ -200,14 +200,14 @@ function fencedMembers(cls: AnyNode): string {
  * parameters go, and its body throws. Its name and its place (a class's member, a declaration, a value) stay, with its
  * modifiers but async (the fence throws when called). Answers null when `fn`'s signature is already fenced. */
 function signatureFence(file: string, text: string, fn: AnyNode, offset: number, code: string, message: string): Fence | null {
-  const params = Array.from((fn.parameters ?? []) as Iterable<AnyNode>);
+  const params = Array.from((fn.parameters?.nodes ?? []) as Iterable<AnyNode>);
   if (params.length === 1 && /^\.\.\.fenced\b/.test(params[0]!.getText())) return null;
   const js = /\.[cm]?jsx?$/.test(file);
   const rest = js ? "...fenced" : "...fenced: any[]";
   const result = js ? "" : ": any";
   const line = lineOf(text, offset);
   const module = moduleAt(text, offset);
-  const mods = Array.from((fn.modifiers ?? []) as Iterable<AnyNode>)
+  const mods = Array.from((fn.modifiers?.nodes ?? []) as Iterable<AnyNode>)
     .filter((m) => m.kind !== SyntaxKind.AsyncKeyword && m.kind !== SyntaxKind.Decorator)
     .map((m) => `${m.getText()} `).join("");
   const name: string | undefined = fn.name?.getText?.();
@@ -267,8 +267,12 @@ export async function buildPartial<R extends { ok: boolean; diagnostics?: ScrDia
   // that the first did not is the fences' doing (a fenced body no longer assigns a variable a closure reads, so the
   // checker narrows it to its initializer; a fenced class has no members), and fences its place as a refusal does.
   const programErrors = new Set(kept.files.length > 0 ? kept.errors : (result.diagnostics ?? []).filter((d) => d.code === "SC0001").map(errorKey));
-  // What the program as written is refused for, before any fence (beyond the kept ones).
-  const refusals = result.ok ? [] : result.diagnostics ?? [];
+  // What the program as written is refused for: the first round's diagnostics, then the refusals each later round
+  // uncovers behind a fence (a function's compile stops at its first refusal, so they arrive in waves). The fences' own
+  // consequences are left out: a use of a fenced declaration (SC2004) and the TypeScript errors a fence causes.
+  const refusals: ScrDiagnostic[] = result.ok ? [] : [...(result.diagnostics ?? [])];
+  const refusalKey = (d: ScrDiagnostic): string => `${d.code}|${d.loc?.file ?? ""}|${d.loc?.start ?? -1}|${d.message}`;
+  const seenRefusals = new Set(refusals.map(refusalKey));
   let rounds = 1;
   const limit = maxRounds();
   while (!result.ok && rounds < limit) {
@@ -308,6 +312,11 @@ export async function buildPartial<R extends { ok: boolean; diagnostics?: ScrDia
     }
     result = await build(rewrite, texts);
     rounds++;
+    for (const d of result.diagnostics ?? []) {
+      if (!/^SC[12]\d{3}$/.test(d.code) || d.code === "SC2004" || seenRefusals.has(refusalKey(d))) continue;
+      seenRefusals.add(refusalKey(d));
+      refusals.push(d);
+    }
   }
   if (keep) {
     const files = [...texts].map(([file, text]) => ({ file, sha256: sha256(readText(file)), text, fences: fences.filter((f) => resolve(f.file) === file) }));

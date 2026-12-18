@@ -128,7 +128,7 @@ export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFu
   for (const info of lowerer.classes.values()) {
     const helperName = info.def.prototypeDataHelper;
     if (!info.prototypeReflectionReady || !info.reflectedMembers?.length || !helperName) continue;
-    const helper = lowerer.liftedFns.find((fn) => fn.name === helperName);
+    const helper = lowerer.liftedFnNamed(helperName);
     const init = helper?.body[0];
     if (init?.kind !== "if") continue;
     let guardedHere = false;
@@ -202,7 +202,7 @@ export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFu
       }
       // A view function that calls the compiled member (a member that uses `super` or private names): the member runs its own
       // body for it, so a replacement that calls the function it wraps reaches that body, not itself again.
-      const thunk = member.thunk ? lowerer.liftedFns.find((candidate) => candidate.name === member.thunk) : undefined;
+      const thunk = member.thunk ? lowerer.liftedFnNamed(member.thunk) : undefined;
       if (thunk) bypassThunk(thunk, name, marked ? checked : null);
       changed = true;
     }
@@ -216,7 +216,7 @@ export function guardRedefinedMembers(lowerer: Lowerer, functions: readonly IrFu
 
 /** Marks a class's prototype view at the end of its initialization (dyn.guardPrototype), moving an earlier mark there. */
 function markView(lowerer: Lowerer, helperName: string): void {
-  const init = lowerer.liftedFns.find((fn) => fn.name === helperName)?.body[0];
+  const init = lowerer.liftedFnNamed(helperName)?.body[0];
   if (init?.kind !== "if") return;
   const loc = init.loc;
   const at = init.then.findIndex((statement) => statement.kind === "exprStmt" && statement.expr.kind === "libCall" && statement.expr.fn === "dyn.guardPrototype");
@@ -297,8 +297,8 @@ function refreshInherited(lowerer: Lowerer, functions: readonly IrFunction[], ma
     const views = inheritingViews(lowerer, site.info, site.method);
     const asked = views.map((view) => view.def.name).join(",");
     if (asked === (site.asked ?? "")) continue;
-    const host = lowerer.liftedFns.find((fn) => fn.name === site.host) ?? functions.find((fn) => fn.name === site.host);
-    const member = functions.find((fn) => fn.name === site.member) ?? lowerer.liftedFns.find((fn) => fn.name === site.member);
+    const host = lowerer.liftedFnNamed(site.host) ?? functions.find((fn) => fn.name === site.host);
+    const member = functions.find((fn) => fn.name === site.member) ?? lowerer.liftedFnNamed(site.member);
     const block = host && findBlock(host.body);
     if (!host || !member || !block) continue;
     site.asked = asked;

@@ -9,7 +9,7 @@ type ImportContext = { dynamic: boolean; checker: ts.TypeChecker };
  * builtin. Code both Node and a bundler take hides a builtin from the bundler that way (`const fs = "node:fs/promises";
  * await import(fs)`); any other computed name has no module in the graph, so it stays refused. */
 export function importCallSpecifier(lowerer: ImportContext, call: ts.CallExpression): ts.StringLiteralLike | null {
-  const arg = call.arguments[0];
+  const arg = call.arguments.nodes[0];
   if (arg === undefined || ts.isStringLiteralLike(arg)) return arg ?? null;
   if (!ts.isIdentifier(arg) || !importsBuiltinsNatively(lowerer.dynamic)) return null;
   const symbol = lowerer.checker.getSymbolAtLocation(arg);
@@ -34,7 +34,7 @@ export function builtinImportCall(
     awaited ||= ts.isAwaitExpression(e);
     e = e.expression;
   }
-  if (!ts.isCallExpression(e) || e.expression.kind !== ts.SyntaxKind.ImportKeyword || e.arguments.length !== 1) return null;
+  if (!ts.isCallExpression(e) || e.expression.kind !== ts.SyntaxKind.ImportKeyword || e.arguments.nodes.length !== 1) return null;
   const spec = importCallSpecifier(lowerer, e);
   const module = spec ? canonicalBuiltinModule(spec.text) : null;
   if (module === null) return null;

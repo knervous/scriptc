@@ -603,14 +603,18 @@ static bool scr_fss_signal_valid(const ScrDyn *o) {
   if (signal == NULL) return true;
   ScrDyn *aborted = NULL;
   if (signal->kind == SCR_DYN_OBJ) {
-    ScrDyn *v = scr_dyn_obj_get(signal, "aborted", 7);
-    aborted = v ? scr_dyn_retain(v) : NULL;
+    aborted = scr_dyn_option_read(signal, "aborted", 7);
   } else if (signal->kind == SCR_DYN_HANDLE) {
     ScrStr *k = scr_str_new("aborted", 7);
     aborted = scr_dyn_handle_key_get(signal, k);
     scr_str_release(k);
   }
-  bool valid = aborted != NULL || signal->kind == SCR_DYN_UNDEF;
+  if (scr_exc_pending()) {
+    scr_dyn_release(signal);
+    return false;
+  }
+  bool valid = (aborted != NULL && aborted->kind != SCR_DYN_UNDEF) ||
+               signal->kind == SCR_DYN_UNDEF;
   if (!valid) scr_dyn_prop_type_fail("options.signal", "an instance of AbortSignal", signal);
   if (aborted) scr_dyn_release(aborted);
   scr_dyn_release(signal);
@@ -759,6 +763,14 @@ static ScrStream *scr_fss_new(const ScrDyn *path, const ScrDyn *opts_in, bool re
     scr_stream_release(same);
   }
 #endif
+  /* A getter that threw while the options were read leaves its exception
+   * pending: Node never opens the path — with the default 'w' flags the open
+   * truncates an existing file — so the construct hook is never scheduled. */
+  if (scr_exc_pending()) {
+    scr_stream_release(s);
+    s = NULL;
+    goto fail;
+  }
   scr_stream_construct(s, scr_fss_hook((void *)&scr_fss_construct), &scr_fss_construct);
   if (unknown_encoding) {
     /* Node's constructor has already scheduled _construct when

@@ -12,7 +12,7 @@
 import * as ts from "./ts7/syntax.js";
 
 const namesOf = (fn: ts.Node): string[] => {
-  const params = (fn as { parameters?: readonly { name: ts.Node }[] }).parameters ?? [];
+  const params = ts.isSignatureDeclaration(fn) ? fn.parameters.nodes : [];
   return params.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : []));
 };
 const isFunction = (node: ts.Node): boolean => ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) || ts.isConstructorDeclaration(node);
@@ -32,7 +32,7 @@ export function applyNpmStaticModuleWrapper(sourceFile: ts.SourceFile, source: s
         const member = ts.isPropertyAccessExpression(parent) && parent.expression === node;
         if (node.text === "module" && !(member && parent.name.text === "exports")) moduleValue = true;
         // `factory(exports)`; not Object.defineProperty(exports, ...) or a compiler's __export helper.
-        if (node.text === "exports" && ts.isCallExpression(parent) && parent.arguments.includes(node as ts.Expression) &&
+        if (node.text === "exports" && ts.isCallExpression(parent) && parent.arguments.nodes.includes(node as ts.Expression) &&
           !/^(Object\s*\.\s*define|_*(tslib_?\d*\.)?_*export)/.test(source.slice(parent.expression.getStart(sourceFile), parent.expression.end))) exportsValue = true;
       }
     }
@@ -40,8 +40,8 @@ export function applyNpmStaticModuleWrapper(sourceFile: ts.SourceFile, source: s
       const left = source.slice(node.left.getStart(sourceFile), node.left.end);
       if (/^(module\s*\.\s*exports|exports\s*[.[])/.test(left)) { if (at === 0) outerWrites++; else innerWrites++; }
     }
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0]!) && at === 0 && !branch)
-      requires.push({ start: node.getStart(sourceFile), end: node.end, spec: node.arguments[0].text });
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" && node.arguments.nodes.length === 1 && ts.isStringLiteral(node.arguments.nodes[0]!) && at === 0 && !branch)
+      requires.push({ start: node.getStart(sourceFile), end: node.end, spec: node.arguments.nodes[0].text });
     const inner = isFunction(node) ? new Set([...hidden, ...namesOf(node)]) : hidden;
     const conditional = branch || ts.isIfStatement(node) || ts.isConditionalExpression(node) || ts.isTryStatement(node) || ts.isSwitchStatement(node) || ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node) ||
       (ts.isBinaryExpression(node) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(node.operatorToken.kind));

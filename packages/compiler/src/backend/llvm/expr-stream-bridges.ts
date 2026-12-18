@@ -25,7 +25,13 @@ import {
   typeKey,
   type IrClassDef,
 } from "../../ir/ir.js";
-import { mangleFunction, mangleGlobal, mangleRecordStruct } from "../mangle.js";
+import {
+  mangleFunction,
+  mangleGlobal,
+  mangleRecordProtoGet,
+  mangleRecordProtoSet,
+  mangleRecordStruct,
+} from "../mangle.js";
 import { boxedUndefined, DYN_KIND, skipIfUnsetUntyped, unsetIsUndefined } from "./dyn.js";
 import { missingNumberStays, undefinedNumber } from "./missing-numbers.js";
 import { BlockBuilder } from "./blocks.js";
@@ -44,6 +50,7 @@ import {
   elemAccess,
   llFieldType,
   loadStructField,
+  recordPrototypeIndex,
   releaseSym,
   traceAdapter,
   traceArg,
@@ -157,7 +164,7 @@ export function dynPromiseAdapter(host: LlvmEmitterContext, inner: IrType): stri
   }
   B.terminate(`ret void`);
   host.resolveThunkDefs.push(
-    `define internal void @${sym}(ptr %dst, ptr %src) ${FN_ATTRS} { ; checked-dynamic promise exit ${key}`,
+    `define internal void @${sym}(ptr %dst, ptr %src) ${FN_ATTRS} { ; checked-dynamic promise exit ${llvmCommentText(key)}`,
     B.render(),
     `}`,
     ``,
@@ -180,7 +187,7 @@ export function streamTypedRefCommitAdapter(
     host.declare(`declare void @scr_bytes_copy_contents(ptr, ptr)`);
     host.declare(`declare void @scr_bytes_release(ptr)`);
     host.resolveThunkDefs.push(
-      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${llvmCommentText(typeKey(t))}`,
       `entry:`,
       `  %next = call ptr @${check}(ptr %d, ptr null)`,
       `  %missing = icmp eq ptr %next, null`,
@@ -206,7 +213,7 @@ export function streamTypedRefCommitAdapter(
     if (nativeDyn()) {
       host.declare(`declare void @scr_array_commit(ptr, ptr, ptr)`);
       host.resolveThunkDefs.push(
-        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${llvmCommentText(typeKey(t))}`,
         `entry:`,
         `  tail call void @scr_array_commit(ptr %target, ptr %d, ptr @${check})`,
         `  ret void`,
@@ -219,7 +226,7 @@ export function streamTypedRefCommitAdapter(
     host.declare(`declare void @scr_arr_outline(ptr)`);
     host.declare(`declare void @scr_arr_adopt_view_properties(ptr, ptr, ptr)`);
     const lines = [
-      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${llvmCommentText(typeKey(t))}`,
       `entry:`,
       `  %next = call ptr @${check}(ptr %d, ptr null)`,
       `  %missing = icmp eq ptr %next, null`,
@@ -274,7 +281,7 @@ export function streamTypedRefCommitAdapter(
     if (bagClassViewFromTable(host, meta) && classViewFields(meta).every((field) => plainSlot(host, meta, field) !== null)) {
       host.declare(`declare void @scr_dyn_bag_class_commit(ptr, ptr, ptr)`);
       host.resolveThunkDefs.push(
-        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${typeKey(t)}`,
+        `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${llvmCommentText(typeKey(t))}`,
         `entry:`,
         `  tail call void @scr_dyn_bag_class_commit(ptr %target, ptr %d, ptr @${snapshot}_bops)`,
         `  ret void`,
@@ -286,7 +293,7 @@ export function streamTypedRefCommitAdapter(
     host.declare(`declare ptr @scr_dyn_obj_get(ptr, ptr, ${host.sizeType})`);
     host.declare(`declare ptr @scr_dyn_undefined()`);
     const lines = [
-      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${typeKey(t)}`,
+      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit unknown class ${llvmCommentText(typeKey(t))}`,
       `entry:`,
     ];
     if (viewsDerived(host, meta)) {
@@ -620,7 +627,7 @@ export function streamTypedRefCommitAdapter(
     const { at, end } = recordSpan(host, shape);
     host.declare(`declare void @scr_record_commit(ptr, ptr, ptr, ptr, i32, i32, i1 zeroext)`);
     host.resolveThunkDefs.push(
-      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+      `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${llvmCommentText(typeKey(t))}`,
       `entry:`,
       `  tail call void @scr_record_commit(ptr %target, ptr %d, ptr @${check}, ptr ${releaseSym(host.shapeHost, t)}, ${at}, ${end}, i1 zeroext ${keepsSource})`,
       `  ret void`,
@@ -630,7 +637,7 @@ export function streamTypedRefCommitAdapter(
     return `@${commit}`;
   }
   const lines = [
-    `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${typeKey(t)}`,
+    `define internal void @${commit}(ptr %target, ptr %d) ${FN_ATTRS} { ; commit live stream element ${llvmCommentText(typeKey(t))}`,
     `entry:`,
     `  %next = call ptr @${check}(ptr %d, ptr null)`,
     `  %missing = icmp eq ptr %next, null`,
@@ -801,7 +808,7 @@ export function liveDynUnionRefAdapter(
   B.line(`call void @scr_trap(ptr ${host.cstr("scriptc: internal error: invalid union tag\n")})`);
   B.terminate(`unreachable`);
   host.resolveThunkDefs.push(
-    `define internal ptr @${sym}(ptr %u) ${FN_ATTRS} { ; materialize live union value ${key}`,
+    `define internal ptr @${sym}(ptr %u) ${FN_ATTRS} { ; materialize live union value ${llvmCommentText(key)}`,
     B.render(),
     `}`,
     ``,
@@ -821,6 +828,14 @@ function symbolKeyLines(
 ): { load: string[]; release: string[] } {
   if ("globalId" in symbol)
     return { load: [`  %${name} = load ptr, ptr @${mangleGlobal(symbol.globalId)}`], release: [] };
+  if ("registry" in symbol) {
+    host.declare("declare ptr @scr_sym_for(ptr)");
+    host.declare("declare void @scr_sym_release(ptr)");
+    return {
+      load: [`  %${name} = call ptr @scr_sym_for(ptr ${host.internLiteral(symbol.registry)})`],
+      release: [`  call void @scr_sym_release(ptr %${name})`],
+    };
+  }
   host.declare("declare ptr @scr_sym_well_known(ptr)");
   host.declare("declare void @scr_sym_release(ptr)");
   return {
@@ -864,7 +879,7 @@ export function streamTypedDesc(host: LlvmEmitterContext, t: IrType): string | n
   B.terminate(`ret ptr ${boxed}`);
   const rc = vAdapters(host.shapeHost, t);
   host.resolveThunkDefs.push(
-    `define internal ptr @${sym}_box(ptr %p) ${FN_ATTRS} { ; box a typed stream chunk ${key}`,
+    `define internal ptr @${sym}_box(ptr %p) ${FN_ATTRS} { ; box a typed stream chunk ${llvmCommentText(key)}`,
     B.render(),
     `}`,
     ``,
@@ -981,7 +996,7 @@ export function streamTypedRefMaterializeAdapter(
     if (bagClassViewFromTable(host, meta)) {
       host.declare(`declare ptr @scr_dyn_bag_class_view(ptr, ptr)`);
       host.resolveThunkDefs.push(
-        `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize live stream value ${key}`,
+        `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize live stream value ${llvmCommentText(key)}`,
         `entry:`,
         `  %view = tail call ptr @scr_dyn_bag_class_view(ptr %p, ptr ${adapter.bagClassOps!})`,
         `  ret ptr %view`,
@@ -1344,7 +1359,7 @@ export function streamTypedRefMaterializeAdapter(
         else
           host.resolveThunkDefs.push(
             // Mutable: the runtime fills the key-array slot on first use.
-            `@${name}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fieldsOf(order).length}, ptr null, ptr null, ptr null, i8 ${shape.fields.some((field) => mayBeAbsent(host, field)) ? 0 : 1}, ptr null, ptr null, ptr null, i8 1, ptr ${tables[i]!} }`,
+            `@${name}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fieldsOf(order).length}, ptr null, ptr null, ptr null, i8 ${shape.fields.some((field) => mayBeAbsent(host, field)) ? 0 : 1}, ptr null, ptr null, ptr null, i8 1, ptr ${tables[i]!}, ptr null, ptr null }`,
             ``,
           );
       };
@@ -1552,7 +1567,7 @@ export function streamTypedRefMaterializeAdapter(
     return adapter;
   }
   host.resolveThunkDefs.push(
-    `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize live stream value ${key}`,
+    `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize live stream value ${llvmCommentText(key)}`,
     B.render(),
     `}`,
     ``,
@@ -1667,11 +1682,11 @@ function liveArrayOps(
   S.terminate(`ret i1 true`);
 
   host.resolveThunkDefs.push(
-    `define internal ptr @${get}(ptr %p, double %i) ${FN_ATTRS} { ; live element of ${typeKey(t)}`,
+    `define internal ptr @${get}(ptr %p, double %i) ${FN_ATTRS} { ; live element of ${llvmCommentText(typeKey(t))}`,
     G.render(),
     `}`,
     ``,
-    `define internal zeroext i1 @${set}(ptr %p, double %i, ptr %v) ${FN_ATTRS} { ; live element store into ${typeKey(t)}`,
+    `define internal zeroext i1 @${set}(ptr %p, double %i, ptr %v) ${FN_ATTRS} { ; live element store into ${llvmCommentText(typeKey(t))}`,
     S.render(),
     `}`,
     ``,
@@ -1690,7 +1705,8 @@ function liveRecordOpsEligible(fields: readonly { name: string }[]): boolean {
 }
 
 /** ScrDynTypedRecordOps. */
-const RECORD_OPS_TYPE = (size: "i32" | "i64"): string => `{ ${size}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8, ptr }`;
+/** ScrDynTypedRecordOps (scr_dyn.h): this fork's unset_in_place and field table, then upstream's prototype hooks. */
+const RECORD_OPS_TYPE = (size: "i32" | "i64"): string => `{ ${size}, ptr, ptr, ptr, i8, ptr, ptr, ptr, i8, ptr, ptr, ptr }`;
 
 /** Per-field hooks for a live record capsule (ScrDynTypedRecordOps). The
  * runtime answers keyed reads, presence and key walks of a capsule whose
@@ -1785,19 +1801,30 @@ function liveRecordOps(
   const setDefs = host.liveViewsReadOnly ? [] : liveRecordSet(host, t, `${snapshot}_set`, fields);
 
   const literals = fields.map((field) => `ptr ${host.internLiteral(field.name)}`);
+  // A shape the program gives a prototype answers through its hidden slot
+  // (shapes.ts emits the pair); every other table leaves them NULL and the
+  // runtime keeps the instance-prototype table for it.
+  const protoGet =
+    recordPrototypeIndex(host.shapeHost, shape) >= 0
+      ? `@${mangleRecordProtoGet(t.shapeId)}`
+      : "null";
+  const protoSet =
+    recordPrototypeIndex(host.shapeHost, shape) >= 0
+      ? `@${mangleRecordProtoSet(t.shapeId)}`
+      : "null";
   host.resolveThunkDefs.push(
-    `define internal zeroext i1 @${has}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; live field presence of ${typeKey(t)}`,
+    `define internal zeroext i1 @${has}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; live field presence of ${llvmCommentText(typeKey(t))}`,
     H.render(),
     `}`,
     ``,
-    `define internal ptr @${get}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; live field of ${typeKey(t)}`,
+    `define internal ptr @${get}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; live field of ${llvmCommentText(typeKey(t))}`,
     G.render(),
     `}`,
     ``,
     ...setDefs,
     `@${names} = internal constant [${fields.length} x ptr] [${literals.join(", ")}]`,
     // Mutable: the runtime fills the key-array slot on first use.
-    `@${ops} = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"}, i8 0, ptr null }`,
+    `@${ops} = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} ${fields.length}, ptr @${names}, ptr @${has}, ptr @${get}, i8 ${optional.length === 0 ? 1 : 0}, ptr null, ptr null, ptr ${setDefs.length ? `@${snapshot}_set` : "null"}, i8 0, ptr null, ptr ${protoGet}, ptr ${protoSet} }`,
     ``,
   );
 }
@@ -1879,7 +1906,7 @@ function liveRecordSet(
   S.startBlock(refuse);
   S.terminate(`ret i1 false`);
   return [
-    `define internal zeroext i1 @${sym}(ptr %p, ${host.sizeType} %i, ptr %v) ${FN_ATTRS} { ; live field store into ${typeKey(t)}`,
+    `define internal zeroext i1 @${sym}(ptr %p, ${host.sizeType} %i, ptr %v) ${FN_ATTRS} { ; live field store into ${llvmCommentText(typeKey(t))}`,
     S.render(),
     `}`,
     ``,
@@ -1904,12 +1931,22 @@ function liveRecordOrderSelect(
   const ops = B.tmp();
   B.line(`${ops} = load ptr, ptr ${out}`);
   B.terminate(`ret ptr ${ops}`);
+  // The prototype slot is one per shape, not per key order: the wrapper
+  // names the shape's accessors directly.
+  const protoGet =
+    recordPrototypeIndex(host.shapeHost, shape) >= 0
+      ? `@${mangleRecordProtoGet(shape.id)}`
+      : "null";
+  const protoSet =
+    recordPrototypeIndex(host.shapeHost, shape) >= 0
+      ? `@${mangleRecordProtoSet(shape.id)}`
+      : "null";
   host.resolveThunkDefs.push(
     `define internal ptr @${snapshot}_select(ptr %p) ${FN_ATTRS} { ; live record ops by key order`,
     B.render(),
     `}`,
     ``,
-    `@${snapshot}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null, i8 0, ptr null }`,
+    `@${snapshot}_rops = internal global ${RECORD_OPS_TYPE(host.sizeType)} { ${host.sizeType} 0, ptr null, ptr null, ptr null, i8 0, ptr null, ptr @${snapshot}_select, ptr null, i8 0, ptr null, ptr ${protoGet}, ptr ${protoSet} }`,
     ``,
   );
 }
@@ -1970,7 +2007,7 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
     }
     B.terminate(`ret ptr @${ops}`);
     host.resolveThunkDefs.push(
-      `define internal ptr ${exact}(ptr %p) ${FN_ATTRS} { ; exact class members of ${meta.def.name}`,
+      `define internal ptr ${exact}(ptr %p) ${FN_ATTRS} { ; exact class members of ${llvmCommentText(meta.def.name)}`,
       B.render(),
       `}`,
       ``,
@@ -1987,7 +2024,7 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
     stringTag = `@${snapshot}_ctag`;
     const retain = vAdapters(host.shapeHost, { kind: "object", className: meta.def.name }).retain;
     host.resolveThunkDefs.push(
-      `define internal ptr ${stringTag}(ptr %p) ${FN_ATTRS} { ; Symbol.toStringTag of ${meta.def.name}`,
+      `define internal ptr ${stringTag}(ptr %p) ${FN_ATTRS} { ; Symbol.toStringTag of ${llvmCommentText(meta.def.name)}`,
       `entry:`,
       `  %owned = call ptr ${retain}(ptr %p)`,
       `  %tag = call ptr @${mangleFunction(meta.def.stringTagHelper)}(ptr %owned)`,
@@ -2014,7 +2051,7 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
       const thunk = `${snapshot}_aget${index}`;
       getters.push(`ptr @${thunk}`);
       thunks.push(
-        `define internal ptr @${thunk}(ptr %p) ${FN_ATTRS} { ; ${entry.member} of ${meta.def.name}`,
+        `define internal ptr @${thunk}(ptr %p) ${FN_ATTRS} { ; ${llvmCommentText(entry.member)} of ${llvmCommentText(meta.def.name)}`,
         `entry:`,
         `  %owned = call ptr ${retain}(ptr %p)`,
         `  %value = call ptr @${mangleFunction(entry.helper)}(ptr %owned)`,
@@ -2030,7 +2067,7 @@ function liveClassOps(host: LlvmEmitterContext, snapshot: string, meta: LlClassM
       ...thunks,
       `${accessorNames} = internal constant [${accessors.length} x ptr] [${accessorLiterals.join(", ")}]`,
       `@${snapshot}_agetters = internal constant [${accessors.length} x ptr] [${getters.join(", ")}]`,
-      `define internal ptr ${accessorGet}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; accessor-backed members of ${meta.def.name}`,
+      `define internal ptr ${accessorGet}(ptr %p, ${host.sizeType} %i) ${FN_ATTRS} { ; accessor-backed members of ${llvmCommentText(meta.def.name)}`,
       `entry:`,
       `  %slot = getelementptr inbounds [${accessors.length} x ptr], ptr @${snapshot}_agetters, ${host.sizeType} 0, ${host.sizeType} %i`,
       `  %getter = load ptr, ptr %slot`,
@@ -2206,7 +2243,7 @@ function liveBagClassOps(
       box = `@${snapshot}_box`;
       const B = new BlockBuilder();
       B.terminate(`ret ptr ${host.streamTypedRefBoxValue(B, t, "%p")}`);
-      host.resolveThunkDefs.push(`define internal ptr ${box}(ptr %p) ${FN_ATTRS} { ; box a ${meta.def.name}`, B.render(), `}`, ``);
+      host.resolveThunkDefs.push(`define internal ptr ${box}(ptr %p) ${FN_ATTRS} { ; box a ${llvmCommentText(meta.def.name)}`, B.render(), `}`, ``);
     }
   }
   const prototype = meta.def.instancePrototypeHelper ?? meta.def.prototypeDataHelper!;
@@ -2383,7 +2420,7 @@ export function streamFromArrayAdapter(
         B.line(`store ptr ${armBoxed}, ptr ${boxedSlot}`);
         B.br(join);
         host.resolveThunkDefs.push(
-          `define internal ptr @${armSnapshot}(ptr %p) ${FN_ATTRS} { ; materialize stream union arm ${armKey}`,
+          `define internal ptr @${armSnapshot}(ptr %p) ${FN_ATTRS} { ; materialize stream union arm ${llvmCommentText(armKey)}`,
           `entry:`,
           `  %d = call ptr @${host.dyn.toDynHelper(arm)}(ptr %p)`,
           `  ret ptr %d`,
@@ -2416,7 +2453,7 @@ export function streamFromArrayAdapter(
     } else {
       commit = host.streamTypedRefCommitAdapter(elem, snapshot);
       host.resolveThunkDefs.push(
-        `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize stream element ${key}`,
+        `define internal ptr @${snapshot}(ptr %p) ${FN_ATTRS} { ; materialize stream element ${llvmCommentText(key)}`,
         `entry:`,
         `  %d = call ptr @${host.dyn.toDynHelper(elem)}(ptr %p)`,
         `  ret ptr %d`,
@@ -2438,7 +2475,7 @@ export function streamFromArrayAdapter(
   }
   B.terminate(`ret ptr ${boxed}`);
   host.resolveThunkDefs.push(
-    `define internal ptr @${sym}(ptr %a, double %i) ${FN_ATTRS} { ; ReadableStream.from array<${key}>`,
+    `define internal ptr @${sym}(ptr %a, double %i) ${FN_ATTRS} { ; ReadableStream.from array<${llvmCommentText(key)}>`,
     B.render(),
     `}`,
     ``,

@@ -1,5 +1,7 @@
 // @options: {"experimentalUndefinedSlots": true}
 // @known-defect(engine,native,native-any): JSON null or an untyped null reaching a slot declared `number` throws at the checked boundary ("expected number"). Undefined has a reserved NaN in f64 slots because it reads as NaN in arithmetic anyway; null reads as 0 (`null + 1 === 1`), so a reserved null NaN would need a test on every arithmetic use of a declared number. Native dyn keeps them apart: the null reference is undefined, the $dyn.null box is JS null.
+// @known-defect-expect(engine): run: exit:1 value from JavaScript does not match the expected union (f64 | undefinedT): got object
+// (engine: an index-signature read is `number | undefined` since upstream's model, so the page's null meets that union's exit, not the number slot's)
 // @known-defect-expect: run: exit:1 expected number
 // JavaScript's null reaching a slot declared `number`, from JSON and from untyped code: it is null, not undefined and
 // not NaN. `null + 1` is 1, typeof is "object", it stringifies as "null", and JSON writes it as null.

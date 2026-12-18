@@ -4,6 +4,7 @@
  * TYPED_REF capsules, records as ordinary dyn object copies, and host values as JSVAL nodes. The runtime half is
  * scr_dyn_native.c (and scr_dyn_native_symbol.c). */
 import { classRefTest, numberedClassOfKey } from "./class-capsules.js";
+import { llvmCommentText } from "./common.js";
 import { constructorTable } from "./constructor-table.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import type { LibCallExpr, LlValue, LlvmEmitterContext } from "./expr-context.js";
@@ -122,7 +123,7 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       B.condBr(kind, detail, done);
       B.startBlock(detail);
       // v.typed_ref.type_key; v.fn.class_obj.
-      B.line(`${at} = getelementptr inbounds i8, ptr ${value.name}, i64 ${instance ? host.abiOffset(40, 28) : host.abiOffset(56, 36)} ; ->v.${instance ? "typed_ref.type_key" : "fn.class_obj"}`);
+      B.line(`${at} = getelementptr inbounds i8, ptr ${value.name}, i64 ${instance ? host.abiOffset(40, 28) : host.abiOffset(56, 36)} ; ->v.${llvmCommentText(instance ? "typed_ref.type_key" : "fn.class_obj")}`);
       B.line(`${field} = load ptr, ptr ${at}`);
       if (instance) {
         // `object:` is the one type key starting with an o (ir.ts typeKey).

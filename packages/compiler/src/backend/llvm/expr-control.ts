@@ -65,17 +65,25 @@ function emitDynDestrCheck(host: LlvmEmitterContext, e: ExprOf<"dynDestrCheck">)
       // (same temp, same ownership); island values check in the engine
       // (a fresh +1 cell for the same value comes back).
   const v = host.emitExpr(e.value);
-  const first = e.firstProp !== undefined ? host.cstr(e.firstProp) : "null";
-      if (e.value.type.kind === "jsval") {
-        host.declare(`declare ptr @scr_jsval_destr_check(ptr, ptr, ptr)`);
-        const t = B.tmp();
-        B.line(
-          `${t} = call ptr @scr_jsval_destr_check(ptr ${v.name}, ptr ${host.cstr(e.spelling)}, ptr ${first})`,
-        );
-        const out = host.own({ name: t, type: e.type });
-        host.emitPendingCheck();
-        return out;
-      }
+  if (e.value.type.kind === "jsval") {
+    // The island's check takes the first key as C text.
+    const firstText = e.firstProp !== undefined ? host.cstr(e.firstProp) : "null";
+    host.declare(`declare ptr @scr_jsval_destr_check(ptr, ptr, ptr)`);
+    const t = B.tmp();
+    B.line(
+      `${t} = call ptr @scr_jsval_destr_check(ptr ${v.name}, ptr ${host.cstr(e.spelling)}, ptr ${firstText})`,
+    );
+    const out = host.own({ name: t, type: e.type });
+    host.emitPendingCheck();
+    return out;
+  }
+  // The first property is message TEXT: a quoted key may hold an embedded
+  // NUL (`{ "a\u0000b": x } = null`), which V8 prints verbatim, so the key
+  // travels as an immortal interned ScrStr — its length, not a terminator,
+  // bounds it. The source spelling is lowered source text and stays a C
+  // string.
+  const first = e.firstProp !== undefined ? host.internLiteral(e.firstProp) : "null";
+
   const helper = host.dyn.dynDestrCheckHelper();
   B.line(`call void @${helper}(ptr ${v.name}, ptr ${host.cstr(e.spelling)}, ptr ${first})`);
   host.emitPendingCheck();

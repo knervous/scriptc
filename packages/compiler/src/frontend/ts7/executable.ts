@@ -27,8 +27,21 @@ let resolvedExecutable: string | null = null;
 export function ts7Executable(): string {
   const named = process.env["SCRIPTC_TS7_EXECUTABLE"];
   if (named && named !== "tsgo") return named;
-  if (named !== "tsgo") resolvedExecutable ??= projectTscTs();
-  return resolvedExecutable || packagedTsgo();
+  // SCRIPTC_CHECKER=tsgo (checker-backend.ts) selects the packaged tsgo too.
+  const tsgo = named === "tsgo" || process.env["SCRIPTC_CHECKER"] === "tsgo";
+  if (!tsgo) resolvedExecutable ??= projectTscTs();
+  return (tsgo ? "" : resolvedExecutable) || packagedTsgo();
+}
+
+/** The backend ts7Executable() runs (checker-backend.ts's default): tsc-ts when
+ * a named executable or the project's own tsc-ts is the checker, else the
+ * packaged tsgo, so the two answers agree on one executable. */
+export function ts7ExecutableBackend(): "tsgo" | "tsc-ts" {
+  const named = process.env["SCRIPTC_TS7_EXECUTABLE"];
+  if (named && named !== "tsgo") return "tsc-ts";
+  if (named === "tsgo" || process.env["SCRIPTC_CHECKER"] === "tsgo") return "tsgo";
+  resolvedExecutable ??= projectTscTs();
+  return resolvedExecutable ? "tsc-ts" : "tsgo";
 }
 
 /** tsc-ts's platform executable, found as its own launcher finds it (bin/tsc-ts.js over bin/platforms.js), or "". */

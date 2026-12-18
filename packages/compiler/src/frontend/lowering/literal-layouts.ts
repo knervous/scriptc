@@ -14,7 +14,7 @@ export function layoutOfUses(lowerer: Lowerer, declaration: ts.VariableDeclarati
   let literal = declaration.initializer;
   while (literal && ts.isParenthesizedExpression(literal)) literal = literal.expression;
   const { name } = declaration, { checker } = lowerer;
-  if (!literal || !ts.isObjectLiteralExpression(literal) || literal.properties.length === 0 || declaration.type || !ts.isIdentifier(name)) return null;
+  if (!literal || !ts.isObjectLiteralExpression(literal) || literal.properties.nodes.length === 0 || declaration.type || !ts.isIdentifier(name)) return null;
   const own = lowerer.mapTypeOf(lowerer.typeOf(name)), symbol = checker.getSymbolAtLocation(name);
   if (own?.kind !== "record" || !symbol) return null;
   let scope: ts.Node = declaration, wanted: (IrType & { kind: "record" }) | null = null, several = false;

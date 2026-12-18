@@ -40,11 +40,14 @@ export function emitIntrinsicExpr(host: LlvmEmitterContext, e: ExprOf<"intrinsic
         return { name: "", type: e.type };
       }
       if (e.name === "module.await") {
-        // Internal ESM dependency wait: pending promises park the module
-        // fiber, while settled ones continue synchronously.
+        // Internal ESM dependency wait: pending promises suspend the module
+        // body, while settled ones continue synchronously with no hop. A
+        // fiber body parks its stack (scr_module_await); a coroutine body
+        // suspends itself (scr_coro_module_await_prepare) and observes the
+        // settled dependency without a hop.
         const p = host.emitExpr(e.args[0]!);
+        const coro = host.currentCoro;
         if (host.wasi) {
-          const coro = host.currentCoro;
           if (coro === null)
             throw new InternalCompilerError(
               "llvm emitter bug: module await outside wasm coroutine",
@@ -63,6 +66,21 @@ export function emitIntrinsicExpr(host: LlvmEmitterContext, e: ExprOf<"intrinsic
           B.startBlock(ready);
           host.declare(`declare void @scr_module_await(ptr)`);
           B.line(`call void @scr_module_await(ptr ${p.name})`);
+        } else if (coro !== null) {
+          host.declare(`declare zeroext i1 @scr_coro_module_await_prepare(ptr, ptr)`);
+          const needsSuspend = B.tmp();
+          const suspend = B.newLabel("ma.suspend");
+          const ready = B.newLabel("ma.ready");
+          B.line(
+            `${needsSuspend} = call zeroext i1 @scr_coro_module_await_prepare(ptr ${coro.self}, ptr ${p.name})`,
+          );
+          B.condBr(needsSuspend, suspend, ready);
+          B.startBlock(suspend);
+          host.emitCoroSuspendPrepared();
+          B.br(ready);
+          B.startBlock(ready);
+          host.declare(`declare void @scr_module_await_settled(ptr)`);
+          B.line(`call void @scr_module_await_settled(ptr ${p.name})`);
         } else {
           host.declare(`declare void @scr_module_await(ptr)`);
           B.line(`call void @scr_module_await(ptr ${p.name})`);
@@ -337,6 +355,10 @@ export function emitIntrinsicExpr(host: LlvmEmitterContext, e: ExprOf<"intrinsic
       const fn = consoleFn + (usesParts ? "_parts" : "");
       host.declare(`declare void @${fn}(${host.sizeType}, ptr)`);
       B.line(`call void @${fn}(${host.sizeType} ${args.length}, ptr %logargs)`);
+      // console.trace formats an Error stack, and a program's own
+      // Error.prepareStackTrace refuses that format (may-throw.ts seeds the
+      // same call), so the write can leave an exception pending.
+      if (e.name === "console.trace") host.emitPendingCheck();
       return { name: "", type: e.type };
     }
     default: {
@@ -494,7 +516,12 @@ export function emitSerializationExpr(
       // plain object or array. The helper itself for every other conversion.
       const adopting =
         e.shared === true
-          ? host.dyn.dynCheckAdoptingHelper(e.type, e.preserveRefs === true, sourceBorrowed)
+          ? host.dyn.dynCheckAdoptingHelper(
+              e.type,
+              e.preserveRefs === true,
+              sourceBorrowed,
+              e.keyIdentity === true,
+            )
           : helper;
       // A check of an analysis-proven fact (shape inference's overlay)
       // names its site, so a failure reports a compiler bug.
@@ -524,6 +551,28 @@ export function emitSerializationExpr(
         B.line(`store ptr null, ptr ${key}`);
         B.line(`${index} = getelementptr inbounds %ScrDynPath, ptr ${slot}, i64 0, i32 2`);
         B.line(`store ${host.sizeType} ${e.pathIndex}, ptr ${index}`);
+        path = slot;
+      } else if (
+        e.pathKey !== undefined ||
+        (e.value.kind === "dynKeyGet" && e.value.key.kind === "strLit")
+      ) {
+        // A check of a member read names that member: a value of the wrong
+        // type reports `$.<name>` instead of the bare `$`, which says
+        // nothing about the property the program read.
+        const keyText =
+          e.pathKey ??
+          (e.value.kind === "dynKeyGet" && e.value.key.kind === "strLit" ? e.value.key.value : "");
+        const slot = B.slot();
+        B.entryAllocas.push(`${slot} = alloca %ScrDynPath`);
+        const parent = B.tmp();
+        const key = B.tmp();
+        const index = B.tmp();
+        B.line(`${parent} = getelementptr inbounds %ScrDynPath, ptr ${slot}, i64 0, i32 0`);
+        B.line(`store ptr null, ptr ${parent}`);
+        B.line(`${key} = getelementptr inbounds %ScrDynPath, ptr ${slot}, i64 0, i32 1`);
+        B.line(`store ptr ${host.cstr(keyText)}, ptr ${key}`);
+        B.line(`${index} = getelementptr inbounds %ScrDynPath, ptr ${slot}, i64 0, i32 2`);
+        B.line(`store ${host.sizeType} 0, ptr ${index}`);
         path = slot;
       }
       const ty = host.llType(e.type);
@@ -1098,8 +1147,9 @@ export function emitAsyncExpr(
         }
       }
       if (host.coroAwait) host.emitCoroAwait(pr.name);
+      const unobserved = e.unobserved === true;
       if (e.type.kind === "void") {
-        const voidAwait = host.awaitResultFn("void");
+        const voidAwait = host.awaitResultFn("void", unobserved);
         host.declare(`declare void @${voidAwait}(ptr)`);
         B.line(`call void @${voidAwait}(ptr ${pr.name})`);
         host.emitPendingCheck();
@@ -1107,19 +1157,19 @@ export function emitAsyncExpr(
       }
       const t = B.tmp();
       if (e.type.kind === "f64") {
-        const f64Await = host.awaitResultFn("f64");
+        const f64Await = host.awaitResultFn("f64", unobserved);
         host.declare(`declare double @${f64Await}(ptr)`);
         B.line(`${t} = call double @${f64Await}(ptr ${pr.name})`);
       } else if (e.type.kind === "bool") {
-        const boolAwait = host.awaitResultFn("bool");
+        const boolAwait = host.awaitResultFn("bool", unobserved);
         host.declare(`declare zeroext i1 @${boolAwait}(ptr)`);
         B.line(`${t} = call zeroext i1 @${boolAwait}(ptr ${pr.name})`);
       } else if (e.type.kind === "string") {
-        const strAwait = host.awaitResultFn("str");
+        const strAwait = host.awaitResultFn("str", unobserved);
         host.declare(`declare ptr @${strAwait}(ptr)`);
         B.line(`${t} = call ptr @${strAwait}(ptr ${pr.name})`);
       } else {
-        const refAwait = host.awaitResultFn("ref");
+        const refAwait = host.awaitResultFn("ref", unobserved);
         host.declare(`declare ptr @${refAwait}(ptr)`);
         B.line(`${t} = call ptr @${refAwait}(ptr ${pr.name})`);
       }

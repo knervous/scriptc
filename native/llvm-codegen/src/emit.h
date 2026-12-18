@@ -57,6 +57,10 @@ struct EmitOptions {
   // A piece of a multi-program executable (the compiler's worker pieces): every symbol the module defines becomes
   // internal except these (its entry), so several pieces link into one executable. Empty: none is internalized.
   std::vector<std::string> PreserveSymbols;
+  // How the emitter's generated dynamic-dispatch helpers are optimized:
+  // "off" (the program's own level) or "light" (the O1 function
+  // simplification over the large ones, and nothing more).
+  std::string DispatchOpt = "off";
 };
 
 std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv);

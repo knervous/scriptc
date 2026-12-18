@@ -13,6 +13,7 @@ import { exactClassCapsules } from "../../frontend/browser-target.js";
 import { isDynTypedRefType, typeKey, type IrType } from "../../ir/ir.js";
 import { classMembershipIntervals, classPreLines, classStructSym, type LlClassMeta } from "./classes.js";
 import { BlockBuilder } from "./blocks.js";
+import { llvmCommentText } from "./common.js";
 import { DYN_KIND } from "./dyn.js";
 import { registerContentReplay } from "./emit-journal.js";
 import type { LlvmEmitterContext } from "./expr-context.js";
@@ -58,14 +59,14 @@ export function classRefTest(host: ClassHost, B: BlockBuilder, value: string, me
   const number = classRefNumber(B, value, exact);
   if (exact) {
     const same = B.tmp();
-    B.line(`${same} = icmp eq i32 ${number}, ${meta.pre + 1} ; ${meta.def.name}`);
+    B.line(`${same} = icmp eq i32 ${number}, ${meta.pre + 1} ; ${llvmCommentText(meta.def.name)}`);
     return same;
   }
   let result: string | null = null;
   for (const { pre, post } of classMembershipIntervals(host.classMeta, meta.def.name)) {
     const at = B.tmp(), inside = B.tmp();
     B.line(`${at} = sub i32 ${number}, ${pre + 1}`);
-    B.line(`${inside} = icmp ule i32 ${at}, ${post - pre} ; ${meta.def.name} or a subclass`);
+    B.line(`${inside} = icmp ule i32 ${at}, ${post - pre} ; ${llvmCommentText(meta.def.name)} or a subclass`);
     if (result === null) result = inside;
     else {
       const either = B.tmp();
@@ -114,7 +115,7 @@ export function classCapsuleBoxer(host: LlvmEmitterContext, t: IrType): string |
   B.line(`%box = load ptr, ptr %slot, !invariant.load !{}`);
   B.line(`%d = tail call ptr %box(ptr %v)`);
   B.terminate(`ret ptr %d`);
-  host.resolveThunkDefs.push(`define internal ptr @${sym}(ptr %v) ${FN_ATTRS} { ; box a ${meta.def.name} under its own class`, B.render(), `}`, ``);
+  host.resolveThunkDefs.push(`define internal ptr @${sym}(ptr %v) ${FN_ATTRS} { ; box a ${llvmCommentText(meta.def.name)} under its own class`, B.render(), `}`, ``);
   host.journal?.built();
   return `@${sym}`;
 }
@@ -128,7 +129,7 @@ export function owningBoxer(host: LlvmEmitterContext, t: IrType, boxer: string):
   host.resolveThunks.set(key, sym);
   host.journal?.allocated(sym, "classCapsuleOwningBoxer", [t]);
   host.resolveThunkDefs.push(
-    `define internal ptr @${sym}(ptr %v) noinline ${FN_ATTRS} { ; ${boxer.slice(1)}, then release`,
+    `define internal ptr @${sym}(ptr %v) noinline ${FN_ATTRS} { ; ${llvmCommentText(boxer.slice(1))}, then release`,
     `entry:`,
     `  %d = call ptr ${boxer}(ptr %v)`,
     `  call void ${releaseSym(host.shapeHost, t)}(ptr %v)`,
@@ -157,7 +158,7 @@ function exactBoxer(host: LlvmEmitterContext, meta: LlClassMeta): string {
   host.declare(`declare ptr @scr_dyn_new_class_ref(ptr, ptr, ptr, ptr, ${host.sizeType}, ptr, ptr, i32)`);
   host.resolveThunkDefs.push(
     // Every box of an instance calls this: seven arguments and a second call at each site would be 70 bytes more.
-    `define internal ptr @${sym}(ptr %v) noinline ${FN_ATTRS} { ; box exactly ${meta.def.name}`,
+    `define internal ptr @${sym}(ptr %v) noinline ${FN_ATTRS} { ; box exactly ${llvmCommentText(meta.def.name)}`,
     `entry:`,
     `  %d = call ptr @scr_dyn_new_class_ref(ptr %v, ptr ${rc.retain}, ptr ${rc.release}, ptr ${host.cstr(key)}, ${host.sizeType} ${Buffer.byteLength(key, "utf8")}, ptr @${adapter.snapshot}, ptr ${adapter.commit}, i32 ${mode})`,
     ...bindLiveArrayOps(host.shapeHost, adapter, "%d").map((line) => `  ${line}`),

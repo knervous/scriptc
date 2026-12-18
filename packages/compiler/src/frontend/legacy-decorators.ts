@@ -11,7 +11,10 @@
  * - A class's, method's, accessor's or property's own decorators are left as written, for the lowering to take or refuse
  *   as standard decorators.
  *
- * The removed text becomes spaces and the calls go on the line where the class ends, so every line keeps its number. */
+ * The removed text becomes spaces and the calls go on the line where the class ends, so every line keeps its number.
+ *
+ * Only on the WasmGC and browser lanes (withSyntaxRewritten): a native build leaves constructor parameter decorators to
+ * upstream's lowering (lower-classes.ts), which applies them in `__decorate` order and refuses what it cannot run. */
 import type * as ts from "./ts7/adapter.js";
 import { walkPreorder } from "./ts7/ast.js";
 import { SyntaxKind } from "./ts7/enums.js";
@@ -22,7 +25,7 @@ interface AnyNode { readonly kind: number; readonly pos: number; readonly end: n
 interface Edit { start: number; end: number; text: string }
 
 const blank = (text: string): string => text.replace(/[^\n\r]/g, " ");
-const decoratorsOf = (n: AnyNode): AnyNode[] => Array.from((n.modifiers ?? []) as Iterable<AnyNode>).filter((m) => m.kind === SyntaxKind.Decorator);
+const decoratorsOf = (n: AnyNode): AnyNode[] => Array.from((n.modifiers?.nodes ?? []) as Iterable<AnyNode>).filter((m) => m.kind === SyntaxKind.Decorator);
 
 /** The file's text with its legacy decorators rewritten, or null when it has none (or is not TypeScript). */
 export function rewriteLegacyDecorators(fileName: string, text: string, parse: Parse): string | null {
@@ -43,7 +46,7 @@ export function rewriteLegacyDecorators(fileName: string, text: string, parse: P
 }
 
 function rewriteClass(text: string, cls: AnyNode, edits: Edit[]): void {
-  const members = Array.from(cls.members as Iterable<AnyNode>);
+  const members = Array.from(cls.members.nodes as Iterable<AnyNode>);
   const name: string | undefined = cls.name?.getText();
   const inStaticBlock = cls.kind === SyntaxKind.ClassExpression || name === undefined;
   const self = inStaticBlock ? "this" : name!;
@@ -54,7 +57,7 @@ function rewriteClass(text: string, cls: AnyNode, edits: Edit[]): void {
   };
   for (const member of members) {
     if (member.kind !== SyntaxKind.Constructor) continue;
-    Array.from(member.parameters as Iterable<AnyNode>).forEach((p, index) => {
+    Array.from(member.parameters.nodes as Iterable<AnyNode>).forEach((p, index) => {
       for (const d of decoratorsOf(p)) calls.unshift(`${remove(d)}(${self}, undefined, ${index});`);
     });
   }

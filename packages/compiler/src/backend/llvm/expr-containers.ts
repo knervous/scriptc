@@ -20,7 +20,7 @@ import {
   vAdapters,
 } from "./shapes.js";
 import type { LlvmEmitterContext, LlValue } from "./expr-context.js";
-import { F64_INF, f64Lit, loadArrCount, sizeToDouble } from "./common.js";
+import { llvmCommentText, F64_INF, f64Lit, loadArrCount, sizeToDouble } from "./common.js";
 import { MUTATING_COLLECTION_METHODS } from "../publication.js";
 import { borrowsStringInputs, emitStringInputs } from "./string-lifetimes.js";
 import { emitCursorStrIntrinsic } from "./string-cursor-loops.js";
@@ -95,7 +95,7 @@ export function resolveThunkFor(host: LlvmEmitterContext, inner: IrType): string
     const v = vAdapters(host.shapeHost, inner);
     host.declare(`declare void @scr_resolve_ref_impl(ptr, ptr, ptr, ptr, ptr)`);
     host.resolveThunkDefs.push(
-      `define internal void @${sym}(ptr %self, ptr %v) ${FN_ATTRS} { ; resolve<${key}>`,
+      `define internal void @${sym}(ptr %self, ptr %v) ${FN_ATTRS} { ; resolve<${llvmCommentText(key)}>`,
       `entry:`,
       `  call void @scr_resolve_ref_impl(ptr %self, ptr %v, ptr ${v.retain}, ptr ${v.release}, ptr ${traceArg(host.shapeHost, inner)})`,
       `  ret void`,
@@ -547,12 +547,23 @@ export function emitStrIntrinsic(
         "ptr",
         true,
       );
-    case "padStart":
-    case "padEnd": {
+    case "padStart": {
       // A target past Node's maximum string length throws its catchable
-      // RangeError.
+      // RangeError, so the pending check must follow the inline emission in
+      // expression position too (as repeat and normalize do).
       const result = call(
-        method === "padStart" ? "scr_str_pad_start" : "scr_str_pad_end",
+        "scr_str_pad_start",
+        "ptr (ptr, double, ptr)",
+        `ptr ${r.name}, double ${args[0]!.name}, ptr ${args[1]!.name}`,
+        "ptr",
+        true,
+      );
+      host.emitPendingCheck();
+      return result;
+    }
+    case "padEnd": {
+      const result = call(
+        "scr_str_pad_end",
         "ptr (ptr, double, ptr)",
         `ptr ${r.name}, double ${args[0]!.name}, ptr ${args[1]!.name}`,
         "ptr",
@@ -674,6 +685,12 @@ export function emitArrIntrinsic(
   into?: { box: string; tag: string; payload: string },
 ): LlValue {
   const B = host.B;
+  // A split whose array is never built has no header to read: its length is
+  // the number of pieces the source holds.
+  if (e.method === "length" && e.receiver.kind === "varRef") {
+    const streamed = host.splitStreamLength(e.receiver.localId);
+    if (streamed !== null) return { name: streamed, type: e.type };
+  }
   // The length of an inline array field, read from the instance.
   if (e.method === "length" && e.receiver.kind === "fieldGet") {
     const tail = inlineFieldTail(host, e.receiver.className, e.receiver.field);
@@ -1053,6 +1070,10 @@ export function emitArrIntrinsic(
       host.declare(`declare ptr @${entry}(ptr, ptr)`);
       const t = B.tmp();
       B.line(`${t} = call ptr @${entry}(ptr ${r.name}, ptr ${sep.name})`);
+      // A join past Node's maximum string length throws its catchable
+      // RangeError and answers the empty sentinel: poll it here so compiled
+      // code enters the catch handler (repeat, pad and normalize do).
+      host.emitPendingCheck();
       return host.own({ name: t, type: e.type });
     }
     case "slice": {

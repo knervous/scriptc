@@ -52,7 +52,7 @@ const paramFromCallers: TypedMigrationRule = {
         else if (node.kind === SyntaxKind.VariableDeclaration && node.name?.kind === SyntaxKind.Identifier &&
           (node.initializer?.kind === SyntaxKind.ArrowFunction || node.initializer?.kind === SyntaxKind.FunctionExpression)) { decl = node; fn = node.initializer; }
         if (!decl || !fn) return undefined;
-        const params: readonly AnyNode[] = fn.parameters ?? [];
+        const params: readonly AnyNode[] = fn.parameters?.nodes ?? [];
         const open = params.map((p, k) => ({ p, k })).filter(({ p }) => p.name?.kind === SyntaxKind.Identifier && !p.initializer && !p.dotDotDotToken && !p.questionToken &&
           (!p.type || p.type.getText().trim() === "any"));
         if (open.length === 0) return undefined;
@@ -70,7 +70,7 @@ const paramFromCallers: TypedMigrationRule = {
           const texts = new Set<string>();
           let ok = true;
           for (const u of uses) {
-            const arg: AnyNode | undefined = u.call!.arguments?.[k];
+            const arg: AnyNode | undefined = u.call!.arguments?.nodes[k];
             if (!arg || arg.kind === SyntaxKind.SpreadElement) { ok = false; break; }
             const t = checker.getTypeAtLocation(arg);
             if (!t) { ok = false; break; }
@@ -131,7 +131,7 @@ const evolvingDeclaration: TypedMigrationRule = {
         const node = n as unknown as AnyNode;
         if (node.kind === SyntaxKind.VariableDeclaration && node.name?.kind === SyntaxKind.Identifier && !node.type &&
           node.parent?.parent?.kind === SyntaxKind.VariableStatement &&
-          (!node.initializer || (node.initializer.kind === SyntaxKind.ArrayLiteralExpression && !node.initializer.elements?.length))) decls.push(node);
+          (!node.initializer || (node.initializer.kind === SyntaxKind.ArrayLiteralExpression && !node.initializer.elements?.nodes.length))) decls.push(node);
         else if (node.kind === SyntaxKind.Identifier) {
           const sym = checker.getSymbolAtLocation(node);
           if (sym) refs.set(sym.id, [...(refs.get(sym.id) ?? []), node]);
@@ -153,7 +153,7 @@ const evolvingDeclaration: TypedMigrationRule = {
             add(printed(checker.getTypeAtLocation(r), decl));
           } else if (p?.kind === SyntaxKind.PropertyAccessExpression && same(p.expression, r)) {
             if ((p.name?.text === "push" || p.name?.text === "unshift") && p.parent?.kind === SyntaxKind.CallExpression && same(p.parent.expression, p))
-              for (const a of p.parent.arguments ?? []) add(a.kind === SyntaxKind.SpreadElement ? null : printed(checker.getTypeAtLocation(a), decl));
+              for (const a of p.parent.arguments?.nodes ?? []) add(a.kind === SyntaxKind.SpreadElement ? null : printed(checker.getTypeAtLocation(a), decl));
           } else if (p?.kind === SyntaxKind.ElementAccessExpression && same(p.expression, r)) {
             if (isAssign(p.parent, p)) add(p.parent!.operatorToken?.kind === SyntaxKind.EqualsToken ? printed(checker.getTypeAtLocation(p.parent!.right), decl) : null);
           } else if (isAssign(p, r)) ok = false; // reassigned

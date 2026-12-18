@@ -1615,13 +1615,15 @@ bool scr_dyn_function_instanceof(ScrDyn *value, ScrDyn *callee) {
   if (scr_ni_dyn_handle(callee)) return scr_ni_dyn_ops->instance_of(value, callee) == 1;
   int page = scr_dyn_jsval_instanceof(value, callee);
   if (page != -2) return page == 1;
+  /* @@hasInstance wins over the callable check: an object can define the
+   * hook without being callable. */
+  int hooked = scr_dyn_has_instance_hook(value, callee);
+  if (hooked >= 0) return hooked == 1;
   if (!scr_dyn_is_callable(callee)) {
     static const char message[] = "Right-hand side of 'instanceof' is not callable";
     scr_throw_error_msg(SCR_ERR_TYPE, message, sizeof message - 1);
     return false;
   }
-  int hooked = scr_dyn_has_instance_hook(value, callee);
-  if (hooked >= 0) return hooked == 1;
   ScrDyn *prototype = bc_get(callee, "prototype");
   if (!prototype) return false;
   bool found = false;

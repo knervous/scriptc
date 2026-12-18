@@ -1,5 +1,5 @@
-// @known-defect(native-any): an omitted optional field held untyped or as a page value (x?: any, unknown, object, AbortSignal) counts as present, so a spread or Object.assign replaces the default with undefined, and keys and `in` report it (native pages answer as Node does)
-// @known-defect-expect: stdout: undefined undefined undefined true undefined size,extra true
+// @known-defect(native-any): an omitted optional field held as a page value (signal?: AbortSignal) counts as present, so a spread replaces the default with undefined, and Object.assign and Object.keys report an omitted untyped field (extra?: any); since the front-end rebase the untyped (any, object) spreads and `in` answer as Node does (native pages answer as Node does)
+// @known-defect-expect: stdout: 4 1 undefined true undefined size,extra false
 // @native-any-only: the production recipe's lane
 interface Options { size?: number; extra?: any }
 interface Shape { size?: number; data?: object }

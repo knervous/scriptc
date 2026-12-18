@@ -65,6 +65,13 @@ export const pageBuffersStayPageEnabled = (): boolean => pageBuffersStayPage;
 let checkedJsdoc = false;
 export const setCheckedJsdoc = (on: boolean): void => { checkedJsdoc = on; };
 export const checkedJsdocEnabled = (): boolean => checkedJsdoc;
+/** experimentalJsxLowering (browser target): the checker reads a .tsx or .jsx file's JSX as tsc does (`jsx: "react-jsx"`
+ * with the project's jsxImportSource), so attributes take their contextual types and generic components their
+ * inferred type arguments, and the lowering turns each element into its page runtime's call (lowering/lower-jsx.ts),
+ * in place of the text rewrite into calls (jsx-rewrite.ts), whose `props: unknown` left every callback untyped. */
+let jsxLowering = false;
+export const setJsxLowering = (on: boolean): void => { jsxLowering = on; };
+export const jsxLoweringEnabled = (): boolean => jsxLowering;
 /** Opt-in browser/native TS any values use checked Wasm storage, including host references. */
 let nativeAny = false;
 export const setNativeAny = (on: boolean): void => { nativeAny = on; };
@@ -183,6 +190,14 @@ export const exactClassCapsules = (): boolean => nativePageWithoutEngine() && na
 let wasmgcLane = false;
 export const setWasmGcLane = (on: boolean): void => { wasmgcLane = on; };
 export const wasmGcLaneTarget = (): boolean => wasmgcLane || browser;
+/** The WasmGC emitter consumes this program's IR (a WasmGC lane, not a native page program on the LLVM lane): an
+ * upstream lowering whose IR that emitter has no case for stays off here. */
+export const wasmGcEmitterTarget = (): boolean => wasmGcLaneTarget() && !llvmLane;
+/** The brand test of a checked-dynamic class instance (`#x in value`, a method's receiver): dyn.typedRefBrandIs, which
+ * answers for an instance whatever prototype Object.setPrototypeOf gave it, or on the WasmGC emitter (which has no
+ * replaced-prototype table, so its dyn.typedRefIs already answers that way) dyn.typedRefIs, as before the rebase. */
+export const typedRefBrandIsFn = (): "dyn.typedRefIs" | "dyn.typedRefBrandIs" =>
+  wasmGcEmitterTarget() ? "dyn.typedRefIs" : "dyn.typedRefBrandIs";
 /** An untyped class instance's key is its own class: exactClassCapsules, and WasmGC page programs with native any, where the
  * value is the instance itself and dyn.typedRefIs tests its class exactly. A class table then tests one class per arm
  * (with every boxed ancestor's key in each arm, three/webgpu's 416 classes took 58 MB of arms). */
@@ -322,6 +337,9 @@ export function projectDeclarationRoots(configFile: string | null, read: (p: str
  * lane, which has no bundler, the compiler answers it the same way (lower-modules.ts), as it does `?url`. */
 export const isAssetSpecifier = (spec: string): boolean =>
   /^\.\.?\//.test(spec) && /\.(?:svg|png|jpe?g|gif|webp|avif|ico|bmp|mp3|wav|ogg|flac|aac|m4a|mp4|webm|woff2?|ttf|otf)$/i.test(spec);
+
+/** A stylesheet (`.css`, `.scss`, `.sass`, `.less`, `.styl`), which a page's bundler loads and a compiled program does not. */
+export const isStylesheetSpecifier = (spec: string): boolean => /\.(?:css|scss|sass|less|styl)$/i.test(spec);
 
 export const isBundlerSpecifier = (spec: string): boolean =>
   /\?[a-z]/i.test(spec) || (/^[a-z][a-z0-9+.-]*:/i.test(spec) && !spec.startsWith("node:")) || isHostModule(spec);

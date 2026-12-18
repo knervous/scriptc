@@ -1,4 +1,4 @@
-/* The ISLAND_SURFACE table (frontend/lowering/surfaces.ts) and the standard library
+/* The STDLIB_SURFACE table (frontend/lowering/surfaces.ts) and the standard library
  * types promise each other "every entry is declared surface": the table
  * decides what lowers to engine ops, the lib (plus the shipped scriptc.d.ts
  * divergence overrides) decides what typechecks. Nothing at runtime ties
@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import * as ts from "../../packages/compiler/src/frontend/ts7/adapter.js";
-import { ambientDtsPath, ir, ISLAND_SURFACE, overridesDtsPath, STATIC_MATH_PROPS, type IslandFnEntry } from "@scriptc/compiler";
+import { ambientDtsPath, ir, STDLIB_SURFACE, overridesDtsPath, STATIC_MATH_PROPS, type StdlibFnEntry } from "@scriptc/compiler";
 import { loadProgram } from "../../packages/compiler/src/frontend/program-node.js";
 
 function placeholder(t: ir.IrType): string {
@@ -47,24 +47,24 @@ function resultText(t: ir.IrType): string {
 interface Probe {
   what: string;
   callee: string;
-  entry: IslandFnEntry;
+  entry: StdlibFnEntry;
 }
 
 const probes: Probe[] = [
-  ...Object.entries(ISLAND_SURFACE.math.fns).map(([name, entry]) => ({
+  ...Object.entries(STDLIB_SURFACE.math.fns).map(([name, entry]) => ({
     what: `Math.${name}`, callee: `Math.${name}`, entry: entry!,
   })),
-  ...Object.entries(ISLAND_SURFACE.number).map(([name, entry]) => ({
+  ...Object.entries(STDLIB_SURFACE.number).map(([name, entry]) => ({
     what: `number.${name}`, callee: `__num.${name}`, entry: entry!,
   })),
-  ...Object.entries(ISLAND_SURFACE.string).map(([name, entry]) => ({
+  ...Object.entries(STDLIB_SURFACE.string).map(([name, entry]) => ({
     what: `string.${name}`, callee: `__str.${name}`, entry: entry!,
   })),
-  ...Object.entries(ISLAND_SURFACE.globals).map(([name, entry]) => ({
+  ...Object.entries(STDLIB_SURFACE.globals).map(([name, entry]) => ({
     what: name, callee: name, entry: entry!,
   })),
 ];
-const propProbes = Object.entries(ISLAND_SURFACE.math.props).map(([name, propType]) => ({
+const propProbes = Object.entries(STDLIB_SURFACE.math.props).map(([name, propType]) => ({
   what: `Math.${name}`,
   expr: `Math.${name}`,
   type: propType!,
@@ -105,9 +105,9 @@ const probeErrors = ts
   .filter((d) => d.fileName === sf.fileName && d.category === ts.DiagnosticCategory.Error);
 
 const decls = new Map<string, ts.VariableDeclaration>();
-for (const stmt of sf.statements) {
+for (const stmt of sf.statements.nodes) {
   if (!ts.isVariableStatement(stmt)) continue;
-  const decl = stmt.declarationList.declarations[0]!;
+  const decl = stmt.declarationList.declarations.nodes[0]!;
   if (ts.isIdentifier(decl.name)) decls.set(decl.name.text, decl);
 }
 
@@ -137,7 +137,7 @@ function isStdlibDeclared(symbol: ts.Symbol | undefined): boolean {
   });
 }
 
-describe("every ISLAND_SURFACE entry is declared standard-library surface", () => {
+describe("every STDLIB_SURFACE entry is declared standard-library surface", () => {
   test("the probe program typechecks (every entry's call form is declared)", () => {
     const rendered = probeErrors.map(
       (d) =>
@@ -179,7 +179,7 @@ describe("every ISLAND_SURFACE entry is declared standard-library surface", () =
 
 describe("static Math properties", () => {
   test("the standard constants are declared in the static table", () => {
-    expect(Object.keys(ISLAND_SURFACE.math.props)).not.toEqual(expect.arrayContaining(Object.keys(STATIC_MATH_PROPS)));
+    expect(Object.keys(STDLIB_SURFACE.math.props)).not.toEqual(expect.arrayContaining(Object.keys(STATIC_MATH_PROPS)));
     expect(STATIC_MATH_PROPS).toEqual({
       E: 2.718281828459045,
       LN10: 2.302585092994046,

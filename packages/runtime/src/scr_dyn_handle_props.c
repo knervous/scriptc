@@ -162,7 +162,8 @@ static SCR_TL void (*hp_protos_disposed)(void *handle);
 static void hp_handle_disposed(void *handle) {
   for (size_t i = hp_capacity ? hp_bucket(handle) : 0; hp_capacity && hp_slots[i].ptr; i = (i + 1) & (hp_capacity - 1)) {
     if (hp_slots[i].ptr != handle) continue;
-    if (hp_fetch_tag(hp_slots[i].tag)) break;
+    /* An adopted table's handle reports its free through the released hook. */
+    if (!hp_slots[i].owns_props) break;
     ScrDyn *props = hp_slots[i].props;
     bool owns = hp_slots[i].owns_props;
     hp_remove_at(i);
@@ -251,7 +252,7 @@ static ScrDyn *hp_method_value(void *h, const char *key, size_t key_len) {
 #define HP_TAGS(X) \
   X(DATE) X(REGEXP) X(MAP) X(SET) X(WEAK_MAP) X(WEAK_SET) \
   X(ARRAY_BUFFER) X(SHARED_ARRAY_BUFFER) X(FINALIZATION_REGISTRY) X(WEAK_REF) \
-  X(FETCH_REQUEST) X(FETCH_RESPONSE) X(FETCH_HEADERS)
+  X(FETCH_REQUEST) X(FETCH_RESPONSE) X(FETCH_HEADERS) X(X509_CERT)
 
 static bool hp_accepts(ScrDynHandleTag tag) {
   switch (tag) {
@@ -431,16 +432,20 @@ static ScrDyn *hp_props_of_box(const ScrDyn *handle) {
   size_t i = hp_bucket(h);
   while (hp_slots[i].ptr) i = (i + 1) & (hp_capacity - 1);
   props = scr_dyn_new_obj_null_proto();
+  /* A class whose native object adopts and traces the table (ScrDynHandleOps
+   * .adopt_props: the fetch classes and the X509 certificate) holds it
+   * itself, and reports its free through the released hook. No slot retains
+   * its handle (this fork): every other handle's free reaches
+   * hp_handle_disposed through scr_json.c's dispose observers. */
+  const ScrDynHandleOps *ops = hp_orig[tag];
+  bool adopts = ops != NULL && ops->adopt_props != NULL;
   hp_slots[i].ptr = h;
   hp_slots[i].tag = tag;
   hp_slots[i].props = props;
-  /* The fetch unit's native object holds and traces the table, so a
-   * property that refers back to its handle is an edge the cycle collector
-   * can follow. Otherwise the slot owns it. */
-  hp_slots[i].owns_props = !(hp_fetch_tag(tag) && hp_orig[tag]->adopt_props);
-  if (!hp_slots[i].owns_props) hp_orig[tag]->adopt_props(h, props);
+  hp_slots[i].owns_props = !adopts;
+  if (adopts) ops->adopt_props(h, props);
   hp_count++;
-  if (!hp_fetch_tag(tag)) scr_dyn_handle_slot_observe(h, hp_handle_disposed);
+  if (!adopts) scr_dyn_handle_slot_observe(h, hp_handle_disposed);
   return props;
 }
 
@@ -519,6 +524,7 @@ static bool hp_denied_member(const char *name, size_t len, ScrDynHandleTag tag) 
     SCR_DYN_HANDLE_NAME("__defineGetter__"), SCR_DYN_HANDLE_NAME("__defineSetter__"),
     SCR_DYN_HANDLE_NAME("__lookupGetter__"), SCR_DYN_HANDLE_NAME("__lookupSetter__"),
   };
+  if (tag == SCR_DYNH_X509_CERT && len == 6 && memcmp("toJSON", name, 6) == 0) return false;
   for (size_t i = 0; i < sizeof denied / sizeof *denied; i++)
     if (denied[i].len == len && memcmp(denied[i].name, name, len) == 0) return true;
   /* ToPrimitive reaches the table only where the coercion calls the tag's
@@ -526,7 +532,7 @@ static bool hp_denied_member(const char *name, size_t len, ScrDynHandleTag tag) 
    * (toString, toLocaleString). Every other class keeps the refusal. */
   bool string_hint = (len == 8 && memcmp("toString", name, 8) == 0) ||
                      (len == 14 && memcmp("toLocaleString", name, 14) == 0);
-  if (string_hint) return tag != SCR_DYNH_DATE && tag != SCR_DYNH_REGEXP;
+  if (string_hint) return tag != SCR_DYNH_DATE && tag != SCR_DYNH_REGEXP && tag != SCR_DYNH_X509_CERT;
   if (len == 7 && memcmp("valueOf", name, 7) == 0) return tag != SCR_DYNH_DATE;
   /* Set and Map composition methods read the argument's has and keys
    * (GetSetRecord reads both, and iterates the keys it got), and
@@ -549,6 +555,9 @@ static bool hp_granted(ScrDynHandleTag tag, const ScrStr *key) {
   /* A fetch handle's writes are untyped JavaScript's, so every name its
    * class declares is open without a grant. */
   if (hp_members_open[tag] || hp_fetch_tag(tag)) return true;
+  /* The certificate's fields are prototype getters Node lets any code
+   * read, and its dynamic handle answers them from its accessor table. */
+  if (tag == SCR_DYNH_X509_CERT) return true;
   for (size_t i = 0; i < hp_grant_n; i++)
     if (hp_grants[i].tag == tag && strlen(hp_grants[i].name) == key->len &&
         memcmp(hp_grants[i].name, key->data, key->len) == 0)
@@ -933,8 +942,17 @@ static bool hp_integrity(ScrDyn *handle, int op, ScrDyn **out_value, bool *out_b
   return true;
 }
 
+/* The class's member read for `handle`, skipping its own-property table:
+ * the original ops the table wrapper forwards to. */
+static ScrDyn *hp_class_get(const ScrDyn *handle, const char *key, size_t key_len) {
+  ScrDynHandleTag tag = handle->v.handle.tag;
+  const ScrDynHandleOps *orig = hp_wrapped[tag] ? hp_orig[tag] : hp_current_ops(tag);
+  return orig->get ? orig->get(handle->v.handle.ptr, key, key_len) : NULL;
+}
+
 static const ScrDynHandlePropsHooks hp_hooks = {
-  .table = hp_table_of, .install = hp_install, .write_table = hp_write_table,
+  .table = hp_table_of, .install = hp_install, .class_get = hp_class_get,
+  .write_table = hp_write_table,
   .in = hp_in, .has_own = hp_has_own, .delete_key = hp_delete_key,
   .own_descriptor = hp_own_descriptor, .define = hp_define, .own_names = hp_own_names,
   .objwalk = hp_objwalk, .for_in_keys = hp_for_in_keys, .integrity = hp_integrity,
@@ -1085,6 +1103,22 @@ ScrDyn *scr_dyn_define_props_hp(ScrDyn *target, ScrDyn *descs) {
   return ok ? scr_dyn_retain(target) : NULL;
 }
 
+/* The `then` of the thenable `scr_dyn_promise_resolve_hp` adopts: it calls
+ * the child's own `then` with the child as `this`, the call Node's
+ * thenable adoption makes. Function.prototype.bind made it a bound
+ * function, whose name and length reads Node never performs on this path;
+ * a throwing accessor there could also leave bind with no function. */
+static ScrDyn *hp_child_then_call(ScrClosure *closure, ScrDyn *const *args, size_t argc) {
+  ScrDyn *then = scr_box_get_ref(closure->caps[0]);     /* +1 */
+  ScrDyn *receiver = scr_box_get_ref(closure->caps[1]); /* +1 */
+  scr_dyn_this_push_dyn(receiver);
+  ScrDyn *result = scr_dyn_call(then, args, argc, "then");
+  scr_dyn_this_pop();
+  scr_dyn_release(receiver);
+  scr_dyn_release(then);
+  return result;
+}
+
 /* PromiseResolve for `await`: a child with a callable `then` property is a
  * thenable, adopted through an object whose `then` calls it with the child
  * as `this`. */
@@ -1093,11 +1127,24 @@ ScrPromise *scr_dyn_promise_resolve_hp(ScrDyn *value, ScrDyn *reader) {
     ScrDyn *props = hp_find(value->v.handle.ptr);
     if (hp_has(props, "then", 4)) {
       ScrDyn *then = scr_dyn_obj_read(props, "then", 4);
-      if (!then) return scr_dyn_promise_resolve(value, reader);
+      if (!then) {
+        if (scr_exc_pending()) {
+          /* A `then` accessor threw: Node rejects the resolving promise. */
+          ScrPromise *rejected = scr_promise_new();
+          scr_promise_reject_pending(rejected);
+          return rejected;
+        }
+        return scr_dyn_promise_resolve(value, reader);
+      }
       if (then->kind == SCR_DYN_FUNC) {
-        ScrDyn *bound = scr_dyn_bind(then, &value, 1);
+        ScrClosure *adapter = scr_closure_new(NULL, 2);
+        adapter->caps[0] = scr_box_new_obj(scr_dyn_retain_v, scr_dyn_release_v, scr_dyn_trace_v);
+        adapter->caps[1] = scr_box_new_obj(scr_dyn_retain_v, scr_dyn_release_v, scr_dyn_trace_v);
+        scr_box_set_ref(adapter->caps[0], scr_dyn_retain(then));
+        scr_box_set_ref(adapter->caps[1], scr_dyn_retain(value));
+        ScrDyn *call = scr_dyn_new_func(adapter, &hp_child_then_call, 1, "%childThen", "then");
         ScrDyn *thenable = scr_dyn_new_obj();
-        scr_dyn_obj_set(thenable, "then", 4, bound);
+        scr_dyn_obj_set(thenable, "then", 4, call); /* moves the +1 */
         ScrPromise *promise = scr_dyn_promise_resolve(thenable, reader);
         scr_dyn_release(thenable);
         scr_dyn_release(then);
@@ -1561,3 +1608,9 @@ const ScrDynHandlePropsHooks *scr_dyn_handle_props_protos(void) {
   scr_dyn_handle_props_hooks = &hpp_hooks;
   return &hpp_hooks;
 }
+
+#if defined(SCR_HANDLE_PROPS_TEST)
+/* Test-only: run the thread-exit cleanup now, as a thread's exit does, so a
+ * test can check what it releases while the handle is still held. */
+void scr_dyn_handle_props_cleanup_for_test(void) { hp_cleanup(); }
+#endif

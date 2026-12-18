@@ -1,4 +1,3 @@
-// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "./ts7/adapter.js";
 
 /** An element of a heritage clause. TypeScript 7.0 parses every element as
@@ -25,9 +24,9 @@ export function isHeritageElement(node: ts.Node): node is HeritageElement {
 export function extendsElementOf(
   decl: ts.ClassLikeDeclaration,
 ): ts.ExpressionWithTypeArguments | undefined {
-  const element = decl.heritageClauses?.find(
+  const element = decl.heritageClauses?.nodes.find(
     (clause) => clause.token === ts.SyntaxKind.ExtendsKeyword,
-  )?.types?.[0];
+  )?.types?.nodes[0];
   return element !== undefined && ts.isExpressionWithTypeArguments(element) ? element : undefined;
 }
 

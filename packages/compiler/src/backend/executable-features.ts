@@ -6,6 +6,7 @@ import {
   moduleEmbedsBuiltin,
   moduleEmbedsCompressedNpm,
   moduleRuntimeFeatures,
+  type RuntimeFeatures,
 } from "../ir/runtime-features.js";
 import { hasForeignFfiCallback } from "./ffi-callbacks.js";
 import type { NativeLinkFeatures } from "./native-link-info.js";
@@ -30,19 +31,38 @@ export function executableLinkFeatures(
   dynamic: boolean,
   largePages = false,
   debugSources = false,
+  coff = false,
+  /** The module's runtime features when the caller already computed them
+   * (the LLVM emitter does, in its one walk of the module). */
+  knownRuntimeFeatures?: RuntimeFeatures,
 ): NativeLinkFeatures {
-  const features = moduleRuntimeFeatures(mod);
+  const features = knownRuntimeFeatures ?? moduleRuntimeFeatures(mod);
   // A Node island can hand its own AbortSignal to any native receiver of one,
   // and a native signal then stands for it (scr_node_island_abort.c); a
   // FileHandle web stream reaches the stream machinery's signals too.
+  // A message's `signal` is the only dynamic handle member whose dispatch
+  // reaches the abort unit, and only node:http has one: the dynamic-read
+  // facts select it only in a program that uses http.
+  // The request body's Readable bridge (the SCR_HTTP_BODY_ITER build of
+  // scr_http.c) is only linked when the program reaches an IncomingMessage's
+  // Symbol.asyncIterator through a typed for-await over the message
+  // (http.reqBodyStream). Nothing else reaches it: the checked-dynamic tier
+  // answers no message's Symbol.asyncIterator, so a dynamic for-await or a
+  // dynamic member read links no bridge.
+  const httpBodyIter = features.httpBodyIter;
+  // assert.ifError reaches the inspect unit's scr_insp_dyn through a pointer
+  // the unit installs in this build only; without a call the dyn renderer
+  // and the whole dyn tier drop out of a program that only logs records.
+  const assertIfErrorDyn = features.assertIfErrorDyn;
   const abortSignal =
     features.abortSignal ||
-    features.httpSignal ||
+    (features.httpSignal && features.http) ||
+    (features.dynSignalKey && features.http) ||
     features.fsWebStream ||
     (features.nodeIsland && features.eventTarget);
   // A feature that calls into another feature's units links those too
   // (LINK_FEATURE_REQUIREMENTS), whichever fact selected it.
-  return withRequiredLinkFeatures({
+  const linked = withRequiredLinkFeatures({
     ...(mod.workers ? { workers: true } : {}),
     dynamic,
     ...(largePages ? { largePages: true } : {}),
@@ -68,6 +88,7 @@ export function executableLinkFeatures(
     ...(features.fsFlags ? { fsFlags: true } : {}),
     ...(features.fsExistsValue ? { fsExistsValue: true } : {}),
     ...(features.moduleCompileCache ? { moduleCompileCache: true } : {}),
+    ...(features.sourceMap ? { sourceMap: true } : {}),
     ...(features.fnMemberProps ? { fnMemberProps: true } : {}),
     ...(features.fsBytesWrites ? { fsBytesWrites: true } : {}),
     ...(features.strdecDyn ? { strdecDyn: true } : {}),
@@ -77,10 +98,13 @@ export function executableLinkFeatures(
     ...(features.ttyColors ? { ttyColors: true } : {}),
     ...(features.consoleOptions ? { consoleOptions: true } : {}),
     ...(features.streamPipeEvents ? { streamPipeEvents: true } : {}),
+    ...(httpBodyIter ? { httpBodyIter: true } : {}),
+    ...(assertIfErrorDyn ? { assertIfErrorDyn: true } : {}),
     ...(features.fsStreamSignal ? { fsStreamSignal: true } : {}),
     ...(features.nodeIsland ? { nodeIsland: true } : {}),
     ...(features.moduleNamespace ? { moduleNamespace: true } : {}),
     ...(features.moduleNamespaceDyn ? { moduleNamespaceDyn: true } : {}),
+    ...(features.moduleClass ? { moduleClass: true } : {}),
     ...(features.primitiveWrapper ? { primitiveWrapper: true } : {}),
     ...(features.iteratorProto ? { iteratorProto: true } : {}),
     zlib: features.zlib || moduleEmbedsCompressedNpm(mod),
@@ -88,7 +112,7 @@ export function executableLinkFeatures(
     ...(features.zstd ? { zstd: true } : {}),
     assert: features.assert,
     inspect: features.inspect,
-    dynInvoke: features.dynInvoke || features.fsWebStream,
+    dynInvoke: features.dynInvoke || features.fsWebStream || features.fsOpenAsBlob,
     dc: features.dc,
     dynAsync: features.dynAsync,
     ...(features.promiseGeneric ? { promiseGeneric: true } : {}),
@@ -114,6 +138,9 @@ export function executableLinkFeatures(
     ...(features.classTestPrototype ? { classTestPrototype: true } : {}),
     ...(features.recordSourceDelete ? { recordSourceDelete: true } : {}),
     ...(features.recordViewFrozen ? { recordViewFrozen: true } : {}),
+    ...(features.rejectionEvents || features.processEvents || features.nodeIsland
+      ? { rejectionEvents: true }
+      : {}),
     ...(features.genBind ? { genBind: true } : {}),
     ...(features.genReceiver ? { genReceiver: true } : {}),
     ...(features.recordSourceGet ? { recordSourceGet: true } : {}),
@@ -124,6 +151,7 @@ export function executableLinkFeatures(
     ...(features.sqlite ? { sqlite: true } : {}),
     ...(features.webStreams || features.fsWebStream ? { webStreams: true } : {}),
     ...(features.fsWebStream ? { fsWebStream: true } : {}),
+    ...(features.fsUtf8Stream ? { fsUtf8Stream: true } : {}),
     ...(features.webBodies ? { webBodies: true } : {}),
     ...(abortSignal ? { abortSignal: true } : {}),
     ...(features.utilTiming ? { utilTiming: true } : {}),
@@ -153,8 +181,9 @@ export function executableLinkFeatures(
       features.fsWebStream ||
       features.inspectFunctionValue === true ||
       features.utilPromisify === true,
+    ...(features.fsOpenAsBlob ? { fsOpenAsBlob: true } : {}),
     bigint: features.bigint,
-    ...(features.bigstats ? { bigstats: true } : {}),
+    ...(features.bigstats || features.fsOpenAsBlob ? { bigstats: true } : {}),
     searchParams: features.searchParams,
     qs: features.qs,
     utilPromisify: features.utilPromisify,
@@ -185,9 +214,42 @@ export function executableLinkFeatures(
     mlkem: features.mlkem,
     pki: features.pki,
     ed25519: features.ed25519,
-    x509: features.x509,
+    // A TLS socket builds its peer-certificate object for tls.connect's
+    // checkServerIdentity, so the x509 units ride the TLS feature.
+    x509: features.x509 || features.tls,
     webcrypto: features.webcrypto,
     perfLoop: features.perfLoop,
+    ...(features.urlPattern ? { urlPattern: true } : {}),
+    ...(features.webSocket ? { webSocket: true } : {}),
     ...(features.icu ? { intl: true } : {}),
   });
+  // COFF keeps scr_event_target.c's scr_dyn_invoke reference from the
+  // retained events-helper functions (their COMDATs survive /OPT:REF), so a
+  // Windows program that links the event-target unit links the dyn-invoke
+  // unit too. ELF and Mach-O drop the unreachable caller and keep the
+  // pay-for-use floor. dynInvoke requires no other unit.
+  if (coff && linked.eventTarget) linked.dynInvoke = true;
+  // COFF also keeps scr_async_dyn.c's process-listener introspection
+  // functions (process.listenerCount, process.listeners and
+  // process.removeAllListeners), which call the process event registries in
+  // scr_events.c. A program that links that unit for any other reason
+  // (util.parseArgs's dynamic values select the dyn-invoke unit, a held
+  // http2 session type the async unit) keeps those functions on Windows, so
+  // the events unit must link too. ELF and Mach-O drop the unreachable
+  // callers and keep the pay-for-use floor. Every program that reaches the
+  // functions selects the events unit with them (the PROCESS_EVENT lib fns).
+  // The condition is scr_async_dyn.c's predicate in runtime-pack-matrix.mjs.
+  if (
+    coff &&
+    (linked.dynAsync === true ||
+      linked.dynInvoke === true ||
+      linked.dc === true ||
+      linked.fileHandle === true ||
+      linked.fetch === true ||
+      linked.nodeIsland === true ||
+      linked.nodeTest === true ||
+      linked.dnsResolve === true)
+  )
+    linked.events = true;
+  return linked;
 }

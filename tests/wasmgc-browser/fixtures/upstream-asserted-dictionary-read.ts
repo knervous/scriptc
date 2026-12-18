@@ -1,5 +1,5 @@
-// @known-defect(engine,native,native-any): two defects remain in this program: a non-null assertion on a `number | null` cell that holds null traps (dictionary-null-cell-assertion), and in the native lanes a write through the cast lands on a copy (dictionary-cast-write-identity); unary + and JSON.stringify of a missing key now answer as Node does (number-slot-undefined-tonumber)
-// @known-defect-expect: run: exit:1 null is not representable in the target union
+// @known-defect(native,native-any): in the native lanes a write through the cast lands on a copy (dictionary-cast-write-identity); a non-null assertion on a `number | null` cell that holds null now reads null as Node does (dictionary-null-cell-assertion, fixed by the front-end rebase), and unary + and JSON.stringify of a missing key answer as Node does (number-slot-undefined-tonumber)
+// @known-defect-expect: stdout: write 10
 // From upstream scriptc's corpus (commit 1fad31ec8), where it pins the fixed behavior.
 // A non-null asserted read of a checked-dynamic dictionary keeps its runtime
 // value: a present key reads its number, and a missing key is undefined, so

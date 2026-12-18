@@ -65,13 +65,7 @@ import {
 } from "../backend/cycle-analysis.js";
 import { SourceLocations } from "../backend/source-locations.js";
 import { Int32ElementContracts } from "./int32-elements.js";
-import {
-  contractLocKey,
-  isIntegerMarker,
-  type ContractAnnotations,
-  type ContractNote,
-  type IntegerMarker,
-} from "../frontend/contract-types.js";
+import { contractLocKey, type ContractAnnotations, type ContractNote, isIntegerMarker, type IntegerMarker } from "../frontend/contract-types.js";
 import { intrinsicMemberName, intrinsicModule, isIntrinsicMember } from "../ir/intrinsic-libraries.js";
 import { planInlineArrays } from "../ir/inline-arrays.js";
 import { checkInlineArraySources } from "../ir/inline-array-sources.js";
@@ -958,6 +952,7 @@ const DESCRIBE: Readonly<Record<IntegerMarker, string>> = {
 };
 /** Kinds whose every value is an int32: the backends' int32 slot facts. */
 const INT32_KINDS: ReadonlySet<IntegerMarker> = new Set(["Int8", "Uint8", "Int16", "Uint16", "Int32"]);
+
 const within = (r: IntegerRange | null | undefined, k: NumberKind): boolean =>
   r !== null && r !== undefined && r.min >= NUMBER_RANGES[k].min && r.max <= NUMBER_RANGES[k].max;
 
@@ -1198,7 +1193,7 @@ class IntegerContracts {
         else if (dynamic.has(family))
           this.refuse(
             note,
-            "instances of the class reach dynamic code (any or unknown casts) where a store to the field is not checked",
+            "instances of the class reach dynamic code (any, unknown casts, islands) where a store to the field is not checked",
             `keep instances of this class out of any-typed values, or remove ${note.marker}`,
           );
       }
@@ -2324,7 +2319,7 @@ class ImmutableContracts {
           if (PASS_THROUGH.has(e.kind) || OBSERVE.has(e.kind)) return;
           if (e.kind === "fieldGet" || e.kind === "recordGet" || e.kind === "arrayGet") return;
           // Any other parent: a derived child goes somewhere this pass does
-          // not follow (dynamic conversions, runtime helpers).
+          // not follow (dynamic conversions, islands, runtime helpers).
           everyExprChild(
             e,
             (child) => {
@@ -2591,6 +2586,10 @@ function describeSink(e: IrExpr): string {
     case "dynObjLit":
     case "dynArrLit":
       return "dynamic (any or unknown) code";
+    case "jsOp":
+    case "jsMarshal":
+    case "jsExit":
+      return "the JavaScript island";
     case "intrinsic":
       return `the runtime (${e.name})`;
     default:

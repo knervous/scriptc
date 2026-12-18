@@ -2,11 +2,12 @@
 import { llvmLaneTarget, nativeAnyEnabled } from "../../frontend/browser-target.js";
 import { UNDEF_NAN } from "./expr-bytes.js";
 import { arrayClassDescriptor } from "./classes.js";
+import { llvmCommentText } from "./common.js";
 import { mangleRecordNew } from "../mangle.js";
 import { emitBigIntWrap } from "./bigint-wrap.js";
 import { FORK_LIB_CALL_DYN_RESULTS, padForkLibCall, widenedForkLibCallResult } from "../../ir/fork-lib-calls.js";
 import { libFnSignatures } from "../../ir/builtin-signatures.js";
-import { emitDynNumberOperator } from "./dyn-numbers.js";
+import { emitDynNumberOperator, emitNumberLocalWord } from "./dyn-numbers.js";
 import { emitBorrowedInput, emitBorrowedInputs } from "./borrowed-inputs.js";
 import { borrowsIteratorInputs, borrowsJsonInputs } from "./checked-value-lifetimes.js";
 import { emitTlsLibCall } from "./lib-tls.js";
@@ -383,6 +384,45 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     B.line(`${out} = call ptr @scr_promise_payload_ref(ptr ${promise.name}) ; +1`);
     return host.own({ name: out, type: e.type });
   }
+  if (e.fn === "record.sourceView") {
+    // The record's kept own-key source as a checked-dynamic object (+1), or
+    // the dyn undefined value when it kept none. A module that keeps no
+    // sources folds the read to undefined through the same gate as
+    // record.sourceHas.
+    const record = host.emitReadReceiver(e.args[0]!);
+    host.dyn.keepsRecordSources = true;
+    host.declare(`declare ptr @scr_record_source_view(ptr)`);
+    host.declare(`declare ptr @scr_dyn_undefined()`);
+    host.declare(`declare ptr @scr_dyn_retain_v(ptr)`);
+    const slot = B.slot();
+    B.entryAllocas.push(`${slot} = alloca ptr`);
+    const und = B.tmp(),
+      undOwned = B.tmp();
+    B.line(`${und} = call ptr @scr_dyn_undefined()`);
+    B.line(`${undOwned} = call ptr @scr_dyn_retain_v(ptr ${und})`);
+    B.line(`store ptr ${undOwned}, ptr ${slot}`);
+    const gate = B.tmp(),
+      join = B.newLabel("rsrcv.done"),
+      probe = B.newLabel("rsrcv.probe"),
+      keep = B.newLabel("rsrcv.keep");
+    B.line(`${gate} = load i1, ptr ${host.shapeHost.recordSourcesGate ?? RECORD_SOURCES_GATE}`);
+    B.condBr(gate, probe, join);
+    B.startBlock(probe);
+    const view = B.tmp(),
+      notNull = B.tmp();
+    B.line(`${view} = call ptr @scr_record_source_view(ptr ${record.name})`);
+    B.line(`${notNull} = icmp ne ptr ${view}, null`);
+    B.condBr(notNull, keep, join);
+    B.startBlock(keep);
+    const owned = B.tmp();
+    B.line(`${owned} = call ptr @scr_dyn_retain_v(ptr ${view})`);
+    B.line(`store ptr ${owned}, ptr ${slot}`);
+    B.br(join);
+    B.startBlock(join);
+    const out = B.tmp();
+    B.line(`${out} = load ptr, ptr ${slot}`);
+    return host.own({ name: out, type: e.type });
+  }
   if (e.fn === "record.sourceHas") {
     // A module whose conversions keep no record sources has none to find:
     // the gate constant folds the test, and the source-reading branches
@@ -514,6 +554,21 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
     B.line(
       `call void @scr_closure_adopt_identity(ptr ${adapter.name}, ptr ${root.name}, i32 ${length.value})`,
     );
+    return { name: "", type: e.type };
+  }
+  if (e.fn === "promise.identityEqual") {
+    const a = host.emitReadReceiver(e.args[0]!);
+    const b = host.emitReadReceiver(e.args[1]!);
+    host.declare(`declare zeroext i1 @scr_promise_identity_equal(ptr, ptr)`);
+    const out = B.tmp();
+    B.line(`${out} = call zeroext i1 @scr_promise_identity_equal(ptr ${a.name}, ptr ${b.name})`);
+    return { name: out, type: e.type };
+  }
+  if (e.fn === "promise.shareIdentity") {
+    const dst = host.emitReadReceiver(e.args[0]!);
+    const src = host.emitReadReceiver(e.args[1]!);
+    host.declare(`declare void @scr_promise_share_identity(ptr, ptr)`);
+    B.line(`call void @scr_promise_share_identity(ptr ${dst.name}, ptr ${src.name})`);
     return { name: "", type: e.type };
   }
   if (e.fn === "promise.adopt") {
@@ -656,7 +711,7 @@ export function emitGenericLibCall(host: LlvmEmitterContext, e: LibCallExpr): Ll
       // The pointer test of `typedRefKeyIs` is the exact test too: an instance with a replaced prototype has the number 0.
       const number = classRefNumber(B, value.name, e.fn !== "dyn.typedRefBrandIs");
       const same = B.tmp();
-      B.line(`${same} = icmp eq i32 ${number}, ${numbered.pre + 1} ; ${numbered.def.name}`);
+      B.line(`${same} = icmp eq i32 ${number}, ${numbered.pre + 1} ; ${llvmCommentText(numbered.def.name)}`);
       return { name: same, type: e.type };
     }
     const keyed = e.fn !== "dyn.typedRefKeyIs";
@@ -1555,7 +1610,11 @@ function emitAssertFailing(
 /** Runtime string functions that only read their string arguments and keep
  * no reference to them: their operands are lent (a comparator's
  * `a.name.localeCompare(b.name)` reads both fields without retaining). */
-const READ_ONLY_STRING_LIB_FNS: ReadonlySet<IrLibFn> = new Set<IrLibFn>(["str.localeCompare", "str.localeCompareOptions"]);
+const READ_ONLY_STRING_LIB_FNS: ReadonlySet<IrLibFn> = new Set<IrLibFn>([
+  "str.localeCompare",
+  "str.localeCompareOptions",
+  "num.parseIntSlice",
+]);
 
 /** The untyped operators whose runtime functions hold both operands themselves before any code of the program runs (scr_json.c),
  * so an operand only a field or a list owns passes without a count of its own. */
@@ -1670,6 +1729,9 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     return { name: "", type: e.type };
   }
   if (USES_TIMERS_LIB_FNS.has(e.fn)) host.usesTimers = true;
+  /* A stream constructed in the main body completes its open on the loop
+   * and emits from there: the loop must run even with no other async work. */
+  if (e.fn === "fs.utf8StreamNew") host.needsLoop = true;
   // A Promise static with a foreign constructor, or over untyped values,
   // creates promises whose jobs and unhandled-rejection accounting need the
   // event loop.
@@ -1891,7 +1953,8 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
     case "js":
       // A JavaScript class over a page constructor (page-class-base.ts): the host island's class value, not a jsword op.
       if (e.fn === "js.pageSubclass" || e.fn === "js.pageSuper" || e.fn === "js.builtinSubclass" || e.fn === "js.builtinSuper") return emitGenericLibCall(host, e);
-      return emitJsLibCall(host, e);
+      // A number local's word without a box (dyn-numbers.ts).
+      return (e.fn === "js.fromDyn" ? emitNumberLocalWord(host, e) : null) ?? emitJsLibCall(host, e);
     case "fs":
     case "fsp":
     case "fileHandle":
@@ -1943,6 +2006,7 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
       return host.emitAsyncContextLibCall(e);
     case "process":
     case "stdin":
+    case "stdio":
       return host.emitProcessLibCall(e);
     case "module":
     case "worker":
@@ -2031,6 +2095,10 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
       // a program with the classes runs its event loop.
       if (e.fn === "webstream.class" || e.fn === "webstream.install") host.usesTimers = true;
       return host.emitGenericLibCall(e);
+    case "sourceMap":
+      // node:module's SourceMap construction and instanceof (scr_source_map.c):
+      // fixed-arity checked-dynamic entry points with no special emission.
+      return host.emitGenericLibCall(e);
     case "test":
       return emitTestLibCall(host, e);
     case "watchEvents":
@@ -2039,6 +2107,9 @@ export function emitLibCall(host: LlvmEmitterContext, e: LibCallExpr): LlValue {
       return host.emitFilesystemLibCall(e);
     case "tls":
       return emitTlsLibCall(host, e);
+    case "urlpattern":
+    case "websocket":
+      return host.emitGenericLibCall(e);
     case "http2":
       return emitHttp2LibCall(host, e);
     case "prof":

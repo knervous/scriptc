@@ -24,8 +24,8 @@ interface Edit { start: number; end: number; text: string }
 
 const blank = (text: string): string => text.replace(/[^\n\r]/g, " ");
 
-const hasStatics = (cls: AnyNode): boolean => Array.from(cls.members as Iterable<AnyNode>).some((m) => m.kind === SyntaxKind.ClassStaticBlockDeclaration ||
-  m.kind === SyntaxKind.PropertyDeclaration && Array.from((m.modifiers ?? []) as Iterable<AnyNode>).some((x) => x.kind === SyntaxKind.StaticKeyword));
+const hasStatics = (cls: AnyNode): boolean => Array.from(cls.members.nodes as Iterable<AnyNode>).some((m) => m.kind === SyntaxKind.ClassStaticBlockDeclaration ||
+  m.kind === SyntaxKind.PropertyDeclaration && Array.from((m.modifiers?.nodes ?? []) as Iterable<AnyNode>).some((x) => x.kind === SyntaxKind.StaticKeyword));
 
 /** The file's text with its static fields restored and its argument classes named, or null when it has none. */
 export function rewriteStaticBlockFields(fileName: string, text: string, parse: Parse): string | null {
@@ -35,7 +35,7 @@ export function rewriteStaticBlockFields(fileName: string, text: string, parse: 
   walkPreorder(file as unknown as ts.Node, (n) => {
     const node = n as unknown as AnyNode;
     if (node.kind !== SyntaxKind.ClassStaticBlockDeclaration) return undefined;
-    const statements = Array.from(node.body.statements as Iterable<AnyNode>);
+    const statements = Array.from(node.body.statements.nodes as Iterable<AnyNode>);
     const only = statements.length === 1 && statements[0]!.kind === SyntaxKind.ExpressionStatement ? statements[0]!.expression as AnyNode : null;
     if (only?.kind !== SyntaxKind.BinaryExpression || only.operatorToken.kind !== SyntaxKind.EqualsToken) return undefined;
     const target = only.left as AnyNode;
@@ -46,8 +46,8 @@ export function rewriteStaticBlockFields(fileName: string, text: string, parse: 
     // (`static None = new Node()`) keeps its block if an instance of the class could read the field meanwhile.
     const runs = /[(`]|\bnew\b/.test(only.right.getText());
     const readsIt = new RegExp(`\\.${target.name.getText().replace(/\$/g, "\\$")}(?![\\w$])`);
-    if (runs && Array.from(node.parent!.members as Iterable<AnyNode>).some((m) => m.kind !== SyntaxKind.ClassStaticBlockDeclaration &&
-      !Array.from((m.modifiers ?? []) as Iterable<AnyNode>).some((x) => x.kind === SyntaxKind.StaticKeyword) && readsIt.test(m.getText()))) return undefined;
+    if (runs && Array.from(node.parent!.members.nodes as Iterable<AnyNode>).some((m) => m.kind !== SyntaxKind.ClassStaticBlockDeclaration &&
+      !Array.from((m.modifiers?.nodes ?? []) as Iterable<AnyNode>).some((x) => x.kind === SyntaxKind.StaticKeyword) && readsIt.test(m.getText()))) return undefined;
     const start = node.getStart(), name = target.name.getStart() as number;
     edits.push({ start, end: name, text: `static ${blank(text.slice(start + 7, name))}` });
     edits.push({ start: only.end, end: node.end, text: `;${blank(text.slice(only.end, node.end - 1))}` });
@@ -63,8 +63,8 @@ export function rewriteStaticBlockFields(fileName: string, text: string, parse: 
     return undefined;
   });
   let classes = 0;
-  for (const statement of Array.from(file.statements as Iterable<AnyNode>)) {
-    const declared = statement.kind === SyntaxKind.VariableStatement ? Array.from(statement.declarationList.declarations as Iterable<AnyNode>) : [];
+  for (const statement of Array.from(file.statements.nodes as Iterable<AnyNode>)) {
+    const declared = statement.kind === SyntaxKind.VariableStatement ? Array.from(statement.declarationList.declarations.nodes as Iterable<AnyNode>) : [];
     const made = declared.length === 1 ? declared[0]!.initializer as AnyNode | undefined : undefined;
     if (made?.kind === SyntaxKind.NewExpression && made.expression.kind === SyntaxKind.ClassExpression && hasStatics(made.expression)) {
       const name = `$newClass${classes++}`, start = statement.getStart(), from = made.expression.getStart() as number;
@@ -74,7 +74,7 @@ export function rewriteStaticBlockFields(fileName: string, text: string, parse: 
     }
     const call = statement.kind === SyntaxKind.ExpressionStatement ? statement.expression as AnyNode : null;
     if (call?.kind !== SyntaxKind.CallExpression || call.expression.kind !== SyntaxKind.Identifier) continue;
-    const args = Array.from(call.arguments as Iterable<AnyNode>);
+    const args = Array.from(call.arguments.nodes as Iterable<AnyNode>);
     const cls = args[0];
     if (cls?.kind !== SyntaxKind.ClassExpression || !hasStatics(cls)) continue;
     const name = `$argumentClass${classes++}`;

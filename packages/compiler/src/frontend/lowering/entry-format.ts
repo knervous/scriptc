@@ -23,7 +23,7 @@ function packageType(dir: string): string | null {
 
 /** ES-module syntax Node's detection recognizes: import/export declarations, import.meta, a top-level await. */
 function hasModuleSyntax(sf: ts.SourceFile): boolean {
-  for (const st of sf.statements) {
+  for (const st of sf.statements.nodes) {
     if (ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) return true;
     if (ts.isExportAssignment(st) && !st.isExportEquals) return true;
     const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;

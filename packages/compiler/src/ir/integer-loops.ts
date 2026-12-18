@@ -1,4 +1,3 @@
-// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import type { IrExpr, IrLocal, IrStmt } from "./ir.js";
 import type { IntegerRange, IntegerRanges } from "./integer-ranges.js";
 

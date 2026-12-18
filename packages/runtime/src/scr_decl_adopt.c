@@ -63,7 +63,10 @@ static void scr_decl_adopt_push(ScrDeclAdoptList *list, ScrDyn *node, ScrDyn *ca
     list->items = realloc(list->items, list->cap * sizeof *list->items);
     if (!list->items) scr_trap("scriptc: out of memory\n");
   }
-  list->items[list->len].node = node;
+  /* The list holds the node: converting a parent releases the source fields
+   * that are this node's only other holders, and the walk converts in
+   * discovery order, so a shared child must stay alive until its own turn. */
+  list->items[list->len].node = scr_dyn_retain(node);
   list->items[list->len].capsule = capsule;
   list->len++;
 }
@@ -318,7 +321,20 @@ static bool scr_decl_adopt_walk(ScrDeclAdoptList *list, ScrDyn *n, ScrDyn *capsu
   return true;
 }
 
-static void scr_decl_adopt_run(ScrDyn *source, ScrDyn *capsule, bool lenient, bool whole) {
+/* Whether the walk made every node one object with the built value: false
+ * when a node it could not adopt (or could not pair) ended a whole walk. */
+static bool scr_decl_adopt_run(ScrDyn *source, ScrDyn *capsule, bool lenient, bool whole,
+                               bool key_identity) {
+  /* An array whose native callback loop is running on this thread keeps the
+   * copy: the suspended loop reads the dynamic payload, and adopting the
+   * source in place would replace the representation under it. The value is
+   * still converted; only the one-object identity is given up while the
+   * loop runs. A collection KEY cannot give that identity up: the program's
+   * other name and the collection would hold different objects, and a later
+   * insertion or lookup of the same value would silently miss the key. That
+   * walk reports failure, and scr_dyn_adopt_key refuses with SC2020. */
+  if (source && source->kind == SCR_DYN_ARR && scr_dyn_arr_iter_active(source))
+    return !key_identity;
   ScrDeclAdoptList list = { NULL, 0, 0, lenient, whole, NULL };
   bool ok = scr_decl_adopt_walk(&list, source, scr_dyn_retain(capsule), NULL, 0);
   if (!ok && source->rc > 1 && capsule->kind == SCR_DYN_TYPED_REF)
@@ -328,12 +344,14 @@ static void scr_decl_adopt_run(ScrDyn *source, ScrDyn *capsule, bool lenient, bo
     ScrDeclAdopt *item = &list.items[i];
     if (ok && item->node->kind != SCR_DYN_TYPED_REF) scr_dyn_decl_become(item->node, item->capsule);
     scr_dyn_release(item->capsule);
+    scr_dyn_release(item->node);
   }
   free(list.items);
+  return ok;
 }
 
 void scr_dyn_decl_adopt(ScrDyn *source, ScrDyn *capsule) {
-  scr_decl_adopt_run(source, capsule, false, false);
+  (void)scr_decl_adopt_run(source, capsule, false, false, false);
 }
 
 /* Any other checked cast of a dynamic value to a record or array
@@ -342,7 +360,7 @@ void scr_dyn_decl_adopt(ScrDyn *source, ScrDyn *capsule) {
  * data, or that the value holds in two places, keeps the separate copy the
  * cast built (the conversion already succeeded; nothing throws here). */
 void scr_dyn_adopt_shared(ScrDyn *source, ScrDyn *capsule) {
-  scr_decl_adopt_run(source, capsule, true, false);
+  (void)scr_decl_adopt_run(source, capsule, true, false, false);
 }
 
 /* A checked conversion without an assertion, where a typed slot takes a
@@ -355,7 +373,19 @@ void scr_dyn_adopt_shared(ScrDyn *source, ScrDyn *capsule) {
  * signature's values) is left as it is, and the conversion stays the copy.
  * Nothing throws here. */
 void scr_dyn_adopt_whole(ScrDyn *source, ScrDyn *capsule) {
-  scr_decl_adopt_run(source, capsule, true, true);
+  (void)scr_decl_adopt_run(source, capsule, true, true, false);
+}
+
+/* A collection key's adoption (the compiler's dynCheck.keyIdentity): the
+ * same whole walk, but a value it cannot make one object with the built key
+ * is refused instead of left as a copy. The program's other name and the
+ * collection would hold different objects, and a later insertion or lookup
+ * of the same value would silently miss the key. */
+void scr_dyn_adopt_key(ScrDyn *source, ScrDyn *capsule) {
+  if (scr_decl_adopt_run(source, capsule, true, true, true)) return;
+  static const char message[] =
+    "a dynamic collection key whose value cannot be adopted as the key type is not supported yet";
+  scr_throw_error_msg_code(SCR_ERR_ERROR, message, sizeof message - 1, "SC2020");
 }
 
 void *scr_dyn_check_adopting(ScrDyn *d, const ScrDynPath *path, void *(*check)(ScrDyn *, const ScrDynPath *),

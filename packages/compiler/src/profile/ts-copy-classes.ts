@@ -48,7 +48,7 @@ export interface PrototypeClasses { edits: MigrationEdit[]; classes: PrototypeCl
 const lineOf = (text: string, at: number): number => text.slice(0, at).split("\n").length;
 const OWN_THIS = new Set<number>([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
-const hasModifier = (n: AnyNode, kind: number): boolean => (n["modifiers"] as AnyNode[] | undefined)?.some((m) => m.kind === kind) === true;
+const hasModifier = (n: AnyNode, kind: number): boolean => (n["modifiers"]?.["nodes"] as AnyNode[] | undefined)?.some((m) => m.kind === kind) === true;
 
 /** `F.prototype`: whether `n` is it, for the name `name` (any name when not given). */
 function isPrototypeOf(n: AnyNode | undefined, name?: string): boolean {
@@ -101,7 +101,7 @@ function thisUses(n: AnyNode): AnyNode[] {
  * assigned before it, or statements that do not use `this` at all. Then no code can see the instance before it has
  * them all, and a class whose instances have them from the start (its fields declared) means the same. Null otherwise. */
 function constructedFirst(r: Run, fields: readonly string[]): string[] | null {
-  const statements = (r.fn["body"] as AnyNode)["statements"] as AnyNode[], order: string[] = [];
+  const statements = (r.fn["body"] as AnyNode)["statements"]["nodes"] as AnyNode[], order: string[] = [];
   for (let k = r.base ? 1 : 0; k < statements.length && order.length < fields.length; k++) {
     const t = statements[k]!, e = t.kind === SyntaxKind.ExpressionStatement ? t["expression"] as AnyNode : null;
     const left = e?.kind === SyntaxKind.BinaryExpression && (e["operatorToken"] as AnyNode).kind === SyntaxKind.EqualsToken ? e["left"] as AnyNode : null;
@@ -125,14 +125,14 @@ function constructedFirst(r: Run, fields: readonly string[]): string[] | null {
 function keepsThis(r: Run): boolean {
   return thisUses(r.fn["body"] as AnyNode).every((x) => x.parent?.kind === SyntaxKind.PropertyAccessExpression && x.parent["expression"] === x &&
     !(x.parent.parent?.kind === SyntaxKind.CallExpression && x.parent.parent["expression"] === x.parent) ||
-    (r.base !== null && x.parent?.kind === SyntaxKind.CallExpression && (x.parent["arguments"] as AnyNode[])[0] === x && (x.parent["expression"] as AnyNode).getText() === `${r.base.getText()}.call`));
+    (r.base !== null && x.parent?.kind === SyntaxKind.CallExpression && (x.parent["arguments"]["nodes"] as AnyNode[])[0] === x && (x.parent["expression"] as AnyNode).getText() === `${r.base.getText()}.call`));
 }
 
 /** The module's ES5 classes as ES classes: the copy's edits (at the module's offsets), the classes, the assumptions
  * they make, or why the module's classes cannot be written (then no edits). `calledElsewhere(names)`: where a module
  * importing this one calls one of its exports by these names without `new`, or null. */
 export function prototypeClasses(copy: string, text: string, sf: AnyNode, calledElsewhere: (exported: readonly string[]) => string | null): PrototypeClasses {
-  const statements = sf["statements"] as AnyNode[];
+  const statements = sf["statements"]["nodes"] as AnyNode[];
   const none: PrototypeClasses = { edits: [], classes: [], assumptions: [], refused: null };
   const refuse = (why: string): PrototypeClasses => ({ ...none, refused: why });
   const where = (n: AnyNode) => `line ${lineOf(text, n.getStart())}`;
@@ -155,8 +155,8 @@ export function prototypeClasses(copy: string, text: string, sf: AnyNode, called
         break;
       }
       if (isPrototypeOf(left, name) && run.methods.length === 0 && run.base === null && right.kind === SyntaxKind.CallExpression &&
-          (right["expression"] as AnyNode).getText() === "Object.create" && (right["arguments"] as AnyNode[]).length === 1) {
-        const of = (right["arguments"] as AnyNode[])[0]!;
+          (right["expression"] as AnyNode).getText() === "Object.create" && (right["arguments"]["nodes"] as AnyNode[]).length === 1) {
+        const of = (right["arguments"]["nodes"] as AnyNode[])[0]!;
         if (of.kind !== SyntaxKind.PropertyAccessExpression || (of["name"] as AnyNode).getText() !== "prototype") break;
         run.base = of["expression"] as AnyNode;
         run.dropped.push(t);
@@ -173,7 +173,7 @@ export function prototypeClasses(copy: string, text: string, sf: AnyNode, called
   const exportAs = (local: string, as: string) => exportedAs.set(local, [...(exportedAs.get(local) ?? []), as]);
   for (const s of statements) {
     if (s.kind === SyntaxKind.ExportDeclaration && !s["moduleSpecifier"] && s["exportClause"]?.kind === SyntaxKind.NamedExports)
-      for (const e of s["exportClause"]["elements"] as AnyNode[]) exportAs(((e["propertyName"] ?? e["name"]) as AnyNode).getText(), (e["name"] as AnyNode).getText());
+      for (const e of s["exportClause"]["elements"]["nodes"] as AnyNode[]) exportAs(((e["propertyName"] ?? e["name"]) as AnyNode).getText(), (e["name"] as AnyNode).getText());
     if (s.kind === SyntaxKind.ExportAssignment && !s["isExportEquals"] && s["expression"]?.kind === SyntaxKind.Identifier) exportAs((s["expression"] as AnyNode).getText(), "default");
     if (hasModifier(s, SyntaxKind.ExportKeyword) && s["name"]) exportAs((s["name"] as AnyNode).getText(), hasModifier(s, SyntaxKind.DefaultKeyword) ? "default" : (s["name"] as AnyNode).getText());
   }
@@ -186,9 +186,9 @@ export function prototypeClasses(copy: string, text: string, sf: AnyNode, called
   const superCalls = new Map<string, { callee: AnyNode; run: Run }>();
   for (const r of runs) {
     if (!r.base) continue;
-    const first = ((r.fn["body"] as AnyNode)["statements"] as AnyNode[])[0], call = first?.kind === SyntaxKind.ExpressionStatement ? first["expression"] as AnyNode : null;
+    const first = ((r.fn["body"] as AnyNode)["statements"]["nodes"] as AnyNode[])[0], call = first?.kind === SyntaxKind.ExpressionStatement ? first["expression"] as AnyNode : null;
     const callee = call?.kind === SyntaxKind.CallExpression ? call["expression"] as AnyNode : null;
-    if (!call || !callee || callee.getText() !== `${r.base.getText()}.call` || (call["arguments"] as AnyNode[])[0]?.kind !== SyntaxKind.ThisKeyword)
+    if (!call || !callee || callee.getText() !== `${r.base.getText()}.call` || (call["arguments"]["nodes"] as AnyNode[])[0]?.kind !== SyntaxKind.ThisKeyword)
       return refuse(`the constructor of '${r.name}' does not start by calling ${r.base.getText()} on its \`this\` (${where(r.fn)})`);
     superCalls.set(span(callee), { callee, run: r });
   }
@@ -210,7 +210,7 @@ export function prototypeClasses(copy: string, text: string, sf: AnyNode, called
       if (OWN_THIS.has(n.kind)) return "skip";
       // call(this, ...) on <base>.prototype.<method>
       if (n.kind !== SyntaxKind.CallExpression) return undefined;
-      const callee = n["expression"] as AnyNode, args = n["arguments"] as AnyNode[];
+      const callee = n["expression"] as AnyNode, args = n["arguments"]["nodes"] as AnyNode[];
       if (callee.kind !== SyntaxKind.PropertyAccessExpression || (callee["name"] as AnyNode).getText() !== "call" || args[0]?.kind !== SyntaxKind.ThisKeyword) return undefined;
       const member = callee["expression"] as AnyNode;
       if (member.kind !== SyntaxKind.PropertyAccessExpression || !isPrototypeOf(member["expression"], base) || !known.has((member["name"] as AnyNode).getText())) return undefined;
@@ -326,7 +326,7 @@ export function prototypeClasses(copy: string, text: string, sf: AnyNode, called
     for (const c of superMethodCalls) if (c.run === r) edit(c.from, c.to, c.text, `'${r.name}' calls its base's '${c.method}' as super.${c.method}()`);
     for (const { callee, run: sub } of superCalls.values()) {
       if (sub !== r) continue;
-      const call = callee.parent!, args = call["arguments"] as AnyNode[];
+      const call = callee.parent!, args = call["arguments"]["nodes"] as AnyNode[];
       edit(callee.getStart(), args.length > 1 ? args[1]!.getStart() : args[0]!.end, "super(", `'${r.name}' calls its base as super()`);
     }
     // A set-up statement alone on its line goes with its line.

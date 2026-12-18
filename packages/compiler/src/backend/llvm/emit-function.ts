@@ -15,9 +15,10 @@ import { type IrFunction, type IrModule, type IrType, isRefCounted, typeKey } fr
 import { INT32_FALLBACK_SUFFIX } from "../../ir/parameter-versions.js";
 import { planJsGroups } from "../../ir/js-groups.js";
 import { jsImmediates } from "./jsword.js";
+import { textOfPart } from "../../text-parts.js";
 import { BlockBuilder } from "./blocks.js";
 import { emitCoroFrameAlloc, emitCoroFrameFree } from "./alloc.js";
-import { findPrivateSplitLocals } from "./split-loops.js";
+import { findSplitStreams } from "./split-loops.js";
 import {
   conditionalLoopWrites,
   initializerLocalCandidates,
@@ -67,7 +68,7 @@ import { inlinesEverywhere, wrapperCalls } from "./closure-inlining.js";
 import { FN_ATTRS, boxNewCall, releaseSym, traceArg, vAdapters } from "./shapes.js";
 import type { LlValue } from "./expr-context.js";
 import { INT32_ABI_SUFFIX, SCALAR_UNION_RESULT } from "./int32-abi.js";
-import { f64Lit } from "./common.js";
+import { llvmCommentText, f64Lit } from "./common.js";
 import { RESULT_ENTRY_PREFIX } from "./record-results.js";
 import { emitIntegerClone, emitIntegerDispatcher } from "./integer-clones.js";
 import { beginFunctionLoops, LOOPS } from "./loop-state.js";
@@ -118,6 +119,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   const B = new BlockBuilder();
   emitter.B = B;
   emitter.currentFunctionName = fn.name;
+  emitter.currentFunctionFile = fn.loc.file;
   emitter.currentUnwindAbi = emitter.unwindAbi.has(fn.name);
   emitter.usesLandingPads = false;
   emitter.aliasScopedVersions = 0;
@@ -193,9 +195,17 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     plainBindings,
     emitter.valueCaptures,
   );
-  emitter.privateSplitLocals = emitter.streamingSplitsEnabled
-    ? findPrivateSplitLocals(fn)
-    : new Map();
+  // A piece local must be the raw string the cursor yields; a union the
+  // module boxes (a library's string-or-undefined Map/Set key) would need a
+  // ScrUnion there, so those loops stay on the eager array.
+  const splitStreams = emitter.streamingSplitsEnabled
+    ? findSplitStreams(fn, (unionId) => emitter.nullableUnions.get(unionId) === null)
+    : null;
+  emitter.privateSplitLocals = splitStreams?.splits ?? new Map();
+  emitter.indexedSplitLoops = splitStreams?.indexed ?? new Map();
+  emitter.indexedSplitPieces = splitStreams?.pieceLocals ?? new Set();
+  emitter.currentSplitPiece = null;
+  emitter.splitLengthSlots.clear();
   emitter.storedSplits.clear();
   emitter.splitSpans.clear();
   emitter.stringSlices.clear();
@@ -493,7 +503,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
       if (emitter.int32Locals.has(id)) continue;
       const slot = B.slot();
       B.entryAllocas.push(
-        `${slot} = alloca i32 ; integer view ${emitter.numericLocals.get(id)!.name}`,
+        `${slot} = alloca i32 ; integer view ${llvmCommentText(emitter.numericLocals.get(id)!.name)}`,
       );
       emitter.integerViews.set(id, slot);
       // A local of exact integers or NaN also keeps whether it is NaN, so
@@ -501,7 +511,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
       if (emitter.integerOrNaNLocals.has(id)) {
         const ordered = B.slot();
         B.entryAllocas.push(
-          `${ordered} = alloca i1 ; ordered view ${emitter.numericLocals.get(id)!.name}`,
+          `${ordered} = alloca i1 ; ordered view ${llvmCommentText(emitter.numericLocals.get(id)!.name)}`,
         );
         emitter.orderedViews.set(id, ordered);
       }
@@ -531,7 +541,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
       if (conditional?.has(global.id)) continue;
       const slot = B.slot();
       const value = B.tmp();
-      B.entryAllocas.push(`${slot} = alloca double ; module binding ${global.name}`);
+      B.entryAllocas.push(
+        `${slot} = alloca double ; module binding ${llvmCommentText(global.name)}`,
+      );
       B.line(`${value} = load double, ptr @${mangleGlobal(global.id)}`);
       B.line(`store double ${value}, ptr ${slot}`);
       emitter.privateGlobalSlots.set(global.id, slot);
@@ -550,7 +562,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
         : emitter.int32Locals.has(local.id)
           ? "i32"
           : emitter.llType(local.type);
-    B.entryAllocas.push(`%${mangleLocal(local.id)} = alloca ${slotTy} ; ${local.name}`);
+    B.entryAllocas.push(
+      `%${mangleLocal(local.id)} = alloca ${slotTy} ; ${llvmCommentText(local.name)}`,
+    );
     emitter.emitDebugLocal(
       local,
       `%${mangleLocal(local.id)}`,
@@ -594,7 +608,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
         B.line(`${value} = icmp ne i8 ${stored}, 0`);
       }
       B.line(
-        `store ${emitter.llType(c.type)} ${value}, ptr %${mangleLocal(c.localId)} ; captured value ${c.name}`,
+        `store ${emitter.llType(c.type)} ${value}, ptr %${mangleLocal(c.localId)} ; captured value ${llvmCommentText(c.name)}`,
       );
       return;
     }
@@ -604,10 +618,12 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     const box = B.tmp();
     B.line(`${caps} = getelementptr inbounds %ScrClosure, ptr %sc_env, i64 1 ; caps`);
     B.line(
-      `${p} = getelementptr inbounds ptr, ptr ${caps}, ${emitter.sizeType} ${index} ; caps[${index}]`,
+      `${p} = getelementptr inbounds ptr, ptr ${caps}, ${emitter.sizeType} ${index} ; caps[${llvmCommentText(index)}]`,
     );
     B.line(`${box} = load ptr, ptr ${p}`);
-    B.line(`store ptr ${box}, ptr %${mangleLocal(c.localId)} ; captured ${c.name}`);
+    B.line(
+      `store ptr ${box}, ptr %${mangleLocal(c.localId)} ; captured ${llvmCommentText(c.name)}`,
+    );
   });
   (fn.classCaptures ?? []).forEach((c) => {
     const self = fn.params[0]!;
@@ -625,7 +641,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     B.line(`${caps} = getelementptr inbounds %ScrClassObj, ptr ${classValue}, i64 1`);
     B.line(`${slot} = getelementptr inbounds ptr, ptr ${caps}, ${emitter.sizeType} ${c.slot}`);
     B.line(`${box} = load ptr, ptr ${slot}`);
-    B.line(`store ptr ${box}, ptr %${mangleLocal(c.localId)} ; class capture ${c.name}`);
+    B.line(
+      `store ptr ${box}, ptr %${mangleLocal(c.localId)} ; class capture ${llvmCommentText(c.name)}`,
+    );
   });
   // Params spill into their slots; the function scope owns refcounted
   // params (callees own their params — callers passed +1). Boxed params
@@ -633,7 +651,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   const fnScope: LlScopeEntry[] = [];
   for (const id of emitter.lazyCaptureBoxes.keys()) {
     const cache = B.slot();
-    B.entryAllocas.push(`${cache} = alloca ptr ; lazy box ${emitter.currentLocals.get(id)!.name}`);
+    B.entryAllocas.push(
+      `${cache} = alloca ptr ; lazy box ${llvmCommentText(emitter.currentLocals.get(id)!.name)}`,
+    );
     B.line(`store ptr null, ptr ${cache}`);
     fnScope.push({
       slot: cache,
@@ -656,7 +676,9 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     const slot = `%${mangleLocal(p.localId)}`;
     if (local.boxed) {
       const box = B.tmp();
-      B.line(`${box} = ${boxNewCall(emitter.shapeHost, p.type)} ; ${p.name} (boxed param)`);
+      B.line(
+        `${box} = ${boxNewCall(emitter.shapeHost, p.type)} ; ${llvmCommentText(p.name)} (boxed param)`,
+      );
       emitter.boxSet(box, p.type, `%p_${mangleLocal(p.localId)}`);
       B.line(`store ptr ${box}, ptr ${slot}`);
       fnScope.push({ slot, type: p.type, boxed: true });
@@ -719,8 +741,8 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
         (stripSourceSites()
           ? `    at ${fn.sourceName ?? "<anonymous>"}`
           : fn.sourceName === undefined
-            ? `    at ${sourceTextPath(fn.loc.file)}`
-            : `    at ${fn.sourceName} (${sourceTextPath(fn.loc.file)})`),
+            ? `    at ${sourceTextPath(emitter.emittedSourceFile(fn.loc.file))}`
+            : `    at ${fn.sourceName} (${sourceTextPath(emitter.emittedSourceFile(fn.loc.file))})`),
     );
     if (
       B.excCellInvariant &&
@@ -927,7 +949,13 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
   if (attrs === FN_ATTRS && !unoptimized && compiledForSize(fn.name, B.hasLoop)) attrs = `minsize optsize ${attrs}`;
   const rendered = B.render();
   const forSize = attrs.includes("minsize") || emitter.targetOptions.coldFunctions?.has(fn.name) === true;
+  // A small closure body is inlined at every direct sibling call: the
+  // address the factory stores keeps the partitioner from following it
+  // otherwise, and the call is the only dispatch a known callee pays. Both
+  // bounds hold: upstream's transitive budget (inline-budget.ts) and the
+  // emitted body's length (closure-inlining.ts).
   const everywhere = !unoptimized && emitter.debug === null && !attrs.includes("noinline") &&
+    emitter.alwaysInlineClosures.has(fn.name) &&
     inlinesEverywhere(fn, emitter.nodeIndex.nodeCount(fn) ?? Infinity, rendered, forSize);
   if (everywhere) attrs = `alwaysinline ${attrs}`;
   if (unoptimized && attrs === FN_ATTRS) attrs = `noinline optnone ${attrs}`;
@@ -940,7 +968,7 @@ export function emitFunction(emitter: LlEmitter, fn: IrFunction): string {
     emitter.declare(`declare i32 @__gcc_personality_v0(...)`);
     emitter.declare(UNWIND_RESUME_DECLARATION);
   }
-  let body = `define internal ${ret} @${symbol}${int32Abi ? INT32_ABI_SUFFIX : ""}(${params.join(", ")}) ${attrs}${personality}${debug} { ; ${fn.name}\n${rendered}\n}`;
+  let body = `define internal ${ret} @${symbol}${int32Abi ? INT32_ABI_SUFFIX : ""}(${params.join(", ")}) ${attrs}${personality}${debug} { ; ${llvmCommentText(fn.name)}\n${rendered}\n}`;
   if (int32Abi) body += "\n" + emitter.emitInt32AbiWrapper(fn, symbol, int32Abi);
   if (emitter.integerClones.members.has(fn.name)) {
     const cloneHost = emitter.integerCloneHost();
@@ -1122,7 +1150,7 @@ export function emitGenScaffolding(emitter: LlEmitter): string[] {
       emitter.declare(`declare ptr @scr_closure_retain_v(ptr)`);
     }
     const sp: string[] = [
-      `define internal ptr @${mangleGenSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; gen spawn ${fn.name}`,
+      `define internal ptr @${mangleGenSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; gen spawn ${llvmCommentText(fn.name)}`,
       `entry:`,
       ...argPackLines,
     ];
@@ -1230,7 +1258,7 @@ export function emitAsyncScaffolding(emitter: LlEmitter): string[] {
       // inside the returned fiber record.
       emitter.declare(`declare ptr @scr_async_spawn_direct(ptr, ptr)`);
       out.push(
-        `define internal ptr @${mangleAsyncDirectSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; direct spawn ${fn.name}`,
+        `define internal ptr @${mangleAsyncDirectSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; direct spawn ${llvmCommentText(fn.name)}`,
         `entry:`,
         ...argPackLines,
         `  %f = call ptr @scr_async_spawn_direct(ptr @${mangleTrampoline(fn.name)}, ptr %ap)`,
@@ -1239,7 +1267,19 @@ export function emitAsyncScaffolding(emitter: LlEmitter): string[] {
         ``,
       );
     }
-    const spawn = stackless ? "scr_async_spawn_stackless" : "scr_async_spawn";
+    // A module evaluation body that stays a fiber (its promise cache, a
+    // node:test program, a debug build, Windows, a library build) gets the
+    // process stack budget for its synchronous import graph:
+    // scr_async_spawn_module. WASI runs module bodies as coroutines on the
+    // caller's stack already.
+    const moduleBody = fn.asyncCacheGlobal !== undefined || fn.asyncCycleCacheGlobal !== undefined;
+    const spawn = stackless
+      ? "scr_async_spawn_stackless"
+      : emitter.wasi
+        ? "scr_async_spawn"
+        : moduleBody
+          ? "scr_async_spawn_module"
+          : "scr_async_spawn";
     emitter.declare(`declare ptr @scr_fiber_promise(ptr)`);
     emitter.declare(`declare ptr @${spawn}(ptr, ptr)`);
     emitter.needOom();
@@ -1283,7 +1323,7 @@ export function emitAsyncScaffolding(emitter: LlEmitter): string[] {
       emitter.declare(`declare ptr @scr_closure_retain_v(ptr)`);
     }
     const sp: string[] = [
-      `define internal ptr @${mangleAsyncSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; spawn ${fn.name}`,
+      `define internal ptr @${mangleAsyncSpawn(fn.name)}(${spawnParams.join(", ")}) ${FN_ATTRS} { ; spawn ${llvmCommentText(fn.name)}`,
       `entry:`,
       ...(cache !== null
         ? [
@@ -1385,8 +1425,8 @@ export function emitAsyncAwaitCall(
   };
   const retLine = (v: string): string => (retTy === "void" ? `  ret void` : `  ret ${retTy} ${v}`);
   const head = adopt
-    ? `define internal ${retTy} @${mangleAsyncAdoptCall(fn.name)}(${params.join(", ")}) ${FN_ATTRS} { ; adopt ${fn.name}`
-    : `define internal ${retTy} @${mangleAsyncAwaitCall(fn.name)}(${params.join(", ")}) ${FN_ATTRS} { ; await ${fn.name}`;
+    ? `define internal ${retTy} @${mangleAsyncAdoptCall(fn.name)}(${params.join(", ")}) ${FN_ATTRS} { ; adopt ${llvmCommentText(fn.name)}`
+    : `define internal ${retTy} @${mangleAsyncAwaitCall(fn.name)}(${params.join(", ")}) ${FN_ATTRS} { ; await ${llvmCommentText(fn.name)}`;
   const args = params.join(", ");
   if (adopt && argPackLines !== null) {
     // A body that may suspend settles later than the adoption's then job
@@ -1562,7 +1602,9 @@ export function emitArgPackAndTrampolinePrologue(
   const pack = mangleArgPack(fn.name);
   const lifted = fn.captures !== undefined;
   const fieldTys = [...(lifted ? ["ptr"] : []), ...fn.params.map((p) => emitter.llType(p.type))];
-  const definitions = [`%${pack} = type { ${fieldTys.join(", ") || "i8"} } ; ${fn.name} args`];
+  const definitions = [
+    `%${pack} = type { ${fieldTys.join(", ") || "i8"} } ; ${llvmCommentText(fn.name)} args`,
+  ];
   const sizeOf = `ptrtoint (ptr getelementptr (%${pack}, ptr null, i32 1) to ${emitter.sizeType})`;
 
   // Async argument packs live from the spawn to the trampoline's first
@@ -1622,25 +1664,28 @@ export function emitArgPackAndTrampolinePrologue(
 
 /** The module functions whose bodies may park their execution context:
  * their emitted text mentions a suspension entry point (SUSPENDS), or
- * they mention such a function (transitively). Null where async bodies
- * must keep fibers regardless: wasm32 (its coroutine lowering owns async
- * bodies), worker programs, and programs that use node:test subtests,
- * whose `t.test()` awaits on the CURRENT fiber even from synchronous
- * code. */
+ * they mention such a function (transitively). Null where the analysis has
+ * no meaning: wasm32 (its coroutine lowering owns async bodies) and
+ * programs that use node:test subtests, whose `t.test()` awaits on the
+ * CURRENT fiber even from synchronous code. Worker programs get the set:
+ * their stackless bodies take the coroutine form, while their fiberless
+ * ones stay fibers (fiberlessAsyncFunctions). */
 export function parkingFunctions(emitter: LlEmitter): Set<string> | null {
-  if (emitter.wasi || emitter.mod.workers === true) return null;
+  if (emitter.wasi) return null;
   // Programs that embed the dynamic engine keep fibers: island code may park the context.
   const embedded = emitter.mod.embedded;
   if (embedded !== undefined && embedded.modules.length > 0) return null;
   const testSub = (text: string): boolean =>
     text.includes("@scr_test_sub") && /@scr_test_sub\b/.test(text);
   for (const decl of emitter.decls) if (testSub(decl)) return null;
-  for (const text of emitter.fnDefText.values()) if (testSub(text)) return null;
-  // Reverse mention edges, then propagate "may park" to every mentioner.
+  // Reverse mention edges, then propagate "may park" to every mentioner. Each
+  // function's text is decoded once, here, for both scans.
   const mentionedBy = new Map<string, Set<string>>();
   const parks = new Set<string>();
   const work: string[] = [];
-  for (const [name, text] of emitter.fnDefText) {
+  for (const [name, part] of emitter.fnDefText) {
+    const text = textOfPart(part);
+    if (testSub(text)) return null;
     if (mentionsSuspension(text)) {
       parks.add(name);
       work.push(name);
@@ -1682,6 +1727,10 @@ export function parkingFunctions(emitter: LlEmitter): Set<string> | null {
  * cannot reorder execution undetected: the runtime traps when a context parks while a
  * fiberless body is on its stack. */
 export function fiberlessAsyncFunctions(emitter: LlEmitter): Set<string> {
+  // Worker programs' async bodies keep fibers unless they take the
+  // coroutine form: their fiber epilogue owns context termination, which
+  // the fiberless wrapper does not reproduce.
+  if (emitter.mod.workers === true) return new Set<string>();
   const parks = emitter.parkingFunctions();
   const eligible = parks === null ? new Set<string>() : emitter.neverParkingAsync(parks);
   for (const name of emitter.inlineAwaitCallees)

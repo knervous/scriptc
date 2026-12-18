@@ -97,10 +97,10 @@ export function argumentsRestPieces(file: ts.SourceFile, text: string, fileName:
       return undefined;
     });
     if (refs.length === 0 || !refs.every(allowedUse)) continue;
-    const params: readonly AnyNode[] = fn.parameters ?? [];
-    const plain = params.every((p) => p.name?.kind === SyntaxKind.Identifier && !p.initializer && !p.dotDotDotToken && !p.questionToken && !(p.modifiers?.length));
+    const params: readonly AnyNode[] = fn.parameters?.nodes ?? [];
+    const plain = params.every((p) => p.name?.kind === SyntaxKind.Identifier && !p.initializer && !p.dotDotDotToken && !p.questionToken && !(p.modifiers?.nodes.length));
     if (!plain) continue;
-    const open = text.indexOf("(", (fn.typeParameters?.length ? fn.typeParameters[fn.typeParameters.length - 1].end : fn.name ? fn.name.end : fn.getStart()));
+    const open = text.indexOf("(", (fn.typeParameters?.nodes.length ? fn.typeParameters.nodes[fn.typeParameters.nodes.length - 1].end : fn.name ? fn.name.end : fn.getStart()));
     const close = params.length ? text.indexOf(")", params[params.length - 1]!.end) : text.indexOf(")", open);
     if (open < 0 || close < 0 || close > fn.body.getStart()) continue;
     const name = freshName(fn.getText(), "args");
@@ -116,7 +116,7 @@ export function argumentsRestPieces(file: ts.SourceFile, text: string, fileName:
     // (no own `slice` to shadow it), and a direct one, where the borrowed form went through a dynamic `.call`.
     const borrowedSpan = (r: AnyNode): AnyNode | null => {
       const call = r.parent;
-      if (call?.kind !== SyntaxKind.CallExpression || (call.arguments as AnyNode[])[0] !== r) return null;
+      if (call?.kind !== SyntaxKind.CallExpression || (call.arguments.nodes as AnyNode[])[0] !== r) return null;
       const callee = call.expression?.getText?.() ?? "";
       if (!/^(?:Array\.prototype|\[\])\.(?:slice|join|indexOf|lastIndexOf|includes)\.call$/.test(callee)) return null;
       return refs.some((o) => o !== r && o.getStart() >= call.getStart() && o.end <= call.end) ? null : call;
@@ -124,7 +124,7 @@ export function argumentsRestPieces(file: ts.SourceFile, text: string, fileName:
     for (const r of refs) {
       const call = borrowedSpan(r);
       if (!call) { at(r.getStart(), r.end, name); continue; }
-      const method = /\.(\w+)\.call$/.exec(call.expression.getText())![1], rest = (call.arguments as AnyNode[]).slice(1).map((x) => x.getText()).join(", ");
+      const method = /\.(\w+)\.call$/.exec(call.expression.getText())![1], rest = (call.arguments.nodes as AnyNode[]).slice(1).map((x) => x.getText()).join(", ");
       at(call.getStart(), call.end, `${name}.${method}(${rest})`);
     }
     const label = fn.name?.text ? `'${fn.name.text}'` : "a function";
@@ -147,7 +147,7 @@ function allowedUse(ref: AnyNode): boolean {
   if (p.kind === SyntaxKind.SpreadElement) return true;
   if (p.kind === SyntaxKind.CallExpression && p.expression !== ref) {
     const callee = p.expression?.getText?.() ?? "";
-    const args: readonly AnyNode[] = p.arguments ?? [];
+    const args: readonly AnyNode[] = p.arguments?.nodes ?? [];
     if (callee === "Array.from" && args[0] === ref) return true;
     if (/\.apply$/.test(callee) && args[1] === ref) return true;
     // Array methods that read their receiver and keep nothing of it read an array as they read an arguments object.
@@ -178,15 +178,15 @@ const objectLiteralRule: MigrationRule = {
     const LISTS = new Set([SyntaxKind.SourceFile, SyntaxKind.Block, SyntaxKind.CaseClause, SyntaxKind.DefaultClause, SyntaxKind.ModuleBlock]);
     for (const list of nodes(file as unknown as ts.Node)) {
       if (!LISTS.has(list.kind)) continue;
-      const stmts: readonly AnyNode[] = list.statements ?? [];
+      const stmts: readonly AnyNode[] = list.statements?.nodes ?? [];
       for (let i = 0; i < stmts.length; i++) {
         const decl = stmts[i]!;
         if (decl.kind !== SyntaxKind.VariableStatement) continue;
         const dl = decl.declarationList;
-        if (!dl || !(dl.flags & (NodeFlags.Let | NodeFlags.Const)) || dl.declarations?.length !== 1) continue;
-        const v = dl.declarations[0];
-        if (v.name?.kind !== SyntaxKind.Identifier || v.initializer?.kind !== SyntaxKind.ObjectLiteralExpression || v.initializer.properties?.length) continue;
-        if (decl.modifiers?.length) continue; // export const o = {} stays: its importers may read it before the assignments
+        if (!dl || !(dl.flags & (NodeFlags.Let | NodeFlags.Const)) || dl.declarations?.nodes.length !== 1) continue;
+        const v = dl.declarations.nodes[0];
+        if (v.name?.kind !== SyntaxKind.Identifier || v.initializer?.kind !== SyntaxKind.ObjectLiteralExpression || v.initializer.properties?.nodes.length) continue;
+        if (decl.modifiers?.nodes.length) continue; // export const o = {} stays: its importers may read it before the assignments
         const name: string = v.name.text;
         const fields: { key: string; value: string; stmt: AnyNode }[] = [];
         for (let j = i + 1; j < stmts.length; j++) {
@@ -259,7 +259,7 @@ const dropLooseRule: MigrationRule = {
     for (const v of nodes(file as unknown as ts.Node)) {
       if (v.kind !== SyntaxKind.VariableDeclaration || !v.type || !v.initializer || v.name?.kind !== SyntaxKind.Identifier) continue;
       if (!LOOSE_TYPES.test(v.type.getText().trim())) continue;
-      if (v.initializer.kind === SyntaxKind.ObjectLiteralExpression && !(v.initializer.properties?.length)) continue;
+      if (v.initializer.kind === SyntaxKind.ObjectLiteralExpression && !(v.initializer.properties?.nodes.length)) continue;
       edits.push({ rule: this.id, level: "assume", file: fileName, start: v.name.end, end: v.type.end, text: "", line: lineOf(text, v.getStart()),
         summary: `'${v.name.text}' takes its initializer's type instead of '${v.type.getText()}'`,
         assumption: `'${v.name.text}' was declared '${v.type.getText()}' only for convenience, not to hold other kinds of values later` });
@@ -287,8 +287,8 @@ const recordLiteralRule: MigrationRule = {
       const type = v.type.getText().trim();
       if (!RECORD_TYPES.test(type) || LOOSE_TYPES.test(type)) continue; // `any`/`unknown` values are drop-loose-annotation's
       const init = v.initializer;
-      if (init?.kind !== SyntaxKind.ObjectLiteralExpression || !init.properties?.length) continue;
-      const named = (init.properties as readonly AnyNode[]).every((p) =>
+      if (init?.kind !== SyntaxKind.ObjectLiteralExpression || !init.properties?.nodes.length) continue;
+      const named = (init.properties.nodes as readonly AnyNode[]).every((p) =>
         (p.kind === SyntaxKind.PropertyAssignment || p.kind === SyntaxKind.ShorthandPropertyAssignment) &&
         (p.name.kind === SyntaxKind.Identifier || p.name.kind === SyntaxKind.StringLiteral || p.name.kind === SyntaxKind.NumericLiteral));
       if (!named) continue;

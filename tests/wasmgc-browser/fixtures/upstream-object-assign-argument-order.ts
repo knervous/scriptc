@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): Object.assign onto a record keeps the target's declared key order; Node puts keys in the order the assignment first creates them
-// @known-defect-expect: stdout: a,z,b
 // From upstream scriptc's corpus (commit 7b7c2374b), where it pins the fixed behavior.
 // Object.assign evaluates its target and every source argument in order
 // BEFORE it copies anything, so a later source's side effect on the target

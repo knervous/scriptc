@@ -88,15 +88,23 @@ export function int32ElementSlot(
  * back into the fields; a field of such a class stays a double when any
  * dynamic store in the program can name it (literal-keyed stores name one
  * property, every other store any property, islands everything). Classes
- * with runtime-provided ancestors, generic families, fields under
- * `++`/`--`, and parameters of functions that escape as values, are
- * constructed through class values, or are virtual-dispatch targets are
- * excluded as well. Library builds keep ordinary storage: their instances
- * cross a native boundary. Worker builds do not: instances reach another
- * thread only through postMessage/workerData, whose dyn views read (and
- * commit) fields like every other dynamic reader. Reads are never
+ * with runtime-provided ancestors, fields under `++`/`--`, and parameters
+ * of functions that escape as values, are constructed through class values,
+ * or are virtual-dispatch targets are excluded as well. A generic
+ * instantiation keeps the fields it declares as its own family, so its
+ * number fields qualify like any class's. Library builds keep ordinary
+ * storage: their instances cross a native boundary. Worker builds do not:
+ * instances reach another thread only through postMessage/workerData, whose
+ * dyn views read (and commit) fields like every other dynamic reader. Reads
+ * are never
  * restricted: every reader (static code, dyn views, JSON, inspect) widens
  * the i32 exactly. */
+/** Each analysis's per-class field-name sets: a lookup cache the analysis's
+ * transfer encoding does not need, so `encode` leaves them out of the
+ * encoded and compared state. The
+ * IR's class defs hold every inherited field, so a chain of N classes
+ * repeats O(N^2) field names; the sets let a family lookup test membership
+ * in constant time instead of scanning the flattened list at every step. */
 export class Int32Slots {
   /** Field families (topmost declaring class and field) stored as i32. */
   private readonly fields = new Set<string>();
@@ -135,26 +143,55 @@ export class Int32Slots {
    * write is an int32 that may be negative: `(x * 31 + n) % m` only proves
    * a result when x and n are known not to be negative. */
   private readonly nonNegative = new Set<string>();
+  /** Per-class field-name sets (fieldNames): a lookup cache, not analysis
+   * state (encode leaves it out). */
+  private readonly fieldNameSets = new Map<string, ReadonlySet<string>>();
 
   constructor(private readonly classes: ReadonlyMap<string, IrClassDef> = new Map()) {}
+
+  /** The names of every field the class def holds (own and inherited). */
+  private fieldNames(className: string): ReadonlySet<string> {
+    let names = this.fieldNameSets.get(className);
+    if (names === undefined) {
+      const cls = this.classes.get(className);
+      names = new Set(cls?.fields.map((f) => f.name) ?? []);
+      this.fieldNameSets.set(className, names);
+    }
+    return names;
+  }
 
   /** The family key of a class field: the topmost class in the base chain
    * that declares a field of that name (all subclasses share its slot). */
   family(className: string, field: string): string | null {
-    const key = `${className}\0${field}`;
-    const cached = this.familyOf.get(key);
+    const cached = this.familyOf.get(`${className}\0${field}`);
     if (cached !== undefined) return cached;
-    let owner: IrClassDef | undefined = this.classes.get(className);
-    let result: string | null = null;
-    if (owner?.fields.some((f) => f.name === field)) {
-      for (;;) {
-        const base: IrClassDef | undefined = owner.base ? this.classes.get(owner.base) : undefined;
-        if (!base?.fields.some((f) => f.name === field)) break;
-        owner = base;
-      }
-      result = `${owner.name}\0${field}`;
+    const first = this.classes.get(className);
+    if (first === undefined || !this.fieldNames(className).has(field)) {
+      this.familyOf.set(`${className}\0${field}`, null);
+      return null;
     }
-    this.familyOf.set(key, result);
+    // Walk up while each base still holds the field, recording the path:
+    // every class on the path answers this same family, and its answer is
+    // memoized once instead of walking the chain again for every field of
+    // every subclass (the IR's class defs hold every inherited field).
+    const path = [className];
+    let owner = first;
+    let result: string | null = null;
+    for (;;) {
+      const base = owner.base ? this.classes.get(owner.base) : undefined;
+      if (base === undefined || !this.fieldNames(base.name).has(field)) {
+        result = `${owner.name}\0${field}`;
+        break;
+      }
+      const known = this.familyOf.get(`${base.name}\0${field}`);
+      if (known !== undefined) {
+        result = known;
+        break;
+      }
+      path.push(base.name);
+      owner = base;
+    }
+    for (const name of path) this.familyOf.set(`${name}\0${field}`, result);
     return result;
   }
 
@@ -594,6 +631,10 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   "dyn.isFrozen",
   "dyn.increment",
   "dyn.negate",
+  // TextEncoder.encode's USVString conversion (scr_text_encode_input):
+  // undefined reads as "", every other value through ToString; it builds a
+  // new string and stores nothing.
+  "text.encodeInput",
   "dyn.iterator",
   "dyn.iteratorCanStep",
   "dyn.iteratorResult",
@@ -605,6 +646,7 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   "dyn.nameClassPrototype",
   "dyn.numberConstructor",
   "dyn.objCreate",
+  "dyn.objCreateClass",
   "dyn.objEntries",
   "dyn.objEntryPairs",
   "dyn.objKeyStrings",
@@ -623,6 +665,9 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   // Object.is: a comparison of two numbers, or dyn.compare's strict
   // equality.
   "dyn.sameValue",
+  // The plain ToString of a value proven not to be an Error runs the same
+  // runtime function as dyn.stringConstructor.
+  "string.constructor",
   "dyn.stringConstructor",
   "dyn.this",
   "dyn.toNumberCoerce",
@@ -667,6 +712,8 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   // The dynamic-tier operators run their dyn twins (scr_js_value.c); the
   // conversions move a value between dyn and jsword, and js.toF64 is
   // dynCheck's number check.
+  "dyn.toNumberOrNaN",
+  "js.toNumberOrNaN",
   "js.add",
   "js.arithmetic",
   "js.bitwise",
@@ -706,6 +753,9 @@ const DYN_READ_ONLY = new Set<IrLibFn>([
   "regex.replaceCallback",
   "sharedArrayBuffer.new",
   "text.decodeStream",
+  // TextEncoder.encode's input conversion: "" for undefined, else ToString
+  // through the same coercion dyn.toString lowers to; it stores no property.
+  "text.encodeInput",
   // A weak collection's constructor reads its seed with the helpers of
   // dyn.mapSeedEntries, dyn.mapSeedEntry and dyn.arrAt, and keeps the
   // identity of each key in its table: it stores no property into a key or
@@ -736,6 +786,97 @@ const DYN_CALLS_ARGUMENT = new Map<IrLibFn, number>([
   ["als.run", 2],
   ["als.exitRun", 1],
 ]);
+
+/** Whether a checked-dynamic expression is proven, from the store sites the module shows, to hold a
+ * real array at run time: a fresh array literal, a local assigned once from such a value, or a
+ * class field every static and dynamic store to which is such a value. A declared or asserted
+ * array type is not evidence of a runtime array — such a value can hold a class instance that
+ * arrived through `any`, whose `.length` write is an ordinary property write and so needs the
+ * class's property bag. */
+function provenArrayValue(
+  expr: IrExpr,
+  fieldStores: ReadonlyMap<string, readonly IrExpr[]>,
+  localDefs: ReadonlyMap<string, readonly IrExpr[]>,
+  dynamicallyWritten: ReadonlySet<string> | null,
+  seen: Set<string>,
+  memo: ProvenValueMemo,
+): boolean {
+  switch (expr.kind) {
+    case "dynArrLit":
+    case "arrayLit":
+      return true;
+    case "dynFrom":
+      // A conversion alone does not prove the value is an array: follow the converted
+      // expression to a construction site.
+      return provenArrayValue(expr.value, fieldStores, localDefs, dynamicallyWritten, seen, memo);
+    case "downcast":
+    case "unionNarrow":
+      // These keep the value's identity; whether that value is an array is decided below.
+      return provenArrayValue(expr.value, fieldStores, localDefs, dynamicallyWritten, seen, memo);
+    case "varRef": {
+      // A parameter has no definition in the body, and a local written twice could
+      // hold the other value at the store.
+      const defs = localDefs.get(expr.localId);
+      const key = `l:${expr.localId}`;
+      const cached = memo.answers.get(key);
+      if (cached !== undefined) return cached;
+      if (defs === undefined || defs.length !== 1 || seen.has(expr.localId)) {
+        if (seen.has(expr.localId)) memo.cuts++;
+        return false;
+      }
+      const cutsBefore = memo.cuts;
+      seen.add(expr.localId);
+      const proven = provenArrayValue(
+        defs[0]!,
+        fieldStores,
+        localDefs,
+        dynamicallyWritten,
+        seen,
+        memo,
+      );
+      seen.delete(expr.localId);
+      // A proof that consulted the in-progress path is path-specific (the
+      // local or field is assumed non-array only while it is being visited);
+      // one that never did is fixed by the module's store sites.
+      if (memo.cuts === cutsBefore) memo.answers.set(key, proven);
+      return proven;
+    }
+    case "fieldGet": {
+      // A dynamic store can replace the field regardless of its declared type, and a
+      // store naming that field from any class reaches the same member through a base
+      // or subclass view: merge the stores of the name across the module.
+      if (dynamicallyWritten === null || dynamicallyWritten.has(expr.field)) return false;
+      const stores = fieldStores.get(expr.field);
+      const key = `f:${expr.field}`;
+      const cached = memo.answers.get(key);
+      if (cached !== undefined) return cached;
+      if (stores === undefined || stores.length === 0 || seen.has(expr.field)) {
+        if (seen.has(expr.field)) memo.cuts++;
+        return false;
+      }
+      const cutsBefore = memo.cuts;
+      seen.add(expr.field);
+      const proven = stores.every((value) =>
+        provenArrayValue(value, fieldStores, localDefs, dynamicallyWritten, seen, memo),
+      );
+      seen.delete(expr.field);
+      if (memo.cuts === cutsBefore) memo.answers.set(key, proven);
+      return proven;
+    }
+    default:
+      return false;
+  }
+}
+
+/** Completed provenArrayValue answers of one array-length receiver proof.
+ * fieldStores/localDefs are fixed before the proof runs, and
+ * dynamicallyWritten does not change during it, so each local id and field
+ * name answers once; `cuts` counts the visits that hit the in-progress path
+ * (a cyclic store graph), whose answers are not memoized. */
+interface ProvenValueMemo {
+  readonly answers: Map<string, boolean>;
+  cuts: number;
+}
 /** Whether a callee handed to a runtime helper is a function of this module
  * boxed where it is written. An adapter closure holds a boxed function of
  * unknown origin, and any other expression can hold a built-in or a
@@ -860,7 +1001,34 @@ export function dynamicFieldStores(
     dynTypes.set(type, result);
     return result;
   };
+  // The stores that decide whether a value is a real array: every class field's stored
+  // values and every local's one definition, used by `provenArrayValue`. A field is
+  // keyed by its name alone: a store through a base or subclass view reaches the same
+  // member, and a value position assignment is a write like a statement one.
+  const fieldStores = new Map<string, IrExpr[]>();
+  const localDefs = new Map<string, IrExpr[]>();
+  const addDef = (localId: string, value: IrExpr): void => {
+    const defs = localDefs.get(localId);
+    if (defs === undefined) localDefs.set(localId, [value]);
+    else defs.push(value);
+  };
+  for (const fn of mod.functions)
+    walkFunction(fn, undefined, {
+      stmt: (s) => {
+        if (s.kind === "fieldSet") {
+          const stores = fieldStores.get(s.field);
+          if (stores === undefined) fieldStores.set(s.field, [s.value]);
+          else stores.push(s.value);
+        } else if (s.kind === "varDecl" && s.init !== null) addDef(s.localId, s.init);
+        else if (s.kind === "assign") addDef(s.localId, s.value);
+        return true;
+      },
+      expr: (e) => {
+        if (e.kind === "assignExpr") addDef(e.localId, e.value);
+      },
+    });
   const dynWritten = new Set<string>();
+  const arrayLengthStores: IrExpr[] = [];
   let dynWritesAll = false;
   // A store whose key is not a literal names every field: later stores add
   // nothing, so the walk stops there.
@@ -877,6 +1045,12 @@ export function dynamicFieldStores(
           !compiledCallee(e.args[DYN_CALLS_ARGUMENT.get(e.fn) ?? -1]) &&
           e.args.some((a) => dynish(a.type))
         ) {
+          if (e.fn === "dyn.arrayLengthSet") {
+            // Decided once every dynamic store is known (a field it reads may be
+            // replaced by one).
+            arrayLengthStores.push(e.args[0]!);
+            return;
+          }
           const key = e.args[1];
           if ((e.fn === "dyn.keySet" || e.fn === "dyn.keyDelete") && key?.kind === "strLit")
             dynWritten.add(key.value);
@@ -885,6 +1059,19 @@ export function dynamicFieldStores(
       },
     });
   }
+  // The store is array-only where the receiver is proven a real array; for any other
+  // receiver it writes the instance's own `length` property, the same as `dyn.keySet`.
+  if (!dynWritesAll)
+    for (const receiver of arrayLengthStores)
+      // One memo per receiver: the proof may add "length" to dynWritten when
+      // it fails, so the set is not fixed across receivers.
+      if (
+        !provenArrayValue(receiver, fieldStores, localDefs, dynWritten, new Set(), {
+          answers: new Map(),
+          cuts: 0,
+        })
+      )
+        dynWritten.add("length");
   return { all: dynWritesAll, names: dynWritten };
 }
 
@@ -1266,18 +1453,25 @@ export function analyzeInt32Slots(mod: IrModule, inputs: Int32SlotInputs = {}): 
     }
     return out;
   };
-  const genericFamilies = new Set<string>();
-  for (const cls of classes.values())
-    if (cls.genericOf !== undefined) {
-      genericFamilies.add(cls.name);
-      genericFamilies.add(cls.genericOf);
-    }
+  /** A class whose field storage the program's own writes decide: no
+   * runtime-provided ancestor, and every ancestor declared here. A generic
+   * instantiation is a class of its own: it declares the fields the erased
+   * family does not, and the fields the erased family declares are one
+   * family shared by every instantiation, whose writes the fixpoint checks
+   * across all of them. */
+  const plainClassMemo = new Map<string, boolean>();
   const plainClass = (cls: IrClassDef): boolean => {
+    const memo = plainClassMemo.get(cls.name);
+    if (memo !== undefined) return memo;
+    let plain = true;
     for (let c: IrClassDef | undefined = cls; c; c = c.base ? classes.get(c.base) : undefined) {
-      if (c.runtime || genericFamilies.has(c.name)) return false;
-      if (c.base && !classes.has(c.base)) return false;
+      if (c.runtime || (c.base && !classes.has(c.base))) {
+        plain = false;
+        break;
+      }
     }
-    return true;
+    plainClassMemo.set(cls.name, plain);
+    return plain;
   };
   const dropFamily = (family: string, why: string): void => {
     reason(`field:${family}`, why);
@@ -1289,7 +1483,7 @@ export function analyzeInt32Slots(mod: IrModule, inputs: Int32SlotInputs = {}): 
       const family = slots.family(cls.name, field.name)!;
       if (plainClass(cls)) {
         if (!slots.reasons.has(`field:${family}`)) slots.addField(family);
-      } else dropFamily(family, "runtime-provided or generic class");
+      } else dropFamily(family, "runtime-provided class");
     }
 
   /* ── dynamic, reflective and runtime exposure ── */

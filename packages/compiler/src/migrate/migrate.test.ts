@@ -202,7 +202,7 @@ test("compile({ migrate }) checks the edits under the build's own settings, and 
     writeFileSync(join(dir, "m.ts"), "declare global { var screen: { scale: number } }\nexport function f(): number { return arguments.length; }\nexport const refused: unknown = eval(\"1\");\n");
     const out = join(dir, "m.wasm");
     for (const projectLib of [true, false]) {
-      const result = await compile(join(dir, "m.ts"), { outputKind: "wasmgc", browser: true, outPath: out, migrate: "exact", projectLib } as never) as { ok: boolean };
+      const result = await compile(join(dir, "m.ts"), { outputKind: "wasmgc", browser: true, outPath: out, outDir: dir, migrate: "exact", projectLib } as never) as { ok: boolean };
       const list = JSON.parse(readFileSync(`${out}.migrate.json`, "utf8")) as { applied: { rule: string }[]; diagnosticsBefore: number };
       expect(result.ok).toBe(false);
       expect(list.applied.map((e) => e.rule)).toEqual(["arguments-rest"]);

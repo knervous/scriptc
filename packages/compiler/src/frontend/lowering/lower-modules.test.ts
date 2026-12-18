@@ -1,10 +1,18 @@
 import { afterAll, expect, test } from "vitest";
-import { BOOL, DYN, F64, UNDEFINED_T, type IrExpr, type IrFunction, type IrType } from "../../ir/ir.js";
+import {
+  BOOL,
+  DYN,
+  F64,
+  UNDEFINED_T,
+  type IrExpr,
+  type IrFunction,
+  type IrType,
+} from "../../ir/ir.js";
 import type { Program } from "../ts7/adapter.js";
-import { closeSourceParser, parseSourceFile } from "../ts7/source-parser-node.js";
 import { Lowerer } from "./lowerer.js";
 import { moduleArtifacts } from "./lower-modules.js";
 import type { ClassInfo } from "./lower-classes.js";
+import { closeSourceParser, parseSourceFile } from "../ts7/source-parser-node.js";
 
 // The Lowerer reads its entry file (statements, file tags), so each test lowers against a real, empty parsed one.
 afterAll(closeSourceParser);

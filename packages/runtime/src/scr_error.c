@@ -423,6 +423,19 @@ ScrStr *scr_error_to_string(ScrError *e) {
 
 ScrStr *scr_error_stack(ScrError *e) {
   if (!e->stack) {
+    /* Node calls the program's Error.prepareStackTrace formatter when a stack
+     * is formatted, with the error and its call sites, and the stack IS its
+     * answer. A stack that already holds a value (assigned, or formatted at
+     * an earlier read) is returned without running the formatter, so the
+     * refusal belongs exactly here, where a format would run. Native stacks
+     * are formatted here and no call-site objects are exposed, so a program
+     * that installed its own formatter is refused by name at that point.
+     * Undefined, null and non-callable values are Node's own formatter,
+     * which native formatting reproduces. */
+    if (scr_error_prepare_stack_trace_custom()) {
+      scr_error_prepare_stack_trace_refuse();
+      return NULL;
+    }
     ScrStr *heading = scr_error_to_string(e);
     if (!heading) return NULL;
     e->stack = e->stack_frames ? scr_str_concat(heading, e->stack_frames) : scr_str_retain(heading);
@@ -510,6 +523,12 @@ const char *scr_error_message_code(const ScrStr *msg) {
     { "certificate signature failure", true, "CERT_SIGNATURE_FAILURE" },
     { "path length constraint exceeded", true, "PATH_LENGTH_EXCEEDED" },
     { "certificate revoked", true, "CERT_REVOKED" },
+    { "CRL has expired", true, "CRL_HAS_EXPIRED" },
+    { "CRL is not yet valid", true, "CRL_NOT_YET_VALID" },
+    { "CRL signature failure", true, "CRL_SIGNATURE_FAILURE" },
+    { "unable to get certificate CRL", true, "UNABLE_TO_GET_CRL" },
+    { "key usage does not include CRL signing", true, "UNSPECIFIED" },
+    { "certificate has expired", true, "CERT_HAS_EXPIRED" },
     { "self-signed certificate in certificate chain", true, "SELF_SIGNED_CERT_IN_CHAIN" },
     { "self-signed certificate", false, "DEPTH_ZERO_SELF_SIGNED_CERT" },
     { "unable to verify the first certificate", false, "UNABLE_TO_VERIFY_LEAF_SIGNATURE" },

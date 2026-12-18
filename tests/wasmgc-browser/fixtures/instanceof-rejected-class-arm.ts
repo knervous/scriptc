@@ -1,4 +1,3 @@
-// @refuse: 'instanceof' on a union with an arm whose class has no lowering
 // An `instanceof` test on a union with an arm whose class declaration is refused (an index signature, after
 // upstream 9365-instanceof-union-indexed-class-arm) is refused beside the class's own diagnostic; the union test
 // helper threw an internal "unknown class" error.

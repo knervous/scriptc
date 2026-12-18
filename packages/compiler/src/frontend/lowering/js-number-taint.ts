@@ -104,7 +104,7 @@ export class NumberTaint {
     if (OFF) return false;
     const e = skip(e0);
     if (ts.isArrayLiteralExpression(e))
-      return e.elements.some((x) => ts.isSpreadElement(x) ? this.elementsMaybe(x.expression) : !ts.isOmittedExpression(x) && this.state(x) === "maybe");
+      return e.elements.nodes.some((x) => ts.isSpreadElement(x) ? this.elementsMaybe(x.expression) : !ts.isOmittedExpression(x) && this.state(x) === "maybe");
     if (ts.isConditionalExpression(e)) return this.elementsMaybe(e.whenTrue) || this.elementsMaybe(e.whenFalse);
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
@@ -227,10 +227,10 @@ export class NumberTaint {
   private parameter(param: ts.ParameterDeclaration, sym: ts.Symbol): boolean {
     const fn = param.parent;
     if (!this.program || param.dotDotDotToken || !fn || !ts.isFunctionLike(fn)) return false;
-    const index = fn.parameters.indexOf(param);
+    const index = fn.parameters.nodes.indexOf(param);
     if (index < 0) return false;
     if (param.initializer && this.state(param.initializer) === "maybe") return true;
-    if (this.callsOf(fn).some((c) => { const arg = c.arguments?.[index]; return !!arg && !ts.isSpreadElement(arg) && this.state(arg) === "maybe"; })) return true;
+    if (this.callsOf(fn).some((c) => { const arg = c.arguments?.nodes[index]; return !!arg && !ts.isSpreadElement(arg) && this.state(arg) === "maybe"; })) return true;
     return this.writesOf(sym).some((w) => this.state(w) === "maybe");
   }
   private program: ts.Program | null = null;
@@ -491,8 +491,8 @@ export function numberTaintScan(program: ts.Program, checker: ts.TypeChecker): v
       }
       if (ts.isCallExpression(n)) {
         const sig = checker.getResolvedSignature(n), decl = sig ? checker.signatureDeclaration(sig) : undefined;
-        if (decl && ts.isFunctionLike(decl) && isJsSourceFile(decl.getSourceFile())) n.arguments.forEach((arg, i) => {
-          const p = decl.parameters[i];
+        if (decl && ts.isFunctionLike(decl) && isJsSourceFile(decl.getSourceFile())) n.arguments.nodes.forEach((arg, i) => {
+          const p = decl.parameters.nodes[i];
           if (p && jsDocTyped(decl, /@param\b/) && (checker.getTypeAtLocation(p).flags & ts.TypeFlags.NumberLike) !== 0 && taint.maybe(arg))
             add(params, `${decl.name?.getText() ?? "(anonymous)"}#${p.name.getText()} @ ${where(decl)}`, where(n));
         });

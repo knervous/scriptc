@@ -27,6 +27,9 @@ export interface ObjectUnit {
   /** The classes whose layout in the seed carries a property bag (some untyped code in the program writes their
    * expandos): a whole-program layout decision this lowering cannot see from its own module's code. */
   seedBagClasses?: readonly string[];
+  /** The files the frontend rewrote before lowering (import elision), each with the text it has on disk: the object's
+   * source digests are of that text, the one compileObject finds in the file while the object is current. */
+  writtenTexts?: ReadonlyMap<string, string>;
 }
 
 /** A module's path as objects name it: relative to the root, with forward slashes. */

@@ -87,9 +87,9 @@ const declares = (s: ts.Statement): boolean =>
 /** The names a file declares at its top level (the roots a defined name must not be shadowed by). */
 function topLevelNames(sourceFile: ts.SourceFile): Set<string> {
   const names = new Set<string>();
-  for (const s of sourceFile.statements) {
+  for (const s of sourceFile.statements.nodes) {
     if (ts.isVariableStatement(s)) {
-      for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name)) names.add(d.name.text);
+      for (const d of s.declarationList.declarations.nodes) if (ts.isIdentifier(d.name)) names.add(d.name.text);
     } else if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name) names.add(s.name.text);
   }
   return names;
@@ -102,12 +102,12 @@ export function applyNpmStaticDefinedBranches(sourceFile: ts.SourceFile, source:
   if (![...roots].some((r) => source.includes(r))) return null;
   const declared = topLevelNames(sourceFile);
   const blank: [number, number][] = [];
-  for (const s of sourceFile.statements) {
+  for (const s of sourceFile.statements.nodes) {
     if (!ts.isIfStatement(s)) continue;
     const taken = decide(s.expression, table, declared);
     if (taken === undefined) continue;
     const live = taken ? s.thenStatement : s.elseStatement;
-    const body = live === undefined ? [] : ts.isBlock(live) ? [...live.statements] : [live];
+    const body = live === undefined ? [] : ts.isBlock(live) ? [...live.statements.nodes] : [live];
     if (body.some(declares)) continue;
     const start = s.getStart(sourceFile), end = s.getEnd();
     if (body.length === 0) { blank.push([start, end]); continue; }

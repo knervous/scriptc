@@ -229,7 +229,10 @@ const leaves: Leaf[] = [
 ];
 let total = 0;
 for (const leaf of leaves) total += leafValue(leaf);
-console.log(total);
+// Leaf into Leaf | undefined is an identity retag whatever order the record arms take (this fork names recursive
+// shapes by description, so Leaf's arms need not be a prefix of Expr's as upstream's hashes make them).
+const first: Leaf | undefined = leaves.length > 0 ? leaves[0] : undefined;
+console.log(total, first ? leafValue(first) : 0);
 `;
 
 test("lowered identity retags share the box", async () => {

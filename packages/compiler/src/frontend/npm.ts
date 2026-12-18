@@ -90,20 +90,559 @@
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FrontendServices } from "./services.js";
+import type { SourceFile } from "./ts7/adapter.js";
+import type { StartupCrash } from "./program.js";
 import { moduleSpecifiersOfFile, type ModuleSpecifiers } from "./module-syntax.js";
 import { packageNameOfSpecifier as packageNameOf } from "./workspace-registry.js";
 import { cjsLexedExportsOfFile } from "./cjs-syntax.js";
-import { trackedDirectoryExists, trackedFileExists, trackedReadFile, trackedRealpath } from "./input-tracker.js";
+import {
+  trackedDirectoryExists,
+  trackedFileExists,
+  trackedReadFile,
+  trackedRealpath,
+} from "./input-tracker.js";
+import { packageJsonString, parsePackageJson } from "./package-json.js";
+import { isUnloadedPackage } from "./package-shims.js";
 import { resolveExports, resolvePackageImports } from "./resolve.js";
+import { browserTarget } from "./browser-target.js";
 
-const LAZY_CALL_FORMS: readonly ("require" | "import()" | "import")[] = ["require", "import()", "import"];
+// Node's conditions plus scriptc's own: the package's scriptc branch is
+// the code scriptc compiles, so the graph must follow the same branch
+// resolveExports selects before node and default.
+const NODE_IMPORT_CONDITIONS = new Set(["import", "node", "default", "scriptc"]);
 
-const NODE_IMPORT_CONDITIONS = new Set(["import", "node", "default"]);
-const NODE_REQUIRE_CONDITIONS = new Set(["require", "node", "default"]);
+const NODE_REQUIRE_CONDITIONS = new Set(["require", "node", "default", "scriptc"]);
 
 function nodeExportConditions(mode: "import" | "require"): ReadonlySet<string> {
   return mode === "import" ? NODE_IMPORT_CONDITIONS : NODE_REQUIRE_CONDITIONS;
 }
+
+export interface NpmGraphHost {
+  readFile: (path: string) => string | null;
+  isFile: (path: string) => boolean;
+  isDirectory: (path: string) => boolean;
+  /** fs.realpathSync semantics; returns the input when resolution fails. */
+  realpath: (path: string) => string;
+}
+
+export const realNpmGraphHost: NpmGraphHost = {
+  readFile: (path) => {
+    return trackedReadFile(path);
+  },
+  isFile: (path) => trackedFileExists(path),
+  isDirectory: (path) => trackedDirectoryExists(path),
+  realpath: (path) => trackedRealpath(path) ?? path,
+};
+
+interface PkgJson {
+  name?: string;
+  main?: string;
+  module?: string;
+  type?: string;
+  exports?: unknown;
+  imports?: unknown;
+}
+
+/** The typed view of a manifest's parsed fields; a field of the wrong type
+ * is absent, as in Node. */
+function pkgJsonOfText(text: string): PkgJson | null {
+  const fields = parsePackageJson(text);
+  if (fields === null) return null;
+  const pkg: PkgJson = {};
+  const name = packageJsonString(fields, "name");
+  if (name !== undefined) pkg.name = name;
+  const main = packageJsonString(fields, "main");
+  if (main !== undefined) pkg.main = main;
+  const module = packageJsonString(fields, "module");
+  if (module !== undefined) pkg.module = module;
+  const type = packageJsonString(fields, "type");
+  if (type !== undefined) pkg.type = type;
+  if (fields["exports"] !== undefined) pkg.exports = fields["exports"];
+  if (fields["imports"] !== undefined) pkg.imports = fields["imports"];
+  return pkg;
+}
+
+/** Package name from a PATH into node_modules ("…/node_modules/@s/p/d/x.js"
+ * → "@s/p"), for diagnostics/chains when the entry is a file, not a bare
+ * specifier. Null when the path holds no node_modules segment. */
+export function packageNameOfPath(path: string): string | null {
+  const norm = path.split("\\").join("/");
+  const idx = norm.lastIndexOf("/node_modules/");
+  if (idx === -1) return null;
+  const rest = norm.slice(idx + "/node_modules/".length);
+  return rest === "" ? null : packageNameOf(rest);
+}
+
+export interface NodeImportRefusal {
+  message: string;
+  code: "ERR_MODULE_NOT_FOUND" | "ERR_PACKAGE_PATH_NOT_EXPORTED";
+  /** file:// url of the missing resolved target, when the refusal has one
+   * (Node's ERR_MODULE_NOT_FOUND carries it for resolved-but-missing). */
+  url?: string;
+}
+
+export function probeNodeImportRefusal(
+  fromFile: string,
+  specifier: string,
+  host: NpmGraphHost = realNpmGraphHost,
+): NodeImportRefusal | null {
+  if (specifier.startsWith("#") || specifier.startsWith("node:")) return null;
+  const name = packageNameOf(specifier);
+  // A package the project marks never loaded resolves like a missing one.
+  if (isUnloadedPackage(specifier)) {
+    return {
+      code: "ERR_MODULE_NOT_FOUND",
+      message: `Cannot find package '${name}' imported from ${resolve(fromFile)}`,
+    };
+  }
+  const parts = specifier.split("/");
+  const subparts = specifier.startsWith("@") ? parts.slice(2) : parts.slice(1);
+  const subpath = subparts.length > 0 ? `./${subparts.join("/")}` : ".";
+  const importer = resolve(fromFile);
+  const pkgJsonAt = (dir: string): PkgJson | null => {
+    const text = host.readFile(join(dir, "package.json"));
+    if (text === null) return null;
+    try {
+      return JSON.parse(text) as PkgJson;
+    } catch {
+      return null;
+    }
+  };
+  // The final answer within one package scope (self or node_modules):
+  // Node's PACKAGE_EXPORTS_RESOLVE outcome for the subpath.
+  const withinScope = (pkgDir: string, pkg: PkgJson): NodeImportRefusal | null => {
+    if (pkg.exports === undefined) return null; // legacy resolution — conservative
+    const target = resolveExports(pkg.exports, subpath, NODE_IMPORT_CONDITIONS);
+    if (target === null) {
+      return {
+        code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+        message:
+          subpath === "."
+            ? `No "exports" main defined in ${join(pkgDir, "package.json")} imported from ${importer}`
+            : `Package subpath '${subpath}' is not defined by "exports" in ${join(pkgDir, "package.json")} imported from ${importer}`,
+      };
+    }
+    const file = join(pkgDir, target);
+    if (host.isFile(file)) return null;
+    if (host.isDirectory(file)) return null; // ERR_UNSUPPORTED_DIR_IMPORT territory — conservative
+    return {
+      code: "ERR_MODULE_NOT_FOUND",
+      message: `Cannot find module '${file}' imported from ${importer}`,
+      url: `file://${file}`,
+    };
+  };
+  // Node's PACKAGE_SELF_RESOLVE first: the nearest package scope above the
+  // importer whose "name" matches AND that carries "exports" answers —
+  // finally (its refusals do NOT fall back to node_modules).
+  for (let dir = dirname(importer); ;) {
+    const pkg = pkgJsonAt(dir);
+    if (pkg) {
+      if (pkg.name === name && pkg.exports !== undefined) return withinScope(dir, pkg);
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (let dir = dirname(importer); ;) {
+    const linkDir = join(dir, "node_modules", name);
+    if (host.isDirectory(linkDir)) {
+      const pkgDir = host.realpath(linkDir);
+      const pkg = pkgJsonAt(pkgDir);
+      if (pkg === null) return null; // unreadable manifest — conservative
+      return withinScope(pkgDir, pkg);
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      return {
+        code: "ERR_MODULE_NOT_FOUND",
+        message: `Cannot find package '${name}' imported from ${importer}`,
+      };
+    }
+    dir = parent;
+  }
+}
+
+/** Node's import() refusal for a relative or absolute specifier whose
+ * target does not exist: ERR_MODULE_NOT_FOUND naming the resolved path, with
+ * the resolved URL. ESM resolution reads the specifier as a URL relative to
+ * the importer's file URL and adds no extension: percent escapes are
+ * decoded in the path, and a query or fragment stays in the URL only. An
+ * existing file or directory answers null, as do other specifier forms and
+ * the specifiers Node refuses with another error (a path ending in "/", an
+ * encoded "/" or "\", a malformed escape). */
+export function probeNodeFileImportRefusal(
+  fromFile: string,
+  specifier: string,
+  host: NpmGraphHost = realNpmGraphHost,
+): NodeImportRefusal | null {
+  if (!isRelativeImportSpecifier(specifier) && !specifier.startsWith("/")) return null;
+  const importer = resolve(fromFile);
+  let url: URL;
+  let target: string;
+  try {
+    url = new URL(specifier, pathToFileURL(importer));
+    if (url.pathname.endsWith("/") || /%2f|%5c/i.test(url.pathname)) return null;
+    target = fileURLToPath(url);
+  } catch {
+    return null;
+  }
+  if (host.isFile(target) || host.isDirectory(target)) return null;
+  const hint = specifier.startsWith("/") ? commonJsResolveFile(specifier, host) : null;
+  return {
+    code: "ERR_MODULE_NOT_FOUND",
+    message:
+      `Cannot find module '${target}' imported from ${importer}` +
+      (hint === null || hint === specifier
+        ? ""
+        : `\nDid you mean to import ${JSON.stringify(hint)}?`),
+    url: url.href,
+  };
+}
+
+function isRelativeImportSpecifier(specifier: string): boolean {
+  return (
+    specifier.startsWith("./") ||
+    specifier.startsWith("../") ||
+    specifier === "." ||
+    specifier === ".."
+  );
+}
+
+/* Node's ERR_MODULE_NOT_FOUND hint names the file CommonJS resolution of
+ * the literal specifier finds: the exact file, the .js/.json/.node
+ * extensions, or a directory's package.json main or index. Node resolves a
+ * relative specifier for the hint against the process's working directory,
+ * which the compiled program only knows when it runs, so only an absolute
+ * specifier gets the hint here; the found path is the hint itself. */
+const COMMONJS_EXTENSIONS = [".js", ".json", ".node"];
+
+function commonJsResolveFile(request: string, host: NpmGraphHost): string | null {
+  const file = (path: string): string | null => (host.isFile(path) ? host.realpath(path) : null);
+  const withExtensions = (path: string): string | null => {
+    for (const ext of COMMONJS_EXTENSIONS) {
+      const found = file(path + ext);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const found = file(request) ?? withExtensions(request);
+  if (found !== null) return found;
+  if (!host.isDirectory(request)) return null;
+  const manifest = host.readFile(join(request, "package.json"));
+  const main = manifest === null ? undefined : (pkgJsonOfText(manifest)?.main ?? undefined);
+  if (main !== undefined && main !== "") {
+    const entry = resolve(request, main);
+    const found = file(entry) ?? withExtensions(entry) ?? withExtensions(join(entry, "index"));
+    if (found !== null) return found;
+  }
+  return withExtensions(join(request, "index"));
+}
+
+/** A bare-specifier `require()` edge Node's CJS resolution REFUSES because
+ * NOTHING INSTALLED resolves it: no node_modules/<name> from the requiring
+ * file up to the filesystem root, and no self-scope whose "name" matches.
+ * Answers Node's exact require-site Error message (MODULE_NOT_FOUND's
+ * "Cannot find module '<spec>'" with the one-entry require stack — the
+ * message property really carries both lines). Everything else — installed
+ * packages (whatever their exports say), builtins, relative and "#"
+ * specifiers — answers null: the callers' existing stories stand. Unlike
+ * the ESM startup-crash channel (SEMANTICS.md 287), this refusal is a
+ * RUNTIME throw at the require site, catchable — the optional-dependency
+ * try/require pattern depends on exactly that. */
+export function probeNodeRequireRefusal(
+  fromFile: string,
+  specifier: string,
+  host: NpmGraphHost = realNpmGraphHost,
+): { message: string } | null {
+  if (
+    specifier.startsWith("./") ||
+    specifier.startsWith("../") ||
+    specifier === "." ||
+    specifier === ".." ||
+    specifier.startsWith("/") ||
+    specifier.startsWith("#") ||
+    specifier.startsWith("node:")
+  ) {
+    return null;
+  }
+  const name = packageNameOf(specifier);
+  const importer = resolve(fromFile);
+  // A package the project marks never loaded (package-shims.ts) throws
+  // exactly what Node throws when it is not installed.
+  if (isUnloadedPackage(specifier)) {
+    return { message: `Cannot find module '${specifier}'\nRequire stack:\n- ${importer}` };
+  }
+  for (let dir = dirname(importer); ;) {
+    // A self-scope whose "name" matches: Node's require honors package
+    // self-reference — conservative null (resolvable or its own story).
+    const pkgText = host.readFile(join(dir, "package.json"));
+    if (pkgText !== null) {
+      const pkg = pkgJsonOfText(pkgText);
+      if (pkg === null) return null; // unreadable manifest — conservative
+      if (pkg.name === name) return null;
+    }
+    if (host.isDirectory(join(dir, "node_modules", name))) return null;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return {
+    message: `Cannot find module '${specifier}'\nRequire stack:\n- ${importer}`,
+  };
+}
+
+export class NodePackageResolver {
+  private readonly errors: { message: string }[] = [];
+  private readonly pkgJsonCache = new Map<string, PkgJson | null>();
+  private readonly formatOverrides = new Map<string, "esm" | "cjs" | "json">();
+  constructor(private readonly host: NpmGraphHost = realNpmGraphHost) {}
+
+  resolveForIntrospection(
+    fromFile: string,
+    specifier: string,
+    mode: "import" | "require",
+  ): string | null {
+    const before = this.errors.length;
+    const key = this.resolvePackage(dirname(resolve(fromFile)), specifier, mode, {
+      importer: resolve(fromFile),
+      chain: [],
+      preferModuleField: false,
+    });
+    this.errors.length = before;
+    return key;
+  }
+
+  private pkgJsonOf(dir: string): PkgJson | null {
+    let cached = this.pkgJsonCache.get(dir);
+    if (cached === undefined) {
+      const text = this.host.readFile(join(dir, "package.json"));
+      cached = text === null ? null : pkgJsonOfText(text);
+      this.pkgJsonCache.set(dir, cached);
+    }
+    return cached;
+  }
+
+  private resolveFile(path: string, depth = 0): string | null {
+    if (depth > 8) return null; // a "main" cycle — refuse quietly
+    if (this.host.isFile(path)) return path;
+    for (const ext of [".js", ".json", ".mjs", ".cjs", ".node"]) {
+      if (this.host.isFile(path + ext)) return path + ext;
+    }
+    if (this.host.isDirectory(path)) {
+      const dir = this.host.realpath(path);
+      const main = this.pkgJsonOf(dir)?.main;
+      if (typeof main === "string" && main !== "") {
+        const viaMain = this.resolveFile(join(dir, main), depth + 1);
+        if (viaMain) return viaMain;
+      }
+      for (const idx of ["index.js", "index.json", "index.mjs", "index.cjs", "index.node"]) {
+        const p = join(path, idx);
+        if (this.host.isFile(p)) return p;
+      }
+    }
+    return null;
+  }
+
+  private static chainOf(chain: readonly string[], last?: string): string {
+    const full = last === undefined ? chain : [...chain, last];
+    return full.join(" → ");
+  }
+
+  private resolvePackage(
+    fromDir: string,
+    specifier: string,
+    mode: "import" | "require",
+    ctx: { importer: string; chain: readonly string[]; preferModuleField?: boolean },
+  ): string | null {
+    if (specifier.startsWith("#")) {
+      return this.resolvePackageImport(fromDir, specifier, mode, ctx);
+    }
+    const name = packageNameOf(specifier);
+    const parts = specifier.split("/");
+    const subparts = specifier.startsWith("@") ? parts.slice(2) : parts.slice(1);
+    const subpath = subparts.length > 0 ? `./${subparts.join("/")}` : ".";
+    const chain = NodePackageResolver.chainOf(ctx.chain, name);
+    // Node's PACKAGE_SELF_RESOLVE runs BEFORE any node_modules lookup: the
+    // nearest package scope above the importing module whose "name" equals
+    // the specifier's package name AND that carries "exports" answers the
+    // specifier through its OWN exports map — finally (a refusal there
+    // never falls back to node_modules). Common in packages whose internal
+    // modules import the package by its published name (benign self-
+    // reference cycles); without this rule the up-walk only finds the
+    // package when it happens to sit under a node_modules/<name> path.
+    for (let dir = fromDir; ;) {
+      const selfPkg = this.pkgJsonOf(dir);
+      if (selfPkg) {
+        if (selfPkg.name === name && selfPkg.exports !== undefined) {
+          const fromExports = resolveExports(selfPkg.exports, subpath, nodeExportConditions(mode));
+          if (fromExports === null) {
+            this.errors.push({
+              message:
+                `package '${name}' does not export '${subpath}' in its package.json "exports"` +
+                ` (self-reference; imported from ${ctx.importer}; dependency chain: ${chain})`,
+            });
+            return null;
+          }
+          const resolved = this.resolveFile(join(dir, fromExports));
+          if (!resolved) {
+            this.errors.push({
+              message:
+                `package '${name}' resolves its ${subpath === "." ? "entry" : `'${subpath}'`} to '${fromExports}', which does not exist` +
+                ` (self-reference; imported from ${ctx.importer}; dependency chain: ${chain})`,
+            });
+            return null;
+          }
+          return this.host.realpath(resolved);
+        }
+        break; // nearest scope decides self-reference — matching or not
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    for (let dir = fromDir; ;) {
+      const linkDir = join(dir, "node_modules", name);
+      const pkgDir = this.host.isDirectory(linkDir) ? this.host.realpath(linkDir) : null;
+      const pkg = pkgDir !== null ? this.pkgJsonOf(pkgDir) : null;
+      if (pkgDir !== null && pkg !== null) {
+        let target: string;
+        let forceEsm = false;
+        if (pkg.exports !== undefined) {
+          const fromExports = resolveExports(pkg.exports, subpath, nodeExportConditions(mode));
+          if (fromExports === null) {
+            this.errors.push({
+              message:
+                `package '${name}' does not export '${subpath}' in its package.json "exports"` +
+                ` (imported from ${ctx.importer}; dependency chain: ${chain})`,
+            });
+            return null;
+          }
+          target = fromExports;
+        } else if (subpath !== ".") {
+          target = subpath;
+        } else if (
+          mode === "import" &&
+          ctx.preferModuleField !== false &&
+          typeof pkg.module === "string" &&
+          pkg.module !== ""
+        ) {
+          // No "exports": the "module" field names the ESM build (a
+          // bundler convention Node itself ignores; embedding prefers the
+          // real ES module over require-shimming the CJS "main").
+          target = pkg.module;
+          forceEsm = true;
+        } else {
+          target = pkg.main && pkg.main !== "" ? pkg.main : "index.js";
+        }
+        const resolved = this.resolveFile(join(pkgDir, target));
+        if (!resolved) {
+          this.errors.push({
+            message:
+              `package '${name}' resolves its ${subpath === "." ? "entry" : `'${subpath}'`} to '${target}', which does not exist` +
+              ` (imported from ${ctx.importer}; dependency chain: ${chain})`,
+          });
+          return null;
+        }
+        const key = this.host.realpath(resolved);
+        if (forceEsm && !key.endsWith(".mjs") && !key.endsWith(".cjs") && !key.endsWith(".json")) {
+          this.formatOverrides.set(key, "esm");
+        }
+        return key;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        this.errors.push({
+          message:
+            `cannot find package '${name}' in any node_modules from ${fromDir} up to the root` +
+            ` (imported from ${ctx.importer}${ctx.chain.length > 0 ? `; dependency chain: ${chain}` : ""})`,
+        });
+        return null;
+      }
+      dir = parent;
+    }
+  }
+
+  private resolvePackageImport(
+    fromDir: string,
+    specifier: string,
+    mode: "import" | "require",
+    ctx: { importer: string; chain: readonly string[]; preferModuleField?: boolean },
+  ): string | null {
+    let pkgDir: string | null = null;
+    let pkg: PkgJson | null = null;
+    for (let dir = fromDir; ;) {
+      const candidate = this.pkgJsonOf(dir);
+      if (candidate !== null) {
+        pkgDir = dir;
+        pkg = candidate;
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    const chain = NodePackageResolver.chainOf(ctx.chain);
+    if (pkgDir === null || pkg === null) {
+      this.errors.push({
+        message:
+          `package import '${specifier}' has no enclosing package.json` +
+          ` (imported from ${ctx.importer}${chain === "" ? "" : `; dependency chain: ${chain}`})`,
+      });
+      return null;
+    }
+    if (specifier === "#") {
+      this.errors.push({
+        message:
+          `package import '#' is not a valid internal specifier` +
+          ` (imported from ${ctx.importer}${chain === "" ? "" : `; dependency chain: ${chain}`})`,
+      });
+      return null;
+    }
+    const target = resolvePackageImports(pkg.imports, specifier, nodeExportConditions(mode));
+    if (target === null) {
+      this.errors.push({
+        message:
+          `package import '${specifier}' is not defined by "imports" in ${join(pkgDir, "package.json")}` +
+          ` (imported from ${ctx.importer}${chain === "" ? "" : `; dependency chain: ${chain}`})`,
+      });
+      return null;
+    }
+    if (target.startsWith("./")) {
+      const resolved = this.resolveFile(join(pkgDir, target));
+      if (resolved === null) {
+        this.errors.push({
+          message:
+            `package import '${specifier}' resolves to '${target}', which does not exist` +
+            ` (imported from ${ctx.importer}${chain === "" ? "" : `; dependency chain: ${chain}`})`,
+        });
+        return null;
+      }
+      return this.host.realpath(resolved);
+    }
+    if (
+      target.startsWith("#") ||
+      target.startsWith("../") ||
+      target.startsWith("/") ||
+      target === "." ||
+      target === ".."
+    ) {
+      this.errors.push({
+        message:
+          `package import '${specifier}' has invalid target '${target}' in ${join(pkgDir, "package.json")}` +
+          ` (imported from ${ctx.importer}${chain === "" ? "" : `; dependency chain: ${chain}`})`,
+      });
+      return null;
+    }
+    return this.resolvePackage(pkgDir, target, mode, ctx);
+  }
+}
+
+const LAZY_CALL_FORMS: readonly ("require" | "import()" | "import")[] = [
+  "require",
+  "import()",
+  "import",
+];
 
 export type EmbeddedFormat = "esm" | "cjs" | "json";
 
@@ -152,10 +691,7 @@ export interface EmbeddedModule {
  * temps. */
 function cjsEsmFacadeSource(key: string, names: readonly string[]): string {
   const uniq = [...new Set(names)].filter((n) => n !== "default" && n !== "module.exports");
-  const parts = [
-    `const m=globalThis.__scr_require(${JSON.stringify(key)});`,
-    `export default m;`,
-  ];
+  const parts = [`const m=globalThis.__scr_require(${JSON.stringify(key)});`, `export default m;`];
   if (uniq.length > 0) parts.push(`const H=Object.prototype.hasOwnProperty;`);
   const bound = uniq.map((n, i) => {
     const name = JSON.stringify(n);
@@ -193,10 +729,13 @@ export type DynamicImportResolution =
   /** The specifier resolves into the compiled program's own TypeScript.
    * Static builds expose its nominal live namespace; dynamic builds
    * marshal a snapshot namespace into the island. */
-  | { kind: "program-module" }
+  | { kind: "program-module"; dep?: SourceFile }
   /** A supported Node builtin imported by a static build. Its namespace
    * token routes member reads through the existing builtin tables. */
   | { kind: "static-builtin"; module: string }
+  /** A static build's import() that Node rejects at run time (the crash
+   * the call's promise rejects with). */
+  | { kind: "rejected"; crash: StartupCrash }
   /** No resolution — a build diagnostic, like static imports. */
   | { kind: "unresolved"; message: string };
 
@@ -262,28 +801,59 @@ export interface NpmRuntimeGraph {
  * resolve to the canonical "node:" key. Subpath forms ("fs/promises") are
  * NOT shimmed unless listed here explicitly. */
 const SHIMMED_BUILTINS = new Set([
-  "events", "path", "process", "fs", "child_process", "os",
-  "diagnostics_channel", "module", "url", "tty", "util", "util/types",
-  "buffer", "string_decoder", "crypto", "stream", "stream/promises",
-  "stream/consumers", "stream/web", "fs/promises", "async_hooks",
-  "readline", "path/posix", "path/win32", "assert", "assert/strict",
-  "punycode", "querystring", "constants", "console", "timers",
-  "timers/promises", "zlib",
+  "events",
+  "path",
+  "process",
+  "fs",
+  "child_process",
+  "os",
+  "diagnostics_channel",
+  "module",
+  "url",
+  "tty",
+  "util",
+  "util/types",
+  "buffer",
+  "string_decoder",
+  "crypto",
+  "stream",
+  "stream/promises",
+  "stream/consumers",
+  "stream/web",
+  "fs/promises",
+  "async_hooks",
+  "readline",
+  "path/posix",
+  "path/win32",
+  "assert",
+  "assert/strict",
+  "punycode",
+  "querystring",
+  "constants",
+  "console",
+  "timers",
+  "timers/promises",
+  "zlib",
   // The deprecated legacy module, kept loadable because @sentry/node (the
   // a crash reporter) requires it at load on every path while
   // only driving it on Node < 14.
   "domain",
   // DNS imports load before any lookup. The callback and promise APIs
   // fence network queries through their own error channels at the call.
-  "dns", "dns/promises",
+  "dns",
+  "dns/promises",
   // The main-thread worker_threads surface (real in-process MessageChannel
   // ports, Worker fences at construction) and perf_hooks' performance —
   // undici requires both UNGUARDED at load.
-  "worker_threads", "perf_hooks",
+  "worker_threads",
+  "perf_hooks",
   // The socket tier (scr_net_island.c + the bootstrap's shims): http/https
   // are working CLIENTS over the socket units; net/tls load and fence
   // their socket surfaces loudly at the call (isIP and friends are real).
-  "http", "https", "net", "tls",
+  "http",
+  "https",
+  "net",
+  "tls",
   // Loadable with Node's surface: startupSnapshot answers for real (never
   // a snapshot build; the mutators throw Node's ERR_NOT_BUILDING_SNAPSHOT),
   // heap statistics are inert-but-typed, and the V8 serialization format
@@ -298,12 +868,43 @@ const SHIMMED_BUILTINS = new Set([
  * an npm package.) */
 const KNOWN_BUILTINS = new Set([
   ...SHIMMED_BUILTINS,
-  "assert", "async_hooks", "buffer", "cluster", "console", "constants",
-  "crypto", "dgram", "diagnostics_channel", "dns", "domain", "http",
-  "https", "http2", "inspector", "module", "net", "os", "perf_hooks",
-  "punycode", "querystring", "readline", "repl", "stream",
-  "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url",
-  "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+  "assert",
+  "async_hooks",
+  "buffer",
+  "cluster",
+  "console",
+  "constants",
+  "crypto",
+  "dgram",
+  "diagnostics_channel",
+  "dns",
+  "domain",
+  "http",
+  "https",
+  "http2",
+  "inspector",
+  "module",
+  "net",
+  "os",
+  "perf_hooks",
+  "punycode",
+  "querystring",
+  "readline",
+  "repl",
+  "stream",
+  "string_decoder",
+  "sys",
+  "timers",
+  "tls",
+  "trace_events",
+  "tty",
+  "url",
+  "util",
+  "v8",
+  "vm",
+  "wasi",
+  "worker_threads",
+  "zlib",
 ]);
 
 export type { SpecifierUse, ModuleSpecifiers } from "./module-syntax.js";
@@ -315,192 +916,9 @@ function builtinKeyOf(specifier: string): string | null {
   return `node:${specifier}`;
 }
 
-export interface NpmGraphHost {
-  readFile: (path: string) => string | null;
-  isFile: (path: string) => boolean;
-  isDirectory: (path: string) => boolean;
-  /** fs.realpathSync semantics; returns the input when resolution fails. */
-  realpath: (path: string) => string;
-}
-
-export const realNpmGraphHost: NpmGraphHost = {
-  readFile: (path) => {
-    return trackedReadFile(path);
-  },
-  isFile: (path) => trackedFileExists(path),
-  isDirectory: (path) => trackedDirectoryExists(path),
-  realpath: (path) => trackedRealpath(path) ?? path,
-};
-
-interface PkgJson {
-  name?: string;
-  main?: string;
-  module?: string;
-  type?: string;
-  exports?: unknown;
-  imports?: unknown;
-}
-
-/** Package name from a PATH into node_modules ("…/node_modules/@s/p/d/x.js"
- * → "@s/p"), for diagnostics/chains when the entry is a file, not a bare
- * specifier. Null when the path holds no node_modules segment. */
-export function packageNameOfPath(path: string): string | null {
-  const norm = path.split("\\").join("/");
-  const idx = norm.lastIndexOf("/node_modules/");
-  if (idx === -1) return null;
-  const rest = norm.slice(idx + "/node_modules/".length);
-  return rest === "" ? null : packageNameOf(rest);
-}
-
-/** A bare-specifier import edge Node's ESM resolution REFUSES, with Node's
- * exact error message and code — or null (resolvable, or a shape this
- * probe stays conservative about). The three refusal shapes it answers,
- * per Node's PACKAGE_RESOLVE with the ["import","node","default"]
- * condition set:
- *   - nothing installed: no node_modules/<name> from the importer up to
- *     the filesystem root (and no matching self-scope) — ERR_MODULE_NOT_FOUND
- *     ("Cannot find package ...");
- *   - an "exports" map that refuses the subpath (unmatched, or matched to
- *     a null target) — ERR_PACKAGE_PATH_NOT_EXPORTED. Node's self-reference
- *     rule participates: a nearest package scope whose "name" matches makes
- *     that scope's "exports" the FINAL answer (no node_modules fallback);
- *   - a matched exports target whose exact file does not exist —
- *     ERR_MODULE_NOT_FOUND ("Cannot find module '<abs>' ..."). Exports
- *     targets resolve to exact files in Node's ESM — no extension guessing.
- * Everything else (no "exports": legacy main/index resolution with its
- * leniencies; directory-shaped targets; unreadable package.json) answers
- * null — the caller keeps its existing story. Callers exclude builtins and
- * project-internal (#alias/self-name) resolutions BEFORE probing. */
-export interface NodeImportRefusal {
-  message: string;
-  code: "ERR_MODULE_NOT_FOUND" | "ERR_PACKAGE_PATH_NOT_EXPORTED";
-  /** file:// url of the missing resolved target, when the refusal has one
-   * (Node's ERR_MODULE_NOT_FOUND carries it for resolved-but-missing). */
-  url?: string;
-}
-
-export function probeNodeImportRefusal(
-  fromFile: string,
-  specifier: string,
-  host: NpmGraphHost = realNpmGraphHost,
-): NodeImportRefusal | null {
-  if (specifier.startsWith("#") || specifier.startsWith("node:")) return null;
-  const name = packageNameOf(specifier);
-  const parts = specifier.split("/");
-  const subparts = specifier.startsWith("@") ? parts.slice(2) : parts.slice(1);
-  const subpath = subparts.length > 0 ? `./${subparts.join("/")}` : ".";
-  const importer = resolve(fromFile);
-  const pkgJsonAt = (dir: string): PkgJson | null => {
-    const text = host.readFile(join(dir, "package.json"));
-    if (text === null) return null;
-    try {
-      return JSON.parse(text) as PkgJson;
-    } catch {
-      return null;
-    }
-  };
-  // The final answer within one package scope (self or node_modules):
-  // Node's PACKAGE_EXPORTS_RESOLVE outcome for the subpath.
-  const withinScope = (pkgDir: string, pkg: PkgJson): NodeImportRefusal | null => {
-    if (pkg.exports === undefined) return null; // legacy resolution — conservative
-    const target = resolveExports(pkg.exports, subpath, NODE_IMPORT_CONDITIONS);
-    if (target === null) {
-      return {
-        code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
-        message:
-          subpath === "."
-            ? `No "exports" main defined in ${join(pkgDir, "package.json")} imported from ${importer}`
-            : `Package subpath '${subpath}' is not defined by "exports" in ${join(pkgDir, "package.json")} imported from ${importer}`,
-      };
-    }
-    const file = join(pkgDir, target);
-    if (host.isFile(file)) return null;
-    if (host.isDirectory(file)) return null; // ERR_UNSUPPORTED_DIR_IMPORT territory — conservative
-    return {
-      code: "ERR_MODULE_NOT_FOUND",
-      message: `Cannot find module '${file}' imported from ${importer}`,
-      url: `file://${file}`,
-    };
-  };
-  // Node's PACKAGE_SELF_RESOLVE first: the nearest package scope above the
-  // importer whose "name" matches AND that carries "exports" answers —
-  // finally (its refusals do NOT fall back to node_modules).
-  for (let dir = dirname(importer); ; ) {
-    const pkg = pkgJsonAt(dir);
-    if (pkg) {
-      if (pkg.name === name && pkg.exports !== undefined) return withinScope(dir, pkg);
-      break;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  for (let dir = dirname(importer); ; ) {
-    const linkDir = join(dir, "node_modules", name);
-    if (host.isDirectory(linkDir)) {
-      const pkgDir = host.realpath(linkDir);
-      const pkg = pkgJsonAt(pkgDir);
-      if (pkg === null) return null; // unreadable manifest — conservative
-      return withinScope(pkgDir, pkg);
-    }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      return {
-        code: "ERR_MODULE_NOT_FOUND",
-        message: `Cannot find package '${name}' imported from ${importer}`,
-      };
-    }
-    dir = parent;
-  }
-}
-
-/** A bare-specifier `require()` edge Node's CJS resolution REFUSES because
- * NOTHING INSTALLED resolves it: no node_modules/<name> from the requiring
- * file up to the filesystem root, and no self-scope whose "name" matches.
- * Answers Node's exact require-site Error message (MODULE_NOT_FOUND's
- * "Cannot find module '<spec>'" with the one-entry require stack — the
- * message property really carries both lines). Everything else — installed
- * packages (whatever their exports say), builtins, relative and "#"
- * specifiers — answers null: the callers' existing stories stand. Unlike
- * the ESM startup-crash channel (SEMANTICS.md 287), this refusal is a
- * RUNTIME throw at the require site, catchable — the optional-dependency
- * try/require pattern depends on exactly that. */
-export function probeNodeRequireRefusal(
-  fromFile: string,
-  specifier: string,
-  host: NpmGraphHost = realNpmGraphHost,
-): { message: string } | null {
-  if (
-    specifier.startsWith("./") || specifier.startsWith("../") ||
-    specifier === "." || specifier === ".." ||
-    specifier.startsWith("/") || specifier.startsWith("#") ||
-    specifier.startsWith("node:")
-  ) {
-    return null;
-  }
-  const name = packageNameOf(specifier);
-  const importer = resolve(fromFile);
-  for (let dir = dirname(importer); ; ) {
-    // A self-scope whose "name" matches: Node's require honors package
-    // self-reference — conservative null (resolvable or its own story).
-    const pkgText = host.readFile(join(dir, "package.json"));
-    if (pkgText !== null) {
-      try {
-        if ((JSON.parse(pkgText) as PkgJson).name === name) return null;
-      } catch {
-        return null; // unreadable manifest — conservative
-      }
-    }
-    if (host.isDirectory(join(dir, "node_modules", name))) return null;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return {
-    message: `Cannot find module '${specifier}'\nRequire stack:\n- ${importer}`,
-  };
-}
-
+/** The npm runtime graph a --dynamic build embeds (the island's modules).
+ * Its package resolution is the pre-native-only copy of what upstream now
+ * keeps in NodePackageResolver. */
 export class NpmGraphBuilder {
   private readonly modules = new Map<string, EmbeddedModule>();
   private readonly edges: EmbeddedEdge[] = [];
@@ -532,7 +950,10 @@ export class NpmGraphBuilder {
    * preparation so its edges and embedded source always use the same JS. */
   private readonly sourceCache = new Map<string, { source: string } | { error: string }>();
 
-  constructor(private readonly services: FrontendServices, private readonly host: NpmGraphHost = realNpmGraphHost) {}
+  constructor(
+    private readonly services: FrontendServices,
+    private readonly host: NpmGraphHost = realNpmGraphHost,
+  ) {}
 
   /** Resolve one runtime module without embedding it. This is the package
    * half of import.meta.resolve/require.resolve: the answer is executable
@@ -908,7 +1329,7 @@ export class NpmGraphBuilder {
     if (file.endsWith(".mjs")) return "esm";
     if (file.endsWith(".cjs")) return "cjs";
     if (file.endsWith(".json")) return "json";
-    for (let dir = dirname(file); ; ) {
+    for (let dir = dirname(file); ;) {
       const pkg = this.pkgJsonOf(dir);
       if (pkg) return pkg.type === "module" ? "esm" : "cjs";
       const parent = dirname(dir);
@@ -979,7 +1400,7 @@ export class NpmGraphBuilder {
     // modules import the package by its published name (benign self-
     // reference cycles); without this rule the up-walk only finds the
     // package when it happens to sit under a node_modules/<name> path.
-    for (let dir = fromDir; ; ) {
+    for (let dir = fromDir; ;) {
       const selfPkg = this.pkgJsonOf(dir);
       if (selfPkg) {
         if (selfPkg.name === name && selfPkg.exports !== undefined) {
@@ -1009,7 +1430,7 @@ export class NpmGraphBuilder {
       if (parent === dir) break;
       dir = parent;
     }
-    for (let dir = fromDir; ; ) {
+    for (let dir = fromDir; ;) {
       const linkDir = join(dir, "node_modules", name);
       const pkgDir = this.host.isDirectory(linkDir) ? this.host.realpath(linkDir) : null;
       const pkg = pkgDir !== null ? this.pkgJsonOf(pkgDir) : null;
@@ -1030,8 +1451,10 @@ export class NpmGraphBuilder {
         } else if (subpath !== ".") {
           target = subpath;
         } else if (
-          mode === "import" && ctx.preferModuleField !== false &&
-          typeof pkg.module === "string" && pkg.module !== ""
+          mode === "import" &&
+          ctx.preferModuleField !== false &&
+          typeof pkg.module === "string" &&
+          pkg.module !== ""
         ) {
           // No "exports": the "module" field names the ESM build (a
           // bundler convention Node itself ignores; embedding prefers the
@@ -1081,7 +1504,7 @@ export class NpmGraphBuilder {
   ): string | null {
     let pkgDir: string | null = null;
     let pkg: PkgJson | null = null;
-    for (let dir = fromDir; ; ) {
+    for (let dir = fromDir; ;) {
       const candidate = this.pkgJsonOf(dir);
       if (candidate !== null) {
         pkgDir = dir;
@@ -1131,8 +1554,11 @@ export class NpmGraphBuilder {
       return this.host.realpath(resolved);
     }
     if (
-      target.startsWith("#") || target.startsWith("../") || target.startsWith("/") ||
-      target === "." || target === ".."
+      target.startsWith("#") ||
+      target.startsWith("../") ||
+      target.startsWith("/") ||
+      target === "." ||
+      target === ".."
     ) {
       this.errors.push({
         message:
@@ -1212,9 +1638,17 @@ export class NpmGraphBuilder {
     } else if (/\.(?:[cm]?ts|tsx)$/.test(key)) {
       try {
         const format = this.formatOf(key);
-        result = { source: this.services.emitRuntimeTypeScript(key, source, format === "esm" ? "esm" : "cjs") };
+        result = {
+          source: this.services.emitRuntimeTypeScript(
+            key,
+            source,
+            format === "esm" ? "esm" : "cjs",
+          ),
+        };
       } catch (error) {
-        result = { error: `cannot emit TypeScript module '${key}': ${error instanceof Error ? error.message : String(error)}` };
+        result = {
+          error: `cannot emit TypeScript module '${key}': ${error instanceof Error ? error.message : String(error)}`,
+        };
       }
     } else {
       result = { source };
@@ -1292,9 +1726,14 @@ export class NpmGraphBuilder {
     for (const use of specifiers.uses) {
       const spec = use.specifier;
       const eager = !lazy && use.static;
-      // CommonJS treats bare "." and ".." as directory-relative requires.
-      const requireDirectory = (spec === "." || spec === "..") && use.require && !use.static && !use.dynamicImport;
-      if (spec.startsWith("./") || spec.startsWith("../") || requireDirectory) {
+      // CommonJS treats bare "." and ".." as directory-relative requires. So
+      // do bundlers for an import in a browser build (a package's ESM build
+      // written for webpack: `import { SvgIcon } from '.'`), where Node's ESM
+      // resolver would look for a package named '.'.
+      const dotDirectory = spec === "." || spec === "..";
+      const requireDirectory = dotDirectory && use.require && !use.static && !use.dynamicImport;
+      const bundlerDirectory = dotDirectory && browserTarget() && (use.static || use.dynamicImport);
+      if (spec.startsWith("./") || spec.startsWith("../") || requireDirectory || bundlerDirectory) {
         if (use.importMetaResolve && !use.static && !use.dynamicImport && !use.require) {
           continue;
         }
@@ -1308,27 +1747,40 @@ export class NpmGraphBuilder {
           try {
             const url = new URL(spec, pathToFileURL(key));
             if (url.search || url.hash) {
-              this.errors.push({ message: `package '${pkgName}' cannot embed '${spec}' from ${key}: distinct URL query or fragment module instances are not supported` });
+              this.errors.push({
+                message: `package '${pkgName}' cannot embed '${spec}' from ${key}: distinct URL query or fragment module instances are not supported`,
+              });
               continue;
             }
             importPath = fileURLToPath(url);
+          } catch {
+            importPath = null;
           }
-          catch { importPath = null; }
         }
         if (use.require && importing && spec.includes("%")) {
-          requests.push({ kind: "require", path: resolve(dirname(key), spec) }, { kind: "import", path: importPath });
+          requests.push(
+            { kind: "require", path: resolve(dirname(key), spec) },
+            { kind: "import", path: importPath },
+          );
         } else {
           requests.push({ kind: "any", path: importPath });
         }
         for (const request of requests) {
           const importRequest = request.kind !== "require" && importing;
-          const requestVia = { require: request.kind !== "import" && use.require, dynamicImport: importRequest && use.dynamicImport, static: importRequest && use.static };
+          const requestVia = {
+            require: request.kind !== "import" && use.require,
+            dynamicImport: importRequest && use.dynamicImport,
+            static: importRequest && use.static,
+          };
           const file = request.path === null ? null : this.resolveFile(request.path);
           const to = file === null ? null : this.host.realpath(file);
           if (!to) {
             if (!lazy && requestVia.static) {
-              this.errors.push({ message: `package '${pkgName}' cannot resolve '${spec}' from ${key}` +
-                ` (dependency chain: ${NpmGraphBuilder.chainOf(chain)})` });
+              this.errors.push({
+                message:
+                  `package '${pkgName}' cannot resolve '${spec}' from ${key}` +
+                  ` (dependency chain: ${NpmGraphBuilder.chainOf(chain)})`,
+              });
             } else {
               this.noteLazyTrap(spec, requestVia, pkgName, lazy);
               if (requestVia.dynamicImport || (lazy && requestVia.static)) {
@@ -1344,7 +1796,10 @@ export class NpmGraphBuilder {
         continue;
       }
       if (
-        use.importMetaResolve && !use.static && !use.dynamicImport && !use.require &&
+        use.importMetaResolve &&
+        !use.static &&
+        !use.dynamicImport &&
+        !use.require &&
         (/^[A-Za-z][A-Za-z\d+.-]*:/.test(spec) || spec.startsWith("/"))
       ) {
         continue;

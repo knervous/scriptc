@@ -1,5 +1,3 @@
-// @known-defect(engine,native,native-any): WasmGC has no copy of a record into one with an index signature whose fields differ; past that, the checked extraction of the asserted type throws at the other records
-// @known-defect-expect: compile: keyed write to declared field source of another type
 // A list of two record types asserted to hold one of them: the records of the other type that have what it requires are
 // good ones to JavaScript. One that lacks a required field is not checked here.
 type Proto = { id: string; source: string; radius: number; light?: { power: number }; metadata: Record<string, unknown> };

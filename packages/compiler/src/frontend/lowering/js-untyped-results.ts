@@ -75,11 +75,11 @@ class UntypedResults {
     if (!this.uses.scoped || param.dotDotDotToken || !ts.isIdentifier(param.name) || !fn || !ts.isFunctionLike(fn) || !isJsSourceFile(fn.getSourceFile())) return false;
     const type = this.checker.getTypeAtLocation(param), kind = documentedKind(type);
     return kind !== null && this.cached(param, () => {
-      const index = fn.parameters.indexOf(param), takes = kinds(type), proved = kind !== "number" || this.onlyCompared(param);
+      const index = fn.parameters.nodes.indexOf(param), takes = kinds(type), proved = kind !== "number" || this.onlyCompared(param);
       if (param.initializer && this.other(param.initializer, takes)) return true;
       if (param.initializer) takes.add("undefined");
       const given = (untyped: boolean) => (c: ts.CallExpression | ts.NewExpression): boolean => {
-        const arg = c.arguments?.slice(0, index + 1).some(ts.isSpreadElement) ? undefined : c.arguments?.[index];
+        const arg = c.arguments?.nodes.slice(0, index + 1).some(ts.isSpreadElement) ? undefined : c.arguments?.nodes[index];
         if (!arg || !isJsSourceFile(c.getSourceFile())) return false;
         const type = this.checker.getTypeAtLocation(arg);
         // What may be a number is no evidence: `new Matrix4(n11, n12)` passes its optional numbers on once n11 is there, and
@@ -137,7 +137,7 @@ class UntypedResults {
     if (!body || !isJsSourceFile(decl.getSourceFile()) || decl.type && !this.uses.scoped || (decl as ts.FunctionLikeDeclaration).asteriskToken) return false;
     let takes: Set<string> | null = null;
     if (decl.type || documented(decl, /@returns?\b/)) {
-      if (!this.uses.scoped || decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+      if (!this.uses.scoped || decl.modifiers?.nodes.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
       const signature = this.checker.getSignatureFromDeclaration(decl), type = signature && this.checker.getReturnTypeOfSignature(signature);
       if (!type || documentedKinds(type).length === 0) return false;
       takes = kinds(type);
@@ -220,8 +220,8 @@ class UntypedResults {
   /** The first parameter of `f` in `p.then(f)`, where `p` is such a call. */
   private settled(decl: ts.ParameterDeclaration): boolean {
     const f = decl.parent, call = f?.parent;
-    return f !== undefined && call !== undefined && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters[0] === decl && !decl.type &&
-      ts.isCallExpression(call) && call.arguments[0] === f && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "then" &&
+    return f !== undefined && call !== undefined && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.nodes[0] === decl && !decl.type &&
+      ts.isCallExpression(call) && call.arguments.nodes[0] === f && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "then" &&
       this.doubt(call.expression.expression, false);
   }
 

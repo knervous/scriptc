@@ -1,5 +1,3 @@
-// @known-defect(engine): a for...of over a list the engine holds has no lowering on WasmGC
-// @known-defect-expect: compile: island operation iterNew
 // A recursive union with an untyped arm, the type class-name helpers take (`Part[] | Record<string, any> | string`):
 // it is untyped as a whole, so nested lists, dictionaries and falsy values all work.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -3,7 +3,7 @@ import { constituentTypes } from "../ts7/checker.js";
 import { BOOL, DYN, F64, STRING, type IrType } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import type { FileParts } from "./lower-modules.js";
-import { nativePageWithoutEngine, tsUntyped } from "../browser-target.js";
+import { nativePageWithoutEngine, tsUntyped, wasmGcEmitterTarget } from "../browser-target.js";
 import { isJsSourceFile } from "../program.js";
 import { forEachLiveChild } from "./switched-off.js";
 import { literalValues } from "../literal-values.js";
@@ -201,7 +201,7 @@ function typeParameterTaken(type: ts.TypeNode | undefined, names: ReadonlySet<st
   if (!type) return null;
   if (ts.isParenthesizedTypeNode(type) || ts.isTypeOperatorNode(type)) return typeParameterTaken(type.type, names);
   if (ts.isUnionTypeNode(type)) {
-    for (const part of type.types) {
+    for (const part of type.types.nodes) {
       const taken = typeParameterTaken(part, names);
       if (taken) return taken;
     }
@@ -219,7 +219,7 @@ function typeParameterTaken(type: ts.TypeNode | undefined, names: ReadonlySet<st
 function constrainedCallables(parts: readonly FileParts[]): Set<string> {
   const names = new Set<string>();
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionLike(node) && node.typeParameters?.some((t) => t.constraint)) {
+    if (ts.isFunctionLike(node) && node.typeParameters?.nodes.some((t) => t.constraint)) {
       const named = (node as { name?: ts.Node }).name ?? (node.parent as { name?: ts.Node } | undefined)?.name;
       if (named && (ts.isIdentifier(named) || ts.isPrivateIdentifier(named))) names.add(named.text);
     }
@@ -237,8 +237,17 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   // Arms-free, registry-separate mapping. Hooks that would register classes
   // in the lowerer as a side effect (generic, local and mixin class
   // instances) answer nothing here: such classes do not take part in the
-  // scan.
-  const { armsFor: _armsFor, noteArmsUnion: _noteArmsUnion, extraRecordFields: _extraRecordFields, ...base } = lowerer.typeCtx;
+  // scan. The scan's registries are its own, so are its memos: the lowerer's
+  // binding-scope and shared memos (typeMemoFor, typeMemoShared) hold types
+  // whose shape and union ids only the lowerer's registries know.
+  const {
+    armsFor: _armsFor,
+    noteArmsUnion: _noteArmsUnion,
+    extraRecordFields: _extraRecordFields,
+    typeMemoFor: _typeMemoFor,
+    typeMemoShared: _typeMemoShared,
+    ...base
+  } = lowerer.typeCtx;
   const ctx: TypeMapperCtx = {
     ...base,
     ...(counting ? { checker: counting.checker } : {}),
@@ -282,7 +291,19 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       return null;
     }
   };
+  /** A function type: call signatures and nothing else. It maps to a function value or to nothing, never to a record, so
+   * it has no scan shape, and the scan does not map it. The scan meets one at every method read (`xs.find` before its
+   * call), and the mapping is not free since the front-end rebase: a generic or overloaded signature held as a value
+   * erases (erasedGenericSignatureType), and the erasure's overload join walks the checked-dynamic domain of every type
+   * the signature mentions. On the browser target that walk answers a recursive record inductively and forgets its
+   * successes at each refusal, so Array's `find` and `filter` over a large app's render types took about 225 s of the render
+   * piece's 300. The fork's mapping had no erasure and answered at once. */
+  const functionOnly = (t: ts.Type): boolean =>
+    !t.isUnionType() && !t.isIntersectionType() && checker.getCallSignatures(t).length > 0 &&
+    checker.getPropertiesOfType(t).length === 0 && checker.getConstructSignatures(t).length === 0 &&
+    checker.getIndexInfosOfType(t).length === 0;
   const recordShapeOf = (t: ts.Type): string | null => {
+    if (functionOnly(t)) return null;
     const mapped = mapQuietly(t);
     if (mapped?.kind !== "record") return null;
     const shape = ctx.shapes.get(mapped.shapeId);
@@ -321,7 +342,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     const names: string[] = [];
     let at: ts.ClassLikeDeclaration | undefined = decl;
     for (let depth = 0; at && depth < 32; depth++) {
-      const base = at.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+      const base = at.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0]?.expression;
       if (!base) break;
       let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(base) ? base.name : base);
       if (symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = checker.getAliasedSymbol(symbol);
@@ -387,17 +408,17 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   const constrained = constrainedCallables(parts);
   const argumentsIntoConstraints = (call: ts.CallExpression): void => {
     const callee = ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression;
-    if (!(ts.isIdentifier(callee) || ts.isPrivateIdentifier(callee)) || !constrained.has(callee.text) || call.arguments.length === 0) return;
+    if (!(ts.isIdentifier(callee) || ts.isPrivateIdentifier(callee)) || !constrained.has(callee.text) || call.arguments.nodes.length === 0) return;
     const signature = checker.getResolvedSignature(call);
     const decl = signature ? checker.signatureDeclaration(signature) : undefined;
     if (!decl || !ts.isFunctionLike(decl) || !decl.typeParameters) return;
-    const constraints = new Map(decl.typeParameters.flatMap((t) => t.constraint ? [[t.name.text, t.constraint] as const] : []));
+    const constraints = new Map(decl.typeParameters.nodes.flatMap((t) => t.constraint ? [[t.name.text, t.constraint] as const] : []));
     const names = new Set(constraints.keys());
-    decl.parameters.forEach((parameter, i) => {
+    decl.parameters.nodes.forEach((parameter, i) => {
       const taken = typeParameterTaken(parameter.type, names);
       if (!taken) return;
       const dst = checker.getTypeAtLocation(constraints.get(taken.name)!);
-      for (const arg of parameter.dotDotDotToken ? call.arguments.slice(i) : call.arguments.slice(i, i + 1)) {
+      for (const arg of parameter.dotDotDotToken ? call.arguments.nodes.slice(i) : call.arguments.nodes.slice(i, i + 1)) {
         const type = checker.getTypeAtLocation(arg);
         const src = taken.element && !parameter.dotDotDotToken ? elementOf(type) : type;
         if (src) valueFlow(src, dst);
@@ -445,8 +466,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       if (ts.isTypePredicateNode(node) && node.type && ts.isIdentifier(node.parameterName)) {
         const name = node.parameterName.text;
         const fn = node.parent as ts.FunctionLikeDeclaration;
-        const at = fn.parameters?.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === name) ?? -1;
-        const declared = fn.parameters?.[at]?.type?.kind;
+        const at = fn.parameters?.nodes.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === name) ?? -1;
+        const declared = fn.parameters.nodes?.[at]?.type?.kind;
         const named = fn.name ?? (fn.parent as { name?: ts.Node }).name;
         if ((declared === ts.SyntaxKind.UnknownKeyword || declared === ts.SyntaxKind.AnyKeyword) && named && ts.isIdentifier(named)) {
           guards.set(named.text, [...(guards.get(named.text) ?? []), { at, type: node.type }]);
@@ -459,8 +480,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   const guardedPageValues = (call: ts.CallExpression): void => {
     const callee = ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression;
     for (const { at, type } of (ts.isIdentifier(callee) && guards.get(callee.text)) || []) {
-      if (!call.arguments[at]) continue;
-      let origin = uncast(call.arguments[at]);
+      if (!call.arguments.nodes[at]) continue;
+      let origin = uncast(call.arguments.nodes[at]);
       if (ts.isIdentifier(origin)) {
         const symbol = checker.getSymbolAtLocation(origin);
         const decl = symbol && checker.declarationsOf(symbol).find(ts.isVariableDeclaration);
@@ -509,7 +530,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   const outerClassOf = (cls: ObjectType, dst: ts.Type): ObjectType => {
     if (!tsUntyped() || !cls.className.startsWith("%scan.")) return cls;
     for (let decl = declOf.get(cls.className), depth = 0; decl && !decl.typeParameters && depth < 32; depth++) {
-      const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+      const base = decl.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0];
       const type = base && checker.getTypeAtLocation(base), above = type && programClassOf(type);
       if (!type || !above) break;
       if (!above.className.startsWith("%scan.") && checker.isTypeAssignableTo(type, dst)) return above;
@@ -644,6 +665,30 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       }
     }
   };
+  /** Whether some part of `t` is a list. */
+  const elementOfList = (t: ts.Type): boolean => present(t).some((part) => elementOf(part) !== null);
+  /** A list asserted to the type of another list (record()): its elements flow into the asserted element type as one
+   * value given for that type does, through nested lists too. A program class is an arm of the element shape; a
+   * structural element type (`readonly (Item | undefined)[]`, whose classes implement Item) flows in by value, so its
+   * classes are arms there too. */
+  const assertedElements = (src: ts.Type, dst: ts.Type, depth: number): void => {
+    for (const d of present(dst)) {
+      for (const s of present(src)) {
+        if (isUntyped(s) || isUntyped(d)) continue;
+        const se = elementOf(s), de = elementOf(d);
+        if (se && de) {
+          if (depth < 4) assertedElements(se, de, depth + 1);
+          continue;
+        }
+        if (se || de || depth === 0 || programClassOf(d)) continue;
+        const dstShape = recordShapeOf(d);
+        if (!dstShape || !checker.isTypeAssignableTo(s, d)) continue;
+        const cls = programClassOf(s), srcShape = cls ? null : recordShapeOf(s);
+        if (cls) addClassArm(dstShape, outerClassOf(cls, d));
+        else if (srcShape && srcShape !== dstShape) recordSources.set(dstShape, (recordSources.get(dstShape) ?? new Set<string>()).add(srcShape));
+      }
+    }
+  };
   /** `x as unknown as T` (or `as any`): the value's flow into `T`, which the checker's contextual type (`unknown`) hides.
    * Null for any other position. */
   const castThroughTopTarget = (node: ts.Expression): ts.Type | null => {
@@ -682,7 +727,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (!node.type) return;
     const fn = node.parent as ts.FunctionLikeDeclaration, name = ts.isIdentifier(node.parameterName) ? node.parameterName.text : null;
     const owner = name === null && (ts.isClassDeclaration(fn.parent) || ts.isInterfaceDeclaration(fn.parent)) && fn.parent.name ? checker.getSymbolAtLocation(fn.parent.name) : undefined;
-    const parameter = name === null ? undefined : fn.parameters?.find((p) => ts.isIdentifier(p.name) && p.name.text === name);
+    const parameter = name === null ? undefined : fn.parameters?.nodes.find((p) => ts.isIdentifier(p.name) && p.name.text === name);
     const src = owner ? checker.getDeclaredTypeOfSymbol(owner) : parameter?.type && checker.getTypeAtLocation(parameter.type);
     for (const dst of src ? present(checker.getTypeAtLocation(node.type)) : []) {
       const into = programClassOf(dst) ? null : recordShapeOf(dst);
@@ -704,7 +749,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   const madeWith = new Map<ts.ClassLikeDeclaration, Set<ts.Type>[]>();
   const noteMade = (type: ts.Type, extended = false): void => {
     const cls = programClassOf(type), decl = cls && genericInstanceOf.has(cls.className) ? declOf.get(cls.className) : undefined;
-    const args = decl?.typeParameters ? checker.getTypeArguments(type as ts.TypeReference).slice(0, decl.typeParameters.length) : [];
+    const args = decl?.typeParameters ? checker.getTypeArguments(type as ts.TypeReference).slice(0, decl.typeParameters.nodes.length) : [];
     if (!decl || !args.some((arg) => namesForeignParameter(arg, decl))) return;
     const made = madeWith.get(decl) ?? args.map(() => new Set<ts.Type>());
     args.forEach((arg, i) => { if (namesForeignParameter(arg, decl)) made[i]!.add(arg); });
@@ -714,7 +759,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-MADE ${lowerer.classNamer(decl)} ${checker.typeToString(type).slice(0, 80)}`);
     madeInGenericCode.add(decl);
     // What its base class passes on, the base's whole class does too.
-    const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const base = decl.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0];
     if (base?.typeArguments) noteMade(checker.getTypeAtLocation(base));
   };
   const counts = new Map<ts.ClassLikeDeclaration, number[]>();
@@ -728,19 +773,19 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (!closedArguments) {
       closedArguments = new Map();
       for (const [name, type] of genericInstanceOf) {
-        const owner = declOf.get(name)!, seen = closedArguments.get(owner) ?? (owner.typeParameters ?? []).map(() => new Set<ts.Type>());
+        const owner = declOf.get(name)!, seen = closedArguments.get(owner) ?? (owner.typeParameters?.nodes ?? []).map(() => new Set<ts.Type>());
         checker.getTypeArguments(type as ts.TypeReference).slice(0, seen.length).forEach((arg, i) => { if (!mentionsTypeParameter(arg)) seen[i]!.add(arg); });
         closedArguments.set(owner, seen);
       }
     }
-    const result = (decl.typeParameters ?? []).map((_, i) => closedArguments!.get(decl)?.[i]?.size ?? 0);
+    const result = (decl.typeParameters?.nodes ?? []).map((_, i) => closedArguments!.get(decl)?.[i]?.size ?? 0);
     // A cycle of classes that make each other counts what is known of it.
     counts.set(decl, result);
     const around = (t: ts.Type, depth = 0): number => {
       if ((t.flags & ts.TypeFlags.TypeParameter) !== 0) {
         const param = checker.declarationsOf(t.getSymbol()!).find(ts.isTypeParameterDeclaration), owner = param?.parent;
         if (owner === decl) return 0;
-        return owner && ts.isClassDeclaration(owner) ? argumentCounts(owner)[owner.typeParameters!.indexOf(param!)] ?? 0 : Infinity;
+        return owner && ts.isClassDeclaration(owner) ? argumentCounts(owner)[owner.typeParameters!.nodes.indexOf(param!)] ?? 0 : Infinity;
       }
       if ((t.flags & ts.TypeFlags.Instantiable) !== 0) return Infinity;
       const parts = depth < 3 ? [...within(t).filter((part) => part !== t), ...((t.flags & ts.TypeFlags.Object) !== 0 ? checker.getTypeArguments(t as ts.TypeReference) : [])] : [];
@@ -820,7 +865,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     const cls = programClassOf(src), decl = cls && declOf.get(cls.className);
     if (!decl?.typeParameters || dst && dst.getSymbol() !== src.getSymbol()) return;
     const args = checker.getTypeArguments(src as ts.TypeReference), wanted = dst && checker.getTypeArguments(dst as ts.TypeReference), into = dst ? openlyTaken : openlyMade;
-    decl.typeParameters.forEach((_, i) => {
+    decl.typeParameters.nodes.forEach((_, i) => {
       if (!args[i] || !isOpen(args[i]!) || wanted && (!wanted[i] || (wanted[i]!.flags & ts.TypeFlags.Any) !== 0 || wanted[i] === args[i])) return;
       into.set(decl, (into.get(decl) ?? new Set()).add(i));
       if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-ERASED ${dst ? "taken" : "made"} ${lowerer.classNamer(decl)} ${i} ${checker.typeToString(src).slice(0, 80)} as ${dst ? checker.typeToString(dst).slice(0, 80) : ""} ${node.getSourceFile().fileName.split("/").slice(-2).join("/")}: ${node.getText().slice(0, 60).replace(/\s+/g, " ")}`);
@@ -831,7 +876,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     const ownType = checker.getTypeAtLocation(node);
     const own = present(ownType);
     if (tsUntyped() && ts.isNewExpression(node)) noteOpenInstance(ownType, null, node);
-    if (tsUntyped() && (ts.isNewExpression(node) || ts.isCallExpression(node) && node.arguments.some((arg) => arg.kind === ts.SyntaxKind.ExpressionWithTypeArguments))) for (const part of own) noteMade(part);
+    if (tsUntyped() && (ts.isNewExpression(node) || ts.isCallExpression(node) && node.arguments.nodes.some((arg) => arg.kind === ts.SyntaxKind.ExpressionWithTypeArguments))) for (const part of own) noteMade(part);
     if (tsUntyped() && own.length > 0 && (own[0]!.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike)) !== 0) {
       const marked = castThroughTopTarget(node);
       if (marked) noteBrand(own, marked);
@@ -879,7 +924,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     }
     // An EMPTY literal (`options = {}`, `{} as Opts`) has no record shape of
     // its own to flow in, but it builds the record of the shape it fills.
-    if (sources.length === 0 && ts.isObjectLiteralExpression(node) && node.properties.length === 0) {
+    if (sources.length === 0 && ts.isObjectLiteralExpression(node) && node.properties.nodes.length === 0) {
       const filled = checker.getContextualType(node);
       if (filled) {
         for (const dst of present(filled)) {
@@ -899,7 +944,18 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       flowNode = node;
       if (nestedTarget) deepFlow(ownType, nestedTarget, 0);
     }
-    if (tsUntyped() && ts.isObjectLiteralExpression(node) && node.properties.some((p) => ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p))) {
+    // A list of class instances asserted to a list of a structural type (`(nodes as readonly (View | undefined)[] |
+    // undefined) ?? []`): the assertion keeps the list and its elements, so each class is an arm of the element type, as
+    // a direct flow of one instance makes it. The nested flows above take plain classes from direct flows only, and
+    // without an arm the asserted list's elements had no representation: its checked re-tag threw on a present list.
+    // WasmGC emitter only (the fork's checked re-tag, narrowing.ts).
+    if (wasmGcEmitterTarget()) {
+      let operand: ts.Expression = node, at: ts.Node | undefined = node.parent;
+      while (at && ts.isParenthesizedExpression(at)) { operand = at; at = at.parent; }
+      if (at && (ts.isAsExpression(at) || ts.isTypeAssertion(at)) && at.expression === operand && elementOfList(ownType))
+        assertedElements(ownType, checker.getTypeAtLocation(at), 0);
+    }
+    if (tsUntyped() && ts.isObjectLiteralExpression(node) && node.properties.nodes.some((p) => ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p))) {
       for (const dst of present(checker.getContextualType(node) ?? ownType)) if (!programClassOf(dst) && mentionsTypeParameter(dst) && !recordShapeOf(dst)) noteForeignInto(dst, node);
     }
     if (tsUntyped() && isCollection(ownType)) for (const dst of present(checker.getContextualType(node) ?? ownType)) if (dst !== ownType && !isCollection(dst)) noteForeignInto(dst, node);
@@ -1037,7 +1093,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (tsUntyped()) for (const decl of classDecls) for (const name of ancestorsOf(decl)) below.set(name, [...(below.get(name) ?? []), decl]);
     const standsForSubclasses = (decl: ts.ClassLikeDeclaration, instance: ts.Type, dst: ts.Type): boolean => {
       const own = ownProperties(instance), open = checker.getPropertiesOfType(dst).filter((prop) => (prop.flags & ts.SymbolFlags.Optional) !== 0 && !own.has(prop.name)).map((prop) => prop.name);
-      return open.length === 0 || !below.get(lowerer.classNamer(decl))!.some((sub) => sub.members.some((member) => member.name && ts.isIdentifier(member.name) && open.includes(member.name.text)));
+      return open.length === 0 || !below.get(lowerer.classNamer(decl))!.some((sub) => sub.members.nodes.some((member) => member.name && ts.isIdentifier(member.name) && open.includes(member.name.text)));
     };
     const isSeeded = (decl: ts.ClassLikeDeclaration, instance: ts.Type, dst: ts.Type): boolean =>
       !extended.has(lowerer.classNamer(decl)) || tsUntyped() && standsForSubclasses(decl, instance, dst);
@@ -1055,7 +1111,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       if (symbol && (symbol.flags & ts.SymbolFlags.Interface) !== 0 && !mentionsTypeParameter(type)) instantiations.set(symbol, [...(instantiations.get(symbol) ?? []), { shape, type }]);
     }
     for (const decl of classDecls) {
-      const clauses = decl.heritageClauses?.filter((c) => c.token === ts.SyntaxKind.ImplementsKeyword) ?? [];
+      const clauses = decl.heritageClauses?.nodes.filter((c) => c.token === ts.SyntaxKind.ImplementsKeyword) ?? [];
       if (clauses.length === 0) continue;
       const symbol = decl.name ? checker.getSymbolAtLocation(decl.name) : undefined;
       if (!symbol) continue;
@@ -1067,7 +1123,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       }
       if (!cls || genericInstanceOf.has(cls.className)) continue;
       for (const clause of clauses) {
-        for (const ref of clause.types) {
+        for (const ref of clause.types.nodes) {
           let dst: ts.Type;
           try {
             dst = checker.getTypeAtLocation(ref);
@@ -1116,7 +1172,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     }
     // A generic class takes part once per instantiation the program names.
     for (const decl of classDecls) {
-      const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+      const base = decl.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0];
       if (base?.typeArguments) {
         try {
           if (tsUntyped()) noteMade(checker.getTypeAtLocation(base), true);
@@ -1161,14 +1217,14 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       try {
         const args = checker.getTypeArguments(instance as ts.TypeReference);
         if (args.some((arg) => (arg.flags & ts.TypeFlags.TypeParameter) !== 0)) continue;
-        decl.typeParameters?.forEach((parameter, i) => {
+        decl.typeParameters?.nodes.forEach((parameter, i) => {
           if (parameter.constraint && args[i]) valueFlow(args[i]!, checker.getTypeAtLocation(parameter.constraint));
         });
         for (const target of selfFlows.get(decl) ?? []) valueFlow(instance, target);
         if (extended.has(lowerer.classNamer(decl)) && !tsUntyped()) continue;
-        for (const clause of decl.heritageClauses ?? []) {
+        for (const clause of decl.heritageClauses?.nodes ?? []) {
           if (clause.token !== ts.SyntaxKind.ImplementsKeyword) continue;
-          for (const ref of clause.types) {
+          for (const ref of clause.types.nodes) {
             const dst = checker.getTypeAtLocation(ref);
             // `implements Source<T>`: the instantiations of Source the program uses that this one fits.
             for (const d of ref.typeArguments ? typesNamed.get(dst.getSymbol()!) ?? [] : [dst]) if (isSeeded(decl, instance, d)) valueFlow(instance, d);
@@ -1184,9 +1240,9 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         const symbol = decl.name && checker.getSymbolAtLocation(decl.name), own = symbol && checker.getDeclaredTypeOfSymbol(symbol);
         if (!own) continue;
         for (const target of selfFlows.get(decl) ?? []) valueFlow(own, target);
-        for (const clause of decl.heritageClauses ?? []) {
+        for (const clause of decl.heritageClauses?.nodes ?? []) {
           if (clause.token !== ts.SyntaxKind.ImplementsKeyword) continue;
-          for (const dst of clause.types.map((ref) => checker.getTypeAtLocation(ref))) {
+          for (const dst of clause.types.nodes.map((ref) => checker.getTypeAtLocation(ref))) {
             if (isSeeded(decl, own, dst)) valueFlow(own, dst);
             if (!tsUntyped()) continue;
             const bases = basesOf(dst), cls = programClassOf(own);
@@ -1205,11 +1261,11 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     // experimentalTsUntyped compiles a member that overrides one of another type (override-abi.ts): what it answers goes
     // where the base's member is read.
     for (const decl of tsUntyped() ? classDecls : []) {
-      const base = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+      const base = decl.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0];
       if (!base || isJsSourceFile(decl.getSourceFile())) continue;
       try {
         const inherited = new Map(checker.getPropertiesOfType(checker.getTypeAtLocation(base)).map((prop) => [prop.name, prop]));
-        const own = decl.members.flatMap((m): readonly ts.Node[] => ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => p.modifiers !== undefined) : [m]);
+        const own = decl.members.nodes.flatMap((m): readonly ts.Node[] => ts.isConstructorDeclaration(m) ? m.parameters.nodes.filter((p) => p.modifiers !== undefined) : [m]);
         for (const { name } of own as readonly { name?: ts.Node }[]) {
           const over = name && ts.isIdentifier(name) ? inherited.get(name.text) : undefined, symbol = over && checker.getSymbolAtLocation(name!);
           if (!symbol) continue;
@@ -1335,7 +1391,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
           const mapped = mapQuietly(part);
           if (mapped?.kind !== "record") continue;
           const fields = ctx.shapes.get(mapped.shapeId);
-          for (const info of checker.getIndexInfosOfType(part)) push(info.valueType);
+          for (const info of checker.getIndexInfosOfType(part)) push(info.type);
           const shape = recordShapeOf(part);
           const properties = checker.getPropertiesOfType(part).filter((prop) => !prop.name.startsWith("__@"));
           // Untyped data holds no functions, instances or page objects: a shape with one is the program's own.
@@ -1555,7 +1611,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     erasesParam: (decl, index) => (openlyMade.get(decl)?.has(index) && openlyTaken.get(decl)?.has(index)) ?? false,
     argumentCount: (decl, index) => argumentCounts(decl)[index] ?? 0,
     mixesArguments: (decl, index) => {
-      const bound = decl.typeParameters?.[index]?.constraint, symbol = bound && checker.getTypeFromTypeNode(bound).getSymbol();
+      const bound = decl.typeParameters?.nodes[index]?.constraint, symbol = bound && checker.getTypeFromTypeNode(bound).getSymbol();
       if (!symbol || (symbol.flags & ts.SymbolFlags.Interface) === 0) return false;
       argumentCounts(decl);
       const args = [...(closedArguments?.get(decl)?.[index] ?? [])].filter((arg) => (arg.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) === 0);

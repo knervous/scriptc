@@ -1,21 +1,27 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { compile, deserializeModule } from "../index.js";
+import { compile, deserializeModule, serializeModule } from "../index.js";
 import { holdCharLocalsAsUnits } from "./char-unit-locals-wasmgc.js";
 import type { IrFunction, IrModule } from "./ir.js";
 import { everyStmtList } from "./traverse.js";
 import { validateModule } from "./validate.js";
 
+/** The IR the WasmGC emitter runs this pass on (plain IR output lowers for the LLVM lane), with undefined slots off: a
+ * `string`-typed `s[i]` is then a charAt read, the form the string locals' rewrite takes (rewriteOptionalFunction takes
+ * the undefined-slots form). */
 async function lower(source: string): Promise<IrModule> {
   const dir = await mkdtemp(join(tmpdir(), "scriptc-char-units-"));
   try {
-    const entry = join(dir, "main.ts"), outPath = join(dir, "main.ir.json");
+    const entry = join(dir, "main.ts"), outPath = join(dir, "main.wasm");
     await writeFile(entry, source);
-    const result = await compile(entry, { outDir: dir, outPath, outputKind: "ir" });
+    let lowered: IrModule | undefined;
+    const result = await compile(entry, {
+      outDir: dir, outPath, outputKind: "wasmgc", experimentalUndefinedSlots: false, objectIrSink: (m: IrModule) => { lowered = m; },
+    });
     if (!result.ok) throw new Error(result.diagnostics.map((d) => `${d.code}: ${d.message}`).join("\n"));
-    return deserializeModule(await readFile(outPath, "utf8"));
+    return deserializeModule(serializeModule(lowered!));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

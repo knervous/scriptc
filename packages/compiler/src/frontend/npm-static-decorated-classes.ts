@@ -75,7 +75,7 @@ function nameOnly(id: ts.Identifier): boolean {
 
 function declaredNames(name: ts.BindingName, into: string[]): void {
   if (ts.isIdentifier(name)) into.push(name.text);
-  else for (const element of name.elements) if (ts.isBindingElement(element) && element.name !== undefined) declaredNames(element.name, into);
+  else for (const element of name.elements.nodes) if (ts.isBindingElement(element) && element.name !== undefined) declaredNames(element.name, into);
 }
 
 interface Member { kind: string; name: string; isStatic: boolean; call: ts.CallExpression }
@@ -84,12 +84,12 @@ interface Member { kind: string; name: string; isStatic: boolean; call: ts.CallE
  * accessor: the member it decorates. */
 function memberDecoration(call: ts.CallExpression, classRef: string): Member | null {
   const callee = call.expression;
-  if (!ts.isIdentifier(callee) || callee.text !== "__esDecorate" || call.arguments.length !== 6) return null;
-  const [ctor, descriptorIn, , context] = call.arguments;
+  if (!ts.isIdentifier(callee) || callee.text !== "__esDecorate" || call.arguments.nodes.length !== 6) return null;
+  const [ctor, descriptorIn, , context] = call.arguments.nodes;
   if (!ctor || !ts.isIdentifier(ctor) || ctor.text !== classRef || descriptorIn?.kind !== ts.SyntaxKind.NullKeyword) return null;
   if (!context || !ts.isObjectLiteralExpression(context)) return null;
   let kind: string | undefined, name: string | undefined, isStatic: boolean | undefined, isPrivate: boolean | undefined;
-  for (const p of context.properties) {
+  for (const p of context.properties.nodes) {
     if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) continue;
     const v = p.initializer;
     if (p.name.text === "kind" && ts.isStringLiteral(v)) kind = v.text;
@@ -130,7 +130,7 @@ function movable(body: ts.Node): boolean {
 export function applyNpmStaticDecoratedClasses(sourceFile: ts.SourceFile, source: string): string | null {
   if (!source.includes("__esDecorate") && !source.includes("__runInitializers")) return null;
   const edits: Edit[] = [];
-  for (const statement of sourceFile.statements) {
+  for (const statement of sourceFile.statements.nodes) {
     const planned = planStatement(sourceFile, source, statement);
     if (planned) edits.push(...planned);
   }
@@ -144,26 +144,26 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
   if (!ts.isVariableStatement(statement)) return null;
   if ((ts.getModifiers(statement) ?? []).length > 0) return null;
   const decls = statement.declarationList.declarations;
-  if (decls.length !== 1) return null;
-  const decl = decls[0]!;
+  if (decls.nodes.length !== 1) return null;
+  const decl = decls.nodes[0]!;
   if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) return null;
   const className = decl.name.text;
   const call = decl.initializer;
-  if (!ts.isCallExpression(call) || call.arguments.length !== 0 || !ts.isParenthesizedExpression(call.expression)) return null;
+  if (!ts.isCallExpression(call) || call.arguments.nodes.length !== 0 || !ts.isParenthesizedExpression(call.expression)) return null;
   const fn = call.expression.expression;
-  if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length !== 0 || !ts.isBlock(fn.body)) return null;
+  if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.nodes.length !== 0 || !ts.isBlock(fn.body)) return null;
   if (ts.isFunctionExpression(fn) && (fn.name !== undefined || fn.asteriskToken !== undefined)) return null;
   if ((ts.getModifiers(fn) ?? []).length > 0) return null;
   const body = fn.body.statements;
-  const ret = body[body.length - 1];
+  const ret = body.nodes[body.nodes.length - 1];
   if (ret === undefined || !ts.isReturnStatement(ret) || ret.expression === undefined) return null;
 
   // The function's locals, all declared by its leading variable statements.
   const locals: string[] = [];
   const localInits = new Map<string, ts.Expression | undefined>();
-  for (const s of body.slice(0, -1)) {
+  for (const s of body.nodes.slice(0, -1)) {
     if (!ts.isVariableStatement(s)) return null;
-    for (const d of s.declarationList.declarations) {
+    for (const d of s.declarationList.declarations.nodes) {
       if (!ts.isIdentifier(d.name)) return null;
       locals.push(d.name.text);
       localInits.set(d.name.text, d.initializer);
@@ -179,7 +179,7 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
     let memberDecorated = false;
     const find = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "__esDecorate" &&
-          n.arguments[0]?.kind !== ts.SyntaxKind.NullKeyword) memberDecorated = true;
+          n.arguments.nodes[0]?.kind !== ts.SyntaxKind.NullKeyword) memberDecorated = true;
       ts.forEachChild(n, find);
     };
     find(first);
@@ -202,7 +202,7 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
   const localSet = new Set(locals.filter((n) => n !== classRef));
   let declines = false;
   const classRefUses: ts.Identifier[] = [];
-  const superLocal = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+  const superLocal = cls.heritageClauses?.nodes.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0]?.expression;
   const visit = (n: ts.Node): void => {
     if (declines) return;
     const inside = n.getStart(sourceFile) >= fnStart && n.getEnd() <= fnEnd;
@@ -219,7 +219,7 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
       if ((ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) && n.name !== undefined) declaredNames(n.name, names);
       if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isFunctionExpression(n)) && n.name) names.push(n.name.text);
       if (ts.isClassExpression(n) && n !== cls && n.name) names.push(n.name.text);
-      const own = ts.isVariableDeclaration(n) && n.parent?.parent !== undefined && body.includes(n.parent.parent as ts.Statement);
+      const own = ts.isVariableDeclaration(n) && n.parent?.parent !== undefined && body.nodes.includes(n.parent.parent as ts.Statement);
       if (!own && (names.includes(classRef) || names.includes(className))) declines = true;
     }
     if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
@@ -234,15 +234,15 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
   };
   visit(sourceFile);
   // Module-scope names the hoisted locals would collide with.
-  for (const s of sourceFile.statements) {
+  for (const s of sourceFile.statements.nodes) {
     if (s === statement) continue;
     const names: string[] = [];
-    if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) declaredNames(d.name, names);
+    if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations.nodes) declaredNames(d.name, names);
     if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name) names.push(s.name.text);
     if (ts.isImportDeclaration(s) && s.importClause) {
       const c = s.importClause;
       if (c.name) names.push(c.name.text);
-      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) for (const b of c.namedBindings.elements) names.push(b.name.text);
+      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) for (const b of c.namedBindings.elements.nodes) names.push(b.name.text);
       if (c.namedBindings && ts.isNamespaceImport(c.namedBindings)) names.push(c.namedBindings.name.text);
     }
     if (names.some((n) => localSet.has(n))) return null;
@@ -269,14 +269,14 @@ function planStatement(sourceFile: ts.SourceFile, source: string, statement: ts.
     edits.push({ start: superLocal.getStart(sourceFile), end: superLocal.getEnd(), text: source.slice(init.getStart(sourceFile), init.getEnd()) });
   }
   // `var _a, ...` loses `_a` (the whole statement when it declares nothing else).
-  for (const s of body.slice(0, -1)) {
+  for (const s of body.nodes.slice(0, -1)) {
     if (!ts.isVariableStatement(s)) continue;
     const list = s.declarationList.declarations;
-    const i = list.findIndex((d) => ts.isIdentifier(d.name) && d.name.text === classRef);
+    const i = list.nodes.findIndex((d) => ts.isIdentifier(d.name) && d.name.text === classRef);
     if (i < 0) continue;
-    if (list.length === 1) blank(s.getStart(sourceFile), s.getEnd());
-    else if (i < list.length - 1) blank(list[i]!.getStart(sourceFile), list[i + 1]!.getStart(sourceFile));
-    else blank(list[i - 1]!.getEnd(), list[i]!.getEnd());
+    if (list.nodes.length === 1) blank(s.getStart(sourceFile), s.getEnd());
+    else if (i < list.nodes.length - 1) blank(list.nodes[i]!.getStart(sourceFile), list.nodes[i + 1]!.getStart(sourceFile));
+    else blank(list.nodes[i - 1]!.getEnd(), list.nodes[i]!.getEnd());
   }
   for (const use of classRefUses) edits.push({ start: use.getStart(sourceFile), end: use.getEnd(), text: className });
 
@@ -298,7 +298,7 @@ function planBareClass(
   const fnStart = fn.getStart(sourceFile), fnEnd = fn.getEnd();
   const localSet = new Set(locals);
   let declines = false;
-  const superLocal = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+  const superLocal = cls.heritageClauses?.nodes.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0]?.expression;
   const visit = (n: ts.Node): void => {
     if (declines) return;
     const inside = n.getStart(sourceFile) >= fnStart && n.getEnd() <= fnEnd;
@@ -319,15 +319,15 @@ function planBareClass(
   };
   visit(sourceFile);
   if (declines) return null;
-  for (const s of sourceFile.statements) {
+  for (const s of sourceFile.statements.nodes) {
     if (s === statement) continue;
     const names: string[] = [];
-    if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) declaredNames(d.name, names);
+    if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations.nodes) declaredNames(d.name, names);
     if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name) names.push(s.name.text);
     if (ts.isImportDeclaration(s) && s.importClause) {
       const c = s.importClause;
       if (c.name) names.push(c.name.text);
-      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) for (const b of c.namedBindings.elements) names.push(b.name.text);
+      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) for (const b of c.namedBindings.elements.nodes) names.push(b.name.text);
       if (c.namedBindings && ts.isNamespaceImport(c.namedBindings)) names.push(c.namedBindings.name.text);
     }
     if (names.some((n) => localSet.has(n))) return null;
@@ -385,9 +385,9 @@ function planDecoratedMembers(
   const used = new Set<string>();
   // A static field or block runs while the class is defined, and could call a member whose descriptor a later static
   // block fills: decline when one precedes a moved member.
-  const firstStatic = cls.members.findIndex((m) => (ts.isPropertyDeclaration(m) && isStaticMember(m)) || ts.isClassStaticBlockDeclaration(m));
+  const firstStatic = cls.members.nodes.findIndex((m) => (ts.isPropertyDeclaration(m) && isStaticMember(m)) || ts.isClassStaticBlockDeclaration(m));
   for (const d of decorations) {
-    const sameName = cls.members.filter((m) => memberNameOf(m) === d.name && isStaticMember(m) === d.isStatic);
+    const sameName = cls.members.nodes.filter((m) => memberNameOf(m) === d.name && isStaticMember(m) === d.isStatic);
     const getter = sameName.find(ts.isGetAccessorDeclaration);
     const setter = sameName.find(ts.isSetAccessorDeclaration);
     const method = sameName.find(ts.isMethodDeclaration);
@@ -402,14 +402,14 @@ function planDecoratedMembers(
     used.add(slot);
     descriptorNames.push(slot);
     for (const { key, member } of parts) {
-      if (firstStatic >= 0 && firstStatic < cls.members.indexOf(member)) return null;
+      if (firstStatic >= 0 && firstStatic < cls.members.nodes.indexOf(member)) return null;
       if (member.body === undefined || !movable(member.body)) return null;
       const isAsync = (ts.getModifiers(member) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
       const fnKeyword = `${isAsync ? "async " : ""}function${ts.isMethodDeclaration(member) && member.asteriskToken !== undefined ? "*" : ""}`;
       if (!member.name || !(ts.isIdentifier(member.name))) return null;
       const params = member.parameters;
-      const simple = params.every((p) => ts.isIdentifier(p.name) && p.dotDotDotToken === undefined);
-      const paramText = params.length === 0 ? "" : source.slice(params[0]!.getStart(sourceFile), params[params.length - 1]!.getEnd());
+      const simple = params.nodes.every((p) => ts.isIdentifier(p.name) && p.dotDotDotToken === undefined);
+      const paramText = params.nodes.length === 0 ? "" : source.slice(params.nodes[0]!.getStart(sourceFile), params.nodes[params.nodes.length - 1]!.getEnd());
       // `get x() { BODY }` -> `static { _x_descriptor.get = function () { BODY }; }`, every line in place.
       const start = member.getStart(sourceFile, false);
       const bodyStart = member.body.getStart(sourceFile);
@@ -419,7 +419,7 @@ function planDecoratedMembers(
         text: `static { ${slot}.${key} = ${fnKeyword} (${paramText}) ${respell(member.body, bodyStart, end)}; }`,
       });
       // The class's own member of that name calls the descriptor's current function.
-      const names = simple ? params.map((p) => (p.name as ts.Identifier).text) : [];
+      const names = simple ? params.nodes.map((p) => (p.name as ts.Identifier).text) : [];
       const forwardParams = simple ? names.join(", ") : "...args";
       const forwardArgs = simple ? ["this", ...names].join(", ") : "this, ...args";
       const prefix = d.isStatic ? "static " : "";
@@ -429,7 +429,7 @@ function planDecoratedMembers(
       else forwarders.push(`${prefix}set ${name}(${forwardParams}) { ${slot}.set.call(${forwardArgs}); }`);
     }
     // `__esDecorate(_a, null, ...)` -> `__esDecorate(null, _x_descriptor, ...)`: decorated in place, nothing defined.
-    const [ctor, descriptorIn] = d.call.arguments;
+    const [ctor, descriptorIn] = d.call.arguments.nodes;
     edits.push({ start: ctor!.getStart(sourceFile), end: descriptorIn!.getEnd(), text: `null, ${slot}` });
   }
   // The descriptors, declared with the class (`class Node { ... }` -> `const _x_descriptor = {}; class Node { ... }`,

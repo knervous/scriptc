@@ -13,7 +13,7 @@
  * set immediately before each call. */
 import binaryen from "binaryen";
 import { callCode } from "./types.js";
-import type { IrExpr, IrType, SrcLoc } from "../../ir/ir.js";
+import { FORK_BYTES_ELEMENT_NAME, type IrExpr, type IrType, type SrcLoc } from "../../ir/ir.js";
 
 export interface DynEngineContext {
   m: binaryen.Module;
@@ -56,7 +56,7 @@ const OBJ_OP1: Record<string, string> = {
   "dyn.getOwnPropertySymbols": "getOwnPropertySymbols", "dyn.getPrototype": "getPrototypeOf", "dyn.objEntries": "entries",
   "dyn.objValues": "values", "dyn.objCreate": "create",
 };
-const TESTS = new Set(["string", "number", "boolean", "undefined", "null", "nullish", "array", "object", "function", "truthy", "symbol", "bigint", "error", "errorInstance"]);
+const TESTS = new Set(["string", "number", "boolean", "undefined", "null", "nullish", "array", "object", "function", "truthy", "symbol", "bigint", "error", "errorInstance", "promise", "bytes"]);
 
 export function dynEngine(ctx: DynEngineContext) {
   const { m } = ctx;
@@ -155,7 +155,10 @@ export function dynEngine(ctx: DynEngineContext) {
   const test = (e: IrExpr & { kind: "dynTest" }): number => {
     if (!TESTS.has(e.test)) return ctx.unsupported(`dynamic test ${e.test}`, e.loc);
     const v = ctx.expr(e.value);
-    const r = e.test === "null" ? m.ref.is_null(v) : call(`js.is.${e.test === "errorInstance" ? "error" : e.test}`, [E], I, [v]);
+    // A typed array in engine dyn is the page's view: the page's brand test for the element kind.
+    const r = e.test === "null" ? m.ref.is_null(v)
+      : e.test === "bytes" ? call("bytes.isKind", [E, I], I, [v, m.i32.const(Object.keys(FORK_BYTES_ELEMENT_NAME).indexOf(e.bytesElem ?? "u8"))])
+      : call(`js.is.${e.test === "errorInstance" ? "error" : e.test}`, [E], I, [v]);
     return e.negated ? m.i32.eqz(r) : r;
   };
 

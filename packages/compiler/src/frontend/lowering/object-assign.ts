@@ -1,5 +1,15 @@
 import * as ts from "../ts7/adapter.js";
-import { BOOL, type IrExpr, type IrStmt, type IrType, isUnitType, type SrcLoc, STRING, typeEquals, UNDEFINED_T } from "../../ir/ir.js";
+import {
+  BOOL,
+  type IrExpr,
+  type IrStmt,
+  type IrType,
+  isUnitType,
+  type SrcLoc,
+  STRING,
+  typeEquals,
+  UNDEFINED_T,
+} from "../../ir/ir.js";
 import { nativePageWithoutEngine } from "../browser-target.js";
 import { varRef } from "../../ir/build.js";
 import { isJsSourceFile, locOf } from "../program.js";
@@ -14,8 +24,8 @@ import { fenceSymbolFieldCopy } from "./symbol-fields.js";
  * the target's field or setter. A record's optional field that holds undefined counts as left out (mayBeLeftOut).
  * Null when a source has a field the target lacks. */
 export function lowerObjectAssignSources(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
-  const [targetNode, ...sources] = call.arguments, loc = locOf(call);
-  if (!targetNode || sources.length === 0 || call.arguments.some(ts.isSpreadElement) || isJsSourceFile(call.getSourceFile())) return null;
+  const [targetNode, ...sources] = call.arguments.nodes, loc = locOf(call);
+  if (!targetNode || sources.length === 0 || call.arguments.nodes.some(ts.isSpreadElement) || isJsSourceFile(call.getSourceFile())) return null;
   const closed = (type: IrType | undefined): { name: string; type: IrType }[] | null => {
     if (type?.kind === "record") {
       const shape = lowerer.shapes.get(type.shapeId);

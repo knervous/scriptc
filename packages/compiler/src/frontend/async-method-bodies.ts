@@ -19,7 +19,7 @@ interface AnyNode { readonly kind: number; readonly pos: number; readonly end: n
 
 /** Whether a class extends another and stands inside a function. */
 const extendsInFunction = (cls: AnyNode): boolean => {
-  if (!Array.from((cls.heritageClauses ?? []) as Iterable<AnyNode>).some((clause) => clause.token === SyntaxKind.ExtendsKeyword)) return false;
+  if (!Array.from((cls.heritageClauses?.nodes ?? []) as Iterable<AnyNode>).some((clause) => clause.token === SyntaxKind.ExtendsKeyword)) return false;
   for (let at = cls.parent; at; at = at.parent) if (functions.has(at.kind)) return true;
   return false;
 };
@@ -34,10 +34,10 @@ export function rewriteAsyncMethodBodies(fileName: string, text: string, parse: 
     const node = n as unknown as AnyNode;
     if (node.kind !== SyntaxKind.MethodDeclaration || !node.body || node.asteriskToken || node.name.kind !== SyntaxKind.Identifier) return undefined;
     if (node.parent?.kind !== SyntaxKind.ClassDeclaration && node.parent?.kind !== SyntaxKind.ClassExpression) return undefined;
-    const modifiers = Array.from((node.modifiers ?? []) as Iterable<AnyNode>);
+    const modifiers = Array.from((node.modifiers?.nodes ?? []) as Iterable<AnyNode>);
     const async = modifiers.find((m) => m.kind === SyntaxKind.AsyncKeyword);
     if (!async || (typed ? modifiers.some((m) => m.kind === SyntaxKind.StaticKeyword || m.kind === SyntaxKind.Decorator) || !extendsInFunction(node.parent) : modifiers.length !== 1)) return undefined;
-    const params = Array.from(node.parameters as Iterable<AnyNode>);
+    const params = Array.from(node.parameters.nodes as Iterable<AnyNode>);
     if (params.some((p) => p.name.kind !== SyntaxKind.Identifier || p.initializer && /[(`.[]/.test(p.initializer.getText())) || /\barguments\b/.test(node.body.getText())) return undefined;
     const body = node.body as AnyNode;
     const result = typed && node.type ? `: ${(node.type.getText() as string).replace(/\s+/g, " ")}` : "";

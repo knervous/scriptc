@@ -1,10 +1,5 @@
 // @native-only: engine dyn class facades are incomplete for these conversions
-// @native-refuses: native ToPrimitive cannot run a compiled class's own valueOf/toString/Symbol.toStringTag from dynamic code, so it throws instead of answering "[object Object]"
-// @expect-native: $2.5 250
-// @expect-native: TypeError TypeError TypeError TypeError
-// @expect-native: TypeError
-// @expect-native: [object Object] [object Object]1 NaN true
-// @expect-native: MyErr: mine Error: base
+// The native lanes run a compiled class's own valueOf/toString from dynamic code since the front-end rebase: Node's output in every lane.
 import { convert, plain, errors } from "./audit-class-primitive-helper.js";
 class Money { cents: number; constructor(c: number) { this.cents = c; } valueOf(): number { return this.cents; } toString(): string { return `$${this.cents / 100}`; } }
 class Sub extends Money { extra = 1; }

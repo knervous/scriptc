@@ -467,8 +467,11 @@ import * as pageHooksModule from "./fixtures/js-page-ref-writes-lib/node_modules
 import * as ctxCoreModule from "./fixtures/npm-context-never-return-lib/node_modules/ctxcore/index.js";
 // page-dictionary-result-keys.ts: a page package whose functions return dictionaries (page objects typed Record<string, number>).
 import * as pageDictModule from "./fixtures/page-dictionary-result-keys-lib/node_modules/pagedict/index.js";
+// jsx-page-lowered.ts: an automatic JSX runtime kept as page JavaScript, as React is (experimentalJsxLowering).
+import * as pageJsxModule from "./fixtures/jsx-page-lowered-lib/node_modules/pagejsx/jsx-runtime.js";
 globalThis.__fixtureHostModules = {
   pageref: pageRefModule,
+  "pagejsx/jsx-runtime": pageJsxModule,
   ctxcore: ctxCoreModule,
   pagehooks: pageHooksModule,
   pagedict: pageDictModule,

@@ -11,10 +11,17 @@
  *
  * `const [x, z] = list[i]` whose names are such locals reads the numbers straight from a row of numbers (NumberRow).
  *
+ * On the LLVM lanes the jsword pass (ir/jsword.ts) rewrites a dynamic-tier function's operators to `js.*` over jsword values,
+ * whose numbers are immediates, and keeps its arithmetic locals as jsword locals, so the operator pairs above serve the dyn
+ * operators left elsewhere. What the pass leaves boxed is the row: its names stay dyn locals read as `js.fromDyn(name)`,
+ * which counts as an operand here and makes its word from the pair (emitNumberLocalWord), and its read is upstream's keyed
+ * read (`%dyn.class.computed.<n>`) rather than the fork's index helper (rowRead).
+ *
  * Functions compiled for size keep the calls: the inline form is larger. */
 import { DYN, F64 } from "../../ir/ir.js";
 import type { IrExpr, IrFunction, IrStmt } from "../../ir/ir.js";
 import { borrowableInputs, emitBorrowedInput } from "./borrowed-inputs.js";
+import { JS_BITS } from "./jsword-encoding.js";
 import type { LlValue, LlvmEmitterContext } from "./expr-context.js";
 
 /** ScrDyn's `kind` and payload, and the number kind (scr_dyn.h), on 64-bit targets. */
@@ -48,6 +55,22 @@ const ELEMENT = "%dyn.class.index.get";
 type ElementRead = IrExpr & { kind: "call" };
 const isElement = (host: LlvmEmitterContext, e: IrExpr): e is ElementRead =>
   e.kind === "call" && e.callee === ELEMENT && e.args.length === 2 && e.args[1]!.type.kind === "f64" && host.unwindAbi.size === 0;
+/** The list and number index of a row's read: the fork's index helper, or, on the LLVM lanes, upstream's keyed read
+ * (`%dyn.class.computed.<n>(list, key)`, a read when it takes two arguments and answers a value) whose key is a number
+ * or dynFrom of one, under js.toDyn in a dynamic-tier function (whose helpers answer jswords). Only the row's fast path
+ * replaces the read: its plain path emits the statement as it is. */
+function rowRead(host: LlvmEmitterContext, e: IrExpr): { list: IrExpr; index: IrExpr } | null {
+  if (isElement(host, e)) return { list: e.args[0]!, index: e.args[1]! };
+  const read = e.kind === "libCall" && e.fn === "js.toDyn" && e.args.length === 1 ? e.args[0]! : e;
+  if (read.kind !== "call" || !read.callee.startsWith("%dyn.class.computed.") || read.args.length !== 2 || host.unwindAbi.size !== 0) return null;
+  if (read.type.kind !== "dyn" && read.type.kind !== "jsword") return null;
+  const [list, key] = read.args as [IrExpr, IrExpr];
+  const index = key.type.kind === "f64" ? key : key.kind === "dynFrom" && key.value.type.kind === "f64" ? key.value : null;
+  return index === null ? null : { list, index };
+}
+/** `js.fromDyn(local)`: the jsword pass's operand of a `js.*` operator (or any other jsword reader) over a dyn local. */
+const wordOfLocal = (e: IrExpr): (IrExpr & { kind: "varRef" }) | null =>
+  e.kind === "libCall" && e.fn === "js.fromDyn" && e.args.length === 1 && e.args[0]!.kind === "varRef" ? e.args[0]! as IrExpr & { kind: "varRef" } : null;
 const plainNumber = (e: IrExpr): IrExpr | null => (e.kind === "dynFrom" && e.value.type.kind === "f64" ? e.value : null);
 const inlineHere = (host: LlvmEmitterContext): boolean =>
   host.sizeType === "i64" && !(host.targetOptions.coldFunctions?.has(host.currentFunctionName) ?? false);
@@ -63,8 +86,9 @@ export interface NumberRow { first: IrStmt; list: IrExpr; index: IrExpr; count: 
 
 function numberRow(host: LlvmEmitterContext, list: readonly IrStmt[], start: number): NumberRow | null {
   const first = list[start]!, taken = list[start + 1];
-  if (first.kind !== "varDecl" || !first.init || !isElement(host, first.init) || taken?.kind !== "varDecl" || taken.init?.kind !== "dynIterN") return null;
-  const [from, index] = first.init.args as [IrExpr, IrExpr], { value, count } = taken.init;
+  const read = first.kind === "varDecl" && first.init ? rowRead(host, first.init) : null;
+  if (first.kind !== "varDecl" || read === null || taken?.kind !== "varDecl" || taken.init?.kind !== "dynIterN") return null;
+  const { list: from, index } = read, { value, count } = taken.init;
   if (from.kind !== "varRef" || index.kind !== "varRef" && index.kind !== "numLit" || count === 0 || count > 4) return null;
   const opened = value.kind === "seqExpr" && value.stmts.length === 1 ? value.stmts[0]! : null;
   if (opened?.kind !== "varDecl" || opened.init?.kind !== "varRef" || opened.init.localId !== first.localId) return null;
@@ -134,6 +158,8 @@ export function findNumberLocals(host: LlvmEmitterContext, fn: IrFunction): { lo
     const e = node as IrExpr | IrStmt;
     const operand = (value: IrExpr): void => { if (value.kind !== "varRef") visit(value); };
     if (e.kind === "libCall" && (isOperator(e) || relationOf(e) !== undefined)) { operand(e.args[0]!); operand(e.args[1]!); return; }
+    // (a dynamic-tier function's operand: emitNumberLocalWord makes its word without a box)
+    if (wordOfLocal(e as IrExpr) !== null) return;
     if (e.kind === "dynCheck" && e.type.kind === "f64" && e.inferredSite === undefined && e.pathIndex === undefined) return operand(e.value);
     const value = e.kind === "varDecl" ? e.init : e.kind === "assign" ? e.value : null;
     if (value !== null && (e.kind === "varDecl" || e.kind === "assign" && inside === 0) && open.has(e.localId)) {
@@ -197,6 +223,33 @@ export function boxNumberLocal(host: LlvmEmitterContext, e: IrExpr & { kind: "va
   B.startBlock(join);
   B.line(`${t} = phi ptr [ ${made}, %${makeEnd} ], [ ${retained}, %${keepEnd} ]`);
   return host.own({ name: t, type: DYN });
+}
+
+/** `js.fromDyn` of such a local (wordOfLocal), the jsword it makes: a number as an immediate word, without the box
+ * boxNumberLocal would make for it, or the local's box under the cell tag (scr_js.h, jsword-encoding.ts). */
+export function emitNumberLocalWord(host: LlvmEmitterContext, e: IrExpr & { kind: "libCall" }): LlValue | null {
+  const local = wordOfLocal(e);
+  if (local === null || numberLocal(host, local) === undefined) return null;
+  const B = host.B, value = emitPair(host, local, false), immediate = B.newLabel("num.i"), cell = B.newLabel("num.c"), join = B.newLabel("num.x");
+  B.condBr(value.isNumber, immediate, cell);
+  B.startBlock(immediate);
+  const raw = B.tmp(), nan = B.tmp(), bits = B.tmp();
+  B.line(`${raw} = bitcast double ${value.number} to i64`);
+  B.line(`${nan} = fcmp uno double ${value.number}, ${value.number}`);
+  B.line(`${bits} = select i1 ${nan}, i64 ${JS_BITS.canonicalNan}, i64 ${raw}`);
+  const immediateEnd = B.currentLabel();
+  B.br(join);
+  B.startBlock(cell);
+  const retained = host.retainFrame(value.box, DYN), address = B.tmp(), tagged = B.tmp();
+  B.line(`${address} = ptrtoint ptr ${retained} to i64`);
+  B.line(`${tagged} = or i64 ${address}, ${JS_BITS.cellTag}`);
+  const cellEnd = B.currentLabel();
+  B.br(join);
+  B.startBlock(join);
+  const word = B.tmp(), t = B.tmp();
+  B.line(`${word} = phi i64 [ ${bits}, %${immediateEnd} ], [ ${tagged}, %${cellEnd} ]`);
+  B.line(`${t} = inttoptr i64 ${word} to ptr`);
+  return host.own({ name: t, type: e.type });
 }
 
 function emitPair(host: LlvmEmitterContext, e: IrExpr, borrowed: boolean): Pair {

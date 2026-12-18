@@ -1,8 +1,7 @@
 import { keyedHelperName } from "./stable-names.js";
 import { BOOL, DYN, F64, STRING, VOID, canDynCheckTo, isUnitType, shapeHasAccessorSlots, typeKey, type IrExpr, type IrStmt, type IrType, type SrcLoc } from "../../ir/ir.js";
-import { countedFor, numLit, varRef } from "../../ir/build.js";
+import { countedFor, dynUndefinedExpr, numLit, varRef } from "../../ir/build.js";
 import type { Lowerer } from "./lowerer.js";
-import { dynUndefinedExpr } from "./lowerer.js";
 import { nativeDyn } from "../browser-target.js";
 
 /** structuredClone of a statically typed value: a fresh deep copy built from

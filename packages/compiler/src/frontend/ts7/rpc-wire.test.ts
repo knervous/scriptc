@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { Ts7ProtocolError, Ts7Wire, type Ts7WireIo } from "./rpc-wire.js";
+import { Ts7FrameLimitError, Ts7ProtocolError, Ts7Wire, type Ts7WireIo } from "./rpc-wire.js";
 
 function memory(bytes: Uint8Array = new Uint8Array(), readSize = Infinity, writeSize = Infinity) {
   let position = 0;
@@ -17,7 +17,9 @@ function memory(bytes: Uint8Array = new Uint8Array(), readSize = Infinity, write
       output.push(...buffer.subarray(offset, offset + size));
       return size;
     },
-    close() { closes++; },
+    close() {
+      closes++;
+    },
   };
   return { io, output, closes: () => closes };
 }
@@ -29,7 +31,11 @@ describe("TypeScript MessagePack wire framing", () => {
   test.each([1, 2, 3, 7, 65536])("decodes fragmented reads of %i bytes", (readSize) => {
     const io = memory(echo, readSize);
     const wire = new Ts7Wire(io.io);
-    expect(wire.read()).toEqual({ kind: 4, method: "echo", payload: Uint8Array.from([0, 128, 255]) });
+    expect(wire.read()).toEqual({
+      kind: 4,
+      method: "echo",
+      payload: Uint8Array.from([0, 128, 255]),
+    });
     expect(io.closes()).toBe(0);
   });
 
@@ -51,14 +57,87 @@ describe("TypeScript MessagePack wire framing", () => {
     expect(io.closes()).toBe(1);
   });
 
+  test("names the server process when the transport reports its exit", () => {
+    const io = memory();
+    const wire = new Ts7Wire({ ...io.io, pid: 4242, serverExited: () => true });
+    expect(() => wire.read()).toThrow(
+      "unexpected end of stream: the TypeScript server process (pid 4242) has exited",
+    );
+  });
+
+  test("keeps the plain message when the server was alive or the probe failed", () => {
+    const probes = [
+      () => false,
+      () => {
+        throw new Error("no process table");
+      },
+    ];
+    for (const serverExited of probes) {
+      const io = memory();
+      const wire = new Ts7Wire({ ...io.io, pid: 4242, serverExited });
+      expect(() => wire.read()).toThrow(/unexpected end of stream$/);
+    }
+  });
+
+  test("waits briefly for a closed channel's server exit to become observable", () => {
+    const io = memory();
+    let probes = 0;
+    const wire = new Ts7Wire({
+      ...io.io,
+      pid: 4242,
+      // The pipe closed a moment before the process was reaped.
+      serverExited: () => ++probes > 2,
+    });
+    const start = performance.now();
+    expect(() => wire.read()).toThrow(
+      "unexpected end of stream: the TypeScript server process (pid 4242) has exited",
+    );
+    expect(probes).toBeGreaterThan(2);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(15);
+  });
+
+  test("a server that never exits keeps the plain message, and the wait is bounded", () => {
+    const io = memory();
+    const wire = new Ts7Wire({ ...io.io, pid: 4242, serverExited: () => false });
+    const start = performance.now();
+    expect(() => wire.read()).toThrow(/unexpected end of stream$/);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  test("does not name a process the transport cannot identify", () => {
+    const io = memory();
+    const wire = new Ts7Wire({ ...io.io, serverExited: () => true });
+    expect(() => wire.read()).toThrow(/unexpected end of stream$/);
+  });
+
+  test("coalesces small frames and keeps large payloads on the direct path", () => {
+    const channel = memory();
+    const transfer = channel.io.write;
+    const lengths: number[] = [];
+    channel.io.write = (buffer, offset, length) => {
+      lengths.push(length);
+      return transfer(buffer, offset, length);
+    };
+    const wire = new Ts7Wire(channel.io);
+    const payloads = [new Uint8Array([7, 8]), new Uint8Array(5000).fill(9), new Uint8Array([10])];
+    for (const payload of payloads) wire.write(4, "echo", payload);
+    expect(lengths).toEqual([12, 11, 5000, 11]);
+    const reader = new Ts7Wire(memory(Uint8Array.from(channel.output)).io);
+    for (const payload of payloads)
+      expect(reader.read()).toEqual({ kind: 4, method: "echo", payload });
+  });
+
   test("accepts uint8 message kind encoding and an empty method/payload", () => {
     const io = memory(Uint8Array.from([0x93, 0xcc, 6, 0xc4, 0, 0xc4, 0]));
     expect(new Ts7Wire(io.io).read()).toEqual({ kind: 6, method: "", payload: new Uint8Array() });
   });
 
   test.each([
-    [0, [0xc4, 0]], [255, [0xc4, 255]], [256, [0xc5, 1, 0]],
-    [65535, [0xc5, 255, 255]], [65536, [0xc6, 0, 1, 0, 0]],
+    [0, [0xc4, 0]],
+    [255, [0xc4, 255]],
+    [256, [0xc5, 1, 0]],
+    [65535, [0xc5, 255, 255]],
+    [65536, [0xc6, 0, 1, 0, 0]],
     [140000, [0xc6, 0, 2, 34, 224]],
   ] as const)("encodes and decodes bin length %i", (length, header) => {
     const bytes = new Uint8Array(length);
@@ -78,7 +157,9 @@ describe("TypeScript MessagePack wire framing", () => {
       const encoded = Buffer.from(name);
       const headerSize = encoded.length < 256 ? 2 : encoded.length < 65536 ? 3 : 5;
       expect(written.output[2]).toBe(headerSize === 2 ? 0xc4 : headerSize === 3 ? 0xc5 : 0xc6);
-      expect(written.output.slice(2 + headerSize, 2 + headerSize + encoded.length)).toEqual(Array.from(encoded));
+      expect(written.output.slice(2 + headerSize, 2 + headerSize + encoded.length)).toEqual(
+        Array.from(encoded),
+      );
       expect(new Ts7Wire(memory(Uint8Array.from(written.output), 257).io).read().method).toBe(name);
     }
   });
@@ -110,16 +191,16 @@ describe("TypeScript MessagePack wire framing", () => {
     }
   });
 
-  test("checks incoming limits before allocating, including unsigned bin32", () => {
-    for (const prefix of [
-      [0x93, 4, 0xc6, 0x80, 0, 0, 0],
-      [0x93, 4, 0xc4, 0, 0xc6, 0xff, 0xff, 0xff, 0xff],
-      [0x93, 4, 0xc4, 0, 0xc4, 5],
-    ]) {
-      const io = memory(Uint8Array.from(prefix));
-      expect(() => new Ts7Wire(io.io, 4, 4).read()).toThrow("exceeds");
-      expect(io.closes()).toBe(1);
-    }
+  test.each([
+    [[0x93, 4, 0xc6, 0x80, 0, 0, 0], "method exceeds"],
+    [[0x93, 4, 0xc4, 0, 0xc6, 0xff, 0xff, 0xff, 0xff], "payload exceeds"],
+    [[0x93, 4, 0xc4, 0, 0xc4, 5], "end of stream"],
+  ] as const)("a truncated over-limit frame closes the channel %j", (prefix, message) => {
+    const io = memory(Uint8Array.from(prefix));
+    // bin32 lengths are parsed unsigned: the drain asks for their bytes
+    // instead of allocating a negative or enormous buffer.
+    expect(() => new Ts7Wire(io.io, 4, 4).read()).toThrow(message);
+    expect(io.closes()).toBe(1);
   });
 
   test("outgoing validation does not write or poison the wire", () => {
@@ -151,20 +232,50 @@ describe("TypeScript MessagePack wire framing", () => {
   test.each([-1, 0, 0.5, NaN, Infinity, 1000])("rejects invalid write count %s", (count) => {
     const io = memory();
     io.io.write = () => count;
-    expect(() => new Ts7Wire(io.io).write(1, "echo", new Uint8Array())).toThrow("invalid write count");
+    expect(() => new Ts7Wire(io.io).write(1, "echo", new Uint8Array())).toThrow(
+      "invalid write count",
+    );
     expect(io.closes()).toBe(1);
   });
 
   test("a failed cleanup does not replace the framing or I/O error", () => {
     const failure = new Error("read failed");
     const io = memory();
-    io.io.read = () => { throw failure; };
-    io.io.close = () => { throw new Error("cleanup failed"); };
+    io.io.read = () => {
+      throw failure;
+    };
+    io.io.close = () => {
+      throw new Error("cleanup failed");
+    };
     const wire = new Ts7Wire(io.io);
     expect(() => wire.read()).toThrow(failure);
     expect(() => wire.read()).toThrow(Ts7ProtocolError);
     expect(() => wire.close()).not.toThrow();
   });
+
+  test.each([7, 65536])(
+    "drains an over-limit frame of %i byte reads and keeps the channel open",
+    (readSize) => {
+      const oversize = 1000;
+      const frame = new Uint8Array(9 + 4 + oversize + echo.length);
+      frame.set([0x93, 4, 0xc4, 4, 101, 99, 104, 111, 0xc6]);
+      frame.set(
+        [oversize >>> 24, (oversize >>> 16) & 255, (oversize >>> 8) & 255, oversize & 255],
+        9,
+      );
+      frame.set(echo, 13 + oversize);
+      const io = memory(frame, readSize);
+      // 1000 bytes is over the limit but within the drain cap (4 x limit).
+      const wire = new Ts7Wire(io.io, 400);
+      expect(() => wire.read()).toThrow(Ts7FrameLimitError);
+      expect(io.closes()).toBe(0);
+      expect(wire.read()).toEqual({
+        kind: 4,
+        method: "echo",
+        payload: Uint8Array.from([0, 128, 255]),
+      });
+    },
+  );
 
   test("a partial write failure makes further writes impossible", () => {
     const io = memory();

@@ -291,6 +291,11 @@ export function computeMayThrow(
           if (rec.name === "module.await") f.throws = true;
           // A cycle binding read before its declaration ran (TDZ).
           if (rec.name === "module.tdzCheck") f.throws = true;
+          // console.trace formats an Error stack, and a program's own
+          // Error.prepareStackTrace refuses that format with the named
+          // Error (SC2020): the call leaves an exception pending, which the
+          // emitter tests for right after it.
+          if (rec.name === "console.trace") f.throws = true;
           // publish() throws on an unpublishable dyn value.
           if (rec.name === "threads.publish") f.throws = true;
           // An InternTable array key longer than a table accepts.
@@ -400,8 +405,8 @@ export function computeMayThrow(
           break;
         case "strIntrinsic":
           // normalize and repeat validate their form/count; padStart and
-          // padEnd can pass the maximum string length (a target past it),
-          // and the runtime throws Node's catchable RangeError there.
+          // padEnd throw Node's RangeError for a target past the maximum
+          // string length.
           if (
             rec.method === "normalize" ||
             rec.method === "repeat" ||

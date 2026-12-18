@@ -8,6 +8,7 @@ import { InternalCompilerError } from "../../errors.js";
 import { isRefCounted, type IrType } from "../../ir/ir.js";
 import { BlockBuilder } from "./blocks.js";
 import { classFieldIndex, classStructSym, type LlClassMeta } from "./classes.js";
+import { llvmCommentText } from "./common.js";
 import { checkedConversionKey } from "./dyn.js";
 import { registerContentReplay } from "./emit-journal.js";
 import type { LlvmEmitterContext } from "./expr-context.js";
@@ -98,7 +99,7 @@ export function fieldEntries(
       const B = new BlockBuilder();
       own(B, field);
       host.resolveThunkDefs.push(
-        `define internal ptr ${ops}_box(ptr %p) unnamed_addr ${FN_ATTRS} { ; a field of ${meta.def.name}`,
+        `define internal ptr ${ops}_box(ptr %p) unnamed_addr ${FN_ATTRS} { ; a field of ${llvmCommentText(meta.def.name)}`,
         B.render(),
         `}`,
         ``,

@@ -18,6 +18,12 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.keySet": { argTypes: [DYN, STRING, DYN], result: VOID },
   "dyn.fnOwnSet": { argTypes: [DYN, STRING, DYN], result: VOID },
   "dyn.keySetComputed": { argTypes: [DYN, DYN, DYN], result: VOID },
+  /** A write of an array's `length` through a checked-dynamic value whose
+   * static type is an array (a `T[]` that reaches checked-dynamic code as
+   * itself): the runtime applies the array-length rules of `dyn.keySet` on
+   * "length". The receiver is an array, so no class instance's property bag
+   * can be written by this store. */
+  "dyn.arrayLengthSet": { argTypes: [DYN, STRING, DYN], result: VOID },
   /** Delete an ordinary checked-native object's own key. Borrows both
    * arguments; other receiver representations retain a runtime refusal. */
   "dyn.keyDelete": { argTypes: [DYN, STRING, BOOL], result: VOID },
@@ -113,7 +119,7 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.iteratorCanStep": { argTypes: [DYN, DYN], result: BOOL },
   "dyn.iteratorStep": { argTypes: [DYN], result: DYN },
   "dyn.iteratorStepDone": { argTypes: [DYN], result: BOOL },
-  "dyn.setGeneratorMembers": { argTypes: [DYN, DYN], result: VOID },
+  "dyn.setGeneratorMembers": { argTypes: [DYN, DYN, DYN], result: VOID },
   "dyn.iteratorHelperMethod": { argTypes: [STRING], result: DYN },
   "dyn.collectionIteratorIndex": { argTypes: [DYN], result: F64 },
   "dyn.mapSeedEntries": { argTypes: [DYN], result: DYN },
@@ -251,6 +257,12 @@ export const dynSignatures = defineLibFnSignatures({
    * no file system state, so it is not an ambient operation (the fs call
    * that takes the path is). */
   "dyn.validateFsPath": { argTypes: [DYN, STRING, BOOL], result: STRING },
+  /** getValidatedPath as a value over an untyped path of an fs.promises
+   * function (JavaScript sources): [value, Node's parameter name]. A
+   * string, a URL or a Uint8Array answers its path; anything else answers
+   * Node's ERR_INVALID_ARG_TYPE as a value, so the call rejects the
+   * returned promise instead of throwing. Never throws. */
+  "dyn.validateFsPathValue": { argTypes: [DYN, STRING], result: DYN },
   /** markAsUncloneable(value) (scr_json.c; the value borrowed). */
   "dyn.markUncloneable": { argTypes: [DYN], result: VOID },
   "dyn.this": { argTypes: [], result: DYN },
@@ -278,6 +290,10 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.numberConstructor": { argTypes: [DYN], result: F64 },
   "dyn.bigintConstructor": { argTypes: [DYN], result: BIGINT_T },
   "dyn.toNumberCoerce": { argTypes: [DYN], result: F64 },
+  /** ToNumber where the undefined value is NaN and a present number takes
+   * the inline jsword unbox (js.toNumberOrNaN): a non-null asserted
+   * dictionary read consumed numerically. Borrowed dyn; f64 result. */
+  "dyn.toNumberOrNaN": { argTypes: [DYN], result: F64 },
   "dyn.add": { argTypes: [DYN, DYN], result: DYN },
   "dyn.arithmetic": { argTypes: [DYN, DYN, STRING], result: DYN },
   "dyn.compare": { argTypes: [DYN, DYN, STRING], result: BOOL },
@@ -360,7 +376,8 @@ export const dynSignatures = defineLibFnSignatures({
    * Symbol(Symbol.iterator))"). The frontend picks by position. */
   "dyn.packPushSpreadIter": { argTypes: [DYN, DYN], result: VOID },
   "dyn.reflectApply": { argTypes: [DYN, DYN, DYN], result: DYN },
-  "dyn.reflectConstruct": { argTypes: [DYN, DYN, DYN], result: DYN },
+  // Upstream's form: target, argument list, newTarget, and whether newTarget was passed.
+  "dyn.reflectConstruct": { argTypes: [DYN, DYN, DYN, BOOL], result: DYN },
   "dyn.reflectGet": { argTypes: [DYN, DYN, DYN], result: DYN },
   /** `using` / `await using` with a dyn value (scr_json.c): usingMethod
    * runs the declaration's checks and answers what usingDispose calls at
@@ -420,6 +437,7 @@ export const dynSignatures = defineLibFnSignatures({
    * unit in scr_data_view_proto.c. */
   "dyn.dataViewPrototype": { argTypes: [DYN], result: DYN },
   "dyn.classPrototype": { argTypes: [DYN, DYN], result: DYN },
+  "dyn.classPrototypeData": { argTypes: [DYN], result: DYN },
   "dyn.classBasePrototype": { argTypes: [DYN], result: DYN },
   "dyn.classInherit": { argTypes: [DYN, DYN], result: DYN },
   /** EventEmitter (0), Stream (1), Readable (2), Writable (3), Duplex (4),
@@ -455,6 +473,7 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.classBag": { argTypes: [DYN], result: DYN },
   "dyn.bagSet": { argTypes: [DYN, STRING, DYN, DYN], result: VOID },
   "dyn.objCreate": { argTypes: [DYN], result: DYN },
+  "dyn.objCreateClass": { argTypes: [DYN], result: DYN },
   // Names a compiled class's prototype object (args[0]) after the class
   // (args[1]) for util.inspect.
   "dyn.nameClassPrototype": { argTypes: [DYN, STRING], result: VOID },
@@ -487,7 +506,9 @@ export const dynSignatures = defineLibFnSignatures({
   "dyn.objEntries": { argTypes: [DYN], result: DYN },
   /** structuredClone over the checked-dynamic tree (scr_json.c): the JSON-safe subset plus
    * bytes (a fresh copy — a Buffer clones as a plain Uint8Array, like
-   * Node), deep. Functions and handle kinds throw the spec's catchable
+   * Node), deep. A value the source holds twice answers one copy, as
+   * Node's serializer does, and views of one buffer answer views of one
+   * copy. Functions and handle kinds throw the spec's catchable
    * DataCloneError; CYCLES throw the scriptc fence (the checked-dynamic tree cannot
    * represent them — Node clones cycles; documented divergence). The
    * options dyn value validates with Node's exact errors (dictionary
@@ -496,6 +517,7 @@ export const dynSignatures = defineLibFnSignatures({
    * call: always throws Node's TypeError [ERR_MISSING_ARGS] with Node's
    * own (verbatim, doubly-wrapped) message. */
   "dyn.structuredClone": { argTypes: [DYN, DYN], result: DYN },
+  "dyn.truthy": { argTypes: [DYN], result: BOOL },
   /** The declaration-typed boundary's adoption (decl-projection.ts):
    * `source` is the dynamic value a boundary cast just converted, and
    * `capsule` a live capsule of the native value built from it. Every
@@ -579,4 +601,5 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.reflectSetData": { argTypes: [DYN, DYN, DYN], result: BOOL },
 // `new Map(src)` / `new Set(src)` in a JS source (browser target): the collection name, then the source.
 "dyn.newCollection": { argTypes: [STRING, DYN], result: DYN },
+  "dyn.isPlainObject": { argTypes: [DYN], result: BOOL },
 });

@@ -5,7 +5,7 @@
  * for the helper/runtime-pack executable route to compile generated or
  * runtime C as part of linking.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -22,11 +22,12 @@ import {
 } from "./targets.js";
 import { nativeArtifactDependenciesStillMatch } from "./native/artifact-stamps.js";
 import { parseLinkTraceFiles } from "./native/linker-fingerprint.js";
+import { namedLinkInputDependencies } from "./link-inputs.js";
 import {
   toolchainEnvironmentCachePolicy,
   toolchainEnvironmentFingerprint,
 } from "./toolchain-environment.js";
-import { type NativeArtifactDependency } from "./native/contracts.js";
+import { type NativeArtifactDependency, type ValidatedNativeArtifact } from "./native/contracts.js";
 import {
   RuntimePackError,
   stageRuntimePackArtifacts,
@@ -419,11 +420,94 @@ async function startupOrderingFile(plan: NativeLinkPlan, dir: string): Promise<s
   return path;
 }
 
+/** How much of a failed link's output the error report keeps. The link's
+ * streams are drained as they arrive instead of being buffered up to a limit:
+ * execFile's default 1 MiB buffer killed a linker that explained itself
+ * verbosely, which surfaced as a failed lld link and a silent fallback to the
+ * default linker instead of a link that succeeded. */
+const LINK_FAILURE_OUTPUT_BYTES = 256 * 1024;
+
+/** Runs one link, draining stdout and stderr. Resolves on success; rejects
+ * with the process outcome and the tail of its output on failure. */
+function runLinker(linker: string, args: readonly string[]): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(linker, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const keepTail = (text: string, chunk: string): string => {
+      const next = text + chunk;
+      return next.length > LINK_FAILURE_OUTPUT_BYTES
+        ? next.slice(-LINK_FAILURE_OUTPUT_BYTES)
+        : next;
+    };
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout = keepTail(stdout, chunk);
+    });
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr = keepTail(stderr, chunk);
+    });
+    let settled = false;
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        resolvePromise();
+        return;
+      }
+      const error = new Error(
+        signal === null ? `linker exited with code ${code}` : `linker was killed by ${signal}`,
+      );
+      Object.assign(error, { stdout, stderr, code, signal });
+      reject(error);
+    });
+  });
+}
+
+/** Whether a link that drops the ordering file is an error. CI requires the
+ * driver's lld, which applies the order; a local build without it links with
+ * the default linker and says so. CI is exported as `true` by GitHub Actions
+ * and as `1` by the repository's sandbox test lanes, so both spellings count. */
+export function runtimeSymbolOrderRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env["SCRIPTC_CI"] === "1" || env["CI"] === "true" || env["CI"] === "1";
+}
+
+/** Reports a link that did not apply the symbol ordering file. The file is
+ * what places the start-up symbols and the runtime code they call before a
+ * window of the pack per function, so a link that silently used another
+ * linker would lose that layout without saying so. */
+function reportDroppedSymbolOrder(
+  linker: string,
+  orderingFile: string,
+  reason: string,
+  detail = "",
+): void {
+  const message =
+    `the symbol ordering file ${orderingFile} was not applied: ${reason}. ` +
+    `The symbols it names keep the linker's default order unless ${basename(linker)} links with lld.`;
+  if (runtimeSymbolOrderRequired()) throw new CcCompileError(linker, detail, message);
+  process.stderr.write(`scriptc: warning: ${message}\n`);
+}
+
+/** Extensions whose files the linker consumes as bytes: objects, static and
+ * shared libraries, and linker scripts. Anything else may be source the
+ * driver compiles, and a trace names the source but not the headers its
+ * preprocessor opens, so a link that names one stays out of the executable
+ * cache. This is an allowlist on purpose: a list of compiled-source
+ * extensions cannot cover every language a driver accepts. */
+const LINKABLE_INPUT = /\.(?:o|obj|lo|a|lib|so(?:\.\d+)*|dylib|dll|tbd|ld|lds|lscript)$/i;
+
 export async function linkNativeExecutable(
   plan: NativeLinkPlan,
   options: {
     linker?: string;
-    onArtifactReady?: (artifact: { dependencies: NativeArtifactDependency[] }) => Promise<void>;
+    onArtifactReady?: (artifact: ValidatedNativeArtifact) => Promise<void>;
   } = {},
 ): Promise<void> {
   const explicitLinker = options.linker ?? process.env["SCRIPTC_LINKER"];
@@ -436,7 +520,8 @@ export async function linkNativeExecutable(
   );
   const privateOut = join(privateOutRoot, basename(plan.outputPath));
   const linkMap = join(privateOutRoot, "link.map");
-  const mapArgs = staticLinkMapArgs(plan.target, plan.staticLink === true, linkMap);
+  const writesLinkMap =
+    staticLinkMapArgs(plan.target, plan.staticLink === true, linkMap).length !== 0;
   let stagedRoot: string | null = null;
   try {
     const staged = await stageRuntimePackArtifacts(plan.runtimePack);
@@ -446,23 +531,39 @@ export async function linkNativeExecutable(
     const lld = folding.length !== 0 ? folding : explicitLinker === undefined ? lldLinkerArgs(plan.target.platform, linker) : [];
     const zig = explicitLinker === undefined && plan.target.defaultLinker === "zig";
     const startupOrder = await startupOrderingFile(plan, privateOutRoot);
-    const linkArgs = (withLld: boolean): string[] => {
+    // Zig targets link through Zig's own lld and never take the driver's
+    // -fuse-ld path.
+    const orderingUsesDriverLld = plan.target.defaultLinker !== "zig";
+    // The order is applied only by lld. A link that cannot select it says so
+    // instead of dropping the order silently.
+    if (startupOrder !== null && orderingUsesDriverLld && lld.length === 0) {
+      reportDroppedSymbolOrder(linker, startupOrder, `${basename(linker)} does not select lld`);
+    }
+    const linkArgs = (withLld: boolean, output = privateOut, map = linkMap): string[] => {
       const inputs = plan.inputs.map((input) => staged.replacements.get(input) ?? input);
       return [
         ...(explicitLinker === undefined ? plan.target.defaultLinkerArgs : []),
         ...(withLld ? lld : []),
-        ...(withLld && startupOrder !== null ? [`-Wl,--symbol-ordering-file=${startupOrder}`] : []),
+        ...(withLld && startupOrder !== null
+          ? [
+              `-Wl,--symbol-ordering-file=${startupOrder}`,
+              // A listed symbol this link does not include is not a problem
+              // to report; the ordering still places the ones it does.
+              "-Wl,--no-warn-symbol-ordering",
+            ]
+          : []),
         ...hugeTextLinkerArgs(plan.hugeText === true, (withLld && lld.length !== 0) || zig),
         ...plan.driverFlags,
-        ...mapArgs,
+        // The map is beside the output for the same reason the output moves:
+        // both describe one link, and this call reads the map it wrote.
+        ...staticLinkMapArgs(plan.target, plan.staticLink === true, map),
         ...(withLld ? inputs : inputsWithoutLld(plan.target, inputs)),
         ...systemLibraryLinkerArgs(plan.target, plan.systemLibraries),
         ...(plan.host?.linkArgs ?? []),
         "-o",
-        privateOut,
+        output,
       ];
     };
-    const args = linkArgs(lld.length !== 0);
     // The driver binary and the lld that `-fuse-ld=lld` selects are consumed
     // outside the linker's own input list, so the proof names them directly.
     const linkTools = [
@@ -483,25 +584,52 @@ export async function linkNativeExecutable(
     const additionalDependencyPaths = plan.dependencyPaths.filter(
       (path) => !inheritedDependencyPaths.has(resolve(path)),
     );
+    // A probe must not produce the executable this call produces: `-###` is a
+    // dry run only for some drivers (zig prints the link command and then runs
+    // it), and a probe outlives the wait when a sibling probe fails first, so
+    // a probe given the real output could link over it after the real link
+    // finished. A probe names private paths instead, in a directory of its
+    // own, with the output's own basename, which a driver may derive an
+    // output identity from.
+    const probeDependencies = async (): Promise<NativeArtifactDependency[]> => {
+      // An input that is not a known object, archive or linker script may be
+      // source the driver compiles, and its trace names the source but not
+      // the headers its preprocessor read: a header edited after a publish
+      // would leave the cached executable holding the old code. Such a link
+      // keeps the executable out of the cache.
+      if (plan.inputs.some((input) => !LINKABLE_INPUT.test(input)))
+        throw new Error("link input is not a known object, archive or linker script");
+      const probeOut = join(
+        await mkdtemp(join(privateOutRoot, "probe-link-")),
+        basename(plan.outputPath),
+      );
+      const toolchain = await objectLinkerDependencyPaths(
+        linker,
+        linkArgs(lld.length !== 0, probeOut, join(dirname(probeOut), "link.map")),
+        privateOutRoot,
+        [privateOutRoot, staged.root, ...plan.inputs],
+        linkTools,
+      );
+      const inputs = [...toolchain, ...additionalDependencyPaths];
+      // A trace lists the inputs the driver opened, not the files a linker
+      // script adds or a thin archive's members. Snapshot those too, or the
+      // proof would hold across a change the link read.
+      const named = await namedLinkInputDependencies(inputs, {
+        // The link runs in this process's working directory, which is what a
+        // script's relative input names resolve against.
+        cwd: process.cwd(),
+        excludedRoots: [privateOutRoot, staged.root, ...plan.inputs],
+      });
+      return [...inheritedDependencies, ...(await snapshotDependencies([...inputs, ...named]))];
+    };
     const preLinkDependencies =
       options.onArtifactReady === undefined ||
       !(await nativeArtifactDependenciesStillMatch(inheritedDependencies).catch(() => false))
         ? null
-        : await objectLinkerDependencyPaths(
-            linker,
-            args,
-            privateOutRoot,
-            [privateOutRoot, staged.root, ...plan.inputs],
-            linkTools,
-          )
-            .then(async (toolchain) => [
-              ...inheritedDependencies,
-              ...(await snapshotDependencies([...toolchain, ...additionalDependencyPaths])),
-            ])
-            .catch(() => null);
+        : await probeDependencies().catch(() => null);
     const link = async (withLld: boolean): Promise<void> => {
       try {
-        await execFileAsync(linker, linkArgs(withLld));
+        await runLinker(linker, linkArgs(withLld));
       } catch (error) {
         // Only the link invocation itself can report a driver the host lacks.
         // Everything after it fails with its own tool, whose name the message
@@ -521,11 +649,20 @@ export async function linkNativeExecutable(
       if (lld.length === 0 || error instanceof CcCompileError) throw error;
       await link(false);
       linkedWithDefaultLinker = true;
+      // The ordering file named only lld's layout; this link did not use it.
+      if (startupOrder !== null && orderingUsesDriverLld) {
+        reportDroppedSymbolOrder(
+          linker,
+          startupOrder,
+          "the lld link failed and the driver's default linker linked instead",
+          subprocessFailureDetail(error),
+        );
+      }
     });
     const output = await stat(privateOut);
     if (!output.isFile() || output.size === 0) throw new Error("linker produced no executable");
     if (plan.hugeText === true) rewriteHugeTextExecutable(privateOut);
-    if (mapArgs.length !== 0) {
+    if (writesLinkMap) {
       const refusal = staticExecutableRefusal(plan.target, true, await readFile(linkMap, "utf8"));
       if (refusal !== null) throw new NativeCodegenError("SC3002", refusal);
     }
@@ -561,7 +698,20 @@ export async function linkNativeExecutable(
       preLinkDependencies !== null &&
       (await nativeArtifactDependenciesStillMatch(preLinkDependencies).catch(() => false))
     ) {
-      await options.onArtifactReady({ dependencies: preLinkDependencies }).catch(() => undefined);
+      // Record whether this link applied the ordering file it needed. A link
+      // that could not select lld dropped it (CI already failed, and a local
+      // build warned), so an entry it publishes must not answer a CI build
+      // that requires the ordering.
+      const symbolOrder =
+        startupOrder === null || !orderingUsesDriverLld
+          ? undefined
+          : { required: true, applied: lld.length !== 0 };
+      await options
+        .onArtifactReady({
+          dependencies: preLinkDependencies,
+          ...(symbolOrder === undefined ? {} : { symbolOrder }),
+        })
+        .catch(() => undefined);
     }
   } catch (error) {
     if (

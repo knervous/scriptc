@@ -30,21 +30,39 @@
  * this); unlisted packages still take the live pipeline. */
 
 import { rewriteJsx } from "./jsx-rewrite.js";
+
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { builtinModules } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { invalidateTrackedFilesystem } from "./input-tracker.js";
 import { sourceImportsOfFile } from "./module-syntax.js";
 import type { SourceFile } from "./ts7/ast-types.js";
 import type { Ts7SourceKind } from "./ts7/source-parser.js";
 import { resolveExports, resolveRelativeModule } from "./resolve.js";
 import { packageNameOfSpecifier as packageNameOf } from "./workspace-registry.js";
-import type { ProvenancePackageSource, ProvenanceSources } from "./provenance-registry.js";
+import type {
+  ProvenancePackageSource,
+  ProvenancePublishedImport,
+  ProvenanceSources,
+} from "./provenance-registry.js";
 
 export type ProvenanceParser = (path: string, source: string, kind: Ts7SourceKind) => SourceFile;
 
-const NODE_IMPORT_CONDITIONS = new Set(["import", "node", "default"]);
+// The scriptc condition is part of the import world: the published file
+// scriptc compiles is the one its own condition selects, so the source map
+// follows that branch.
+const NODE_IMPORT_CONDITIONS = new Set(["import", "node", "default", "scriptc"]);
 
 const NODE_BUILTINS = new Set(builtinModules);
 
@@ -82,14 +100,28 @@ function readJson(path: string): Record<string, unknown> | null {
  * collection shapes npm.ts scans embedded modules with, over the shared
  * native TypeScript syntax service. */
 
-function moduleSpecifiersLite(source: string, fileName: string, parseSourceFile: ProvenanceParser): { spec: string; typeOnly: boolean }[] {
+function moduleSpecifiersLite(
+  source: string,
+  fileName: string,
+  parseSourceFile: ProvenanceParser,
+): { spec: string; typeOnly: boolean }[] {
   // A .tsx/.jsx file as the checker reads it: its JSX rewritten into runtime calls, the runtime's import included.
-  return sourceImportsOfFile(parseSourceFile(fileName, rewriteJsx(fileName, source, parseSourceFile) ?? source, "ts"));
+  return sourceImportsOfFile(
+    parseSourceFile(fileName, rewriteJsx(fileName, source, parseSourceFile) ?? source, "ts"),
+  );
 }
 
-/** Every bare (non-relative, non-builtin, non-"#") VALUE specifier the
- * relative closure of `roots` imports, in first-encounter order. */
-function bareImportsOf(roots: readonly string[], parseSourceFile: ProvenanceParser): string[] {
+/** Every bare (non-relative, non-builtin, non-"#") specifier the relative
+ * closure of `roots` imports, in first-encounter order. A type-only import
+ * is included (its declarations still have to resolve); `published` records
+ * which of them Node loads at run time. */
+function bareImportsOf(
+  roots: readonly string[],
+  parseSourceFile: ProvenanceParser,
+  /** Receives every bare specifier these files import, and whether it is a
+   * run-time (value) import; see ProvenanceSources.published. */
+  published: Map<string, boolean> | null = null,
+): string[] {
   const seenFiles = new Set<string>();
   const bare: string[] = [];
   const bareSeen = new Set<string>();
@@ -105,7 +137,11 @@ function bareImportsOf(roots: readonly string[], parseSourceFile: ProvenancePars
       continue;
     }
     for (const { spec, typeOnly } of moduleSpecifiersLite(text, file, parseSourceFile)) {
-      if (typeOnly) continue;
+      // Type-only specifiers are collected too: their declarations still
+      // have to resolve (a mapped source's `import type { X } from "pkg"`
+      // checks X, and a dependency's declaration is what supplies it). Only
+      // the value ones name an implementation Node loads, and only a bare
+      // one names a package.
       if (spec.startsWith("./") || spec.startsWith("../")) {
         const dep = resolveRelativeModule(file, spec);
         if (dep !== null && !dep.endsWith(".json") && !dep.endsWith(".d.ts")) queue.push(dep);
@@ -113,6 +149,7 @@ function bareImportsOf(roots: readonly string[], parseSourceFile: ProvenancePars
       }
       if (spec.startsWith("#") || spec.startsWith("node:")) continue;
       if (NODE_BUILTINS.has(packageNameOf(spec))) continue;
+      if (published !== null) published.set(spec, (published.get(spec) ?? false) || !typeOnly);
       if (!bareSeen.has(spec)) {
         bareSeen.add(spec);
         bare.push(spec);
@@ -134,7 +171,7 @@ interface InstalledPackage {
 /** node_modules/<name> walking up from `fromDir`, realpath-free (the
  * published package.json is all this needs). */
 function findInstalled(fromDir: string, name: string): InstalledPackage | null {
-  for (let dir = fromDir; ; ) {
+  for (let dir = fromDir; ;) {
     const candidate = join(dir, "node_modules", name);
     const pkgJson = readJson(join(candidate, "package.json"));
     if (pkgJson !== null && typeof pkgJson["version"] === "string") {
@@ -149,6 +186,248 @@ function findInstalled(fromDir: string, name: string): InstalledPackage | null {
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+/* ── a mapped source's own dependencies ───────────────────────────────── */
+
+/** The conditions a declaration lookup asks for, "types" first. */
+const TYPES_CONDITIONS = new Set(["types", "import", "node", "default", "scriptc"]);
+
+function mangleTypesName(name: string): string {
+  return name.startsWith("@") ? name.slice(1).replace("/", "__") : name;
+}
+
+function isDeclarationFile(path: string): boolean {
+  return /\.d\.(?:ts|mts|cts)$/.test(path);
+}
+
+/** The declaration twins of a published JavaScript target. */
+function declarationTwinCandidates(target: string): string[] {
+  const out: string[] = [];
+  const rewritten = target
+    .replace(/\.js$/, ".d.ts")
+    .replace(/\.mjs$/, ".d.mts")
+    .replace(/\.cjs$/, ".d.cts");
+  out.push(rewritten);
+  out.push(join(target, "index.d.ts"));
+  return out;
+}
+
+/** The declaration file the driver's installed copy of `spec` publishes, or
+ * null when it ships no declarations. */
+function dependencyDeclarationOf(installed: InstalledPackage, spec: string): string | null {
+  const nameLen = spec.startsWith("@") ? 2 : 1;
+  const parts = spec.split("/");
+  const subpath = parts.length === nameLen ? "." : `./${parts.slice(nameLen).join("/")}`;
+  const exportsField = installed.pkgJson["exports"];
+  if (exportsField !== undefined) {
+    const rel = resolveExports(exportsField, subpath, TYPES_CONDITIONS);
+    if (typeof rel === "string") {
+      const abs = join(installed.dir, rel);
+      if (isFile(abs) && isDeclarationFile(abs)) return abs;
+      for (const candidate of declarationTwinCandidates(abs))
+        if (isFile(candidate)) return candidate;
+    }
+  }
+  if (subpath === ".") {
+    for (const field of ["types", "typings"]) {
+      const value = installed.pkgJson[field];
+      if (typeof value === "string" && value !== "") {
+        const abs = join(installed.dir, value);
+        if (isFile(abs)) return abs;
+      }
+    }
+    // The @types companion package.
+    const typesPkg = findInstalled(
+      dirname(installed.dir),
+      `@types/${mangleTypesName(installed.name)}`,
+    );
+    if (typesPkg !== null) {
+      for (const field of ["types", "typings"]) {
+        const value = typesPkg.pkgJson[field];
+        if (typeof value === "string" && value !== "") {
+          const abs = join(typesPkg.dir, value);
+          if (isFile(abs)) return abs;
+        }
+      }
+      const index = join(typesPkg.dir, "index.d.ts");
+      if (isFile(index)) return index;
+    }
+  }
+  return null;
+}
+
+/** The nearest tsconfig at or above `dir`, or null. */
+function nearestTsconfig(dir: string): string | null {
+  for (let current = dir; ;) {
+    const configFile = join(current, "tsconfig.json");
+    if (isFile(configFile)) return configFile;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function tsconfigJson(configFile: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsonComments(readFileSync(configFile, "utf8")));
+  } catch {
+    return null;
+  }
+  return parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+}
+
+function configInPackage(pkgDir: string, sub: string): string | null {
+  const pkgJson = readJson(join(pkgDir, "package.json"));
+  if (pkgJson === null) return null;
+  const candidates =
+    sub === ""
+      ? [
+          "tsconfig.json",
+          typeof pkgJson["tsconfig"] === "string" ? pkgJson["tsconfig"] : "index.json",
+        ]
+      : [sub, `${sub}.json`, join(sub, "tsconfig.json")];
+  for (const candidate of candidates) {
+    const file = join(pkgDir, candidate);
+    if (isFile(file)) return file;
+  }
+  return null;
+}
+
+/** A workspace package's config by NAME, at depth two under `root`: the
+ * fetched tree is not installed, so a package's `extends` names a sibling
+ * workspace package the tree itself carries (ai's @vercel/ai-tsconfig). */
+function workspaceConfig(root: string, pkgName: string, sub: string): string | null {
+  let groups: string[];
+  try {
+    groups = readdirSync(root);
+  } catch {
+    return null;
+  }
+  for (const group of groups) {
+    if (group === "node_modules" || group.startsWith(".")) continue;
+    const groupDir = join(root, group);
+    if (!isDirectory(groupDir)) continue;
+    let children: string[];
+    try {
+      children = readdirSync(groupDir);
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      const pkgDir = join(groupDir, child);
+      if (!isDirectory(pkgDir)) continue;
+      const pkgJson = readJson(join(pkgDir, "package.json"));
+      if (pkgJson?.["name"] !== pkgName) continue;
+      const found = configInPackage(pkgDir, sub);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/** The files a tsconfig `extends` names. */
+function extendsTargets(configFile: string, name: string): string[] {
+  if (name.startsWith(".") || name.startsWith("/")) {
+    const direct = resolve(dirname(configFile), name);
+    for (const candidate of [direct, `${direct}.json`, join(direct, "tsconfig.json")])
+      if (isFile(candidate)) return [candidate];
+    return [];
+  }
+  const pkgName = name.startsWith("@")
+    ? name.split("/").slice(0, 2).join("/")
+    : name.split("/")[0]!;
+  const sub = name === pkgName ? "" : name.slice(pkgName.length + 1);
+  for (let dir = dirname(configFile); ;) {
+    const installed = configInPackage(join(dir, "node_modules", pkgName), sub);
+    if (installed !== null) return [installed];
+    const inTree = workspaceConfig(dir, pkgName, sub);
+    if (inTree !== null) return [inTree];
+    const parent = dirname(dir);
+    if (parent === dir) return [];
+    dir = parent;
+  }
+}
+
+/** The "lib" entries `configFile` checks with, through its `extends` chain: a
+ * config's own "lib" replaces the inherited set, as in tsc. */
+function tsconfigLibs(configFile: string, seen: Set<string>): string[] {
+  if (seen.has(configFile) || seen.size > 8) return [];
+  seen.add(configFile);
+  const json = tsconfigJson(configFile);
+  if (json === null) return [];
+  const options = json["compilerOptions"];
+  const lib = (options as { lib?: unknown } | undefined)?.lib;
+  if (Array.isArray(lib))
+    return lib.filter((entry): entry is string => typeof entry === "string").map(libFileName);
+  const extendsField = json["extends"];
+  const parents =
+    typeof extendsField === "string"
+      ? [extendsField]
+      : Array.isArray(extendsField)
+        ? extendsField.filter((entry): entry is string => typeof entry === "string")
+        : [];
+  const inherited = new Set<string>();
+  for (const parent of parents) {
+    for (const parentFile of extendsTargets(configFile, parent)) {
+      for (const entry of tsconfigLibs(parentFile, seen)) inherited.add(entry);
+    }
+  }
+  return [...inherited];
+}
+
+/** The "lib" entries of the nearest tsconfig at or above `dir`, or []. */
+function packageTsconfigLibs(dir: string): string[] {
+  const configFile = nearestTsconfig(dir);
+  return configFile === null ? [] : tsconfigLibs(configFile, new Set());
+}
+
+/** "dom.iterable" → "DOM.Iterable", "esnext" → "ESNext". */
+function libFileName(name: string): string {
+  return name
+    .split(".")
+    .map((part) =>
+      part.toLowerCase() === "dom" || part.toLowerCase() === "scripthost"
+        ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()
+        : part.toLowerCase().startsWith("es")
+          ? "ES" + part.slice(2).toUpperCase()
+          : part,
+    )
+    .join(".");
+}
+
+/** Comments and trailing commas removed, enough for a tsconfig's "lib". */
+function stripJsonComments(text: string): string {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== "") {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
 }
 
 /* ── attestation → {repo, commit} ──────────────────────────────────────── */
@@ -166,13 +445,19 @@ async function fetchAttestation(name: string, version: string): Promise<Attested
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) throw new Error("no provenance attestation published");
   if (!res.ok) throw new Error(`attestation fetch failed (HTTP ${res.status})`);
-  const body = (await res.json()) as { attestations?: { predicateType?: string; bundle?: { dsseEnvelope?: { payload?: string } } }[] };
+  const body = (await res.json()) as {
+    attestations?: { predicateType?: string; bundle?: { dsseEnvelope?: { payload?: string } } }[];
+  };
   for (const att of body.attestations ?? []) {
     if (!att.predicateType?.startsWith("https://slsa.dev/provenance")) continue;
     const payload = att.bundle?.dsseEnvelope?.payload;
     if (payload === undefined) continue;
     const stmt = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
-      predicate?: { buildDefinition?: { resolvedDependencies?: { uri?: string; digest?: { gitCommit?: string } }[] } };
+      predicate?: {
+        buildDefinition?: {
+          resolvedDependencies?: { uri?: string; digest?: { gitCommit?: string } }[];
+        };
+      };
     };
     for (const dep of stmt.predicate?.buildDefinition?.resolvedDependencies ?? []) {
       const commit = dep.digest?.gitCommit;
@@ -187,7 +472,9 @@ async function fetchAttestation(name: string, version: string): Promise<Attested
 /* ── source fetch (content-addressed by the attested commit) ──────────── */
 
 function cacheRoot(): string {
-  return process.env["SCRIPTC_PROVENANCE_CACHE"] ?? join(homedir(), ".cache", "scriptc", "provenance");
+  return (
+    process.env["SCRIPTC_PROVENANCE_CACHE"] ?? join(homedir(), ".cache", "scriptc", "provenance")
+  );
 }
 
 /** The cached source tree for an attested commit, fetching it once from
@@ -218,6 +505,9 @@ async function fetchSourceTree(repo: string, commit: string): Promise<string> {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+  // The tree appeared under this compile: anything it probed as missing
+  // before the extraction answers again from disk.
+  invalidateTrackedFilesystem();
   return dest;
 }
 
@@ -249,7 +539,9 @@ function locatePackageDir(tree: string, name: string): string | null {
     if (depth >= 3) continue;
     let entries: string[];
     try {
-      entries = readdirSync(dir).filter((entry) => isDirectory(join(dir, entry))).sort();
+      entries = readdirSync(dir)
+        .filter((entry) => isDirectory(join(dir, entry)))
+        .sort();
     } catch {
       continue;
     }
@@ -346,13 +638,22 @@ function readManifest(): Map<string, ManifestEntry> {
  * imports (one transitive round per newly-mapped tree: source imports of
  * OTHER packages try the pipeline too). Never throws for a package
  * failure — those become notes and the package keeps its island path. */
-export async function resolveProvenanceSourcesWithParser(entryPath: string, parseSourceFile: ProvenanceParser): Promise<ProvenanceSources> {
+export async function resolveProvenanceSourcesWithParser(
+  entryPath: string,
+  parseSourceFile: ProvenanceParser,
+): Promise<ProvenanceSources> {
   const entry = resolve(entryPath);
   const manifest = readManifest();
   const packages: ProvenancePackageSource[] = [];
   const notes: string[] = [];
   /** package name → mapped package (or null after a noted failure). */
   const processed = new Map<string, ProvenancePackageSource | null>();
+  /** Bare specifiers the mapped packages' own sources import. */
+  const dependencySpecifiers = new Set<string>();
+  /** The same list, with whether each import is a run-time one. */
+  const publishedSpecifiers = new Map<string, boolean>();
+  /** The mapped packages' own tsconfig "lib" entries. */
+  const libs = new Set<string>();
 
   /** All specifiers seen so far, grouped by package name. */
   const specifiersByPackage = new Map<string, Set<string>>();
@@ -374,7 +675,9 @@ export async function resolveProvenanceSourcesWithParser(entryPath: string, pars
     if (processed.has(name)) return;
     if (processed.size >= MAX_PACKAGES) {
       processed.set(name, null);
-      notes.push(`${name}: skipped — provenance package limit (${MAX_PACKAGES}) reached; island path used`);
+      notes.push(
+        `${name}: skipped — provenance package limit (${MAX_PACKAGES}) reached; island path used`,
+      );
       return;
     }
     processed.set(name, null); // claimed; overwritten on success
@@ -425,7 +728,9 @@ export async function resolveProvenanceSourcesWithParser(entryPath: string, pars
       const pkg: ProvenancePackageSource = {
         name: installed.name,
         version: installed.version,
-        ...(sourceVersion !== undefined && sourceVersion !== installed.version ? { sourceVersion } : {}),
+        ...(sourceVersion !== undefined && sourceVersion !== installed.version
+          ? { sourceVersion }
+          : {}),
         repo,
         commit,
         dir,
@@ -441,15 +746,64 @@ export async function resolveProvenanceSourcesWithParser(entryPath: string, pars
       // One transitive round: the mapped source's own bare imports try
       // the pipeline too (versions resolve from the DRIVER's tree — a
       // prototype heuristic; production wants the package's lockfile).
-      const inner = enqueue(bareImportsOf(Object.values(entries), parseSourceFile));
+      const sourceImports = bareImportsOf(
+        Object.values(entries),
+        parseSourceFile,
+        publishedSpecifiers,
+      );
+      for (const spec of sourceImports) dependencySpecifiers.add(spec);
+      for (const lib of packageTsconfigLibs(dir)) libs.add(lib);
+      const inner = enqueue(sourceImports);
       for (const n of inner) await mapOne(n);
     } catch (e) {
-      notes.push(`${name}@${installed.version}: ${e instanceof Error ? e.message : String(e)}; island path used`);
+      notes.push(
+        `${name}@${installed.version}: ${e instanceof Error ? e.message : String(e)}; island path used`,
+      );
     }
   };
 
   for (const name of enqueue(bareImportsOf([entry], parseSourceFile))) {
     await mapOne(name);
   }
-  return { packages, notes };
+  // A mapped source's own dependencies (not source-mapped packages) are
+  // checked against the app's installed declarations, not the fetched
+  // tree's node_modules, which is not installed.
+  const dependencies: Record<string, string> = {};
+  const mappedSpecifiers = new Set<string>();
+  for (const pkg of packages)
+    for (const spec of Object.keys(pkg.entries)) mappedSpecifiers.add(spec);
+  for (const spec of dependencySpecifiers) {
+    if (mappedSpecifiers.has(spec)) continue;
+    const name = packageNameOf(spec);
+    if (name.startsWith("node:") || NODE_BUILTINS.has(name)) continue;
+    const installed = findInstalled(dirname(entry), name);
+    if (installed === null) {
+      notes.push(
+        `${spec}: a mapped source imports it; it is not installed under the app, so the import stays untyped`,
+      );
+      continue;
+    }
+    const declaration = dependencyDeclarationOf(installed, spec);
+    if (declaration === null) {
+      notes.push(
+        `${installed.name}@${installed.version}: no declaration file for '${spec}'; a mapped source's import stays untyped`,
+      );
+      continue;
+    }
+    dependencies[spec] = declaration;
+  }
+  // The imports that stayed on published JavaScript: the --strict lane
+  // compiles their packages from the shipped code (a package the
+  // declaration mapping could not answer included — its values report as
+  // untyped, which is the finding that lane exists to surface). A type-only
+  // import names no implementation Node loads, but a value can still be
+  // typed by its declarations, so the package is listed with that kind.
+  const published: ProvenancePublishedImport[] = [];
+  for (const [spec, value] of publishedSpecifiers) {
+    if (mappedSpecifiers.has(spec)) continue;
+    const name = packageNameOf(spec);
+    if (name.startsWith("node:") || NODE_BUILTINS.has(name)) continue;
+    published.push({ specifier: spec, typeOnly: !value });
+  }
+  return { packages, dependencies, libs: [...libs], published, entry, notes };
 }

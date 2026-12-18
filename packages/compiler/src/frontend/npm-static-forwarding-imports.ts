@@ -20,7 +20,7 @@ import * as ts from "./ts7/syntax.js";
 export function applyNpmStaticForwardingImports(sourceFile: ts.SourceFile, source: string): string | null {
   const clauses: ts.ExportDeclaration[] = [];
   const imports: ts.ImportDeclaration[] = [];
-  for (const stmt of sourceFile.statements) {
+  for (const stmt of sourceFile.statements.nodes) {
     if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier === undefined && !stmt.isTypeOnly &&
         stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause)) clauses.push(stmt);
     else if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) imports.push(stmt);
@@ -30,7 +30,7 @@ export function applyNpmStaticForwardingImports(sourceFile: ts.SourceFile, sourc
   // Every specifier of the local export clauses, by local name.
   const specifiers = new Map<string, ts.ExportSpecifier[]>();
   for (const clause of clauses) {
-    for (const element of (clause.exportClause as ts.NamedExports).elements) {
+    for (const element of (clause.exportClause as ts.NamedExports).elements.nodes) {
       const local = (element.propertyName ?? element.name).text;
       const list = specifiers.get(local) ?? [];
       list.push(element);
@@ -51,9 +51,9 @@ export function applyNpmStaticForwardingImports(sourceFile: ts.SourceFile, sourc
     const clause = stmt.importClause;
     if (clause === undefined || clause.isTypeOnly || clause.name !== undefined) continue;
     const bindings = clause.namedBindings;
-    if (bindings === undefined || !ts.isNamedImports(bindings) || bindings.elements.length === 0) continue;
+    if (bindings === undefined || !ts.isNamedImports(bindings) || bindings.elements.nodes.length === 0) continue;
     const take: ts.ExportSpecifier[] = [];
-    const ok = bindings.elements.every((element) => {
+    const ok = bindings.elements.nodes.every((element) => {
       if (element.isTypeOnly) return false;
       const local = element.name.text;
       const list = specifiers.get(local);
@@ -80,13 +80,13 @@ export function applyNpmStaticForwardingImports(sourceFile: ts.SourceFile, sourc
   }
   for (const clause of clauses) {
     const named = clause.exportClause as ts.NamedExports;
-    if (!named.elements.some((element) => removed.has(element))) continue;
+    if (!named.elements.nodes.some((element) => removed.has(element))) continue;
     // The text between the braces, respelled with the kept specifiers and padded to its length (its line breaks kept).
     const open = source.indexOf("{", named.getStart(sourceFile));
     const close = named.getEnd() - 1;
     if (open < 0 || source[close] !== "}") return null;
     const original = source.slice(open + 1, close);
-    const kept = named.elements.filter((element) => !removed.has(element))
+    const kept = named.elements.nodes.filter((element) => !removed.has(element))
       .map((element) => source.slice(element.getStart(sourceFile), element.getEnd())).join(", ");
     const breaks = original.replace(/[^\n]/g, "");
     const body = ` ${kept} `;

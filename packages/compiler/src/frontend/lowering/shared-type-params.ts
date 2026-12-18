@@ -1,3 +1,4 @@
+import type { UnionClassRoute } from "./union-retag.js";
 import * as ts from "../ts7/adapter.js";
 import { constituentTypes } from "../ts7/checker.js";
 import { DYN, typeEquals, typeKey, type IrExpr, type IrType } from "../../ir/ir.js";
@@ -52,7 +53,21 @@ export function checkedDowncast(lowerer: Lowerer, value: IrExpr, declared: IrTyp
     const { unionId } = declared, arms = lowerer.unions.get(unionId)?.arms ?? [];
     const wider = lowerer.unions.get(value.type.unionId)?.arms.some((arm) => arm.kind === "object" && lowerer.armTag(unionId, arm) < 0 &&
       arms.some((to) => to.kind === "object" && lowerer.isSubclassOf(to.className, arm.className)));
-    const helper = wider ? lowerer.unionRetagHelper(value.type.unionId, unionId, value.loc, undefined, true) : null;
+    // The wider class arms downcast into the declared union's subclass arms,
+    // the runtime class test picking each (upstream's classRoutes; the
+    // fork's downcasting re-tag).
+    const fromId = value.type.unionId;
+    const classRoutes = new Map<number, UnionClassRoute[]>();
+    (lowerer.unions.get(fromId)?.arms ?? []).forEach((arm, tag) => {
+      if (arm.kind !== "object" || lowerer.armTag(unionId, arm) >= 0) return;
+      const routes = arms.flatMap((to, toTag) =>
+        to.kind === "object" && to.className !== arm.className && lowerer.isSubclassOf(to.className, arm.className)
+          ? [{ tag: toTag, arm: to }]
+          : [],
+      );
+      if (routes.length > 0) classRoutes.set(tag, routes);
+    });
+    const helper = wider ? lowerer.unionRetagHelper(fromId, unionId, value.loc, undefined, classRoutes) : null;
     return helper ? { kind: "call", callee: helper, args: [value], type: declared, loc: value.loc } : value;
   }
   if (value.type.kind !== "object" || declared?.kind !== "object" || declared.className === value.type.className || !lowerer.isSubclassOf(declared.className, value.type.className)) return value;
@@ -67,13 +82,13 @@ export function checkedMethodValue(lowerer: Lowerer, value: IrExpr, declared: Ir
   const { params, ret } = declared;
   if (!params.every((p, i) => lowerer.coercibleValue(p, from.params[i]!))) return value;
   const key = `fnresult:${typeKey(from)}:${typeKey(declared)}`;
-  let name = lowerer.retagHelpers.get(key);
+  let name = lowerer.coercions.retags.get(key);
   if (!name) {
     const args = params.map((type, i) => lowerer.coerceToExpected({ kind: "varRef", localId: `a.${i}`, type, loc }, from.params[i]!));
     const result = checkedDowncast(lowerer, { kind: "callValue", callee: { kind: "varRef", localId: "f.0", type: from, loc }, receiver: { kind: "libCall", fn: "dyn.this", args: [], type: DYN, loc }, args, type: from.ret, loc }, ret);
     if (!typeEquals(result.type, ret)) return value;
     name = keyedHelperName(lowerer, "%fn.result", key);
-    lowerer.retagHelpers.set(key, name);
+    lowerer.coercions.retags.set(key, name);
     lowerer.freshClosureAdapters.add(name);
     const f = { id: "f.0", name: "f", type: from, mutable: false, boxed: true as const }, taken = { localId: "f.0", name: "f", type: from };
     lowerer.liftedFns.push({ name: `${name}.impl`, params: params.map((type, i) => ({ localId: `a.${i}`, name: `a${i}`, type })), returnType: ret, captures: [taken],
@@ -88,7 +103,7 @@ export function checkedMethodValue(lowerer: Lowerer, value: IrExpr, declared: Ir
 export function sharedTypeParams(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): ReadonlyArray<Shared | null> {
   let shared = answersOf(lowerer).shared.get(decl);
   if (!shared) {
-    const params = decl.typeParameters ?? [], arms = tsUntyped() ? lowerer.interfaceArms : null;
+    const params = decl.typeParameters?.nodes ?? [], arms = tsUntyped() ? lowerer.interfaceArms : null;
     const many = (i: number): boolean => arms != null && arms.argumentCount(decl, i) > MANY_ARGUMENTS;
     // Pieces compiled apart each see a part of the program.
     const open = lowerer.objectUnit ? [] : sharable(lowerer, decl);
@@ -131,7 +146,7 @@ export function sharedHeritageArguments(lowerer: Lowerer, node: ts.ExpressionWit
   if (!node.typeArguments) return [];
   const base = programClassOf(lowerer, lowerer.checker.getTypeAtLocation(node));
   const shared = base ? sharedTypeParams(lowerer, base) : [];
-  return node.typeArguments.filter((arg, i) => shared[i] && ts.isTypeReferenceNode(arg) && !arg.typeArguments);
+  return node.typeArguments.nodes.filter((arg, i) => shared[i] && ts.isTypeReferenceNode(arg) && !arg.typeArguments);
 }
 
 /** A class type and the classes it extends. */
@@ -156,7 +171,7 @@ function programClassOf(lowerer: Lowerer, type: ts.Type): ts.ClassLikeDeclaratio
 function sharable(lowerer: Lowerer, decl: ts.ClassLikeDeclaration): readonly boolean[] {
   const known = answersOf(lowerer).sharable.get(decl);
   if (known) return known;
-  const params = decl.typeParameters ?? [], result = params.map(() => false);
+  const params = decl.typeParameters?.nodes ?? [], result = params.map(() => false);
   // A cycle of generic classes: not shared.
   answersOf(lowerer).sharable.set(decl, result);
   if (!ts.isClassDeclaration(decl) || !decl.name) return result;
@@ -188,11 +203,11 @@ function leftUnknown(lowerer: Lowerer): Map<ts.ClassLikeDeclaration, Set<number>
   const { checker } = lowerer;
   /** The positions of the generic base that a class's `extends` clause hands its parameter to. */
   const handed = (decl: ts.ClassLikeDeclaration, at: number): { base: ts.ClassLikeDeclaration; positions: number[] } | null => {
-    const name = decl.typeParameters![at]!.name.text;
-    const clause = decl.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const name = decl.typeParameters!.nodes[at]!.name.text;
+    const clause = decl.heritageClauses?.nodes.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword)?.types.nodes[0];
     const base = clause?.typeArguments ? programClassOf(lowerer, checker.getTypeAtLocation(clause)) : null;
-    const positions = (clause?.typeArguments ?? []).flatMap((arg, i) =>
-      base?.typeParameters?.[i] && ts.isTypeReferenceNode(arg) && ts.isIdentifier(arg.typeName) && arg.typeName.text === name && !arg.typeArguments ? [i] : []);
+    const positions = (clause?.typeArguments?.nodes ?? []).flatMap((arg, i) =>
+      base?.typeParameters?.nodes[i] && ts.isTypeReferenceNode(arg) && ts.isIdentifier(arg.typeName) && arg.typeName.text === name && !arg.typeArguments ? [i] : []);
     return base && positions.length > 0 ? { base, positions } : null;
   };
   const erase = (decl: ts.ClassLikeDeclaration, at: number): void => {
@@ -207,7 +222,7 @@ function leftUnknown(lowerer: Lowerer): Map<ts.ClassLikeDeclaration, Set<number>
     ts.walkPreorder(file, (node) => {
       if (!ts.isNewExpression(node) || node.typeArguments) return undefined;
       const type = checker.getTypeAtLocation(node), decl = programClassOf(lowerer, type);
-      const count = decl?.typeParameters?.length ?? 0;
+      const count = decl?.typeParameters?.nodes.length ?? 0;
       if (decl && count > 0 && (type.flags & ts.TypeFlags.Object) !== 0) {
         // Only a parameter handed to a generic base: there the instantiations are classes beside each other (generic-bases.ts).
         checker.getTypeArguments(type as ts.TypeReference).slice(0, count).forEach((arg, i) => { if ((arg.flags & ts.TypeFlags.Unknown) !== 0 && handed(decl, i)) erase(decl, i); });
@@ -219,7 +234,7 @@ function leftUnknown(lowerer: Lowerer): Map<ts.ClassLikeDeclaration, Set<number>
 }
 
 function unseen(lowerer: Lowerer, decl: ts.ClassLikeDeclaration, at: number): boolean {
-  const { checker } = lowerer, name = decl.typeParameters![at]!.name.text;
+  const { checker } = lowerer, name = decl.typeParameters!.nodes[at]!.name.text;
   if (!ts.isClassDeclaration(decl) || decl.heritageClauses) return false;
   const word = new RegExp(`(^|[^\\w$])${name.replace(/\$/g, "\\$")}($|[^\\w$])|\\.\\.\\.`);
   const free = (node: { type?: ts.TypeNode | undefined }, type: () => ts.Type | undefined): boolean => {
@@ -227,12 +242,12 @@ function unseen(lowerer: Lowerer, decl: ts.ClassLikeDeclaration, at: number): bo
     const own = type();
     return own !== undefined && !word.test(checker.typeToString(own, decl, NO_TRUNCATION));
   };
-  return decl.typeParameters!.every((p) => !p.constraint || !word.test(p.constraint.getText())) && decl.members.every((member) => {
-    if (ts.isConstructorDeclaration(member)) return member.parameters.every((p) => !ts.getModifiers(p)?.length || free(p, () => checker.getTypeAtLocation(p.name)));
+  return decl.typeParameters!.nodes.every((p) => !p.constraint || !word.test(p.constraint.getText())) && decl.members.nodes.every((member) => {
+    if (ts.isConstructorDeclaration(member)) return member.parameters.nodes.every((p) => !ts.getModifiers(p)?.length || free(p, () => checker.getTypeAtLocation(p.name)));
     if (ts.isClassStaticBlockDeclaration(member) || ts.canHaveModifiers(member) && ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)) return true;
     if (ts.isPropertyDeclaration(member)) return free(member, () => checker.getTypeAtLocation(member.name));
     if (ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member)) {
-      return !member.typeParameters?.length && member.parameters.every((p) => free(p, () => checker.getTypeAtLocation(p.name))) &&
+      return !member.typeParameters?.nodes.length && member.parameters.nodes.every((p) => free(p, () => checker.getTypeAtLocation(p.name))) &&
         (ts.isSetAccessor(member) || free(member, () => { const s = checker.getSignatureFromDeclaration(member); return s && checker.getReturnTypeOfSignature(s); }));
     }
     return false;
@@ -240,29 +255,29 @@ function unseen(lowerer: Lowerer, decl: ts.ClassLikeDeclaration, at: number): bo
 }
 
 function leaks(lowerer: Lowerer, decl: ts.ClassDeclaration, at: number): boolean {
-  const { checker } = lowerer, name = decl.typeParameters![at]!.name, symbol = checker.getSymbolAtLocation(name);
+  const { checker } = lowerer, name = decl.typeParameters!.nodes[at]!.name, symbol = checker.getSymbolAtLocation(name);
   const isParam = (node: ts.Node): boolean => ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && node.typeName.text === name.text && same(checker.getSymbolAtLocation(node.typeName), symbol);
   /** The parameter somewhere in a type, other than as a class's argument that is shared itself. */
   const mentions = (node: ts.Node): boolean => {
     if (isParam(node)) return true;
     const args = ts.isTypeReferenceNode(node) || ts.isExpressionWithTypeArguments(node) ? node.typeArguments : undefined;
-    if (args?.some((arg) => isParam(arg))) {
+    if (args?.nodes.some((arg) => isParam(arg))) {
       const target = programClassOf(lowerer, checker.getTypeFromTypeNode(node)), open = target === null ? [] : target === decl ? null : sharable(lowerer, target);
-      return args.some((arg, i) => (isParam(arg) ? !(open === null ? i === at : open[i] === true) : mentions(arg)));
+      return args.nodes.some((arg, i) => (isParam(arg) ? !(open === null ? i === at : open[i] === true) : mentions(arg)));
     }
     return ts.forEachChild(node, (child) => mentions(child) || undefined) ?? false;
   };
   const whole = (node: ts.TypeNode): boolean => {
     if (ts.isParenthesizedTypeNode(node)) return whole(node.type);
     if (isParam(node)) return true;
-    if (ts.isUnionTypeNode(node) && node.types.some(isParam)) {
-      return node.types.every((arm) => isParam(arm) || arm.kind === ts.SyntaxKind.UndefinedKeyword || ts.isLiteralTypeNode(arm) && arm.literal.kind === ts.SyntaxKind.NullKeyword);
+    if (ts.isUnionTypeNode(node) && node.types.nodes.some(isParam)) {
+      return node.types.nodes.every((arm) => isParam(arm) || arm.kind === ts.SyntaxKind.UndefinedKeyword || ts.isLiteralTypeNode(arm) && arm.literal.kind === ts.SyntaxKind.NullKeyword);
     }
     return !mentions(node);
   };
   const word = new RegExp(`(^|[^\\w$])${name.text.replace(/\$/g, "\\$")}($|[^\\w$])|\\.\\.\\.`);
   /** An inferred type, by its text. The class itself with its own parameters (`copy()`) is the same for every argument. */
-  const itself = `${decl.name!.text}<${decl.typeParameters!.map((p) => p.name.text).join(", ")}>`;
+  const itself = `${decl.name!.text}<${decl.typeParameters!.nodes.map((p) => p.name.text).join(", ")}>`;
   const inferred = (type: ts.Type): boolean => {
     const text = checker.typeToString(type, decl, NO_TRUNCATION).replaceAll(itself, "this");
     return text === name.text || text === `${name.text} | null` || text === `${name.text} | undefined` || !word.test(text);
@@ -270,18 +285,18 @@ function leaks(lowerer: Lowerer, decl: ts.ClassDeclaration, at: number): boolean
   const typed = (node: { type?: ts.TypeNode | undefined }, type: () => ts.Type): boolean => (node.type ? whole(node.type) : inferred(type()));
   const taken = (parameters: readonly ts.ParameterDeclaration[]): boolean =>
     parameters.every((p) => (p.dotDotDotToken ? p.type !== undefined && !mentions(p.type) : typed(p, () => checker.getTypeAtLocation(p.name))));
-  for (const clause of decl.heritageClauses ?? []) {
-    if (clause.token === ts.SyntaxKind.ExtendsKeyword && clause.types.some(mentions)) return true;
+  for (const clause of decl.heritageClauses?.nodes ?? []) {
+    if (clause.token === ts.SyntaxKind.ExtendsKeyword && clause.types.nodes.some(mentions)) return true;
   }
-  return !decl.members.every((member) => {
-    if (ts.isConstructorDeclaration(member)) return taken(member.parameters);
+  return !decl.members.nodes.every((member) => {
+    if (ts.isConstructorDeclaration(member)) return taken(member.parameters.nodes);
     const modifiers = ts.canHaveModifiers(member) ? ts.getModifiers(member) : undefined;
     if (modifiers?.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.StaticKeyword)) return true;
     if (member.name && ts.isPrivateIdentifier(member.name)) return true;
     if (ts.isPropertyDeclaration(member)) return typed(member, () => checker.getTypeAtLocation(member.name));
-    if (ts.isSetAccessor(member)) return taken(member.parameters);
+    if (ts.isSetAccessor(member)) return taken(member.parameters.nodes);
     if (ts.isMethodDeclaration(member) || ts.isGetAccessor(member)) {
-      if (member.typeParameters?.some(mentions) || !taken(member.parameters)) return false;
+      if (member.typeParameters?.nodes.some(mentions) || !taken(member.parameters.nodes)) return false;
       const signature = checker.getSignatureFromDeclaration(member);
       return member.type !== undefined || signature !== undefined ? typed(member, () => checker.getReturnTypeOfSignature(signature!)) : false;
     }
@@ -321,7 +336,7 @@ function mixedArguments(lowerer: Lowerer, decl: ts.ClassLikeDeclaration, count: 
     visit(file);
   }
   return mixed.map((m, i) => {
-    const bound = decl.typeParameters![i]!.constraint, root = bound && checker.getTypeFromTypeNode(bound).getSymbol();
+    const bound = decl.typeParameters!.nodes[i]!.constraint, root = bound && checker.getTypeFromTypeNode(bound).getSymbol();
     const chains = [...seen[i]!.values()].map((type) => ancestors(lowerer, type).map((t) => t.getSymbol()!));
     // An argument that only looks like the bound needs its own copy.
     return chains.every((chain) => chain.some((s) => same(s, root))) && (m || chains.some((chain) => chain.slice(1).some((s) => seen[i]!.has(s))));
