@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `b018082e86cff76289138177031ac017014d9160`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1189 files are modified from that upstream commit and 7016 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1189 files are modified from that upstream commit and 7019 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -2952,6 +2952,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `npm/wasmgc/lib/runtime-check.mjs`
 - `npm/wasmgc/package.json`
 - `npm/wasmgc/scripts/assemble.mjs`
+- `npm/wasmgc/scripts/intrinsics.mjs`
 - `npm/wasmgc/site/.gitignore`
 - `npm/wasmgc/site/README.md`
 - `npm/wasmgc/site/bench.mjs`
@@ -2994,6 +2995,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `npm/wasmgc/site/wrangler.toml`
 - `npm/wasmgc/test/browser.mjs`
 - `npm/wasmgc/test/checkout.test.mjs`
+- `npm/wasmgc/test/cli-default.test.mjs`
 - `npm/wasmgc/test/compiled-package/mat4.intrinsics.json`
 - `npm/wasmgc/test/compiled-package/run.mjs`
 - `npm/wasmgc/test/compiled-package/smoke-cjs/index.d.ts`
@@ -3416,6 +3418,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/test/fixtures/wasmgc-plain/js-function-this-unbound.ts`
 - `packages/compiler/test/fixtures/wasmgc-plain/text-decoder-growable.ts`
 - `packages/compiler/test/fixtures/wasmgc-plain/typed-values-into-any.ts`
+- `packages/compiler/test/installed-compiler-declarations.test.ts`
 - `packages/compiler/test/interface-arms-function-types.test.ts`
 - `packages/compiler/test/native-entry-thread-locals.test.ts`
 - `packages/compiler/test/native-entry-workers.test.ts`

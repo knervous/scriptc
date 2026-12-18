@@ -26,6 +26,8 @@
 //   gate-self       quick + full   node --test on the gate's own judging, cache keys, domain planning and pin rule, and
 //                                  release modules that name no folder of the machine that built them, and what a page
 //                                  loads importing no Node built-in (page-imports.mjs)
+//   cli-default     quick + full   node --test npm/wasmgc/test/cli-default.test.mjs: the command line's default build
+//                                  (no --browser) from the checkout, the npm package's samples against Node
 //   units           full           vitest run packages/compiler/src
 //   corpus          full           vitest run tests/harness/differential.test.ts (the native corpus: needs the LLVM
 //                                  helper and the runtime pack for this host, their build:native scripts)
@@ -112,6 +114,14 @@ const suites = [
     command: [nodeBin, "tests/electron-gen/host-methods.mjs"],
     blocked: () => null,
     parse: (out, code) => ({ ok: code === 0, detail: out.trim().split("\n").slice(-3).join(" | ") }),
+  },
+  {
+    // The command line's default build (`scriptw run` without --browser: a WasmGC module run under Node), which the
+    // browser lanes never build: the npm package's samples against Node, with its intrinsic libraries installed.
+    name: "cli-default", levels: ["quick", "full"],
+    command: [nodeBin, "--test", "--test-reporter=tap", "npm/wasmgc/test/cli-default.test.mjs"],
+    blocked: () => (exists("packages/compiler/dist/index.js") ? null : "packages/compiler is not built (pnpm build)"),
+    parse: (out) => nodeTestSummary(out),
   },
   {
     name: "units", levels: ["full"],

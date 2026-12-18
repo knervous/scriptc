@@ -118,7 +118,7 @@ The loader works the same under Node, so the module above runs there too when No
 
 ### npm packages in a page program
 
-An npm package a page program imports stays npm JavaScript by default: the module imports it from the page, and the page hands the package to the loader, keyed by the specifier the program imports. A bundler or an import map gives the page the package; for React:
+Outside a page (`scriptw run`, and `scriptw build` without `--browser`), the npm packages a program imports are compiled into the module with it, as upstream scriptc does. In a page program it is the other way round. An npm package a page program imports stays npm JavaScript by default: the module imports it from the page, and the page hands the package to the loader, keyed by the specifier the program imports. A bundler or an import map gives the page the package; for React:
 
 ```js
 import * as React from "react";

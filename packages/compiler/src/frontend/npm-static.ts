@@ -63,6 +63,7 @@
 import { basename, dirname } from "node:path";
 import type { FrontendServices } from "./services.js";
 import { isBundledShimForwarder } from "./package-shims.js";
+import { compilerOwnedFileName } from "./dts-paths.js";
 import type { NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties, NpmStaticDeclarationFunctions } from "./npm-static-declaration-syntax.js";
 import {
   npmPackageNameOf,
@@ -914,6 +915,12 @@ export function npmStaticFsShadow(services: FrontendServices, edited: (path: str
       if (path.endsWith(NPM_STATIC_TYPES_SUFFIX) && isVirtualSource(path)) return false;
       const target = shadowTargetOf(path);
       if (!target) return false;
+      // The compiler's own declaration files (the ambient, override and Node
+      // fallback declarations) stay whatever package holds them: an
+      // installed compiler keeps them inside its own package, and compiling
+      // that package in must not take `console` and the other globals away
+      // from the program.
+      if (compilerOwnedFileName(path) !== null) return false;
       if (isBundledShimForwarder(path)) return false;
       if (target.viaTypes) return true; // the @types twin hides whole
       return isDeclarationFileName(path) || isUnloadableInstalledTsSource(path);

@@ -1297,6 +1297,13 @@ function siblingDeclarationFor(runtimeFile: string): string | null {
 }
 
 function withSiblingTypes(r: BareResolution): BareResolution {
+  // On the WasmGC emitter a TypeScript source the exports map selects (a
+  // `wasmgc` condition naming `./intrinsics/math.ts` beside `math.d.ts`)
+  // is the answer itself, as the checker loads it: the program compiles
+  // that source, and the lowering finds the import's module in the
+  // program. Its declaration twin would make the import an npm package
+  // the host provides.
+  if (wasmGcEmitterTarget() && /\.(tsx?|mts|cts)$/.test(r.typesFile) && !/\.d\.(ts|mts|cts)$/.test(r.typesFile)) return r;
   const sibling = siblingDeclarationFor(r.typesFile);
   return sibling !== null ? { ...r, typesFile: sibling } : r;
 }

@@ -26,7 +26,7 @@ import {
 import { streamSidesOf } from "./lower-stream.js";
 import { programTouchesInspectTables } from "./inspect-tables.js";
 import { dynArgumentPack } from "./call-arguments.js";
-import { browserTarget } from "../browser-target.js";
+import { browserTarget, wasmGcEmitterTarget } from "../browser-target.js";
 import { untypedForPage } from "./lower-stdlib.js";
 
 /** node:console Console instances: a native handle (the checked-dynamic
@@ -878,7 +878,14 @@ export function lowerConsoleOutput(
       programTouchesInspectTables(lowerer) ||
       (nodes.length > 1 &&
         (first === undefined || !isStringLiteralLike(first) || hasFormatSpecifier(first.text)));
-    if (runtimeFormatted)
+    // The WasmGC emitter has no runtime formatter (insp.format*): a literal format string substitutes at compile time,
+    // and every other line keeps the staged, space-joined rendering below (the fork's rule).
+    if (runtimeFormatted && wasmGcEmitterTarget()) {
+      if (nodes.some(ts.isSpreadElement))
+        lowerer.noLowering("console output with spread arguments", nodes.find(ts.isSpreadElement)!, "pass the arguments one by one");
+      if (nodes.length > 1 && first !== undefined && isStringLiteralLike(first) && hasFormatSpecifier(first.text))
+        return emitLine([lowerFormatCall(lowerer, expr, loc, false)]);
+    } else if (runtimeFormatted)
       return emitLine([lowerRuntimeFormat(lowerer, nodes, loc, undefined, "", member)]);
     const stmts: IrStmt[] = [];
     const staged = nodes.map((node) => {
@@ -983,7 +990,7 @@ export function lowerConsoleOutput(
   // console line's inspection reads (defaultOptions, colors, styles), so
   // the whole line renders through the runtime formatter, which reads them
   // per call.
-  if (programTouchesInspectTables(lowerer))
+  if (programTouchesInspectTables(lowerer) && !wasmGcEmitterTarget())
     return emitLine([lowerRuntimeFormat(lowerer, expr.arguments.nodes, loc)]);
   // A LITERAL format string with %-specifiers and further arguments
   // (`console.log('Mismatched %s function calls. Expected %s, actual
@@ -1003,9 +1010,14 @@ export function lowerConsoleOutput(
   // Spread arguments and format strings that may hold a substitution at
   // run time go through the runtime formatter. A string first argument
   // without a '%' keeps the space-joined write below.
-  if (nodes.some(ts.isSpreadElement)) return emitLine([lowerRuntimeFormat(lowerer, nodes, loc)]);
+  if (nodes.some(ts.isSpreadElement)) {
+    if (wasmGcEmitterTarget())
+      lowerer.noLowering("console output with spread arguments", nodes.find(ts.isSpreadElement)!, "pass the arguments one by one");
+    return emitLine([lowerRuntimeFormat(lowerer, nodes, loc)]);
+  }
+  // On the WasmGC emitter (no runtime formatter) a runtime first string joins with the rest, as the fork printed it.
   const runtime =
-    nodes.length > 1 && !isStringLiteralLike(first) ? runtimeFormatString(lowerer, first!) : null;
+    nodes.length > 1 && !isStringLiteralLike(first) && !wasmGcEmitterTarget() ? runtimeFormatString(lowerer, first!) : null;
   if (runtime === "other" && !formatStringConverts(lowerer, first!))
     return emitLine([lowerRuntimeFormat(lowerer, nodes, loc)]);
   if (runtime !== null) {
