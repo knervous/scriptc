@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `b018082e86cff76289138177031ac017014d9160`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1195 files are modified from that upstream commit and 7048 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1195 files are modified from that upstream commit and 7061 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -2981,6 +2981,19 @@ As section 4(b) of the license requires, the files below carry changes. 1195 fil
 - `npm/wasmgc/site/examples/solid/main.tsx`
 - `npm/wasmgc/site/examples/three/main.tsx`
 - `npm/wasmgc/site/examples/three/webgpu-only.intrinsics.json`
+- `npm/wasmgc/site/examples/threenative/bindings.json`
+- `npm/wasmgc/site/examples/threenative/controls.ts`
+- `npm/wasmgc/site/examples/threenative/host.c`
+- `npm/wasmgc/site/examples/threenative/js.ts`
+- `npm/wasmgc/site/examples/threenative/link.mjs`
+- `npm/wasmgc/site/examples/threenative/main.ts`
+- `npm/wasmgc/site/examples/threenative/page.ffi.json`
+- `npm/wasmgc/site/examples/threenative/page.link.json`
+- `npm/wasmgc/site/examples/threenative/page.ts`
+- `npm/wasmgc/site/examples/threenative/parts.ts`
+- `npm/wasmgc/site/examples/threenative/vendor/LICENSE`
+- `npm/wasmgc/site/examples/threenative/vendor/catalog.json`
+- `npm/wasmgc/site/examples/threenative/vendor/tn_abi.h`
 - `npm/wasmgc/site/examples/vanilla/main.ts`
 - `npm/wasmgc/site/examples/vue/main.ts`
 - `npm/wasmgc/site/package-lock.json`

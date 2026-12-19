@@ -270,3 +270,15 @@ body.example:has(.modes a[data-mode="js"][aria-current]) .stats .run { backgroun
   .top nav { margin-left: 0; width: 100%; }
   .top nav .promo { margin-left: auto; }
 }
+/* The ThreeNative example (examples/threenative): the engine's canvas, the orbiter count and the engine's credit. */
+#app.tn-stage { position: relative; }
+#app canvas.tn-canvas { display: block; width: 100%; height: 600px; border-radius: 10px; background: #05070d; }
+#app .tn-panel { position: absolute; top: 26px; left: 26px; display: flex; gap: 4px; align-items: center; padding: 6px; border-radius: 10px;
+  background: rgba(14, 15, 24, 0.78); border: 1px solid rgba(143, 125, 255, 0.28); font: 12px var(--sans); }
+#app .tn-panel span { font: 11px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); margin: 0 6px; }
+#app .tn-panel a { padding: 5px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); text-decoration: none; font-weight: 600; }
+#app .tn-panel a[aria-current] { color: var(--text); border-color: var(--wasm); background: var(--wasm-soft); }
+#app .tn-credit { position: absolute; right: 26px; bottom: 24px; font: 12px var(--sans); color: var(--muted); text-decoration: none;
+  padding: 5px 10px; border-radius: 8px; background: rgba(14, 15, 24, 0.7); border: 1px solid var(--line); }
+#app .tn-credit:hover { color: var(--text); }
+.credit { color: var(--muted); font-size: 14px; margin: -6px 0 18px; }

@@ -1,0 +1,5 @@
+{
+  "functions": [
+    { "name": "pageRender", "symbol": "page_render", "params": ["f64", "f64"], "returns": "u32" }
+  ]
+}

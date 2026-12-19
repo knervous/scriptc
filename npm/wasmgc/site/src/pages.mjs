@@ -30,6 +30,7 @@ const PACKAGES = {
   "@scriptw/lui": { name: "LUI", home: "https://www.npmjs.com/package/@scriptw/lui" },
   "@babylonjs/lite": { name: "Babylon Lite", home: "https://doc.babylonjs.com/lite/" },
   three: { name: "three.js", home: "https://threejs.org" },
+  threenative: { name: "ThreeNative engine", home: "https://github.com/ThreeNativeHQ/threenative-engine" },
 };
 const npmPage = (pkg) => `https://www.npmjs.com/package/${pkg}`;
 /** Links to the packages `examples` run, each once in order of first use: the name to the project's site, the version
@@ -234,6 +235,7 @@ export function renderExample(site, example, sources = []) {
     id: example.id, title: example.title, group: example.group, sizes: example.sizes, build: example.build, typed: example.typed, versions,
     projectGen: !!example.projectGen,
     scriptwVersion: site.scriptwVersion,
+    ...(example.engine ? { engine: example.engine } : {}),
   };
   return `${head(`${example.title} · scriptw examples`, example.blurb)}
 <body class="example group-${example.group}">
@@ -253,6 +255,7 @@ ${header(site)}
   <p class="eyebrow mono"><span class="accent">${pad(index + 1)}</span> ${esc(GROUPS[example.group].toUpperCase())} <span class="rule"></span></p>
   <h1>${esc(example.title)}</h1>
   <p class="lede">${esc(example.blurb)}</p>
+  ${example.credit ? `<p class="credit">${example.credit}</p>` : ""}
   ${packageLinks([example], "Packages this example runs")}
   <div class="workbench">
     <section class="stage">

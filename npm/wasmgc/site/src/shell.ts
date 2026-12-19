@@ -19,6 +19,8 @@ interface Config {
   build: string;
   typed: boolean;
   projectGen: boolean;
+  /** A scene linked with an engine module the page loads (the ThreeNative example): its page code and files. */
+  engine?: { host: string; glue: string; wasm: string; shim: string; exports: Record<string, string> };
 }
 interface LoadTiming { fetchMs: number; instantiateMs: number; startMs: number; bytes: number; transfer: number }
 
@@ -57,7 +59,11 @@ $<HTMLSelectElement>("#picker").addEventListener("change", (event) => {
 const what = config.versions.length ? config.versions.join(", ") : "no framework";
 $("#stage-label").textContent = `${config.title}${config.versions[0] ? ` · ${config.versions[0].split(" ").pop()}` : ""} · ${mode === "before" ? "WebAssembly before project-gen" : compiled ? "WebAssembly" : "JavaScript"}`;
 const how = config.projectGen ? ", typed by project-gen from a run of the program (below)" : "";
-$("#compiled").innerHTML = mode === "before"
+$("#compiled").innerHTML = config.engine
+  ? (mode === "js"
+    ? `This page runs the JavaScript bundle (${kb(config.sizes.jsGz)} gzipped): the scene on ThreeNative's own JavaScript facade, which calls the engine module from JavaScript. Switch to WASM to run the same scene compiled by scriptw.`
+    : `This page runs one WebAssembly module (${kb(config.sizes.wasmGz)} gzipped): the scene, compiled by scriptw ${escapeHtml(config.scriptwVersion)} from the example's TypeScript against classes generated from ThreeNative's catalog, and linked with the engine module, which it calls wasm to wasm. Both builds load the same engine module.`)
+  : mode === "before"
   ? `This page runs the plain release build (${kb(config.sizes.before?.wasmGz ?? 0)} gzipped): the same program compiled by scriptw ${escapeHtml(config.scriptwVersion)} without project-gen's types, for comparison. The WASM build is the one project-gen typed.`
   : mode === "wasm"
   ? `This page runs one WebAssembly module (${kb(config.sizes.wasmGz)} gzipped): the example with ${escapeHtml(what)}, compiled by scriptw ${escapeHtml(config.scriptwVersion)} ${config.typed ? "from the example's TypeScript and the same packages the JavaScript build bundles" : "from the same bundle the JavaScript build ships"}${how}. Only the small page shell around it is JavaScript.`
@@ -188,6 +194,15 @@ async function start(): Promise<void> {
   if (!response.ok || !response.body) throw new Error(`no ${file}`);
   const bytes = new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
   const t1 = performance.now();
+  if (config.engine) {
+    // Linked: the example's page code loads the engine module, links the scene with it and starts the frame loop.
+    const { instantiateLinked } = await import(/* @vite-ignore */ hostUrl);
+    const { start: startLinked } = await import(/* @vite-ignore */ config.engine.host);
+    await startLinked(bytes, instantiateLinked, config.engine);
+    const t2 = performance.now();
+    load = { fetchMs: t1 - t0, instantiateMs: t2 - t1, startMs: 0, bytes: bytes.length, transfer: config.sizes.wasmGz };
+    return;
+  }
   const module = await instantiateWasmGc(bytes, { error: (...x: unknown[]) => console.error(...x) });
   const t2 = performance.now();
   await module.main();

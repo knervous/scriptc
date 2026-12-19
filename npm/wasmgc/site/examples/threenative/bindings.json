@@ -1,0 +1,37 @@
+{
+  "catalog": "vendor/catalog.json",
+  "specifiers": ["three", "three/webgpu", "three/tsl"],
+  "engine": { "header": "tn_abi.h", "prefix": "tn" },
+  "diagnostic": "TN_NATIVE_TS_UNSUPPORTED_EXPORT",
+  "support": "(three.js's math classes, written by build.mjs)",
+  "declarations": "three",
+  "generics": { "Mesh": ["geometry", "material"] },
+  "values": {
+    "Vector2": { "components": ["x", "y"] },
+    "Vector3": { "components": ["x", "y", "z"], "accepts": ["Vector3Like"] },
+    "Euler": { "components": ["x", "y", "z"], "text": "order", "texts": ["XYZ", "YXZ", "ZXY", "ZYX", "YZX", "XZY"] },
+    "Quaternion": { "components": ["x", "y", "z", "w"] },
+    "Color": { "components": ["r", "g", "b"], "from": "Color | number | string", "assign": "set", "accepts": ["ColorRepresentation"] },
+    "Matrix4": { "array": "elements", "length": 16 }
+  },
+  "memory": {
+    "Object3D.position": 0,
+    "Object3D.scale": 1,
+    "Object3D.rotation": { "number": 2, "changed": true },
+    "Object3D.quaternion": { "number": 3, "changed": true }
+  },
+  "parts": "parts.ts",
+  "ffi": "page.ffi.json",
+  "link": "page.link.json",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "paths": {
+      "scriptw/weak": ["../../../../../packages/intrinsics/weak.ts"],
+      "scriptw/math3d": ["../../../../../packages/intrinsics/math3d.ts"]
+    }
+  }
+}

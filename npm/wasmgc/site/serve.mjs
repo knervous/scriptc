@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), "dist");
 const at = process.argv.indexOf("--port");
 const port = at === -1 ? 4810 : Number(process.argv[at + 1]);
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".json": "application/json", ".gz": "application/gzip" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".txt": "text/plain; charset=utf-8", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".json": "application/json", ".gz": "application/gzip" };
 http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   let file = path.join(dist, decodeURIComponent(url.pathname));

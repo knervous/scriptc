@@ -69,6 +69,12 @@ export const EXAMPLES = [
     // classes that never ran, is left out of the module (an intrinsics manifest's leaveOut).
     typed: { npmStatic: ["three"], intrinsics: "three/webgpu-only.intrinsics.json" },
     blurb: "Up to 100,000 metal shards orbiting a glowing core in three.js's WebGPU renderer, lit by an environment map built in code. Every shard's matrix is recomposed each frame: 200,000 4×4 products in SIMD batches." },
+  // The scene is drawn by ThreeNative's engine module in both builds (examples/threenative, link.mjs). The JS build runs
+  // js.ts on the engine's own JavaScript facade; the WebAssembly build links the compiled scene with the engine module.
+  { id: "threenative", title: "ThreeNative Engine Swarm", group: "3d", entry: "threenative/main.ts", js: "threenative/js.ts", packages: ["threenative"],
+    linked: "threenative", sources: ["threenative/js.ts", "threenative/page.ts", "threenative/host.c"],
+    credit: `Rendered by the ThreeNative engine (<a href="https://github.com/ThreeNativeHQ/threenative-engine" target="_blank" rel="noopener">github.com/ThreeNativeHQ/threenative-engine</a>, MIT): its C++ renderer compiled to WebAssembly, drawing through WebGPU. Both builds load the same engine module from the <code>threenative</code> package, unchanged.`,
+    blurb: "Up to 5,000 meshes circling a torus knot, drawn by ThreeNative's engine module in both builds. In JS the scene calls the engine through ThreeNative's own JavaScript facade; in WASM scriptw compiles the same scene against classes generated from ThreeNative's catalog and links it with the engine module: its calls into the engine go wasm to wasm, and positions and rotations are written straight into the engine's memory, as the facade writes them." },
 ];
 
 const args = process.argv.slice(2);
@@ -90,9 +96,19 @@ const solidJsx = {
   },
 };
 
+/** The ThreeNative example's JS build: `three`, `three/webgpu` and `three/tsl` are the engine's facade, which the page
+ * loads from the threenative package's engine folder (copied to /vendor/threenative/engine/ beside the pages). */
+const THREENATIVE_ENGINE = "/vendor/threenative/engine";
+const threeNativeFacade = {
+  name: "threenative-facade",
+  setup(build) {
+    build.onResolve({ filter: /^three(\/webgpu|\/tsl)?$/ }, (a) => ({ path: `${THREENATIVE_ENGINE}/${a.path.replace("/", "-")}.mjs`, external: true }));
+  },
+};
+
 const bundleOptions = (example, minify) => ({
-  entryPoints: [path.join(here, "examples", example.entry)], bundle: true, format: "esm", platform: "browser", target: "es2022",
-  define: { "process.env.NODE_ENV": '"production"' }, conditions: ["browser", "wasmgc"], plugins: [solidJsx], jsx: "automatic",
+  entryPoints: [path.join(here, "examples", example.js ?? example.entry)], bundle: true, format: "esm", platform: "browser", target: "es2022",
+  define: { "process.env.NODE_ENV": '"production"' }, conditions: ["browser", "wasmgc"], plugins: [solidJsx, ...(example.linked === "threenative" ? [threeNativeFacade] : [])], jsx: "automatic",
   // A bundle with no imports or exports would read as a classic script; the example is a module.
   footer: { js: "export {};" }, minify, legalComments: minify ? "none" : "inline", logLevel: "error", absWorkingDir: here,
 });
@@ -137,13 +153,14 @@ async function projectGenOf(example, entry) {
 }
 
 /** One release build of the example's program into `scratch`: answers the module's bytes and the build's line. */
-async function releaseBuild(example, program, scratch, profile) {
+async function releaseBuild(example, program, scratch, profile, linkOptions = {}) {
   fs.mkdirSync(scratch, { recursive: true });
   const result = await compile(program, {
     outputKind: "wasmgc", outDir: path.join(scratch, "gen"), outPath: path.join(scratch, "app.wasm"),
     browser: true, dynModel: "native", capabilities: "auto", release: true, optimization: "release",
     ...programOptions(example),
     ...(profile ? { profile } : {}),
+    ...linkOptions,
     ...extraOptions,
   });
   if (!result.ok) {
@@ -176,11 +193,14 @@ async function buildExample(example) {
   await esbuild.build({ ...bundleOptions(example, false), outfile: bundle });
   await esbuild.build({ ...bundleOptions(example, true), outfile: path.join(out, "app.js") });
   const typed = example.typed;
-  const program = typed ? path.join(here, "examples", example.entry) : bundle;
+  // A linked example compiles the entry its link steps write, against an engine module the page loads (link.mjs). Its
+  // scene is typed TypeScript already, and project-gen's recording build cannot load the engine: no project-gen.
+  const linked = example.linked === "threenative" ? await linkThreeNative(example, scratch, out) : null;
+  const program = linked ? linked.program : typed ? path.join(here, "examples", example.entry) : bundle;
   const t0 = performance.now();
-  const projectGen = projectGenOn ? await projectGenOf(example, program) : null;
+  const projectGen = projectGenOn && !linked ? await projectGenOf(example, program) : null;
   const t1 = performance.now();
-  const main = await releaseBuild(example, program, path.join(scratch, "release"), projectGen?.out);
+  const main = await releaseBuild(example, program, path.join(scratch, "release"), projectGen?.out, linked?.options);
   const t2 = performance.now();
   // The module ships gzipped (the page unpacks it with DecompressionStream), so its download is the gzip size on any host.
   const wasmGz = zlib.gzipSync(main.wasm, { level: 9 });
@@ -206,8 +226,25 @@ async function buildExample(example) {
     + `   (${projectGen ? `project-gen ${projectGen.upToDate ? "up to date" : secs(t0, t1)}, ${main.read} typed copies read, ` : ""}build ${secs(t1, t2)})`);
   if (projectGen?.dynamicSites) console.log(`${"".padEnd(10)} the program's dynamic sites ${projectGen.dynamicSites.before} as written, ${projectGen.dynamicSites.after} with project-gen's edits (${projectGen.edits} applied${projectGen.withheld ? `; none applied: they gave ${projectGen.withheld.measured}` : ""}); ${projectGen.generatedSites ?? "?"} more in generated code`);
   const { out: _dir, upToDate: _fresh, seconds: _s, ...measured } = projectGen ?? {};
-  return { ...example, typed: !!typed, sizes, build: main.build, projectGen: projectGen ? { ...measured, copiesRead: main.read, ...(unchanged ? { unchanged } : {}) } : null,
+  return { ...example, typed: !!(typed || linked), sizes, build: main.build, projectGen: projectGen ? { ...measured, copiesRead: main.read, ...(unchanged ? { unchanged } : {}) } : null,
+    ...(linked ? { engine: linked.engine } : {}),
     versions: Object.fromEntries(example.packages.map((p) => [p, versionOf(p)])) };
+}
+
+/** The ThreeNative example's link steps (examples/threenative/link.mjs), and what its page loads besides the module:
+ * the engine folder of the threenative package (/vendor/threenative/engine/, the JS build's facade and the engine
+ * module both builds run), shim.wasm, and the page code that links them (engine-host.js, from page.ts). */
+async function linkThreeNative(example, scratch, out) {
+  const { prepare, engineFiles } = await import(path.join(here, "examples/threenative/link.mjs"));
+  const engineDir = path.join(here, "node_modules/threenative/dist/engine");
+  const files = engineFiles(engineDir);
+  const linked = prepare({ site: here, repo, scratch: path.join(scratch, "link") });
+  fs.cpSync(engineDir, path.join(dist, THREENATIVE_ENGINE), { recursive: true });
+  fs.writeFileSync(path.join(out, "shim.wasm"), linked.shim);
+  await esbuild.build({ entryPoints: [path.join(here, "examples/threenative/page.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022",
+    minify: true, logLevel: "error", outfile: path.join(out, "engine-host.js") });
+  const base = `/examples/${example.id}`;
+  return { ...linked, engine: { host: `${base}/engine-host.js`, shim: `${base}/shim.wasm`, glue: `${THREENATIVE_ENGINE}/${files.glue}`, wasm: `${THREENATIVE_ENGINE}/${files.wasm}`, exports: files.exports } };
 }
 
 fs.mkdirSync(dist, { recursive: true });
@@ -246,6 +283,7 @@ const sourcesOf = (example) => {
   const entry = path.join(here, "examples", example.entry);
   const files = [entry];
   for (const match of fs.readFileSync(entry, "utf8").matchAll(/from "(\.{1,2}\/[^"]+\.tsx?)"/g)) files.push(path.resolve(path.dirname(entry), match[1]));
+  for (const more of example.sources ?? []) files.push(path.join(here, "examples", more));
   return files.map((file) => {
     const intrinsic = /packages\/intrinsics\/([\w-]+)\.ts$/.exec(file);
     const name = intrinsic ? `scriptw/${intrinsic[1]}` : path.relative(here, file);

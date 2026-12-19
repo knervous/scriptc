@@ -15,6 +15,7 @@ The scriptw demo site. Each example is built twice, from the same code: once as 
 | Babylon Lite + LUI | a WebGPU field of thin-instanced cubes under an orbit camera, with a LUI control panel in JSX | the example's TypeScript, with `@babylonjs/lite` compiled in from npm (`npmStatic`) |
 | Babylon Lite Cube Field (SIMD) | up to 40,000 spinning cubes whose matrices are recomposed each frame with `scriptw/math3d`'s batched products (120,000 a frame) | the same, the batches in four f32 SIMD lanes |
 | three.js Accretion Disk (SIMD) | up to 100,000 metal shards orbiting a glowing core in three.js's WebGPU renderer (`three/webgpu`), lit by an environment map the code builds from emissive panels; every shard's matrix recomposed each frame with two batched products (200,000 a frame) | the example's TypeScript, with `three` compiled in from npm (`npmStatic`) less its WebGL fallback (`examples/three/webgpu-only.intrinsics.json`, a class project-gen lists as never run), the batches in four f32 SIMD lanes |
+| ThreeNative Engine Swarm | up to 5,000 meshes circling a torus knot, drawn by [ThreeNative](https://github.com/ThreeNativeHQ/threenative-engine)'s engine module (its C++ renderer compiled to WebAssembly, drawing through WebGPU) in both builds; the JS build runs the scene on ThreeNative's own JavaScript facade | the example's TypeScript compiled against classes generated from ThreeNative's catalog (`scripts/bindings/generate.mjs`) and linked with the engine module: calls go wasm to wasm through a small C shim, and positions and rotations are written in the engine's memory (`examples/threenative/link.mjs`) |
 
 The table apps share `examples/shared/rows.ts` (seeded rows, the same operations in every framework). Each page ends with its example's source (the entry and the files it imports), highlighted at build time by `src/highlight.mjs`.
 
@@ -32,6 +33,8 @@ The table apps share `examples/shared/rows.ts` (seeded rows, the same operations
 - `node build.mjs --only <id>` rebuilds one example and keeps the rest.
 
 The compiler comes from this repository (`packages/compiler/dist`): build it first (`cd packages/compiler && npm run build`).
+
+The ThreeNative example also needs a clang that targets wasm32, and wasm-ld (Homebrew's `llvm` and `lld`, or `CLANG` and `WASM_LD`), to build its shim. It runs ThreeNative's published engine module from the `threenative` package unchanged, and uses `vendor/tn_abi.h` and a subset of ThreeNative's catalog (MIT, `examples/threenative/vendor/LICENSE`). Project-gen does not run on it: the scene is typed TypeScript, and the recording build cannot load the engine. `?count=500|2000|5000` sets the meshes, and `?t=<ms>` holds the scene at one time, for comparing the two builds' pictures.
 
 ## What a page measures
 
