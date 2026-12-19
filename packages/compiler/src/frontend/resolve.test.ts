@@ -815,3 +815,36 @@ test("the main process's conditions are its bundler's: module and node under Vit
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// A page's bundler resolves a package's "module" ahead of its "main" when the package has no "exports", and the opted-in
+// transform says so (npmStaticTransformPkgJson). The resolver's package documents dropped the field, so the compiler
+// answered the CommonJS "main" where the tsgo host answered the ES module: @dnd-kit/geometry's CommonJS build then
+// compiled into a native Electron app, and its getter-table subclass lost its class.
+test("an opted-in package with no exports resolves its module field on the browser target", async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "scriptc-module-field-")));
+  try {
+    const pkgDir = join(dir, "node_modules/dual");
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "dual", version: "1.0.0", main: "./dist/index.js", module: "./dist/index.mjs" }));
+    await mkdir(join(pkgDir, "dist"), { recursive: true });
+    await writeFile(join(pkgDir, "dist/index.js"), "exports.answer = 1;\n");
+    await writeFile(join(pkgDir, "dist/index.mjs"), "export const answer = 1;\n");
+    await mkdir(join(dir, "src"), { recursive: true });
+    const from = join(dir, "src/page.js");
+    await writeFile(from, 'import { answer } from "dual";\n');
+    const { setBrowserTarget } = await import("./browser-target.js");
+    clearResolveCaches();
+    try {
+      setBrowserTarget(true);
+      expect(resolveBareModule(from, "dual", "js-only")?.typesFile).toBe(join(pkgDir, "dist/index.mjs"));
+      setBrowserTarget(false);
+      clearResolveCaches();
+      expect(resolveBareModule(from, "dual", "js-only")?.typesFile).toBe(join(pkgDir, "dist/index.js"));
+    } finally {
+      setBrowserTarget(false);
+      clearResolveCaches();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -271,4 +271,15 @@ fs.writeFileSync(path.join(dist, "404.html"), renderHome(site));
   await esbuild.build({ entryPoints: [path.join(here, "src/walkthrough-page.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022",
     minify: true, logLevel: "error", outfile: path.join(dist, "walkthrough.js") });
 }
+// The Electron page (src/electron.mjs), from what electron/measure.mjs measured (electron/todometer.json).
+if (fs.existsSync(path.join(here, "electron/todometer.json"))) {
+  const { renderElectron } = await import(path.join(here, "src/electron.mjs"));
+  const record = JSON.parse(fs.readFileSync(path.join(here, "electron/todometer.json"), "utf8"));
+  if (record.native.scriptw !== scriptwVersion)
+    console.warn(`electron: electron/todometer.json was measured with scriptw ${record.native.scriptw}, this is ${scriptwVersion}: rerun node electron/measure.mjs`);
+  fs.mkdirSync(path.join(dist, "electron"), { recursive: true });
+  fs.writeFileSync(path.join(dist, "electron/index.html"), renderElectron(site, record));
+  fs.copyFileSync(path.join(here, "src/electron.css"), path.join(dist, "electron.css"));
+  for (const shot of Object.values(record.shots ?? {})) fs.copyFileSync(path.join(here, "electron", shot), path.join(dist, "electron", shot));
+}
 console.log(`site: ${list.length} examples in ${path.relative(process.cwd(), dist)}`);

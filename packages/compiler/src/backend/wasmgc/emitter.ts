@@ -21305,9 +21305,14 @@ function emitModule(given: IrModule, opts: WasmGcEmitOptions, setPhase: (phase: 
   /** $fn.sourceText(meta): the source text of the function whose $fnmeta is `meta`, or null. */
   const fnSourceText = (): string => defineHelper("$fn.sourceText", () => {
     const MT = types.fnMeta()!, meta = () => m.local.get(0, MT);
-    let chain = m.ref.null(binaryen.externref);
-    for (const f of sourcedFunctions()) chain = m.if(m.ref.eq(meta(), fnMetaOf(f.name)), stringConst(m, f.sourceText!), chain);
-    m.addFunction("$fn.sourceText", MT, binaryen.externref, [], m.block(null, [m.if(m.ref.is_null(meta()), m.return(m.ref.null(binaryen.externref))), m.return(chain)]));
+    // One test after another, each returning, rather than each nested in the last one's else: the nesting was as deep as
+    // the list is long, and thousands of functions (8,500 in a three.js build) overflowed the stack of wasm-opt's worker
+    // threads (a bus error, with no message). The last function of the list is tested first, as the chain tested it
+    // (functions with one $fnmeta, which anonymous callbacks share, answer the same text as before).
+    m.addFunction("$fn.sourceText", MT, binaryen.externref, [], m.block(null, [
+      m.if(m.ref.is_null(meta()), m.return(m.ref.null(binaryen.externref))),
+      ...sourcedFunctions().toReversed().map((f) => m.if(m.ref.eq(meta(), fnMetaOf(f.name)), m.return(stringConst(m, f.sourceText!)))),
+      m.return(m.ref.null(binaryen.externref))]));
   });
   /** The $fnmeta of IR function `fnName`: its source name ("" when anonymous), JS length, and whether it owns a prototype. */
   const fnMetaOf = (fnName: string): number => {

@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Primitive wrapper objects (`new String(s)`, `new Number(n)`, `new
  * Boolean(b)`, `Object(primitive)`) in JavaScript sources. A wrapper is an
  * ordinary dynamic object (scr_js_wrapper.c): its prototype is the
@@ -21,6 +22,7 @@ import {
 import type { IrLibFn } from "../../ir/builtin-signatures.js";
 import { transformStmtList } from "../../ir/traverse.js";
 import { isJsSourceFile, locOf } from "../program.js";
+import { wasmGcEmitterTarget } from "../browser-target.js";
 import type { Lowerer } from "./lowerer.js";
 import type { FunctionCensus } from "./function-census.js";
 import { primitiveCtorClosure } from "./lower-exprs.js";
@@ -43,6 +45,11 @@ export const WRAPPER_KIND_NUMBER: Record<WrapperKind, number> = {
  * boxed interface types keep their primitive mapping and every fold that
  * relies on it stays. */
 export function programCreatesWrappers(lowerer: Lowerer): boolean {
+  // The WasmGC emitter has no wrapper objects (none of the `wrapper.*` library functions): a program there keeps the
+  // fork's lowering of `new String(...)` and `Object(x)`, as before upstream's wrappers, and every consumer keeps the
+  // primitive mapping. Babylon Lite's `Object(x)` turned the wrapper checks on and its build failed
+  // ("does not support library function wrapper.isStringMethod").
+  if (wasmGcEmitterTarget()) return false;
   for (const sf of lowerer.program.getSourceFiles()) {
     if (sf.isDeclarationFile || !isJsSourceFile(sf)) continue;
     const text = sf.text;
@@ -85,6 +92,8 @@ export function programCreatesWrappers(lowerer: Lowerer): boolean {
  * (the runtime converts, with the object hooks), or over "", 0, false
  * without one. Null outside JavaScript sources and for other callees. */
 export function lowerWrapperNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr | null {
+  // No wrapper objects on the WasmGC emitter (programCreatesWrappers).
+  if (wasmGcEmitterTarget()) return null;
   if (!isJsSourceFile(ts.getSourceFileOfNode(expr))) return null;
   if (!ts.isIdentifier(expr.expression)) return null;
   const kind = expr.expression.text;

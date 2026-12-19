@@ -231,3 +231,20 @@ if (process.env.NODE_ENV !== "production") {
 `),
   ).toBeNull();
 });
+
+// The compile option's values are JSON text (`JSON.stringify("production")`, as the native Electron build passes NODE_ENV):
+// a JSON string decides the branch as its value. Read raw, the quoted text never equalled "production", and React's
+// entry kept its development build, whose named exports had no binding in a native Electron app.
+test("a define value given as JSON text decides the branch by its string value", () => {
+  const source = `'use strict';
+if (process.env.NODE_ENV === 'production') {
+  module.exports = require('./cjs/prod.js');
+} else {
+  module.exports = require('./cjs/dev.js');
+}
+`;
+  const resolved = nodeFrontendServices().definedBranches(source, "/pkg/index.js", { "process.env.NODE_ENV": JSON.stringify("production") });
+  expect(resolved).not.toBeNull();
+  expect(resolved).toContain("require('./cjs/prod.js')");
+  expect(resolved).not.toContain("require('./cjs/dev.js')");
+});

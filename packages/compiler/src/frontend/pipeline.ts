@@ -419,7 +419,9 @@ function declaredDependencyNamesOfFile(file: string): Set<string> | null {
 function detectAutoPackages(
   load: LoadResult,
   statuses: NpmStaticStatus[],
-  mode: "auto" | "lib" = "auto",
+  // "deps": auto's closure over the selected packages' own edges, for a native page program with no engine to serve a
+  // package it does not compile (their files are program modules then, so they are scanned; scriptw 0.6.0's rule).
+  mode: "auto" | "lib" | "deps" = "auto",
   judged?: Set<string>,
   sites?: Map<string, SrcLoc>,
   transitive: Set<string> = new Set(),
@@ -480,7 +482,7 @@ function detectAutoPackages(
         // to compile (its declarations still type the program).
         if (isImportDeclaration(stmt) ? erasedTypeOnlyImport(stmt) : stmt.isTypeOnly) continue;
         edges.push({ spec: stmt.moduleSpecifier.text, loc: locOf(stmt) });
-      } else if (mode === "lib" && !viaTransitive) {
+      } else if ((mode === "lib" || mode === "deps") && !viaTransitive) {
         // CJS packages spell their dep edges as top-level requires; the
         // import-statement scan alone would miss every one of them.
         for (const req of requiresOf(stmt, load.program))
@@ -619,7 +621,7 @@ function detectAutoPackages(
       // @types twin's declarations for a package that ships none, but
       // selection and every refusal name the package that has the code.
       const js =
-        mode === "lib" && (npm === null || npm.packageName.startsWith("@types/"))
+        (mode === "lib" || mode === "deps") && (npm === null || npm.packageName.startsWith("@types/"))
           ? resolveBareModule(sf.fileName, spec, "js-only")
           : null;
       const runtimePkg = js !== null && js.packageName !== npm?.packageName ? js.packageName : null;
@@ -631,7 +633,7 @@ function detectAutoPackages(
       )
         continue;
       if (npm === null || runtimePkg !== null) {
-        if (mode !== "lib" || runtimePkg === null || judgedAlready(runtimePkg)) continue;
+        if (mode === "auto" || runtimePkg === null || judgedAlready(runtimePkg)) continue;
         judged!.add(runtimePkg);
         sites!.set(runtimePkg, loc);
         if (viaTransitive) {
@@ -1305,6 +1307,23 @@ function loadFrontend(
   }
   let load = held;
   if (walked) preflight = checkPreflight(load);
+  // A native page program links no engine to serve a package it does not compile (nativePageWithoutEngine), so auto
+  // closes over the selected packages' own imports the same way: each package they import is judged by the same bar,
+  // and an eligible one joins. Elsewhere such a package is served from the engine. This is scriptw 0.6.0's rule; the
+  // move onto upstream's front end had dropped it, and a native Electron app's packages that its packages import were
+  // fenced (todometer: @dnd-kit/react's @dnd-kit/state, the Radix accordion's own parts).
+  if (npmStatic === "auto" && nativePageWithoutEngine() && requested.length > 0) {
+    const judgedDeps = new Set<string>([...judged, ...requested, ...statuses.map((st) => st.package)]);
+    for (;;) {
+      const grown = detectAutoPackages(load, statuses, "deps", judgedDeps, npmSites);
+      if (grown.length === 0) break;
+      requested = [...requested, ...grown];
+      load.dispose();
+      load = loadProgram(entryPath, { npmStatic: requested, externalTypes });
+      checkModuleOrder(load);
+      preflight = checkPreflight(load);
+    }
+  }
   const effective = new Set(requested);
   // Packages refused only because the program does not typecheck against
   // their inferred surface (no offender, no package-anchored diagnostic).

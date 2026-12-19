@@ -3568,6 +3568,21 @@ function tsCopyOfJsLenient(d: ts.Diagnostic): boolean {
   return file !== undefined && !isJsSourceFileName(file) && JS_UNTYPED_TSC_CODES.has(d.code) && virtualSource(file) !== undefined;
 }
 
+/** A TypeScript copy of a JavaScript module TypeScript does not check (a project-gen overlay's virtual source,
+ * profile/ts-copy.ts): the module with the run's types written in, read in its place. The copy keeps the module's head,
+ * so a `// @ts-check` or `// @ts-nocheck` there says what it said of the module (isCheckedJsSourceFile). */
+export function isUncheckedJsCopy(sf: ts.SourceFile, projectCheckJs: boolean): boolean {
+  if (isJsSourceFile(sf) || virtualSource(sf.fileName) === undefined) return false;
+  const first = sf.statements.nodes[0];
+  const head = sf.text.slice(0, first === undefined ? sf.text.length : ts.tokenStartOfNode(first));
+  let checked = projectCheckJs;
+  for (const line of head.split("\n")) {
+    const directive = /^\s*\/\/\s*@ts-(no)?check\b/.exec(line);
+    if (directive) checked = directive[1] === undefined;
+  }
+  return !checked;
+}
+
 
 /** noUnusedLocals / noUnusedParameters codes (a declaration nothing reads). */
 const UNUSED_TSC_CODES: ReadonlySet<number> = new Set([6133, 6138, 6192, 6196, 6198, 6199, 6205]);
@@ -10211,8 +10226,14 @@ function preflightDiagnostics7(
   // Node validates import attributes while the graph loads, before it
   // instantiates any module, so a missing or unsupported attribute (or
   // `type: "json"` on a module that is not JSON) precedes every link error.
+  // A page or app built for a bundler (the browser target: a WasmGC page, a native Electron app's main process, preload
+  // and page) and every WasmGC program load a JSON import without the attribute, as Vite and esbuild do and as scriptw
+  // 0.6.0 did: `import { version } from "../package.json"` is how such apps are written. Node's rule is for a program
+  // Node itself would load.
   const attributeCrash =
-    startupCrash !== null || diags.length > 0 ? null : jsonAttributeCrash7(program, entry);
+    startupCrash !== null || diags.length > 0 || browserTarget() || wasmGcEmitterTarget()
+      ? null
+      : jsonAttributeCrash7(program, entry);
   const linkCrash =
     startupCrash !== null
       ? null

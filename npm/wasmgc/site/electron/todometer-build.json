@@ -1,0 +1,12 @@
+{
+  "pipeline": {
+    "migrate": { "level": "exact", "applied": 0, "notApplied": 0 },
+    "record": {
+      "sessions": ["the app started, then quit", "two to-dos typed, the menu opened and closed, then quit"],
+      "functions": 2729,
+      "hot": 6
+    },
+    "fences": 4,
+    "fencesWhy": "semver, ajv, ajv-formats and env-paths in conf, the settings store: each installed twice in the app's tree, so it is not compiled in"
+  }
+}

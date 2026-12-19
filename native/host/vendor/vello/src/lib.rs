@@ -132,7 +132,7 @@ pub mod low_level {
         BindType, BufferProxy, Command, ImageFormat, ImageProxy, Recording, ResourceId,
         ResourceProxy, ShaderId,
     };
-    pub use crate::render::Render;
+    pub use crate::render::{Render, SceneSizes};
     pub use crate::shaders::FullShaders;
 
     pub use vello_encoding;
@@ -337,6 +337,9 @@ pub struct Renderer {
     resolver: Resolver,
     image_atlas: Option<recording::ImageProxy>,
     shaders: FullShaders,
+    /// [fork] The scratch buffers' capacities the last render settled on (render.rs `SceneSizes`); None before the
+    /// first render, after [`Renderer::release_pool`], and with VELLO_FIXED_BUFFERS=1 (upstream's fixed sizes).
+    scene_sizes: Option<render::SceneSizes>,
     #[cfg(feature = "debug_layers")]
     debug: debug::DebugRenderer,
     #[cfg(feature = "wgpu-profiler")]
@@ -453,6 +456,7 @@ impl Renderer {
             resolver: Resolver::new(),
             image_atlas: None,
             shaders,
+            scene_sizes: None,
             #[cfg(feature = "debug_layers")]
             debug,
             #[cfg(feature = "wgpu-profiler")]
@@ -479,7 +483,129 @@ impl Renderer {
     /// [fork] Drops the scratch buffers the renderer keeps between renders (vendor/vello/PROVENANCE.md), answering how
     /// many bytes they held; the next render allocates them again.
     pub fn release_pool(&mut self) -> u64 {
+        // The next render sizes its buffers to its scene again, from a small start.
+        self.scene_sizes = None;
         self.engine.release_pool()
+    }
+
+    /// [fork] [`Self::render_to_texture`] with its scratch buffers sized to the scene (vendor/vello/PROVENANCE.md
+    /// "Buffers sized to the scene"): the coarse stages run, the GPU's bump counters are read back, and a stage that
+    /// ran out of room runs again with the buffers grown to what it reported (the first frame of a busier page, a few
+    /// times at most); then the fine stage draws. The sizes carry to the next render. Upstream instead allocates about
+    /// 165 MB whatever the scene, held for as long as the renderer keeps its pool.
+    fn render_to_texture_sized(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        scene: &Scene,
+        texture: &TextureView,
+        params: &RenderParams,
+    ) -> Result<()> {
+        let max_bytes = u64::from(device.limits().max_storage_buffer_binding_size);
+        let mut sizes = self.scene_sizes.unwrap_or_else(|| render::SceneSizes::initial(params.width, params.height));
+        let first = self.scene_sizes.is_none();
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut render = Render::new();
+            let recording = render.render_encoding_coarse_sized(
+                scene.encoding(),
+                &mut self.resolver,
+                &self.shaders,
+                &mut self.image_atlas,
+                params,
+                true,
+                Some(&sizes),
+            );
+            let target = render.out_image();
+            let bump_buf = render.bump_buf();
+            self.engine.run_recording(
+                device,
+                queue,
+                &recording,
+                &[],
+                "render_to_texture_coarse",
+                #[cfg(feature = "wgpu-profiler")]
+                &mut self.profiler,
+            )?;
+            let bump = self.read_bump(device, bump_buf);
+            let grown = match bump {
+                // At the cap, or the read failed: draw with what there is, as upstream always does.
+                Some(bump) if attempt < 8 => sizes.grown(&bump, max_bytes),
+                _ => None,
+            };
+            if let Some(next) = grown {
+                if trace_sizes() {
+                    eprintln!(
+                        "vello: {}x{} ran out (failed {:#x}): {} KB -> {} KB ({:?})",
+                        params.width,
+                        params.height,
+                        bump.map_or(0, |b| b.failed),
+                        sizes.bytes(params.width, params.height) / 1024,
+                        next.bytes(params.width, params.height) / 1024,
+                        bump,
+                    );
+                }
+                let mut discard = Recording::default();
+                render.discard_fine(&mut discard);
+                self.engine.run_recording(
+                    device,
+                    queue,
+                    &discard,
+                    &[],
+                    "render_to_texture_discard",
+                    #[cfg(feature = "wgpu-profiler")]
+                    &mut self.profiler,
+                )?;
+                // The pool keeps buffers by size; the old sizes' would stay in it unused.
+                self.engine.release_pool();
+                sizes = next;
+                continue;
+            }
+            if first && trace_sizes() {
+                eprintln!("vello: {}x{} buffers sized to the scene: {} KB", params.width, params.height, sizes.bytes(params.width, params.height) / 1024);
+            }
+            self.scene_sizes = Some(sizes);
+            let mut recording = Recording::default();
+            render.record_fine(&self.shaders, &mut recording);
+            let external_resources = [ExternalResource::Image(target, texture)];
+            self.engine.run_recording(
+                device,
+                queue,
+                &recording,
+                &external_resources,
+                "render_to_texture_fine",
+                #[cfg(feature = "wgpu-profiler")]
+                &mut self.profiler,
+            )?;
+            return Ok(());
+        }
+    }
+
+    /// [fork] The coarse stages' bump counters, read back at once (the device waits for the coarse pass). None when the
+    /// download is missing or the map fails.
+    fn read_bump(&mut self, device: &Device, bump_buf: recording::BufferProxy) -> Option<BumpAllocators> {
+        let bump = {
+            let buf = self.engine.get_download(bump_buf)?;
+            let slice = buf.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    let bump = slice.get_mapped_range().ok().map(|mapped| {
+                        bytemuck::pod_read_unaligned::<BumpAllocators>(&mapped[..size_of::<BumpAllocators>()])
+                    });
+                    buf.unmap();
+                    bump
+                }
+                _ => None,
+            }
+        };
+        self.engine.free_download(bump_buf);
+        bump
     }
 
     pub fn render_to_texture(
@@ -490,6 +616,9 @@ impl Renderer {
         texture: &TextureView,
         params: &RenderParams,
     ) -> Result<()> {
+        if !fixed_buffers() {
+            return self.render_to_texture_sized(device, queue, scene, texture, params);
+        }
         let (recording, target) = render::render_full(
             scene,
             &mut self.resolver,
@@ -817,4 +946,16 @@ impl<'a> DebugDownloads<'a> {
         receiver.receive().await.expect("channel was closed")?;
         Ok(Self { lines })
     }
+}
+
+/// [fork] VELLO_FIXED_BUFFERS=1: upstream's fixed scratch buffer sizes instead of sizes fitted to the scene.
+fn fixed_buffers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VELLO_FIXED_BUFFERS").is_ok_and(|v| v == "1"))
+}
+
+/// [fork] VELLO_SIZES=1 prints each renderer's first sizing and every growth on stderr.
+fn trace_sizes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VELLO_SIZES").is_ok_and(|v| v == "1"))
 }

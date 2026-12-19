@@ -623,6 +623,8 @@ mod mac {
                         let _: () = msg_send![w.window, orderBack: std::ptr::null_mut::<AnyObject>()];
                     } else {
                         let _: () = msg_send![w.window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+                        let app: Id = msg_send![class!(NSApplication), sharedApplication];
+                        let _: () = msg_send![app, activateIgnoringOtherApps: true];
                     }
                 }
             }
@@ -704,7 +706,9 @@ mod mac {
             let d = delegate();
             let _: () = msg_send![window, setDelegate: d];
             let _: () = msg_send![app, setDelegate: d];
-            let title = ns_string(crate::config::get().window_title);
+            // The page's `<title>`, as on Windows (window_windows.rs) and as Electron titles a window; the host's name
+            // only for a page with none.
+            let title = ns_string(&crate::dom::page_title().unwrap_or_else(|| crate::config::get().window_title.into()));
             let _: () = msg_send![window, setTitle: &*title];
             let _: () = msg_send![window, center];
             let view: Id = msg_send![window, contentView];
@@ -716,6 +720,10 @@ mod mac {
             } else {
                 let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
                 let _: () = msg_send![window, orderFrontRegardless];
+                // The app comes to the front with its window, as Electron's BrowserWindow shows one. Ordering the window
+                // alone left it behind the frontmost app's when the app was started by a process, not from the Dock
+                // or Finder: a covered window gets no drawables, so the page never showed.
+                let _: () = msg_send![app, activateIgnoringOtherApps: true];
             }
             // The scale of the screen the window is on, now that it is on one.
             let scale: f64 = msg_send![window, backingScaleFactor];
@@ -1281,11 +1289,11 @@ mod mac {
 
     // ---- The document painter's Vello pool, released after a long still stretch ----
     //
-    // Vello keeps the buffers each render allocates for the next one, at sizes fixed whatever the window or the page
-    // (about 165 MB: vendor/vello/PROVENANCE.md), so a window that painted once held them for good: todometer standing
-    // still had a 237 MB footprint, 70 of it everything else. The window drops that pool, and nothing else (blitz-ui
-    // `release_vello_pool`: no texture, atlas, pipeline or resource of the page's, the program's or the compositor's),
-    // when all of these hold:
+    // Vello keeps the buffers each render allocates for the next one. Upstream sizes them whatever the window or the
+    // page (about 165 MB); the fork sizes them to the scene (vendor/vello/PROVENANCE.md "Buffers sized to the scene":
+    // about 3 MB for todometer's window), so a focused window that never goes still costs that much. The window drops
+    // that pool, and nothing else (blitz-ui `release_vello_pool`: no texture, atlas, pipeline or resource of the
+    // page's, the program's or the compositor's), when all of these hold:
     // - the process never put content of its own on the GPU (`gpu_resident`: a WebGPU device or canvas context, a GPU
     //   stream, a program scene, an animation that ran for ANIMATION_RESIDENT_MS without a break). "Ever", not "now": a
     //   game paused in a menu keeps everything;
@@ -1294,9 +1302,10 @@ mod mac {
     //   other, SCRIPTC_HOST_BACKGROUND=1, is nobody's: `watched`);
     // - the release is not turned off (SCRIPTC_HOST_GPU_POOL_IDLE_RELEASE=0, `--scriptw-gpu-pool-idle-release=0`, or
     //   an Electron app's `app.commandLine.appendSwitch("scriptw-gpu-pool-idle-release", "0")`).
-    // The next paint allocates the pool again. todometer standing still: 228 MB, 63 MB after the release; the first
-    // paint after it took no measurable longer (5 runs each way), and the peak is unchanged. SCRIPTC_HOST_TRACE_PAINT
-    // prints `released <ms> <bytes>` and `gpu-resident <ms> <why>`.
+    // The next paint allocates the pool again. todometer standing still with upstream's sizes: 228 MB, 63 MB after the
+    // release (62 MB with the fork's, released or not); the first paint after it took no measurable longer (5 runs
+    // each way), and the peak is unchanged. SCRIPTC_HOST_TRACE_PAINT prints `released <ms> <bytes>` and
+    // `gpu-resident <ms> <why>`.
 
     /// Thirty seconds with no paint: far beyond any pause in use (an animation's frames, a caret's blinks, a typist's
     /// keys, a reader's scroll all paint within seconds), so a page in use never drops and reallocates its pool; what

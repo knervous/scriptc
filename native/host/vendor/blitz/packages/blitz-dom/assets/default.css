@@ -66,10 +66,19 @@ textarea {
     background-color: white;
 }
 
+/* [fork] Chromium's `font: -webkit-small-control` and the text properties it resets on form controls: a control does not
+   inherit the page's font weight, style or size (todometer's `font-weight: lighter` body left its buttons light, where
+   Electron draws them at the system font's normal weight). textarea keeps its monospace family (below). */
 input,
 select,
+textarea,
 button {
-    font-family: system-ui, sans-serif;
+    font: 13.333px system-ui, sans-serif;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-indent: 0;
+    text-shadow: none;
 }
 
 textarea {

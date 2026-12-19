@@ -3433,6 +3433,22 @@ export function collectClassShapeInner(
         sideEffectFreeHeritageMember(t.expression)
       ) {
         let symbol = lowerer.checker.getSymbolAtLocation(t.expression);
+        // `import_state.ValueHistory` where the required module exports an esbuild getter table (`__export(T, { V: () =>
+        // V }); module.exports = __toCommonJS(T)`): the checker has no member there, so the table names the binding,
+        // as for every other require-binding member (cjs-getter-table.ts). esbuild's decorated subclasses in a CommonJS
+        // build extend their base this way (@dnd-kit/geometry's Position), and were refused as computed bases.
+        if (symbol === undefined && ts.isPropertyAccessExpression(t.expression)) {
+          symbol = cjsTableMemberSymbolOf(lowerer, t.expression) ?? undefined;
+          // The table names a binding that holds a class expression (esbuild's `var ValueHistory = class { ... }`): when
+          // nothing reassigns it, the base is that class.
+          const held = symbol !== undefined && !lowerer.classBySymbol.has(symbol) && symbol.declarations.length === 1 ? symbol.declarations[0] : undefined;
+          if (
+            symbol !== undefined && held !== undefined && ts.isVariableDeclaration(held) && held.initializer !== undefined &&
+            ts.isClassExpression(held.initializer) && ts.isIdentifier(held.name) &&
+            bindingNeverReassigned(lowerer.bindingScope(), symbol, held)
+          )
+            lowerer.classBySymbol.set(symbol, lowerer.lowerClassExpressionInfo(held.initializer));
+        }
         // `ns["Base"]`: the checker may not resolve an element access, so the
         // member is looked up in the receiver's export table by its
         // (string-literal) name.
@@ -6503,7 +6519,18 @@ export function collectClassShapeInner(
             if (lowerer.jsFieldWidened(decl, name)) type = DYN;
             // super() can invoke a subclass setter or method before its
             // constructor assignments run. These slots start undefined.
-            if (base && lowerer.dynConvertible(type) && !sealedPrefix?.created.has(name))
+            // Upstream keeps the type of a field created before anything can
+            // observe the instance (sealedPrefix); not on the WasmGC emitter,
+            // where the fork's rule stands. There a JSDoc-typed collection
+            // (`@type {Set<number>}`) is a typed slot, and an untyped write
+            // elsewhere (`clone._addedIndices = new Set()` on a `super.clone()`
+            // result) brings an untyped collection it cannot hold: three.js's
+            // UniformsGroup.clone threw "expected Set at $, got object".
+            if (
+              base &&
+              lowerer.dynConvertible(type) &&
+              (wasmGcEmitterTarget() || !sealedPrefix?.created.has(name))
+            )
               type = DYN;
             type = jsInferredFieldType(lowerer, assign, jsNumberPathFieldType(lowerer, assign, type));
             type = jsSpeculativeFieldType(lowerer, assign, type);

@@ -28,14 +28,14 @@ $ pnpm install
 $ pnpm -r build
 $ pnpm --filter @scriptc/llvm-darwin-arm64 build:native
 $ pnpm --filter @scriptc/runtime-darwin-arm64 build:native
-$ node native/host/scripts/build-electron-host.mjs
+$ node native/host/scripts/build-electron-host.mjs --small
 ```
 
 - `pnpm install` warns that it cannot link the bins of the LLVM helper and the other platforms' packages: they are not built yet, and the next steps build this machine's.
 - `pnpm -r build` builds the compiler (`packages/compiler/dist`) and the rest of the workspace. It skips the packages for other platforms with an "Unsupported platform" warning.
 - The LLVM helper (`packages/llvm-darwin-arm64`, under a minute) is the compiler's code generator. Its build looks for LLVM 22 at `/opt/homebrew/opt/llvm@22` (`LLVM_DIR` names another).
 - The runtime pack (`packages/runtime-darwin-arm64`, about 5 minutes) is the C runtime every native program links.
-- The host (`native/host`, into `native/host/target/release`) is the window, the page and Electron's APIs, with the network and WebAssembly in the archives the build links when the app's code reaches them. Its first build takes about 7 minutes and 10 GB of disk; later ones are incremental.
+- The host (`native/host`, into `native/host/target/small`) is the window, the page and Electron's APIs, with the network and WebAssembly in the archives the build links when the app's code reaches them. `--small` builds it for size: one module (fat LTO), size level z for the code no frame and no start runs. Its first build takes about 15 minutes and 10 GB of disk; later ones are incremental. Without `--small` it builds `target/release` in about 7 minutes, and the app is about 8.8 MB larger.
 
 The command line is then `node npm/wasmgc/bin/cli.mjs` in the checkout. `node npm/wasmgc/bin/cli.mjs --version` names the checkout's commit.
 
@@ -48,13 +48,21 @@ $ git checkout 0769fb0
 $ npm install
 ```
 
-## 3. One command
+## 3. Record, then build
 
-From the app's folder, with `<scriptw>` the checkout:
+From the app's folder, with `<scriptw>` the checkout. First project-gen's record pass:
 
 ```console
-$ node <scriptw>/npm/wasmgc/bin/cli.mjs project-gen --electron --native --bundle .
+$ node <scriptw>/npm/wasmgc/bin/cli.mjs project-gen --electron --native --config <scriptw>/examples/electron-todometer/record.json .
 ```
+
+It builds a copy of the app that counts each function's calls and loop turns (`.scriptw/electron-native-record`) and runs it by itself in the two sessions [record.json](record.json) names: the first starts the app; the second types two to-dos, opens the menu and closes it. Each quits with Cmd+Q (a session cut off at its `ms` loses its counts). The functions that made up 99% of the counts are the hot ones, written to `.scriptw/gen/profile.json`: 6 of 2,729 in todometer. Then the build:
+
+```console
+$ node <scriptw>/npm/wasmgc/bin/cli.mjs project-gen --electron --native --bundle --small --profile .scriptw/gen .
+```
+
+`--profile` compiles the hot functions for speed and, with `--small`, the rest for size. Both runs apply the migration rules to the build's copy of the app first (`migrate exact`: edits that change no behavior; none for todometer) and log what they found.
 
 It finds the app's layers (`src/main`, `src/preload`, the page under `src/renderer`), compiles them into one program, links it and writes it as a macOS app: `.scriptw/electron-native/todometer.app`, with the page's files inside it. The executable in it is stripped, and `todometer.unstripped` beside the app keeps its symbols. Open it as any app:
 
@@ -70,7 +78,7 @@ The build log names what it found and decided: the conditions the main process r
 
 On an Apple M2 Pro:
 
-- The app's executable is about 36 MB (stripped); `todometer.unstripped` is about 47 MB.
+- The app's executable is about 35 MB (stripped); `todometer.unstripped` is about 43 MB. `--small` compiles the program's functions for size (reference counting as calls, LLVM's minsize) and links the host built for size: without it, and with the release host, the executable is about 50 MB. Its page draws about 12 ms later (336 ms against 324 ms from the spawn, on an M2 Pro).
 - A first build of a fresh copy of the app takes 2 to 3 minutes; a build with nothing changed, seconds (it restores the executable from the build cache, `--bundle` or not).
 - The build fences 4 imports in `conf`, the settings store under `electron-store`: `semver`, `ajv`, `ajv-formats` and `env-paths`. Each is installed twice at one version in todometer's `node_modules`, so it is not compiled in, and the code that uses it throws if it runs.
 

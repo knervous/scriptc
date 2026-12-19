@@ -1,9 +1,10 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
 import { STRING, arrayOf, type IrExpr, type SrcLoc } from "../../ir/ir.js";
 import { INHERITED_MEMBER_NAMES } from "../../ir/runtime-features.js";
 import type { Lowerer } from "./lowerer.js";
 import { COMMONJS_MODULE_BINDINGS, TEMPORAL_GLOBAL } from "../builtin-modules.js";
-import { NODE_GLOBALS_WITHOUT_NATIVE } from "./host-globals.js";
+import { isNodeGlobalWithoutNative } from "./host-globals.js";
 
 /** Globals the bundled declarations type and Node 24's global object does
  * not have: scriptc's own primitives, and the Web Storage pair Node defines
@@ -106,7 +107,7 @@ export function globalObjectPresentNames(lowerer: Lowerer, node: ts.Node): strin
         name === TEMPORAL_GLOBAL ||
         COMMONJS_MODULE_BINDINGS.has(name) ||
         DECLARED_NOT_IN_NODE.has(name) ||
-        NODE_GLOBALS_WITHOUT_NATIVE.has(name) ||
+        isNodeGlobalWithoutNative(name) ||
         !lowerer.isStdlibSymbol(property)
       )
         continue;

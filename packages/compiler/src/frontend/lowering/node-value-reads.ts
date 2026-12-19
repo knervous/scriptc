@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /** What a JavaScript source reads for a Node value no lowering has a value
  * for: the one rule of node-values.ts, applied at the read.
  *
@@ -33,7 +34,7 @@ import {
   processHasIpc,
 } from "./builtins/process.js";
 import { perfNodeTimingValue, performanceTimeOrigin } from "./builtins/performance.js";
-import { NODE_GLOBALS_WITHOUT_NATIVE } from "./host-globals.js";
+import { isNodeGlobalWithoutNative } from "./host-globals.js";
 import { hostGlobalValue } from "./host-global-values.js";
 import {
   nodeGlobalKind,
@@ -63,7 +64,7 @@ export function unloweredGlobalValue(
   const kind = nodeGlobalKind(name);
   if (kind === null) lowerer.noLowering(name, node);
   if (kind.kind === "function") {
-    if (NODE_GLOBALS_WITHOUT_NATIVE.has(name)) return hostGlobalValue(lowerer, name, node);
+    if (isNodeGlobalWithoutNative(name)) return hostGlobalValue(lowerer, name, node);
     refuseUnmodeledMember(lowerer, name, node);
     const constructible = constructibleGlobalValue(lowerer, name, loc);
     if (constructible !== null) return constructible;

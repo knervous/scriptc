@@ -64,7 +64,7 @@ import { globalSymbolKey } from "./global-symbols.js";
 import {
   HOST_GLOBAL_PROTOTYPE_MEMBERS,
   HOST_GLOBAL_VALUE_MEMBERS,
-  NODE_GLOBALS_WITHOUT_NATIVE,
+  isNodeGlobalWithoutNative,
   hostAbsentInstall,
   hostGlobalCallTarget,
   hostGlobalNameOfElement,
@@ -677,7 +677,7 @@ export function lowerElementAccess(lowerer: Lowerer, expr: ts.ElementAccessExpre
   const foldedKey = expr.questionDotToken
     ? null
     : lowerer.foldedStringKeyOf(expr.argumentExpression);
-  const foldedHostGlobal = foldedKey !== null && NODE_GLOBALS_WITHOUT_NATIVE.has(foldedKey);
+  const foldedHostGlobal = foldedKey !== null && isNodeGlobalWithoutNative(foldedKey);
   const dynamicKey =
     foldedKey === null &&
     lowerer.mapTypeOf(lowerer.typeOf(expr.argumentExpression))?.kind !== "symbol";

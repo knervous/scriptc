@@ -106,6 +106,7 @@ import {
   methodOverrideAtOrAbove,
 } from "./lower-event-emitter.js";
 import { browserTarget, classKeyedInstances, hostHandlesEnabled, llvmLaneTarget, nativeDyn, tsUntyped, wasmGcLaneTarget, wasmGcEmitterTarget } from "../browser-target.js";
+import { isSimdValueClassName } from "./simd-value-class.js";
 import { DEFINED_FIELD_PREFIX, definedFieldsOn, definitionNames } from "./class-defined-fields.js";
 import { guardRedefinedMembers } from "./redefined-members.js";
 import { freshDeclareField } from "./expressions/array-literals.js";
@@ -3018,6 +3019,8 @@ export class ClassDynamicDispatch {
       const key = typeKey(type);
       if (seenTypes.has(key)) return;
       seenTypes.add(key);
+      // The SIMD library's vector is a wasm value on WasmGC, never a dynamic object (simd-value-class.ts).
+      if ((type.kind === "object" || type.kind === "classval") && wasmGcEmitterTarget() && isSimdValueClassName(lowerer, type.className)) return;
       if (type.kind === "object") {
         this.boxedStatic.add(type.className);
         if (isDynTypedRefType(type)) this.boxed.add(type.className);
@@ -9962,7 +9965,8 @@ export class ClassDynamicDispatch {
       if (
         !capsule ||
         ((capsule.builtinEmitter || capsule.builtinStream) && !streams) ||
-        capsule.builtinError
+        capsule.builtinError ||
+        (wasmGcEmitterTarget() && isSimdValueClassName(lowerer, capsule.def.name))
       )
         continue;
       const canonical =
@@ -12833,3 +12837,4 @@ function registrationIndexAfter(body: readonly IrStmt[], file: string, anchor: t
   if (firstAfter >= 0) return firstAfter;
   return body.length;
 }
+

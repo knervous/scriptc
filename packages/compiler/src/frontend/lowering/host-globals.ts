@@ -1,8 +1,10 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
 import { withoutParenthesesTypeWrappers } from "../outer-expressions.js";
 import { arrayOf, type IrExpr, STRING, type SrcLoc, VOID } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import { stdlibGlobalNameOf } from "./surfaces.js";
+import { wasmGcEmitterTarget } from "../browser-target.js";
 
 /* Node 24 globals the native runtime does not implement. Reading one is NOT
  * a feature probe for an absent capability: Node has the value, so answering
@@ -40,7 +42,7 @@ import { stdlibGlobalNameOf } from "./surfaces.js";
  * is the exact answer. Bun, Deno, window, self and document are absent for the
  * same reason.
  */
-export const NODE_GLOBALS_WITHOUT_NATIVE: ReadonlySet<string> = new Set([
+const NODE_GLOBALS_WITHOUT_NATIVE: ReadonlySet<string> = new Set([
   // WebSocket has a native client for `new WebSocket(url)`; a VALUE read
   // (name, length, statics, prototype, instanceof) still answers the
   // constructor value here, as it did before the client landed.
@@ -59,6 +61,26 @@ const VALUE_READ_GLOBALS: ReadonlySet<string> = new Set([
   ...NODE_GLOBALS_WITHOUT_NATIVE,
   "URLPattern",
 ]);
+
+/** Whether `name` is one of those globals for this build. On the WasmGC
+ * target none of them is missing: the page's own constructor (or the JS
+ * host's, outside a page) is the value there, as for every other global, so
+ * `new FormData(form)` constructs the page's FormData (scriptw 0.6.0's
+ * answer; the fork's answer wins on WasmGC). */
+export function isNodeGlobalWithoutNative(name: string): boolean {
+  return !wasmGcEmitterTarget() && NODE_GLOBALS_WITHOUT_NATIVE.has(name);
+}
+
+/** Those globals for this build: none on the WasmGC target. */
+export function nodeGlobalsWithoutNative(): readonly string[] {
+  return wasmGcEmitterTarget() ? [] : [...NODE_GLOBALS_WITHOUT_NATIVE];
+}
+
+/** Whether a stored global object's member read of `name` answers the
+ * host-global value: never on the WasmGC target. */
+function isValueReadGlobal(name: string): boolean {
+  return !wasmGcEmitterTarget() && VALUE_READ_GLOBALS.has(name);
+}
 
 /** Whether the read is the callee of a call or `new` — the one use a listed
  * global's value refuses. A bare read answers the constructor (see
@@ -116,7 +138,7 @@ export function hostGlobalNewTarget(node: ts.Expression): boolean {
  * (JavaScript) is Node's. */
 export function hostGlobalNameOfIdentifier(lowerer: Lowerer, id: ts.Identifier): string | null {
   const name = id.text;
-  if (!NODE_GLOBALS_WITHOUT_NATIVE.has(name)) return null;
+  if (!isNodeGlobalWithoutNative(name)) return null;
   // `{ WebSocket }` reads the binding through the object literal's property:
   // the name's own symbol is that property, and the value the shorthand
   // copies is the checker's shorthand-value symbol. Read it here rather than
@@ -187,7 +209,7 @@ export function hostGlobalNameOfMember(
   access: ts.PropertyAccessExpression,
 ): string | null {
   const name = access.name.text;
-  if (!VALUE_READ_GLOBALS.has(name)) return null;
+  if (!isValueReadGlobal(name)) return null;
   return isGlobalObjectRead(lowerer, access.expression) ? name : null;
 }
 
@@ -199,7 +221,7 @@ export function hostGlobalNameOfElement(
 ): string | null {
   const key = access.argumentExpression;
   if (!ts.isStringLiteralLike(key)) return null;
-  if (!VALUE_READ_GLOBALS.has(key.text)) return null;
+  if (!isValueReadGlobal(key.text)) return null;
   return isGlobalObjectRead(lowerer, access.expression) ? key.text : null;
 }
 
@@ -357,7 +379,7 @@ export function hostGlobalNameOfTypeofOperand(
  * `templateStrings` array (one per program): the runtime never carries a
  * hand-copied list of host globals. */
 export function hostAbsentNamesArg(loc: SrcLoc): IrExpr {
-  const names = [...NODE_GLOBALS_WITHOUT_NATIVE].sort();
+  const names = [...nodeGlobalsWithoutNative()].sort();
   return {
     kind: "templateStrings",
     key: `%hostAbsent.names:${names.join(",")}`,

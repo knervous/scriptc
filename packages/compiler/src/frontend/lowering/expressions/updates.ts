@@ -1406,6 +1406,9 @@ export function fieldSetStmt(
   // A write through a brand-checked receiver (checkedPrivateReceiver): the
   // value evaluates first, then the brand check throws, as in Node.
   if (isPrivateWriteReceiver(target.obj) && value.kind !== "varRef") {
+    // A bare unit value (`o.#x = undefined`) has no local of its own type: it is held at the field's type (untyped when
+    // that is a unit too), as the write stores it.
+    if (isUnitType(value.type)) value = lowerer.coerceToExpected(value, isUnitType(target.fieldType) ? DYN : target.fieldType);
     const stored = lowerer.declareHiddenLocal("%privateWriteValue", value.type);
     return {
       kind: "block",

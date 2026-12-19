@@ -88,6 +88,15 @@ slab = { opt-level = 3 }
 arrayvec = { opt-level = 3 }
 rayon-core = { opt-level = 3 }
 crossbeam-deque = { opt-level = 3 }
+# start-up: the renderer's shaders translated when it starts (naga), the page's HTML and CSS parsed, and the host's own
+# crates, which run every layer's start (at size level z the page drew 40 ms later in todometer, 325 -> 366 ms)
+naga = { opt-level = 3 }
+cssparser = { opt-level = 3 }
+html5ever = { opt-level = 3 }
+markup5ever = { opt-level = 3 }
+tendril = { opt-level = 3 }
+scriptc-host-core = { opt-level = 3 }
+scriptc-electron-host = { opt-level = 3 }
 # pictures
 zune-jpeg = { opt-level = 3 }
 zune-core = { opt-level = 3 }

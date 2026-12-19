@@ -154,7 +154,7 @@ ${header(site)}
        <b>${n(w.run.typed)} of ${n(w.run.sites)}</b> sites held one kind of value, ${n(w.run.polymorphic)} held more than one, and at
        <b>${n(w.run.classSites)}</b> the run saw which class made every object. Then the migration
        assistant: <b>${s(w.migrate.copies, "module")}</b> copied as TypeScript, <b>${s(w.migrate.classes, "ES5 class", "ES5 classes")}</b> written as
-       classes, <b>${s(w.migrate.kept, "type")}</b> kept${w.migrate.leftOut.length ? `, ${s(w.migrate.leftOut.length, "module")} left out` : ", none left out"}.`,
+       classes, <b>${s(w.migrate.kept, "type")}</b> kept${w.migrate.leftOut.length ? `, ${s(w.migrate.leftOut.length, "module")} left out` : ", none left out"}${w.migrate.withheld?.length ? `, ${s(w.migrate.withheld.length, "module")} kept as written (${w.migrate.withheld.length === 1 ? "its copy" : "their copies"} did not lower the program's dynamic sites)` : ""}.`,
       [steps["project-gen"]],
       `<details class="observed"><summary>What it saw at the parameters (${n(shown.length)} functions, ${n(one)} of ${n(allParams)} parameters always one number, string or boolean)</summary>
         <table><thead><tr><th>Function</th><th>Parameters, and the kinds of value each held</th></tr></thead><tbody>
@@ -182,7 +182,7 @@ ${header(site)}
     <table class="files">
       <thead><tr><th>Module</th><th>Classes written</th><th class="num">Types kept</th><th class="num">Lines changed</th><th>Rewrites</th></tr></thead>
       <tbody>${w.files.map((f) => f.status === "copied" ? `<tr><td class="mono">${esc(f.name)} → ${esc(f.as)}</td><td>${f.classes.length ? f.classes.map((c) => `<code>${esc(c.name)}${c.base ? ` extends ${esc(c.base)}` : ""}</code>`).join(", ") : "<span class=\"faint\">none</span>"}</td><td class="num">${n(f.kept)}</td><td class="num">${n(f.changedLines)}</td><td>${Object.entries(f.rules).filter(([r]) => !/type-from-run|field-type/.test(r)).map(([r, c]) => `<span class="chip">${esc(RULES[r] ?? r)}${c > 1 && r !== "prototype-class" ? ` ×${c}` : ""}</span>`).join(" ")}</td></tr>`
-        : `<tr><td class="mono">${esc(f.name)}</td><td colspan="4" class="faint">left as JavaScript: ${esc(f.why)}</td></tr>`).join("\n      ")}</tbody>
+        : `<tr><td class="mono">${esc(f.name)}</td><td colspan="4" class="faint">${f.status === "withheld" ? "kept as written" : "left as JavaScript"}: ${esc(f.why)}</td></tr>`).join("\n      ")}</tbody>
     </table>
   </section>
 

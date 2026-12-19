@@ -545,6 +545,7 @@ import {
   DYN,
   DYN_CLASS_PROPERTIES,
   DYN_HANDLE_KINDS,
+  HANDLE_KINDS,
   F64,
   isDynTypedRefType,
   isJsonSafeType,
@@ -24078,6 +24079,20 @@ export class Lowerer {
    * else (including a DIFFERENT union) is left for requireExactShape, which
    * rejects union mismatches with SC2003. */
   coerceToExpected(expr: IrExpr, expected: IrType, site?: IrType): IrExpr {
+    // A native handle the untyped value tree cannot hold (no runtime tag boxes it: an fs.watch FSWatcher on the native
+    // lane) refuses where it would enter an untyped slot, which a partial build fences there. The backend has no
+    // conversion to emit ("does not support this construct yet (type:fsWatcher)"); under native any a JavaScript app's
+    // `this.#watcher = fs.watch(...)` (conf, a settings store) reached it and failed the whole build.
+    if (
+      expected.kind === "dyn" &&
+      llvmLaneTarget() &&
+      HANDLE_KINDS.has(expr.type.kind) &&
+      expr.type.kind !== "procStream" &&
+      !DYN_HANDLE_KINDS.has(expr.type.kind)
+    ) {
+      this.pushDiag(unsupportedDiag("SC1090", expr.loc, `a ${expr.type.kind} value stored as an untyped value (no untyped form of that native handle yet)`));
+      throw new PoisonError();
+    }
     // A planned conversion whose helper refused as it was built: no conversion (the caller's refusal follows).
     return this.underConversion(
       () => this.coerceToExpectedPlanned(expr, expected, site),

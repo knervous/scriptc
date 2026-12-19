@@ -12,7 +12,8 @@
 //   3. scriptw build main.js --browser --release --native-any                       (as written)
 //      scriptw build main.js --browser --release --native-any --profile .scriptw/gen (the typed copies)
 //   4. scriptw run on both modules, against `node main.js`
-// and TypeScript's own check, the repository's typescript (tsc --strict), on the program before and after.
+// and TypeScript's own check, the repository's typescript (tsc --strict), on the program before and after (after: the
+// copies project-gen kept in place of their modules; a module whose copy it withheld is shown and checked as written).
 //
 // Staleness: the JSON records the scriptw version and a hash of legacy/ (no commit id: the page is public, the commits
 // are not); build.mjs warns when either no longer matches.
@@ -141,7 +142,17 @@ async function regen() {
   // 5. Timed in headless Chrome: the JavaScript (the program bundled as the site bundles an example) and both modules.
   const timing = await timeInChrome(desk, work, plainOut, typedOut);
 
-  // TypeScript's own verdict, strict: the JavaScript (checkJs) and the copies.
+  // The copies the assistant kept, which it wrote to .scriptw/gen/src. One it withheld (its edits did not lower the
+  // program's dynamic sites: docs/profile-pipeline.md, "Migration assistant", step 8) was not written, and its module is
+  // built as written: the report's reason is the whole set's when every copy was withheld, else that the copies of the
+  // modules that lowered their own sites were kept and this one's did not.
+  const keptCopies = assistant.copies.filter((c) => !c.withheld);
+  const withheldWhy = assistant.withheld?.reason ??
+    `project-gen kept the copies of the ${keptCopies.length} of ${assistant.copies.length} modules that lowered their own dynamic sites, and this module's copy did not`;
+  const withheld = assistant.copies.filter((c) => c.withheld).map((c) => ({ file: c.file, why: withheldWhy }));
+
+  // TypeScript's own verdict, strict: the JavaScript (checkJs), and the program as the typed build reads it, the kept
+  // copies in place of their modules (a module whose copy was withheld stays as written, checked as JavaScript).
   const flags = ["--noEmit", "--strict", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler", "--lib", "es2022,dom"];
   const check = (args, cwd) => {
     const r = run([tsc, ...flags, ...args], cwd);
@@ -151,15 +162,23 @@ async function regen() {
     return { total: errors.length, byCode, byFile: Object.fromEntries(MODULES.map((f) => [f, errors.filter((e) => e.file.replace(/\.ts$/, ".js") === f).length])), examples: Object.fromEntries(Object.keys(byCode).map((c) => [c, errors.find((e) => e.code === c).message])) };
   };
   const tscBefore = check(["--allowJs", "--checkJs", "main.js"], desk);
-  const tscAfter = check(["main.ts"], path.join(gen, "src"));
+  const typedDesk = path.join(work, "typed-desk");
+  fs.cpSync(desk, typedDesk, { recursive: true, filter: (f) => !f.includes(`${path.sep}.scriptw`) });
+  for (const c of keptCopies) {
+    fs.copyFileSync(path.join(gen, "src", c.as), path.join(typedDesk, c.as));
+    fs.rmSync(path.join(typedDesk, c.file));
+  }
+  const asWritten = MODULES.filter((f) => !keptCopies.some((c) => c.file === f));
+  const typedEntry = keptCopies.find((c) => c.file === "main.js")?.as ?? "main.js";
+  const tscAfter = check([...(asWritten.length ? ["--allowJs", "--checkJs"] : []), typedEntry], typedDesk);
 
   // The files, before and after.
-  const copies = new Map(assistant.copies.map((c) => [c.file, c]));
-  const leftOut = new Map(assistant.copiesLeftOut.map((c) => [c.file, c.why]));
+  const copies = new Map(keptCopies.map((c) => [c.file, c]));
+  const leftOut = new Map([...assistant.copiesLeftOut, ...withheld].map((c) => [c.file, c.why]));
   const files = MODULES.map((name) => {
     const before = fs.readFileSync(path.join(legacy, name), "utf8");
     const c = copies.get(name);
-    if (!c) return { name, before, after: before, as: name, status: "unchanged", why: leftOut.get(name) ?? "the run typed nothing in it" };
+    if (!c) return { name, before, after: before, as: name, status: withheld.some((w) => w.file === name) ? "withheld" : "unchanged", why: leftOut.get(name) ?? "the run typed nothing in it" };
     const after = fs.readFileSync(path.join(gen, "src", path.basename(c.as)), "utf8");
     const rules = {};
     for (const k of c.kept) rules[k.rule] = (rules[k.rule] ?? 0) + 1;
@@ -211,8 +230,8 @@ async function regen() {
     ],
     run: { report: { sitesRecorded: report.exploration.sites, functions: report.exploration.functions, reached: report.exploration.reached, stopped: report.exploration.stopped, ms: report.ms }, ...counts },
     migrate: {
-      copies: assistant.copies.length, leftOut: assistant.copiesLeftOut, kept: assistant.copies.reduce((a, c) => a + c.kept.length, 0),
-      classes: assistant.copies.reduce((a, c) => a + (c.classes?.length ?? 0), 0), assumptions: assistant.edits.assumptions,
+      copies: keptCopies.length, leftOut: assistant.copiesLeftOut, withheld, kept: keptCopies.reduce((a, c) => a + c.kept.length, 0),
+      classes: keptCopies.reduce((a, c) => a + (c.classes?.length ?? 0), 0), assumptions: assistant.edits.assumptions,
       dynamicSites: { before: assistant.measure.before.dynamicSites, after: assistant.measure.after.dynamicSites },
       rules: { edits: (mg.out.match(/^\S+\.js:\d+\s+\[/gm) ?? []).length, dynamicSites: /dynamic sites (\d+) -> (\d+)/.exec(mg.out)?.slice(1).map(Number) ?? null },
     },
@@ -224,6 +243,6 @@ async function regen() {
   const outFile = path.join(here, "walkthrough.json");
   fs.writeFileSync(outFile, JSON.stringify(data, null, 1) + "\n");
   fs.rmSync(work, { recursive: true, force: true });
-  console.log(`walkthrough: ${path.relative(process.cwd(), outFile)}: ${counts.typed}/${counts.sites} sites one kind, ${data.migrate.copies} copies, tsc ${tscBefore.total} -> ${tscAfter.total}, ` +
+  console.log(`walkthrough: ${path.relative(process.cwd(), outFile)}: ${counts.typed}/${counts.sites} sites one kind, ${data.migrate.copies} copies${withheld.length ? ` (${withheld.length} withheld)` : ""}, tsc ${tscBefore.total} -> ${tscAfter.total}, ` +
     `wasm ${data.build.plain.gz} -> ${data.build.typed.gz} bytes gz, same output ${data.build.sameOutput.plain && data.build.sameOutput.typed}`);
 }

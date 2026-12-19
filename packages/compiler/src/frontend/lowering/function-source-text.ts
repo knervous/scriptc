@@ -27,7 +27,7 @@ import type { IrExpr, IrFunction, IrLibFn, SrcLoc } from "../../ir/ir.js";
 import { everyStmtList } from "../../ir/traverse.js";
 import type { FunctionCensus } from "./function-census.js";
 import type { Lowerer } from "./lowerer.js";
-import { wasmGcLaneTarget } from "../browser-target.js";
+import { wasmGcEmitterTarget, wasmGcLaneTarget } from "../browser-target.js";
 
 interface ToStringNames {
   /** Property names whose functions a `x.p.toString` read can reach. */
@@ -153,6 +153,12 @@ export function finalizeFunctionSourceText(
   // The WasmGC lanes also keep the text of every function a `.toString` read
   // can name: its own $fnmeta prints it, boxed or not.
   if (wasmGcLaneTarget()) toStringNamedSourceText(lowerer, functions);
+  // On the WasmGC emitter that is all, as in the fork: a function no `.toString` read names prints the native-code
+  // form there. Upstream's rule below keeps the text of every function a module boxes once the module converts any
+  // dynamic value to text or calls any method dynamically, which untyped JavaScript nearly always does: on the demo
+  // site's three.js build that was 8,500 functions, their texts in the module and a lookup chain as deep, which
+  // wasm-opt's worker threads overflowed on.
+  if (wasmGcEmitterTarget()) return;
   // Only a dynamic value converted to text prints a function's own text. The
   // census answers whether any body holds such a conversion without walking
   // every body; the boxed-function walk below runs only when one does.

@@ -51,3 +51,26 @@ Vello keeps the buffers each render allocates in a pool for the next one. Their 
 each, blend 4 MB, bin data 1 MB: about 165 MB), so a window that paints once holds them for as long as it lives. A
 host may drop the pool, for example when its window has been still for a while; the next render allocates the buffers
 again. `release_pool` answers the bytes the pool held.
+
+## Buffers sized to the scene (src/render.rs `SceneSizes`, src/lib.rs `Renderer::render_to_texture_sized`)
+
+Upstream sizes the bump-allocated scratch buffers (lines, segments, segment counts, tiles, binning, per-tile command
+lists, blend spill) with constants "hand picked to accommodate the vello test scenes as well as paris-30k": about
+165 MB for any target and any scene, held in the pool between renders. A native Electron app's focused window (a
+caret blinking, so it never goes still and the pool is never released) idled at 224 MB, 165 of them these buffers.
+
+`render_to_texture` now starts from small sizes for the target (`SceneSizes::initial`: about 4 MB for 800x600), runs
+the coarse stages with the bump buffer downloaded (upstream's "robust" path, whose readback it left as a TODO), and
+reads the counters back at once. The stages count what they needed even past their buffers' end (flatten counts every
+line; coarse keeps counting each workgroup's command list allocations after one fails, "we still want to know this
+workgroup's memory requirement"); a stage that ran out flags `failed`, and the stages after it are skipped, so their
+counters say nothing yet. A render that ran out frees what the fine stage would have used (`Render::discard_fine`),
+grows each buffer whose counter passed its size to half again the count (a failed stage with no counter past its size
+doubles its buffers), empties the pool of the old sizes, and runs the coarse stages again: the first frame of a busier
+page takes a few passes; the sizes carry to the next render, so the frames after it take one. Each size is capped at
+the device's storage binding limit; after eight passes it draws with what it has, as upstream always does.
+`release_pool` forgets the sizes, so the next render starts small again.
+
+The cost is one wait for the coarse pass per render (the fine stage is recorded after the counters are read).
+`VELLO_FIXED_BUFFERS=1` renders with upstream's fixed sizes and no readback; `VELLO_SIZES=1` prints the first sizing
+and every growth.

@@ -783,6 +783,13 @@ void simplifyDispatchHelpers(Module &M, Pipeline &P,
     if (F.isDeclaration() || !isDispatchHelper(F) ||
         F.getInstructionCount() < LightDispatchMinInstructions)
       continue;
+    // A helper the front end compiles for size (`minsize optsize`, a cold
+    // function: cold-functions.ts) keeps that: LLVM rejects `optnone` beside
+    // either attribute ("Attributes 'optsize and optnone' are
+    // incompatible!"), and a size-compiled body is the smaller one. A native
+    // Electron app's `%dyn.class.keys` was both large and cold.
+    if (F.hasOptSize() || F.hasMinSize())
+      continue;
     FPM.run(F, P.FAM);
     F.addFnAttr(Attribute::NoInline);
     F.addFnAttr(Attribute::OptimizeNone);

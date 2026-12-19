@@ -731,7 +731,10 @@ export function emitModuleParts(emitter: LlEmitter): TextPart[] {
   }
   // Assigned inside emitOne, a closure: the checker narrows the binding to its initializer's null.
   const store = texts as FunctionTexts | null;
-  const spillText = store === null ? undefined : (text: string): TextPart => store.add(text);
+  // A module whose passes below read every text as a string (stringTexts: a thread block, functions compiled for size) keeps
+  // the coroutine bodies selectStacklessAsync writes as strings too; it kept them as bytes, and compileForSize threw
+  // "def.replace is not a function" on an async function's body (todometer with smallCode).
+  const spillText = store !== null ? (text: string): TextPart => store.add(text) : stringTexts ? (text: string): TextPart => text : undefined;
   emitter.selectStacklessAsync(fnDefs, spillText);
   const block = emitter.threadBlock;
   if (stringTexts) {
@@ -4028,7 +4031,8 @@ export function emitParts(emitter: LlEmitter): TextPart[] {
   const block = emitter.threadBlock;
   // A thread block's module keeps every text a string (emitModuleParts' stringTexts).
   const parts: TextPart[] = [
-    ...(block ? layOutBlock(emitter, block, addressBlock(released as string[], block), emitter.jsIcSiteCount) : released),
+    // A part can come back as bytes (a text a large or cached build kept off the heap): the block's rewrite reads text.
+    ...(block ? layOutBlock(emitter, block, addressBlock(released.map(textOfPart), block), emitter.jsIcSiteCount) : released),
     ...emitter.disposeObserverGates(),
   ];
   if (!emitter.executableTls) return parts;

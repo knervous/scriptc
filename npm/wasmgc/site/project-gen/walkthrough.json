@@ -1,10 +1,10 @@
 {
  "schema": "scriptw-walkthrough/1",
- "scriptw": "0.5.1",
+ "scriptw": "0.7.1",
  "inputs": "36d25759ebc59aef",
- "generated": "2026-12-11 15:09 UTC",
+ "generated": "2026-12-19 13:25 UTC",
  "node": "v24.18.0",
- "browser": "158.0.8127.109 (installed)",
+ "browser": "159.0.8154.108 (installed)",
  "files": [
   {
    "name": "main.js",
@@ -29,13 +29,13 @@
    "as": "orders.ts",
    "status": "copied",
    "before": "/* orders.js: orders and the desk that takes them. An order is placed through a node-style callback; the desk reserves\n * stock when the hub says an order was placed, and notes when stock runs low. */\nimport * as util from \"./util.js\";\nimport Registry from \"./registry.js\";\n\nvar nextOrderId = 1000;\nvar coupons = new Registry(\"coupons\").register({ SPRING10: 10, BULB5: 5, \"FRIENDS-AND-FAMILY\": 15 }).alias(\"FAF\", \"friends-and-family\");\n\nfunction Order(customer) {\n  this.id = \"ord-\" + (nextOrderId++);\n  this.customer = customer;   // a name, or { name, account } for trade customers\n  this.lines = [];\n  this.status = \"open\";\n  this.discount = 0;          // percent off\n}\n/** addLine(sku), addLine(sku, 2), addLine(sku, \"3\") or addLine(sku, qty, note). */\nOrder.prototype.addLine = function (sku, qty, note) {\n  if (qty === undefined) qty = 1;\n  qty = util.toNumber(qty, 1);\n  for (var i = 0; i < this.lines.length; i++) {\n    if (this.lines[i].sku === sku) { this.lines[i].qty += qty; return this.lines[i]; }\n  }\n  var line = { sku: sku, qty: qty, note: note || \"\" };\n  this.lines.push(line);\n  return line;\n};\nOrder.prototype.total = function (catalogue) {\n  var sum = 0;\n  for (var i = 0; i < this.lines.length; i++) {\n    var plant = catalogue.find(this.lines[i].sku);\n    if (plant) sum += plant.price * this.lines[i].qty;\n  }\n  return Math.round(sum * (100 - this.discount) / 100);\n};\nOrder.prototype.customerName = function () {\n  return typeof this.customer === \"string\" ? this.customer : this.customer.name + \" #\" + this.customer.account;\n};\n\n/** options: { lowStock, currency }, each optional. */\nfunction Desk(catalogue, events, options) {\n  this.catalogue = catalogue;\n  this.events = events;\n  this.options = util.extend({}, { lowStock: 3, currency: \"EUR\" }, options);\n  this.orders = {};           // order id -> Order\n  this.log = [];\n  var self = this;\n  events.on(\"order:placed\", function (order) { self.reserve(order); });\n  events.on(\"stock:low\", function (sku, left) { self.note(\"low stock\", sku, left); });\n}\n/** note(a, b, c, ...): one log line, the arguments joined by spaces. */\nDesk.prototype.note = function () {\n  var msg = Array.prototype.join.call(arguments, \" \");\n  this.log.push(msg);\n  return msg;\n};\nDesk.prototype.open = function (customer) {\n  var order = new Order(customer);\n  this.orders[order.id] = order;\n  return order;\n};\nDesk.prototype.applyCoupon = function (orderId, code) {\n  var order = this.orders[orderId];\n  if (!order) return false;\n  var pct = coupons.lookup(code);\n  if (pct === undefined) { this.note(\"bad coupon\", code, \"on\", orderId); return false; }\n  order.discount = pct;\n  return true;\n};\n/** place(id, done): done(error, null) or done(null, { id, total }). */\nDesk.prototype.place = function (orderId, done) {\n  var order = this.orders[orderId];\n  var self = this;\n  if (!order || order.status !== \"open\") {\n    if (done) done(new Error(\"cannot place \" + orderId), null);\n    return;\n  }\n  var missing = [];\n  order.lines.forEach(function (line) {\n    var plant = self.catalogue.find(line.sku);\n    if (!plant || plant.stock < line.qty) missing.push(line.sku);\n  });\n  if (missing.length) {\n    this.note(\"short\", orderId, missing.join(\",\"));\n    if (done) done(new Error(\"short: \" + missing.join(\", \")), null);\n    return;\n  }\n  order.status = \"placed\";\n  this.events.emit(\"order:placed\", order);\n  if (done) done(null, { id: order.id, total: order.total(this.catalogue) });\n};\nDesk.prototype.reserve = function (order) {\n  for (var i = 0; i < order.lines.length; i++) {\n    var plant = this.catalogue.find(order.lines[i].sku);\n    plant.stock -= order.lines[i].qty;\n    if (plant.stock < this.options.lowStock) this.events.emit(\"stock:low\", plant.sku, plant.stock);\n  }\n};\nDesk.prototype.summary = function () {\n  var byStatus = {};\n  var revenue = 0;\n  for (var id in this.orders) {\n    var o = this.orders[id];\n    byStatus[o.status] = (byStatus[o.status] || 0) + 1;\n    if (o.status === \"placed\") revenue += o.total(this.catalogue);\n  }\n  return { orders: byStatus, revenue: revenue, events: this.events.fired, notes: this.log.length, coupons: coupons.describe() };\n};\n\nexport { Order, Desk };\n",
-   "after": "/* orders.js: orders and the desk that takes them. An order is placed through a node-style callback; the desk reserves\n * stock when the hub says an order was placed, and notes when stock runs low. */\nimport * as util from \"./util.js\";\nimport Registry from \"./registry.js\";\nimport type { Catalogue, Plant } from \"./catalogue.js\";\nimport type EventHub from \"./events.js\";\n\nvar nextOrderId = 1000;\nvar coupons = new Registry(\"coupons\").register({ SPRING10: 10, BULB5: 5, \"FRIENDS-AND-FAMILY\": 15 }).alias(\"FAF\", \"friends-and-family\");\n\nclass Order {\n  id!: string;\n  customer!: any;\n  lines!: { sku: string; qty: number; note: string }[];\n  status!: string;\n  discount!: number;\n\n  constructor(customer) {\n    this.id = \"ord-\" + (nextOrderId++);\n    this.customer = customer;   // a name, or { name, account } for trade customers\n    this.lines = [];\n    this.status = \"open\";\n    this.discount = 0;          // percent off\n  }\n  /** addLine(sku), addLine(sku, 2), addLine(sku, \"3\") or addLine(sku, qty, note). */\n  addLine(sku: string, qty?, note?: string) {\n    if (qty === undefined) qty = 1;\n    qty = util.toNumber(qty, 1);\n    for (var i = 0; i < this.lines.length; i++) {\n      if (this.lines[i].sku === sku) { this.lines[i].qty += qty; return this.lines[i]; }\n    }\n    var line: { sku: string; qty: number; note: string } = { sku: sku, qty: qty, note: note || \"\" };\n    this.lines.push(line);\n    return line;\n  }\n  total(catalogue: Catalogue) {\n    var sum: number = 0;\n    for (var i = 0; i < this.lines.length; i++) {\n      var plant: Plant = catalogue.find(this.lines[i].sku)!;\n      if (plant) sum += plant.price * this.lines[i].qty;\n    }\n    return Math.round(sum * (100 - this.discount) / 100);\n  }\n  customerName(): string {\n    return typeof this.customer === \"string\" ? this.customer : this.customer.name + \" #\" + this.customer.account;\n  }\n}\n\n/** options: { lowStock, currency }, each optional. */\nclass Desk {\n  catalogue!: Catalogue;\n  events!: EventHub;\n  options!: { lowStock: number; currency: string };\n  orders!: Record<string, Order | undefined>;\n  log!: any;\n\n  constructor(catalogue: Catalogue, events: EventHub, options) {\n    this.catalogue = catalogue;\n    this.events = events;\n    this.options = util.extend({}, { lowStock: 3, currency: \"EUR\" }, options);\n    this.orders = {};           // order id -> Order\n    this.log = [];\n    var self: Desk = this;\n    events.on(\"order:placed\", function (order: Order) { self.reserve(order); });\n    events.on(\"stock:low\", function (sku: string, left: number) { self.note(\"low stock\", sku, left); });\n  }\n  /** note(a, b, c, ...): one log line, the arguments joined by spaces. */\n  note(...args: any[]) {\n    var msg = args.join(\" \");\n    this.log.push(msg);\n    return msg;\n  }\n  open(customer): Order {\n    var order: Order = new Order(customer);\n    this.orders[order.id] = order;\n    return order;\n  }\n  applyCoupon(orderId: string, code: string) {\n    var order: Order = this.orders[orderId]!;\n    if (!order) return false;\n    var pct = coupons.lookup(code);\n    if (pct === undefined) { this.note(\"bad coupon\", code, \"on\", orderId); return false; }\n    order.discount = pct;\n    return true;\n  }\n  /** place(id, done): done(error, null) or done(null, { id, total }). */\n  place(orderId: string, done) {\n    var order: Order = this.orders[orderId]!;\n    var self: Desk = this;\n    if (!order || order.status !== \"open\") {\n      if (done) done(new Error(\"cannot place \" + orderId), null);\n      return;\n    }\n    var missing = [];\n    order.lines.forEach(function (line) {\n      var plant: Plant = self.catalogue.find(line.sku)!;\n      if (!plant || plant.stock < line.qty) missing.push(line.sku);\n    });\n    if (missing.length) {\n      this.note(\"short\", orderId, missing.join(\",\"));\n      if (done) done(new Error(\"short: \" + missing.join(\", \")), null);\n      return;\n    }\n    order.status = \"placed\";\n    this.events.emit(\"order:placed\", order);\n    if (done) done(null, { id: order.id, total: order.total(this.catalogue) });\n  }\n  reserve(order: Order) {\n    for (var i = 0; i < order.lines.length; i++) {\n      var plant: Plant = this.catalogue.find(order.lines[i].sku)!;\n      plant.stock -= order.lines[i].qty;\n      if (plant.stock < this.options.lowStock) this.events.emit(\"stock:low\", plant.sku, plant.stock);\n    }\n  }\n  summary() {\n    var byStatus: Record<string, any> = {};\n    var revenue: number = 0;\n    for (var id in this.orders) {\n      var o: Order = this.orders[id]!;\n      byStatus[o.status] = (byStatus[o.status] || 0) + 1;\n      if (o.status === \"placed\") revenue += o.total(this.catalogue);\n    }\n    return { orders: byStatus, revenue: revenue, events: this.events.fired, notes: this.log.length, coupons: coupons.describe() };\n  }\n}\n\nexport { Order, Desk };\n",
-   "kept": 40,
+   "after": "/* orders.js: orders and the desk that takes them. An order is placed through a node-style callback; the desk reserves\n * stock when the hub says an order was placed, and notes when stock runs low. */\nimport * as util from \"./util.js\";\nimport Registry from \"./registry.js\";\nimport type { Catalogue, Plant } from \"./catalogue.js\";\nimport type EventHub from \"./events.js\";\n\nvar nextOrderId = 1000;\nvar coupons = new Registry(\"coupons\").register({ SPRING10: 10, BULB5: 5, \"FRIENDS-AND-FAMILY\": 15 }).alias(\"FAF\", \"friends-and-family\");\n\nclass Order {\n  id!: string;\n  customer!: any;\n  lines!: { sku: string; qty: number; note: string }[];\n  status!: string;\n  discount!: number;\n\n  constructor(customer) {\n    this.id = \"ord-\" + (nextOrderId++);\n    this.customer = customer;   // a name, or { name, account } for trade customers\n    this.lines = [];\n    this.status = \"open\";\n    this.discount = 0;          // percent off\n  }\n  /** addLine(sku), addLine(sku, 2), addLine(sku, \"3\") or addLine(sku, qty, note). */\n  addLine(sku: string, qty?, note?: string) {\n    if (qty === undefined) qty = 1;\n    qty = util.toNumber(qty, 1);\n    for (var i = 0; i < this.lines.length; i++) {\n      if (this.lines[i].sku === sku) { this.lines[i].qty += qty; return this.lines[i]; }\n    }\n    var line: { sku: string; qty: number; note: string } = { sku: sku, qty: qty, note: note || \"\" };\n    this.lines.push(line);\n    return line;\n  }\n  total(catalogue: Catalogue) {\n    var sum: number = 0;\n    for (var i = 0; i < this.lines.length; i++) {\n      var plant: Plant = catalogue.find(this.lines[i].sku)!;\n      if (plant) sum += plant.price * this.lines[i].qty;\n    }\n    return Math.round(sum * (100 - this.discount) / 100);\n  }\n  customerName(): string {\n    return typeof this.customer === \"string\" ? this.customer : this.customer.name + \" #\" + this.customer.account;\n  }\n}\n\n/** options: { lowStock, currency }, each optional. */\nclass Desk {\n  catalogue!: Catalogue;\n  events!: EventHub;\n  options!: { lowStock: number; currency: string };\n  orders!: Record<string, Order | undefined>;\n  log!: string[];\n\n  constructor(catalogue: Catalogue, events: EventHub, options) {\n    this.catalogue = catalogue;\n    this.events = events;\n    this.options = util.extend({}, { lowStock: 3, currency: \"EUR\" }, options);\n    this.orders = {};           // order id -> Order\n    this.log = [];\n    var self: Desk = this;\n    events.on(\"order:placed\", function (order: Order) { self.reserve(order); });\n    events.on(\"stock:low\", function (sku: string, left: number) { self.note(\"low stock\", sku, left); });\n  }\n  /** note(a, b, c, ...): one log line, the arguments joined by spaces. */\n  note(...args: any[]) {\n    var msg: string = args.join(\" \");\n    this.log.push(msg);\n    return msg;\n  }\n  open(customer): Order {\n    var order: Order = new Order(customer);\n    this.orders[order.id] = order;\n    return order;\n  }\n  applyCoupon(orderId: string, code: string) {\n    var order: Order = this.orders[orderId]!;\n    if (!order) return false;\n    var pct = coupons.lookup(code);\n    if (pct === undefined) { this.note(\"bad coupon\", code, \"on\", orderId); return false; }\n    order.discount = pct;\n    return true;\n  }\n  /** place(id, done): done(error, null) or done(null, { id, total }). */\n  place(orderId: string, done) {\n    var order: Order = this.orders[orderId]!;\n    var self: Desk = this;\n    if (!order || order.status !== \"open\") {\n      if (done) done(new Error(\"cannot place \" + orderId), null);\n      return;\n    }\n    var missing = [];\n    order.lines.forEach(function (line) {\n      var plant: Plant = self.catalogue.find(line.sku)!;\n      if (!plant || plant.stock < line.qty) missing.push(line.sku);\n    });\n    if (missing.length) {\n      this.note(\"short\", orderId, missing.join(\",\"));\n      if (done) done(new Error(\"short: \" + missing.join(\", \")), null);\n      return;\n    }\n    order.status = \"placed\";\n    this.events.emit(\"order:placed\", order);\n    if (done) done(null, { id: order.id, total: order.total(this.catalogue) });\n  }\n  reserve(order: Order) {\n    for (var i = 0; i < order.lines.length; i++) {\n      var plant: Plant = this.catalogue.find(order.lines[i].sku)!;\n      plant.stock -= order.lines[i].qty;\n      if (plant.stock < this.options.lowStock) this.events.emit(\"stock:low\", plant.sku, plant.stock);\n    }\n  }\n  summary() {\n    var byStatus: Record<string, any> = {};\n    var revenue: number = 0;\n    for (var id in this.orders) {\n      var o: Order = this.orders[id]!;\n      byStatus[o.status] = (byStatus[o.status] || 0) + 1;\n      if (o.status === \"placed\") revenue += o.total(this.catalogue);\n    }\n    return { orders: byStatus, revenue: revenue, events: this.events.fired, notes: this.log.length, coupons: coupons.describe() };\n  }\n}\n\nexport { Order, Desk };\n",
+   "kept": 42,
    "dropped": 0,
    "rules": {
-    "field-type": 8,
+    "field-type": 9,
     "param-type-from-run": 12,
-    "local-type-from-run": 12,
+    "local-type-from-run": 13,
     "non-null": 3,
     "result-type-from-run": 2,
     "lookup-found": 3,
@@ -307,6 +307,19 @@
       "function",
       "object",
       "string"
+     ]
+    }
+   ]
+  },
+  {
+   "file": "catalogue.js",
+   "fn": "test",
+   "params": [
+    {
+     "name": "p",
+     "kinds": [
+      "Plant",
+      "Seedling"
      ]
     }
    ]
@@ -814,47 +827,47 @@
   {
    "id": "project-gen",
    "command": "npx scriptw project-gen main.js --native-any --migrate assume --apply overlay --report write",
-   "ms": 4997,
+   "ms": 6516,
    "lines": [
-    "project-gen: record build, 631 sites (889 ms)",
-    "explore: Google Chrome (158.0.8127.109, installed)",
+    "project-gen: record build, 619 sites (1085 ms)",
+    "explore: Google Chrome (159.0.8154.108, installed)",
     "project-gen: catalogue.ts: 27 types kept of 27, in 10 functions; 0 list types left out by the limits",
     "project-gen: events.ts: 7 types kept of 7, in 3 functions; 2 list types left out by the limits",
     "project-gen: main.ts: 33 types kept of 35, in 5 functions; 0 list types left out by the limits",
-    "project-gen: orders.ts: 40 types kept of 40, in 10 functions; 0 list types left out by the limits",
+    "project-gen: orders.ts: 42 types kept of 42, in 11 functions; 0 list types left out by the limits",
     "project-gen: registry.ts: 14 types kept of 14, in 5 functions; 0 list types left out by the limits",
     "project-gen: util.ts: 7 types kept of 7, in 3 functions; 0 list types left out by the limits",
-    "project-gen: dynamic sites 1747 -> 711 (and 932 -> 1383 in generated code), fences 0 -> 0 (690 ms)",
+    "project-gen: dynamic sites 1729 -> 675 (and 1416 -> 1348 in generated code), fences 0 -> 0 (1034 ms)",
     "project-gen: report .scriptw/gen/report.html",
-    "project-gen: 0 actions, 60/61 functions reached, no-candidates (record 889 ms, explore 866 ms)"
+    "project-gen: 0 actions, 60/61 functions reached, no-candidates (record 1085 ms, explore 766 ms)"
    ]
   },
   {
    "id": "migrate",
    "command": "npx scriptw migrate main.js --browser --native-any --level assume --measure",
-   "ms": 1558,
+   "ms": 2536,
    "lines": [
     "events.js:23 [arguments-rest, assume] `arguments` in a function becomes the rest parameter 'args'",
     "events.js:33 [arguments-rest, assume] `arguments` in a function becomes the rest parameter 'args1'",
     "orders.js:51 [arguments-rest, exact] `arguments` in a function becomes the rest parameter 'args'",
     "util.js:4 [arguments-rest, assume] `arguments` in 'extend' becomes the rest parameter 'args'",
     "4 edits kept, 0 not applied; 2 type checks (the program had 0 diagnostics before)",
-    "compiler: refusals 0 -> 0, dynamic sites 2679 -> 2662"
+    "compiler: refusals 0 -> 0, dynamic sites 1729 -> 1724 in the program's own code (1416 -> 1386 in code the compiler generates)"
    ]
   },
   {
    "id": "build",
    "command": "npx scriptw build main.js --browser --release --native-any",
-   "ms": 1948,
+   "ms": 2284,
    "lines": [
-    "scriptw: 56 of 61 functions take or return a value without a type (the program's own code 56); project-gen ran on 2026-12-11 and its results are in .scriptw/gen (build with --profile .scriptw/gen to use its typed copies)",
+    "scriptw: 56 of 61 functions take or return a value without a type (the program's own code 56); project-gen ran on 2026-12-19 and its results are in .scriptw/gen (build with --profile .scriptw/gen to use its typed copies)",
     "scriptw: wrote app.wasm"
    ]
   },
   {
    "id": "build-profile",
    "command": "npx scriptw build main.js --browser --release --native-any --profile .scriptw/gen",
-   "ms": 2037,
+   "ms": 2322,
    "lines": [
     "scriptw: 6 typed modules read from .scriptw/gen/src/",
     "scriptw: wrote app.wasm"
@@ -863,25 +876,26 @@
  ],
  "run": {
   "report": {
-   "sitesRecorded": 631,
+   "sitesRecorded": 619,
    "functions": 61,
    "reached": 60,
    "stopped": "no-candidates",
    "ms": {
-    "record": 889,
-    "explore": 866,
-    "total": 1774
+    "record": 1085,
+    "explore": 766,
+    "total": 1866
    }
   },
-  "sites": 438,
-  "typed": 402,
-  "polymorphic": 36,
+  "sites": 421,
+  "typed": 386,
+  "polymorphic": 35,
   "classSites": 57
  },
  "migrate": {
   "copies": 6,
   "leftOut": [],
-  "kept": 128,
+  "withheld": [],
+  "kept": 130,
   "classes": 7,
   "assumptions": [
    "nothing lists the methods of 'Plant.prototype' (a class's methods are not enumerable)",
@@ -972,9 +986,11 @@
    "what 'util.extend' merges over the defaults of 'Desk.options' holds only their keys, each of its default's type",
    "nothing outside the class stores anything else in it",
    "nothing stores anything but an Order in the map 'Desk.orders' (the run saw nothing else)",
+   "nothing outside the class stores anything but a string[] in 'Desk.log'",
    "every call of 'Desk' passes a Catalogue to 'catalogue' (the run saw nothing else)",
    "every call of 'Desk' passes an EventHub to 'events' (the run saw nothing else)",
    "'self' in 'Desk' holds only Desk values (the run saw nothing else)",
+   "'msg' in 'Desk.note' holds only strings (the run saw nothing else)",
    "'Desk.open' answers only Order (the run saw nothing else)",
    "'order' in 'Desk.open' holds only Order values (the run saw nothing else)",
    "every call of 'Desk.applyCoupon' passes a string to 'orderId' (the run saw nothing else)",
@@ -1016,14 +1032,14 @@
    "every call of 'money' passes a string to 'currency' (the run saw nothing else)"
   ],
   "dynamicSites": {
-   "before": 1747,
-   "after": 711
+   "before": 1729,
+   "after": 675
   },
   "rules": {
    "edits": 4,
    "dynamicSites": [
-    2679,
-    2662
+    1729,
+    1724
    ]
   }
  },
@@ -1080,34 +1096,34 @@
  },
  "timing": {
   "rounds": 9,
-  "browser": "158.0.8127.109",
+  "browser": "159.0.8154.108",
   "load": [
-   5.45,
-   8.94,
-   14.58
+   4.99,
+   4.01,
+   4.25
   ],
   "run": {
    "js": {
-    "min": 17.79,
-    "median": 17.91
+    "min": 17.53,
+    "median": 17.73
    },
    "plain": {
-    "min": 57.93,
-    "median": 58.68
+    "min": 52.15,
+    "median": 53.36
    },
    "typed": {
-    "min": 24.72,
-    "median": 25.25
+    "min": 24.12,
+    "median": 24.34
    }
   },
   "instantiate": {
    "plain": {
-    "min": 1.45,
-    "median": 1.49
+    "min": 1.46,
+    "median": 1.5
    },
    "typed": {
-    "min": 1.47,
-    "median": 1.52
+    "min": 1.41,
+    "median": 1.46
    }
   }
  },
@@ -1117,12 +1133,12 @@
    "gz": 3819
   },
   "plain": {
-   "bytes": 178584,
-   "gz": 47100
+   "bytes": 185493,
+   "gz": 48298
   },
   "typed": {
-   "bytes": 184604,
-   "gz": 55099
+   "bytes": 172475,
+   "gz": 52472
   },
   "sameOutput": {
    "plain": true,

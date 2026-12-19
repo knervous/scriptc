@@ -1,0 +1,23 @@
+{
+  "electron": {
+    "bundle": true,
+    "record": {
+      "sessions": [
+        {
+          "ms": 12000,
+          "env": {
+            "SCRIPTC_HOST_INJECT": "chord:Cmd+q@3000ms",
+            "SCRIPTC_HOST_INJECT_FROM": "input"
+          }
+        },
+        {
+          "env": {
+            "SCRIPTC_HOST_INJECT": "key:b@400ms;key:u@460ms;key:y@520ms;key:Space@580ms;key:m@640ms;key:i@700ms;key:l@760ms;key:k@820ms;key:Enter@1030ms;key:c@1580ms;key:a@1640ms;key:l@1700ms;key:l@1760ms;key:Space@1820ms;key:m@1880ms;key:o@1940ms;key:m@2000ms;key:Enter@2210ms;clicktext:menu@3260ms;key:Escape@4660ms;chord:Cmd+q@6160ms",
+            "SCRIPTC_HOST_INJECT_FROM": "input"
+          },
+          "ms": 15000
+        }
+      ]
+    }
+  }
+}

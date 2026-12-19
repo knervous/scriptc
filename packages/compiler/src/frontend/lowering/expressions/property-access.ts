@@ -9991,6 +9991,8 @@ function jsPrimitivePrototypeValue(
   lowerer: Lowerer,
   expr: ts.PropertyAccessExpression,
 ): IrExpr | null {
+  // The WasmGC emitter has no wrapper unit (primitive-wrappers.ts): these reads keep the fork's lowering there.
+  if (wasmGcEmitterTarget()) return null;
   if (!isJsSourceFile(ts.getSourceFileOfNode(expr))) return null;
   const loc = locOf(expr);
   const value = (kind: "Number" | "Boolean"): IrExpr =>

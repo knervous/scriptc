@@ -42,12 +42,14 @@ import * as ts from "../ts7/adapter.js";
 import { isPackageShimFile, isShimIntrinsicName, packageShimFor } from "../package-shims.js";
 import type { Lowerer } from "./lowerer.js";
 import { boundIdentifiersOf } from "./lowerer.js";
-import { NODE_GLOBALS_WITHOUT_NATIVE } from "./host-globals.js";
+import { isNodeGlobalWithoutNative } from "./host-globals.js";
 import { globalObjectInherits } from "./global-object-names.js";
 import { isIslandImportBinding } from "./lower-node-island.js";
 import { isNodeTypesPath } from "../dts-paths.js";
 import { funduleFunctionOf, funduleMemberOf, lowerFunduleMemberValue } from "./lower-fundule.js";
 import type { FileParts } from "./lower-modules.js";
+import { nodeWorldOnly } from "./lower-modules.js";
+import { hostSuppliedGlobalName } from "./expressions/array-literals.js";
 import { isCjsJsFile, locOf } from "../program.js";
 import { F64, type IrExpr, type IrGlobal, type IrStmt, type IrType, STRING, DYN, isUnitType, JSVAL, VOID, type SrcLoc } from "../../ir/ir.js";
 import { browserTarget, defines, nativeAnyEnabled, nativePageWithoutEngine } from "../browser-target.js";
@@ -777,7 +779,7 @@ export function ambientUndefVarRootOf(lowerer: Lowerer, e: ts.Expression): ts.Id
   // Node defines it, so the root is not an ambient-undefined name and the
   // chain's ordinary lowering reads that value. A call or `new` over it is the
   // one use that refuses, reported by the identifier/member read hook.
-  if (NODE_GLOBALS_WITHOUT_NATIVE.has(root.text)) return null;
+  if (isNodeGlobalWithoutNative(root.text)) return null;
   // PROBE resolution: every caller asks "is this chain ambient-rooted?"
   // and proceeds to its ordinary lowering on a null answer — so the
   // question must not carry resolution's side effects. Bare
@@ -832,6 +834,12 @@ export function isNodeUndefinedGlobalRoot(
   ident: ts.Identifier,
   sym: ts.Symbol | undefined | null,
 ): boolean {
+  // A page's module on the browser target: a global the host serves (localStorage, window, ...) is the page's, defined
+  // there whatever Node's global object lacks, as `typeof` already answers. An Electron main-process module keeps
+  // Node's answer (nodeWorldOnly). A member call through it (`localStorage.getItem(...)`) threw Node's ReferenceError,
+  // and todometer's renderer never loaded its state.
+  if (browserTarget() && hostSuppliedGlobalName(lowerer, ident) !== null && !nodeWorldOnly(lowerer, ts.getSourceFileOfNode(ident)))
+    return false;
   // The name is the global's own: a binding that resolves to a global under
   // another name (`const processAlias = require("node:process")`, a default
   // import of node:process) reads that global, which Node defines.
@@ -1082,7 +1090,7 @@ export function ambientUndefinedVarSymbolOf(
   if (isIslandImportBinding(lowerer, ident)) return null;
   // A Node 24 global (host-globals.ts): Node defines it and the compiler
   // answers its reads with the constructor value (host-global-values.ts).
-  if (NODE_GLOBALS_WITHOUT_NATIVE.has(ident.text)) return null;
+  if (isNodeGlobalWithoutNative(ident.text)) return null;
   const sym = lowerer.resolveValueSymbol(ident);
   const decl = sym ? sym.declarations[0] : undefined;
   if (
@@ -1111,7 +1119,7 @@ export function ambientTypesOnlyGlobalSymbolOf(
 ): ts.Symbol | null {
   // A Node 24 global (host-globals.ts): Node defines it and the compiler
   // answers its reads with the constructor value.
-  if (NODE_GLOBALS_WITHOUT_NATIVE.has(ident.text)) return null;
+  if (isNodeGlobalWithoutNative(ident.text)) return null;
   const sym = lowerer.resolveValueSymbol(ident);
   if (sym === null || lowerer.isStdlibSymbol(sym)) return null;
   let sawDeclaration = false;
@@ -1198,7 +1206,7 @@ export function nsUndefRead(
   // this would emit is the wrong answer. Reads answer the constructor value
   // before reaching here (host-global-values.ts); a use that still lands on
   // this path refuses (SC2020, reason "host-global").
-  if (NODE_GLOBALS_WITHOUT_NATIVE.has(rootName)) lowerer.hostGlobalFence(rootName, node);
+  if (isNodeGlobalWithoutNative(rootName)) lowerer.hostGlobalFence(rootName, node);
   const loc = locOf(node);
   return {
     kind: "libCall",
@@ -1224,7 +1232,7 @@ export function ambientErasedValueSymbolOf(
   ident: ts.Identifier,
 ): ts.Symbol | null {
   if (lowerer.isStdlibSymbol(lowerer.checker.getSymbolAtLocation(ident))) return null;
-  if (NODE_GLOBALS_WITHOUT_NATIVE.has(ident.text)) return null;
+  if (isNodeGlobalWithoutNative(ident.text)) return null;
   if (isIslandImportBinding(lowerer, ident)) return null;
   const checkerSym = lowerer.checker.getSymbolAtLocation(ident);
   if (checkerSym === undefined || (checkerSym.flags & ts.SymbolFlags.Alias) !== 0) return null;

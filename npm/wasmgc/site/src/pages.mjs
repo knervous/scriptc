@@ -59,6 +59,7 @@ export const header = (site) => `<header class="top">
   <nav>
     <a href="/#examples">Examples</a>
     <a href="/project-gen/">Project-gen</a>
+    <a href="/electron/">Electron</a>
     <a href="${NPM_URL}" target="_blank" rel="noopener">npm ↗</a>
     <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub ↗</a>
     ${promoLink()}

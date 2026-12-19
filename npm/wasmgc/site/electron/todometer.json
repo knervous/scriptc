@@ -1,0 +1,341 @@
+{
+ "recorded": "2026-12-19",
+ "machine": {
+  "model": "Mac14,9",
+  "chip": "Apple M2 Pro",
+  "cores": 12,
+  "memory_gb": 32,
+  "macos": "27.0.1",
+  "load_before": [
+   4.71,
+   2.87,
+   2.78
+  ]
+ },
+ "app": {
+  "name": "todometer",
+  "version": "3.0.3",
+  "commit": "0769fb0",
+  "repository": "https://github.com/cassidoo/todometer",
+  "license": "MIT"
+ },
+ "electron": {
+  "version": "43.3.0",
+  "packaging": "electron-builder --mac dir --arm64",
+  "bytes": 355256097,
+  "files": 325,
+  "executable_bytes": 33968,
+  "zip_bytes": 138146176
+ },
+ "native": {
+  "scriptw": "0.7.1",
+  "command": "scriptw project-gen --electron --native --bundle --small --profile .scriptw/gen .",
+  "bytes": 35232571,
+  "files": 15,
+  "executable_bytes": 35014896,
+  "zip_bytes": 16963646,
+  "pipeline": {
+   "migrate": {
+    "level": "exact",
+    "applied": 0,
+    "notApplied": 0
+   },
+   "record": {
+    "sessions": [
+     "the app started, then quit",
+     "two to-dos typed, the menu opened and closed, then quit"
+    ],
+    "functions": 2729,
+    "hot": 6
+   },
+   "fences": 4,
+   "fencesWhy": "semver, ajv, ajv-formats and env-paths in conf, the settings store: each installed twice in the app's tree, so it is not compiled in"
+  }
+ },
+ "launch": {
+  "runs": 10,
+  "electron": [
+   {
+    "window_ms": 407.6135,
+    "content_ms": 515.870416,
+    "settled_ms": 1182.530833,
+    "moved": false
+   },
+   {
+    "window_ms": 382.95875,
+    "content_ms": 518.206583,
+    "settled_ms": 1168.200458,
+    "moved": false
+   },
+   {
+    "window_ms": 414.281625,
+    "content_ms": 521.5495,
+    "settled_ms": 1188.209875,
+    "moved": false
+   },
+   {
+    "window_ms": 400.299917,
+    "content_ms": 505.807875,
+    "settled_ms": 1172.468208,
+    "moved": false
+   },
+   {
+    "window_ms": 380.448375,
+    "content_ms": 488.404792,
+    "settled_ms": 1155.065125,
+    "moved": false
+   },
+   {
+    "window_ms": 395.783667,
+    "content_ms": 501.766375,
+    "settled_ms": 1168.426708,
+    "moved": false
+   },
+   {
+    "window_ms": 410.078875,
+    "content_ms": 499.150209,
+    "settled_ms": 1165.810584,
+    "moved": false
+   },
+   {
+    "window_ms": 397.915125,
+    "content_ms": 555.600333,
+    "settled_ms": 1188.92775,
+    "moved": false
+   },
+   {
+    "window_ms": 419.236542,
+    "content_ms": 526.936834,
+    "settled_ms": 1193.597167,
+    "moved": false
+   },
+   {
+    "window_ms": 395.200875,
+    "content_ms": 503.144292,
+    "settled_ms": 1169.804709,
+    "moved": false
+   }
+  ],
+  "native": [
+   {
+    "window_ms": 314.247375,
+    "content_ms": 342.064708,
+    "settled_ms": 1108.724125,
+    "moved": false
+   },
+   {
+    "window_ms": 287.457167,
+    "content_ms": 323.7585,
+    "settled_ms": 1073.751417,
+    "moved": false
+   },
+   {
+    "window_ms": 308.681291,
+    "content_ms": 367.9275,
+    "settled_ms": 1051.254333,
+    "moved": false
+   },
+   {
+    "window_ms": 301.333459,
+    "content_ms": 396.047292,
+    "settled_ms": 1096.040667,
+    "moved": false
+   },
+   {
+    "window_ms": 311.219958,
+    "content_ms": 351.932,
+    "settled_ms": 1118.591417,
+    "moved": false
+   },
+   {
+    "window_ms": 244.797333,
+    "content_ms": 331.434667,
+    "settled_ms": 1031.428,
+    "moved": false
+   },
+   {
+    "window_ms": 305.523375,
+    "content_ms": 399.919042,
+    "settled_ms": 1099.912417,
+    "moved": false
+   },
+   {
+    "window_ms": 307.298167,
+    "content_ms": 433.401,
+    "settled_ms": 1100.061292,
+    "moved": false
+   },
+   {
+    "window_ms": 306.1165,
+    "content_ms": 359.573542,
+    "settled_ms": 1042.900459,
+    "moved": false
+   },
+   {
+    "window_ms": 268.936,
+    "content_ms": 322.366209,
+    "settled_ms": 1005.693,
+    "moved": false
+   }
+  ]
+ },
+ "idle": {
+  "runs": 3,
+  "seconds": 30,
+  "electron": [
+   {
+    "cpu_percent": 2,
+    "footprint_mb": 112.1,
+    "per_process": [
+     {
+      "cpu_ms": 89,
+      "footprint_mb": 51.5,
+      "name": "todometer",
+      "threads": 36
+     },
+     {
+      "cpu_ms": 341,
+      "footprint_mb": 20.6,
+      "name": "todometer Helper",
+      "threads": 15
+     },
+     {
+      "cpu_ms": 13,
+      "footprint_mb": 7.2,
+      "name": "todometer Helper",
+      "threads": 12
+     },
+     {
+      "cpu_ms": 158,
+      "footprint_mb": 32.7,
+      "name": "todometer Helper (Renderer)",
+      "threads": 19
+     }
+    ],
+    "processes": 4,
+    "threads": 82
+   },
+   {
+    "cpu_percent": 1.9,
+    "footprint_mb": 112.3,
+    "per_process": [
+     {
+      "cpu_ms": 72,
+      "footprint_mb": 51.6,
+      "name": "todometer",
+      "threads": 37
+     },
+     {
+      "cpu_ms": 339,
+      "footprint_mb": 20.9,
+      "name": "todometer Helper",
+      "threads": 15
+     },
+     {
+      "cpu_ms": 0,
+      "footprint_mb": 7.2,
+      "name": "todometer Helper",
+      "threads": 12
+     },
+     {
+      "cpu_ms": 168,
+      "footprint_mb": 32.5,
+      "name": "todometer Helper (Renderer)",
+      "threads": 19
+     }
+    ],
+    "processes": 4,
+    "threads": 83
+   },
+   {
+    "cpu_percent": 1.9,
+    "footprint_mb": 111.6,
+    "per_process": [
+     {
+      "cpu_ms": 77,
+      "footprint_mb": 50.8,
+      "name": "todometer",
+      "threads": 37
+     },
+     {
+      "cpu_ms": 326,
+      "footprint_mb": 21.1,
+      "name": "todometer Helper",
+      "threads": 16
+     },
+     {
+      "cpu_ms": 0,
+      "footprint_mb": 7.3,
+      "name": "todometer Helper",
+      "threads": 12
+     },
+     {
+      "cpu_ms": 157,
+      "footprint_mb": 32.5,
+      "name": "todometer Helper (Renderer)",
+      "threads": 19
+     }
+    ],
+    "processes": 4,
+    "threads": 84
+   }
+  ],
+  "native": [
+   {
+    "cpu_percent": 0.1,
+    "footprint_mb": 62.4,
+    "per_process": [
+     {
+      "cpu_ms": 30,
+      "footprint_mb": 62.4,
+      "name": "todometer",
+      "threads": 7
+     }
+    ],
+    "processes": 1,
+    "threads": 7
+   },
+   {
+    "cpu_percent": 0.1,
+    "footprint_mb": 63,
+    "per_process": [
+     {
+      "cpu_ms": 31,
+      "footprint_mb": 63,
+      "name": "todometer",
+      "threads": 8
+     }
+    ],
+    "processes": 1,
+    "threads": 8
+   },
+   {
+    "cpu_percent": 0.1,
+    "footprint_mb": 64,
+    "per_process": [
+     {
+      "cpu_ms": 32,
+      "footprint_mb": 64,
+      "name": "todometer",
+      "threads": 8
+     }
+    ],
+    "processes": 1,
+    "threads": 8
+   }
+  ]
+ },
+ "shots": {
+  "electron": "todometer-electron.png",
+  "native": "todometer-native.png"
+ },
+ "discarded": {
+  "launch": 0,
+  "idle": 0
+ },
+ "load_after": [
+  2.16,
+  2.88,
+  2.9
+ ]
+}

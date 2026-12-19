@@ -2,7 +2,7 @@
 
 This tree is a derivative of scriptc (https://github.com/vercel-labs/scriptc), licensed under the Apache License, Version 2.0 (LICENSE). It is compared here with upstream commit `b018082e86cff76289138177031ac017014d9160`. The LLVM backend (`packages/compiler/src/backend/llvm`), the IR (`packages/compiler/src/ir`), the runtime (`packages/runtime` and the runtime and LLVM packs) and `native/llvm-codegen` track upstream at that commit, with the changes listed below. The frontend (`packages/compiler/src/frontend`), the compiler's unit and integration tests, the test corpus and fixtures, the compatibility inventory and the documentation are this fork's own and follow an earlier upstream state, so upstream's newer tests and documentation are not included.
 
-As section 4(b) of the license requires, the files below carry changes. 1189 files are modified from that upstream commit and 7019 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
+As section 4(b) of the license requires, the files below carry changes. 1195 files are modified from that upstream commit and 7048 files are new; 27471 upstream files are not part of this tree (see "Removed files"). Each modified source file of the compiler, the runtime and the repository tooling also says so in its first comment line.
 
 ## Modified files
 
@@ -226,6 +226,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/src/frontend/cjs-syntax.ts`
 - `packages/compiler/src/frontend/class-statics-position.ts`
 - `packages/compiler/src/frontend/contract-types.ts`
+- `packages/compiler/src/frontend/define-branches.test.ts`
+- `packages/compiler/src/frontend/defines.ts`
 - `packages/compiler/src/frontend/dts-paths.ts`
 - `packages/compiler/src/frontend/fork-target.ts`
 - `packages/compiler/src/frontend/function-completion.ts`
@@ -328,8 +330,10 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/src/frontend/lowering/function-views.ts`
 - `packages/compiler/src/frontend/lowering/generator-dynamic-dispatch.ts`
 - `packages/compiler/src/frontend/lowering/generic-functions.ts`
+- `packages/compiler/src/frontend/lowering/global-object-names.ts`
 - `packages/compiler/src/frontend/lowering/global-values.ts`
 - `packages/compiler/src/frontend/lowering/handle-properties.ts`
+- `packages/compiler/src/frontend/lowering/host-globals.ts`
 - `packages/compiler/src/frontend/lowering/import-meta.ts`
 - `packages/compiler/src/frontend/lowering/iterator-consumption.ts`
 - `packages/compiler/src/frontend/lowering/lib-boundary.ts`
@@ -369,9 +373,11 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/src/frontend/lowering/module-namespace-elements.ts`
 - `packages/compiler/src/frontend/lowering/narrowing-stability.ts`
 - `packages/compiler/src/frontend/lowering/native-ffi.ts`
+- `packages/compiler/src/frontend/lowering/node-value-reads.ts`
 - `packages/compiler/src/frontend/lowering/object-enumeration-receiver.ts`
 - `packages/compiler/src/frontend/lowering/object-factory-new.ts`
 - `packages/compiler/src/frontend/lowering/optional-arguments.ts`
+- `packages/compiler/src/frontend/lowering/primitive-wrappers.ts`
 - `packages/compiler/src/frontend/lowering/private-brands.ts`
 - `packages/compiler/src/frontend/lowering/promise-resolution.ts`
 - `packages/compiler/src/frontend/lowering/record-source-deletes.ts`
@@ -1734,6 +1740,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `docs/src/generated/node-v24-compatibility-meta.json`
 - `eslint.config.mjs`
 - `examples/electron-todometer/README.md`
+- `examples/electron-todometer/record.json`
 - `examples/electron/README.md`
 - `examples/electron/build.mjs`
 - `examples/electron/compute.mjs`
@@ -2957,6 +2964,13 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `npm/wasmgc/site/README.md`
 - `npm/wasmgc/site/bench.mjs`
 - `npm/wasmgc/site/build.mjs`
+- `npm/wasmgc/site/electron/appidle.swift`
+- `npm/wasmgc/site/electron/applaunch.swift`
+- `npm/wasmgc/site/electron/measure.mjs`
+- `npm/wasmgc/site/electron/todometer-build.json`
+- `npm/wasmgc/site/electron/todometer-electron.png`
+- `npm/wasmgc/site/electron/todometer-native.png`
+- `npm/wasmgc/site/electron/todometer.json`
 - `npm/wasmgc/site/examples/cubes-simd/main.tsx`
 - `npm/wasmgc/site/examples/lite/main.tsx`
 - `npm/wasmgc/site/examples/lui/main.tsx`
@@ -2982,6 +2996,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `npm/wasmgc/site/project-gen/walkthrough.json`
 - `npm/wasmgc/site/serve.mjs`
 - `npm/wasmgc/site/src/_headers`
+- `npm/wasmgc/site/src/electron.css`
+- `npm/wasmgc/site/src/electron.mjs`
 - `npm/wasmgc/site/src/favicon.svg`
 - `npm/wasmgc/site/src/highlight.mjs`
 - `npm/wasmgc/site/src/line-diff.mjs`
@@ -3045,6 +3061,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/src/backend/llvm/class-capsules.ts`
 - `packages/compiler/src/backend/llvm/class-value-runs.ts`
 - `packages/compiler/src/backend/llvm/closure-inlining.ts`
+- `packages/compiler/src/backend/llvm/cold-functions-async.test.ts`
 - `packages/compiler/src/backend/llvm/cold-functions.test.ts`
 - `packages/compiler/src/backend/llvm/cold-functions.ts`
 - `packages/compiler/src/backend/llvm/composed-messages.test.ts`
@@ -3251,6 +3268,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/src/frontend/lowering/redefined-members.ts`
 - `packages/compiler/src/frontend/lowering/replaced-copies.ts`
 - `packages/compiler/src/frontend/lowering/shared-type-params.ts`
+- `packages/compiler/src/frontend/lowering/simd-value-class.ts`
 - `packages/compiler/src/frontend/lowering/string-index.test.ts`
 - `packages/compiler/src/frontend/lowering/super-guard.test.ts`
 - `packages/compiler/src/frontend/lowering/switched-off.ts`
@@ -3437,9 +3455,14 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `packages/compiler/test/union-element-dyn-identity.test.ts`
 - `packages/compiler/test/untyped-packages.test.ts`
 - `packages/compiler/test/wasm-transforms.test.ts`
+- `packages/compiler/test/wasmgc-boxed-function-source-text.test.ts`
 - `packages/compiler/test/wasmgc-capabilities.test.ts`
+- `packages/compiler/test/wasmgc-computed-write-methods.test.ts`
 - `packages/compiler/test/wasmgc-native-any.test.ts`
 - `packages/compiler/test/wasmgc-plain-lane.test.ts`
+- `packages/compiler/test/wasmgc-source-text-lookup-depth.test.ts`
+- `packages/compiler/test/wasmgc-ts-copy-computed-writes.test.ts`
+- `packages/compiler/test/wasmgc-type-named-object-census.test.ts`
 - `packages/compiler/test/weakmap-compiled-keys.test.ts`
 - `packages/compiler/test/width-dyn-field-identity.test.ts`
 - `packages/dom-stream/README.md`
@@ -6487,6 +6510,7 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/js-number-shadow-locals.ts`
 - `tests/wasmgc-browser/fixtures/js-number-tree-roots-helper.js`
 - `tests/wasmgc-browser/fixtures/js-number-tree-roots.ts`
+- `tests/wasmgc-browser/fixtures/js-object-call-string-methods-helper.js`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys-helper.js`
 - `tests/wasmgc-browser/fixtures/js-object-first-keys.ts`
 - `tests/wasmgc-browser/fixtures/js-page-buffer-array-write-helper.js`
@@ -6535,6 +6559,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/js-pgo-ctor-chain-handoff.ts`
 - `tests/wasmgc-browser/fixtures/js-pgo-ctor-guards-helper.js`
 - `tests/wasmgc-browser/fixtures/js-pgo-ctor-guards.ts`
+- `tests/wasmgc-browser/fixtures/js-private-field-unset-helper.js`
+- `tests/wasmgc-browser/fixtures/js-private-field-unset.ts`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call-helper.js`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.profile.json`
 - `tests/wasmgc-browser/fixtures/js-profiled-method-call.ts`
@@ -6572,6 +6598,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/js-string-methods-native.ts`
 - `tests/wasmgc-browser/fixtures/js-subclass-accessor-over-field-helper.js`
 - `tests/wasmgc-browser/fixtures/js-subclass-accessor-over-field.ts`
+- `tests/wasmgc-browser/fixtures/js-subclass-collection-field-untyped-write-helper.js`
+- `tests/wasmgc-browser/fixtures/js-subclass-collection-field-untyped-write.ts`
 - `tests/wasmgc-browser/fixtures/js-switch-atoms-helper.js`
 - `tests/wasmgc-browser/fixtures/js-switch-atoms.ts`
 - `tests/wasmgc-browser/fixtures/js-symbol-computed-read-helper.js`
@@ -7368,6 +7396,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/page-dictionary-result-keys-lib/node_modules/pagedict/index.js`
 - `tests/wasmgc-browser/fixtures/page-dictionary-result-keys-lib/node_modules/pagedict/package.json`
 - `tests/wasmgc-browser/fixtures/page-dictionary-result-keys.ts`
+- `tests/wasmgc-browser/fixtures/page-formdata-helper.js`
+- `tests/wasmgc-browser/fixtures/page-formdata.ts`
 - `tests/wasmgc-browser/fixtures/page-geometry-members-helper.js`
 - `tests/wasmgc-browser/fixtures/page-geometry-members.ts`
 - `tests/wasmgc-browser/fixtures/page-index-numeric-keys-lib/entry.ts`
@@ -7379,6 +7409,9 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/page-interface-method-receiver.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread-records.ts`
 - `tests/wasmgc-browser/fixtures/page-iterable-spread.ts`
+- `tests/wasmgc-browser/fixtures/page-json-import-data.json`
+- `tests/wasmgc-browser/fixtures/page-json-import-helper.js`
+- `tests/wasmgc-browser/fixtures/page-json-import.ts`
 - `tests/wasmgc-browser/fixtures/page-let-forward-capture.ts`
 - `tests/wasmgc-browser/fixtures/page-literal-promise-args.ts`
 - `tests/wasmgc-browser/fixtures/page-map-size-through-ref-lib/entry.ts`
@@ -7598,6 +7631,8 @@ As section 4(b) of the license requires, the files below carry changes. 1189 fil
 - `tests/wasmgc-browser/fixtures/record-optional-presence.ts`
 - `tests/wasmgc-browser/fixtures/record-page-slots-helper.js`
 - `tests/wasmgc-browser/fixtures/record-page-slots.ts`
+- `tests/wasmgc-browser/fixtures/record-partial-view-optional-dyn-extra.ts`
+- `tests/wasmgc-browser/fixtures/record-partial-view-wasmgc.ts`
 - `tests/wasmgc-browser/fixtures/record-reshape-after.ts`
 - `tests/wasmgc-browser/fixtures/record-roundtrip.ts`
 - `tests/wasmgc-browser/fixtures/record-union-arm-rest.ts`

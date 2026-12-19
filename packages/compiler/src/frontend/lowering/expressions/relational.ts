@@ -2157,7 +2157,10 @@ export function lowerInstanceOf(lowerer: Lowerer, expr: ts.BinaryExpression, loc
     const loc = locOf(expr);
     const r = lowerer.declareHiddenLocal("%privateWriteRecv", DYN);
     const stmts: IrStmt[] = [{ kind: "varDecl", localId: r.id, init: lowerer.coerceToExpected(lowerer.lowerExpr(left.expression), DYN), loc }];
-    const rhs = lowerer.lowerExpr(expr.right);
+    const lowered = lowerer.lowerExpr(expr.right);
+    // A bare unit value (`this.#watcher = undefined` in an untyped class) has no local of its own type: it is held
+    // untyped, and the write coerces it into the field (an ICE before: "local has bare unit type undefinedT").
+    const rhs = isUnitType(lowered.type) ? lowerer.coerceToExpected(lowered, DYN) : lowered;
     const v = lowerer.declareHiddenLocal("%privateWriteValue", rhs.type);
     stmts.push({ kind: "varDecl", localId: v.id, init: rhs, loc });
     const recv = brandedPrivateReceiver(lowerer, left.name, varRef(r.id, DYN, loc), "write", loc)!;

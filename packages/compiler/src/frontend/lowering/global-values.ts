@@ -44,7 +44,7 @@ import type { Lowerer } from "./lowerer.js";
 import { COMMONJS_MODULE_BINDINGS } from "../builtin-modules.js";
 import { nodeUndefinedGlobalName } from "./lower-namespaces.js";
 import { stdlibGlobalNameOf } from "./surfaces.js";
-import { NODE_GLOBALS_WITHOUT_NATIVE } from "./host-globals.js";
+import { isNodeGlobalWithoutNative, nodeGlobalsWithoutNative } from "./host-globals.js";
 import { hostGlobalValue } from "./host-global-values.js";
 import { builtinGlobalValue } from "./expressions/property-access.js";
 import { builtinNamespaceValue } from "./builtin-namespaces.js";
@@ -538,7 +538,7 @@ function storedGlobalReadNames(lowerer: Lowerer): ReadonlySet<string> {
   if (!modules.some((sf) => storesGlobalObject(lowerer, sf))) return names;
   const declared = new Set(declaredGlobalNames(lowerer, lowerer.entry));
   declared.add("fetch");
-  for (const name of NODE_GLOBALS_WITHOUT_NATIVE) declared.add(name);
+  for (const name of nodeGlobalsWithoutNative()) declared.add(name);
   for (const sf of modules) {
     if (!isJsSourceFile(sf)) continue;
     ts.walkPreorder(sf, (node) => {
@@ -651,7 +651,7 @@ function lookupNames(lowerer: Lowerer): readonly string[] {
  * the runtime, and the Node globals native code does not provide. */
 function storedOnlyNames(lowerer: Lowerer): string[] {
   return [...storedGlobalReadNames(lowerer)].filter(
-    (name) => name === "fetch" || NODE_GLOBALS_WITHOUT_NATIVE.has(name),
+    (name) => name === "fetch" || isNodeGlobalWithoutNative(name),
   );
 }
 
@@ -688,7 +688,7 @@ export function globalValuesInstall(lowerer: Lowerer, loc: SrcLoc, at: ts.Node):
           ? programNamesWebStreamClass(lowerer)
             ? webStreamClassValue(webStream, loc)
             : null
-          : NODE_GLOBALS_WITHOUT_NATIVE.has(global)
+          : isNodeGlobalWithoutNative(global)
             ? hostGlobalValue(lowerer, global, at)
             : jsGlobalValueByName(lowerer, global, loc, false);
       // A global no lowering has a value for reads what its bare spelling
@@ -762,7 +762,7 @@ export function globalValuesInstall(lowerer: Lowerer, loc: SrcLoc, at: ts.Node):
   // The runtime asks the lookup only for the names it knows as the global
   // object's (lower-global-value.ts): the Node globals native code does not
   // provide join them in a program that reads one off a stored global object.
-  const hostNames = lookupNames(lowerer).filter((name) => NODE_GLOBALS_WITHOUT_NATIVE.has(name));
+  const hostNames = lookupNames(lowerer).filter((name) => isNodeGlobalWithoutNative(name));
   if (hostNames.length === 0) return [install];
   const known: IrStmt = {
     kind: "exprStmt",

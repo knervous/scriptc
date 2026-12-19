@@ -22,7 +22,8 @@ import type { Lowerer } from "./lowerer.js";
 import type { ParamShape } from "./call-signatures.js";
 import { classPrototypeData } from "./class-prototypes.js";
 import { classInstanceOf } from "./class-dynamic-dispatch.js";
-import { llvmLaneTarget, nativeDyn } from "../browser-target.js";
+import { llvmLaneTarget, nativeDyn, wasmGcEmitterTarget } from "../browser-target.js";
+import { isSimdValueClassName } from "./simd-value-class.js";
 import { CLASS_CONSTRUCT_PACKED } from "../../ir/implicit-references.js";
 import {
   classDeclaresHasInstanceHook,
@@ -413,7 +414,8 @@ export class ClassConstructionDispatch {
   process(lowerer: Lowerer, functions: readonly IrFunction[], sites: DispatchSites): boolean {
     let created = false;
     const discover = (type: IrType): void => {
-      if (type.kind === "classval") this.constructors.add(type.className);
+      // The SIMD library's vector is a wasm value on WasmGC: it has no construction arm (simd-value-class.ts).
+      if (type.kind === "classval" && !(wasmGcEmitterTarget() && isSimdValueClassName(lowerer, type.className))) this.constructors.add(type.className);
       else if (type.kind === "union") lowerer.unions.get(type.unionId)?.arms.forEach(discover);
     };
     const worklist = (this.worklist ??= new FixpointWorklist(sites));

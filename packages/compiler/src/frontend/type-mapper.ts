@@ -15098,12 +15098,16 @@ function mapRecordTypeInner(
     // interfaceClassArms: slots for the optional fields of wider types this
     // record stands in for (see TypeMapperCtx.extraRecordFields). An extra
     // whose type does not map is left out; a write to it keeps its fence.
+    // Every extra is an optional field, so a checked-dynamic one is the
+    // absentable slot a declared `?:` dyn field is (optionalCheckedDyn):
+    // values that never wrote it lack the property, and a partial assertion
+    // to this record counts it absent, not missing.
     const own = fields.length;
     for (const extra of ctx.extraRecordFields?.(widened) ?? []) {
       if (fields.some((f) => f.name === extra.name)) continue;
       const et = mapType(extra.type, ctx);
       if (!et || et.kind === "void") continue;
-      fields.push({ name: extra.name, type: et });
+      fields.push({ name: extra.name, type: et, ...(et.kind === "dyn" ? { optional: true as const } : {}) });
     }
     if (fields.length > own) ctx.noteGainedLayout?.(recordLayoutKey(fields));
     // getPropertiesOfType yields DECLARATION order (interface/alias/literal

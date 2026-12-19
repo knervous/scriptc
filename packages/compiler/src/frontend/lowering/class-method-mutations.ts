@@ -4,7 +4,7 @@ import { browserTarget, wasmGcEmitterTarget } from "../browser-target.js";
 import * as ts from "../ts7/adapter.js";
 import { withoutParenthesesAssertionsNonNull } from "../outer-expressions.js";
 import { literalValues } from "../literal-values.js";
-import { isJsSourceFile } from "../program.js";
+import { isJsSourceFile, isUncheckedJsCopy } from "../program.js";
 import { mockMethodTarget } from "./mock-callsites.js";
 import { methodNameAncestry } from "./method-name-ancestry.js";
 import type { Lowerer } from "./lowerer.js";
@@ -40,6 +40,14 @@ export function mayReplacePrototype(
   if (info.def.runtime || wasmGcEmitterTarget()) return false;
   const facts = lowerer.reprototypedClasses;
   return facts.all || (info.decl !== null && facts.decls.has(info.decl));
+}
+
+/** Whether `name` only names a type: a type reference (`Object`, `Object<K, V>`, `Reflect.X`) or a type query, the
+ * forms a type annotation or a reparsed JSDoc type takes. No value is read there. */
+function namesTypeOnly(name: ts.Identifier): boolean {
+  let node: ts.Node = name;
+  while (node.parent && ts.isQualifiedName(node.parent)) node = node.parent;
+  return ts.isTypeReferenceNode(node.parent) || ts.isTypeQueryNode(node.parent);
 }
 
 /** Census observable slots before choosing native calls. Names are shared
@@ -595,7 +603,16 @@ export function collectClassMethodMutations(
       }
       // Extracted reflection functions and aliases of Object/Reflect can
       // mutate arbitrary names. Direct calls below retain precise keys.
-      if (ts.isIdentifier(node) && (node.text === "Object" || node.text === "Reflect"))
+      // A type that names them is no value: `x: Object` in TypeScript, or
+      // `@type {Object}` in a JavaScript file's JSDoc, which TypeScript 7
+      // reparses into the tree. (Counted, three.js's JSDoc made every method
+      // of the program replaceable: each dynamic method call took the
+      // property-bag fallback.)
+      if (
+        ts.isIdentifier(node) &&
+        (node.text === "Object" || node.text === "Reflect") &&
+        !namesTypeOnly(node)
+      )
         globals.push(node);
       if (
         ts.isPropertyAccessExpression(node) &&
@@ -998,6 +1015,17 @@ export function collectClassMethodMutations(
             ts.TypeFlags.ESSymbolLike |
             ts.TypeFlags.Never)) !==
         0;
+  /** Whether `site` is in a JavaScript file TypeScript does not check, or in
+   * project-gen's TypeScript copy of one (profile/ts-copy.ts). The copy is
+   * that module with the run's types written in, built in its place: its
+   * writes are the module's, and judged as the module's are, the copy's
+   * class methods keep their direct calls as the module's did. */
+  const inUncheckedJs = (site: ts.Node): boolean => {
+    const file = ts.getSourceFileOfNode(site);
+    return isJsSourceFile(file)
+      ? !lowerer.checkedJsFile(file)
+      : isUncheckedJsCopy(file, lowerer.projectCheckJs);
+  };
   const storesPrimitive = (site: ts.Node, target: ts.ElementAccessExpression | undefined): boolean => {
     if (target === undefined) return false;
     if (ts.isPrefixUnaryExpression(site) || ts.isPostfixUnaryExpression(site))
@@ -1080,8 +1108,21 @@ export function collectClassMethodMutations(
       // `Record<string, unknown>` replaces no method, and every typed method
       // call stays direct, as the fork's census had it. Nor does a write that
       // stores only a primitive (`owner[slot] = undefined` on an `any` JSON
-      // node): it installs no function in any slot.
-      (!wasmGcEmitterTarget() || (!storesPrimitive(site, target) && classInstanceCanInhabit(receiver)))
+      // node): it installs no function in any slot. Nor a write in an
+      // unchecked JavaScript file, whose receivers are all untyped: a library
+      // writes by computed key nearly everywhere (three.js's option setter
+      // `this[key] = value`, its listener tables), and counted, those writes
+      // made every method of the program replaceable (7 MB more class arms in
+      // the demo site's three.js build, which wasm-opt could not take). A
+      // write there that does name a method meets the run-time refusal, as in
+      // 0.6.0. Nor one in project-gen's TypeScript copy of such a file: the
+      // copy keeps the module's untyped writes (`target[key] = source[key]`
+      // in an `extend` helper, a map field written by key), and counted, they
+      // made every method of the program replaceable, so the typed copies
+      // left the program more dynamic than its JavaScript (the walkthrough's
+      // dynamic sites 1729 -> 2278, generated code's 1416 -> 3282).
+      (!wasmGcEmitterTarget() ||
+        (!storesPrimitive(site, target) && !inUncheckedJs(site) && classInstanceCanInhabit(receiver)))
     ) {
       markUnknownKey(site);
     }

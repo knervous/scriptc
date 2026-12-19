@@ -10,7 +10,7 @@ use crate::{AaConfig, RenderParams};
 #[cfg(feature = "wgpu")]
 use crate::Scene;
 
-use vello_encoding::{Encoding, Resolver, WorkgroupSize, make_mask_lut, make_mask_lut_16};
+use vello_encoding::{BumpAllocators, Encoding, Resolver, WorkgroupSize, make_mask_lut, make_mask_lut_16};
 
 #[derive(Clone, Copy, Debug)]
 enum AtlasProxyAction {
@@ -111,6 +111,107 @@ pub(crate) fn render_encoding_full(
     (recording, out_image.into())
 }
 
+/// [fork] The scratch buffers' capacities, sized to the scene (vendor/vello/PROVENANCE.md "Buffers sized to the
+/// scene"): in elements, as `BufferSizes` counts them. Upstream fixes them whatever the target or scene (about 165 MB,
+/// for its test scenes and paris-30k); `Renderer::render_to_texture` starts from [`SceneSizes::initial`], reads back
+/// what the GPU needed ([`SceneSizes::grown`]) and renders again with more when a stage ran out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneSizes {
+    pub lines: u32,
+    pub segments: u32,
+    pub seg_counts: u32,
+    pub tiles: u32,
+    /// The binning part of the bin data buffer (the draw info before it is sized by the scene's layout).
+    pub binning: u32,
+    /// The per-tile command lists past their initial allocation (`ptcl_dyn_start`, sized by the target).
+    pub ptcl_dynamic: u32,
+    pub blend_spill: u32,
+}
+
+/// `PTCL_INITIAL_ALLOC` in vello_shaders' `shared/ptcl.wgsl`: each tile's command list starts with this many words.
+const PTCL_INITIAL_ALLOC: u32 = 64;
+
+impl SceneSizes {
+    /// A first guess for a `width` x `height` target: a page of text and boxes fits, a busier one grows on its first
+    /// frame. About 4 MB for an 800x600 window.
+    pub fn initial(width: u32, height: u32) -> Self {
+        let tiles = width.div_ceil(16).max(1) * height.div_ceil(16).max(1);
+        Self {
+            lines: 1 << 15,
+            segments: 1 << 15,
+            seg_counts: 1 << 15,
+            tiles: (tiles * 4).max(1 << 14),
+            binning: 1 << 15,
+            ptcl_dynamic: (tiles * PTCL_INITIAL_ALLOC).max(1 << 16),
+            blend_spill: 1 << 16,
+        }
+    }
+
+    /// The sizes to render again with when `bump` (read back after the coarse stages) shows a stage ran out, else None.
+    /// A counter past its capacity grows it to half again what it reported; a stage that failed without one (a later
+    /// stage is skipped once an earlier one fails, so its counter says nothing) doubles. Each is capped at `max_bytes`
+    /// bytes (the device's storage binding limit).
+    pub fn grown(&self, bump: &BumpAllocators, max_bytes: u64) -> Option<Self> {
+        let grow = |have: u32, need: u32, elem: u64| -> u32 {
+            let cap = (max_bytes / elem).min(u32::MAX as u64) as u32;
+            if need > have { (need.saturating_add(need / 2)).min(cap).max(have) } else { have }
+        };
+        let mut next = Self {
+            lines: grow(self.lines, bump.lines, 24),
+            segments: grow(self.segments, bump.segments, 24),
+            seg_counts: grow(self.seg_counts, bump.seg_counts, 8),
+            tiles: grow(self.tiles, bump.tile, 8),
+            binning: grow(self.binning, bump.binning, 4),
+            ptcl_dynamic: grow(self.ptcl_dynamic, bump.ptcl, 4),
+            blend_spill: grow(self.blend_spill, bump.blend, 4),
+        };
+        // Flags (vello_shaders shared/bump.wgsl): BINNING 1, TILE_ALLOC 2, FLATTEN 4, PATH_COUNT 8, COARSE 16.
+        if bump.failed != 0 && next == *self {
+            let double = |v: u32, elem: u64| v.saturating_mul(2).min((max_bytes / elem).min(u32::MAX as u64) as u32);
+            if bump.failed & 1 != 0 { next.binning = double(next.binning, 4); }
+            if bump.failed & 2 != 0 { next.tiles = double(next.tiles, 8); }
+            if bump.failed & 4 != 0 { next.lines = double(next.lines, 24); }
+            if bump.failed & 8 != 0 { next.seg_counts = double(next.seg_counts, 8); }
+            if bump.failed & 16 != 0 {
+                next.ptcl_dynamic = double(next.ptcl_dynamic, 4);
+                next.segments = double(next.segments, 24);
+                next.blend_spill = double(next.blend_spill, 4);
+            }
+        }
+        (bump.failed != 0 || next != *self).then_some(next)
+    }
+
+    /// Bytes the scratch buffers these sizes name take (the tracing's figure).
+    pub fn bytes(&self, width: u32, height: u32) -> u64 {
+        let tiles = (width.div_ceil(16).max(1) * height.div_ceil(16).max(1)) as u64;
+        self.lines as u64 * 24 + self.segments as u64 * 24 + self.seg_counts as u64 * 8 + self.tiles as u64 * 8
+            + self.binning as u64 * 4 + (tiles * PTCL_INITIAL_ALLOC as u64 + self.ptcl_dynamic as u64) * 4
+            + self.blend_spill as u64 * 4
+    }
+
+    /// Writes these sizes over the fixed ones, in the buffers' sizes and in the stages' uniform alike.
+    fn apply(&self, config: &mut vello_encoding::RenderConfig, bin_data_start: u32) {
+        use vello_encoding::BufferSize;
+        let ptcl = config.gpu.width_in_tiles * config.gpu.height_in_tiles * PTCL_INITIAL_ALLOC + self.ptcl_dynamic;
+        let b = &mut config.buffer_sizes;
+        b.lines = BufferSize::new(self.lines);
+        b.segments = BufferSize::new(self.segments);
+        b.seg_counts = BufferSize::new(self.seg_counts);
+        b.tiles = BufferSize::new(self.tiles);
+        b.bin_data = BufferSize::new(bin_data_start + self.binning);
+        b.ptcl = BufferSize::new(ptcl);
+        b.blend_spill = BufferSize::new(self.blend_spill);
+        let g = &mut config.gpu;
+        g.lines_size = self.lines;
+        g.segments_size = self.segments;
+        g.seg_counts_size = self.seg_counts;
+        g.tiles_size = self.tiles;
+        g.binning_size = self.binning;
+        g.ptcl_size = ptcl;
+        g.blend_size = self.blend_spill;
+    }
+}
+
 impl Default for Render {
     fn default() -> Self {
         Self::new()
@@ -140,6 +241,22 @@ impl Render {
         persistent_image_atlas: &mut Option<ImageProxy>,
         params: &RenderParams,
         robust: bool,
+    ) -> Recording {
+        self.render_encoding_coarse_sized(encoding, resolver, shaders, persistent_image_atlas, params, robust, None)
+    }
+
+    /// [fork] [`Self::render_encoding_coarse`] with the scratch buffers at `sizes` ([`SceneSizes`]) instead of
+    /// upstream's fixed ones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_encoding_coarse_sized(
+        &mut self,
+        encoding: &Encoding,
+        resolver: &mut Resolver,
+        shaders: &FullShaders,
+        persistent_image_atlas: &mut Option<ImageProxy>,
+        params: &RenderParams,
+        robust: bool,
+        sizes: Option<&SceneSizes>,
     ) -> Recording {
         use vello_encoding::RenderConfig;
         let mut recording = Recording::default();
@@ -206,8 +323,11 @@ impl Render {
         for image in images.images {
             recording.write_image(image_atlas, image.1, image.2, image.0.clone());
         }
-        let cpu_config =
+        let mut cpu_config =
             RenderConfig::new(&layout, params.width, params.height, &params.base_color);
+        if let Some(sizes) = sizes {
+            sizes.apply(&mut cpu_config, layout.bin_data_start);
+        }
         // HACK: The coarse workgroup counts is the number of active bins.
         if (cpu_config.workgroup_counts.coarse.0
             * cpu_config.workgroup_counts.coarse.1
@@ -630,6 +750,21 @@ impl Render {
         // TODO: make mask buf persistent
         if let Some(mask_buf) = self.mask_buf.take() {
             recording.free_resource(mask_buf);
+        }
+    }
+
+    /// [fork] Frees what [`Self::record_fine`] would have used, for a coarse pass that ran out of room and is run
+    /// again with larger buffers instead.
+    pub fn discard_fine(&mut self, recording: &mut Recording) {
+        self.fine_wg_count = None;
+        if let Some(fine) = self.fine_resources.take() {
+            recording.free_resource(fine.config_buf);
+            recording.free_resource(fine.tile_buf);
+            recording.free_resource(fine.segments_buf);
+            recording.free_resource(fine.ptcl_buf);
+            recording.free_resource(fine.gradient_image);
+            recording.free_resource(fine.info_bin_data_buf);
+            recording.free_resource(fine.blend_spill_buf);
         }
     }
 

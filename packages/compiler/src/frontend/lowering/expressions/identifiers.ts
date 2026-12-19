@@ -3,7 +3,7 @@
 import { isJsIteratorGlobal, iteratorConstructorExpr } from "../iterator-prototype.js";
 import { globalMemberValue, tsUntypedGlobalValue } from "../global-values.js";
 import {
-  NODE_GLOBALS_WITHOUT_NATIVE,
+  isNodeGlobalWithoutNative,
   hostGlobalCallTarget,
   hostGlobalNameOfIdentifier,
   hostGlobalNewTarget,
@@ -1357,6 +1357,11 @@ export function lowerIdentifierExpr(lowerer: Lowerer, expr: ts.Identifier, loc: 
   // (Native untyped code: the module's own object, its exports or its namespace, as below.)
   {
     const bound = builtinModuleBinding(lowerer, expr);
+    // `import process from "node:process"` on a native page program (an Electron app's main process): the default
+    // export is THE process, which there is the host's object (`process` lowers to it), not an object of the module's
+    // functions. That object had no `once`, and when-exit's `process.once("exit", ...)` killed the app at start.
+    if (bound?.module === "process" && bound.form === "exports" && browserTarget() && llvmLaneTarget())
+      return { kind: "jsOp", op: "globalGet", name: "process", args: [], type: JSVAL, loc };
     const object = bound && builtinNamespaceValue(lowerer, bound.module, bound.form, loc);
     if (object) return object;
   }
@@ -2128,7 +2133,7 @@ export function lowerIdentifierExpr(lowerer: Lowerer, expr: ts.Identifier, loc: 
     );
     if (importedMember !== null)
       return unloweredModuleMemberValue(lowerer, importedMember, expr, loc, true);
-    if (NODE_GLOBALS_WITHOUT_NATIVE.has(expr.text)) lowerer.hostGlobalFence(expr.text, expr);
+    if (isNodeGlobalWithoutNative(expr.text)) lowerer.hostGlobalFence(expr.text, expr);
     return {
       kind: "libCall",
       fn: "global.bindingRead",

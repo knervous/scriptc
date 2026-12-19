@@ -78,6 +78,9 @@ interface PkgJson {
   types?: string;
   typings?: string;
   main?: string;
+  /** The bundler's ES module entry: on the browser target an opted-in package with no "exports" resolves it ahead of
+   * "main" (npmStaticTransformPkgJson). */
+  module?: string;
   imports?: unknown;
   exports?: unknown;
   /** The workspace ROOT's member declaration: an array of directory globs
@@ -107,6 +110,11 @@ function pkgJsonFromFields(fields: Record<string, unknown>): PkgJson {
   if (typings !== undefined) pkg.typings = typings;
   const main = packageJsonString(fields, "main");
   if (main !== undefined) pkg.main = main;
+  // Kept for the opted-in transform's browser rule (a page's bundler resolves "module" ahead of "main"). Dropped here,
+  // the compiler's resolver answered @dnd-kit's CommonJS build where the tsgo host answered its ES module build, and
+  // the native Electron app's drag and drop lost its classes (a CommonJS subclass of a getter-table export).
+  const moduleEntry = packageJsonString(fields, "module");
+  if (moduleEntry !== undefined) pkg.module = moduleEntry;
   if (fields["imports"] !== undefined) pkg.imports = fields["imports"];
   if (fields["exports"] !== undefined) pkg.exports = fields["exports"];
   if (fields["workspaces"] !== undefined) pkg.workspaces = fields["workspaces"];

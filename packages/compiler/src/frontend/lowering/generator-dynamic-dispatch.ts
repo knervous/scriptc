@@ -231,7 +231,10 @@ export class GeneratorDynamicDispatch {
             expr.kind === "dynKeyGet" &&
             expr.key.kind === "strLit" &&
             (GENERATOR_STEP_METHODS.has(expr.key.value) ||
-              (HELPER_METHODS.has(expr.key.value) && this.generators.size > 0))
+              // Not on the WasmGC emitter, which has no runtime iterator helpers
+              // (dyn.iteratorHelperMethod): a helper read there stays the
+              // ordinary dynamic read, as before upstream's helpers.
+              (HELPER_METHODS.has(expr.key.value) && this.generators.size > 0 && !wasmGcEmitterTarget()))
           ) {
             const method = expr.key.value;
             if (!this.properties.has(`${method}${expr.optional === true ? "?" : ""}`)) changed = true;
@@ -248,7 +251,8 @@ export class GeneratorDynamicDispatch {
           if (
             expr.kind === "dynKeyGet" &&
             expr.key.kind === "strLit" &&
-            HELPER_METHODS.has(expr.key.value)
+            HELPER_METHODS.has(expr.key.value) &&
+            !wasmGcEmitterTarget()
           )
             deferred = true;
           if (expr.kind !== "dynInvoke" || !GENERATOR_STEP_METHODS.has(expr.method)) return expr;
