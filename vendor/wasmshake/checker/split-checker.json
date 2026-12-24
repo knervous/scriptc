@@ -1,0 +1,14 @@
+{
+  "sha256": "3a82a626f80b0094e32465c421a128e3d097829f7a8fd8c7432bd394d18ea856",
+  "bytes": 366075,
+  "sources": "f7d707434ff3275a781b8f3d65f728b1e8bfebf7470b61146b3bb344542a5201",
+  "odin": "dev-2026-12:709b1cf",
+  "flags": [
+    "-target:freestanding_wasm32",
+    "-no-entry-point",
+    "-o:size",
+    "-vet",
+    "-source-code-locations:none",
+    "-extra-linker-flags:-z stack-size=8388608 --stack-first --strip-all"
+  ]
+}

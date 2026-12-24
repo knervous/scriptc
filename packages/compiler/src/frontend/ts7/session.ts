@@ -92,21 +92,27 @@ function project71(data: Ts71ProjectData): Ts7ReportedProjectData {
  * syntax tree also depends on parse options (jsx, target, module, implied
  * node format), and a change to them re-parses files the change record does
  * not list, so those trees must not carry forward. Options are compared
- * whole; any change costs one snapshot of retention for that project. */
+ * whole but for `lib`, which names files of the program and takes no part in
+ * parsing one: any other change costs one snapshot of retention for that
+ * project. */
 function reparsedProjects(
   previous: Ts7SessionSnapshot,
   next: Ts7SessionSnapshot,
 ): ReadonlySet<string> {
   const before = new Map<string, string>();
   for (const project of previous.projectData)
-    before.set(project.id, JSON.stringify(project.compilerOptions));
+    before.set(project.id, parsingOptions(project));
   const reparsed = new Set<string>();
   for (const project of next.projectData) {
     const options = before.get(project.id);
-    if (options !== undefined && options !== JSON.stringify(project.compilerOptions))
+    if (options !== undefined && options !== parsingOptions(project))
       reparsed.add(project.id);
   }
   return reparsed;
+}
+
+function parsingOptions(project: Ts7ReportedProjectData): string {
+  return JSON.stringify({ ...project.compilerOptions, lib: undefined });
 }
 
 export interface Ts7FileChanges {
@@ -539,6 +545,13 @@ export class Ts7SessionProgram {
     ) ?? [])
       result.push(ts7Diagnostic(data));
     return result;
+  }
+  /** The semantic diagnostics of `files` alone, file by file in the order of `files`, or null from a TypeScript 7.0
+   * server, whose request takes one file. */
+  semanticDiagnosticDataOfFiles(files: readonly string[]): Ts7DiagnosticData[] | null {
+    if (files.length === 0 || !this.session.usesTs71Protocol()) return null;
+    const query = diagnosticContextOff({ ...this.query(), files: [...files] });
+    return this.session.request<Ts7DiagnosticData[] | null>("getSemanticDiagnostics", query) ?? [];
   }
   /** The diagnostics of `method` for `file`, or for the whole program, as
    * the server sends them. */

@@ -169,6 +169,19 @@ function markerOfHeritage(checker: ts.TypeChecker, node: HeritageElement): Marke
   return null;
 }
 
+/** The identifier markerOf and markerOfHeritage resolve for `node`, or null when they resolve none. */
+function nameAsked(node: ts.Node): ts.Identifier | null {
+  if (ts.isTypeReferenceNode(node)) {
+    const name = node.typeName;
+    if (ts.isIdentifier(name)) return name;
+    return ts.isQualifiedName(name) && ts.isIdentifier(name.left) ? name.left : null;
+  }
+  if (!isHeritageElement(node)) return null;
+  const e = (node as HeritageElement as ts.ExpressionWithTypeArguments).expression;
+  if (ts.isIdentifier(e)) return e;
+  return ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && ts.isIdentifier(e.name) ? e.expression : null;
+}
+
 /** The marker a type reference names, when it names one. */
 function markerTypeOf(checker: ts.TypeChecker, ref: ts.TypeReferenceNode): ContractMarker | null {
   const resolution = markerOf(checker, ref);
@@ -481,6 +494,18 @@ export function collectContractAnnotations(
     ts.SyntaxKind.ExpressionWithTypeArguments,
   ]);
   const interesting = contractFiles(checker, files);
+  // The name each reference starts with, asked for together: markerNamed looks up every one.
+  const names: ts.Node[] = [];
+  for (const sf of interesting)
+    ts.walkPreorder(
+      sf,
+      (node) => {
+        const name = nameAsked(node);
+        if (name !== null) names.push(name);
+      },
+      kinds,
+    );
+  checker.prefetchSymbolsAtExact(names);
   for (const sf of files) {
     if (!interesting.has(sf)) continue;
     ts.walkPreorder(

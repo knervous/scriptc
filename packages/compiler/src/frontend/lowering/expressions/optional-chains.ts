@@ -16,7 +16,7 @@ import { DYN, JSVAL, STRING, UNDEFINED_T, VOID, isUnitType, typeEquals, NULL_T }
 import type { IrExpr, IrStmt, SrcLoc, IrType } from "../../../ir/ir.js";
 import { transformExpr } from "../../../ir/traverse.js";
 import { isJsSourceFile, isNodeEsmFile, locOf } from "../../program.js";
-import { browserTarget, nativeDyn, wasmGcEmitterTarget } from "../../browser-target.js";
+import { browserTarget, nativeDyn, wasmGcEmitterTarget, wasmGcLaneTarget } from "../../browser-target.js";
 import { lowerAbsenceProbe } from "../lower-exprs.js";
 import type { Lowerer } from "../lowerer.js";
 import { tryLowerExpression } from "./try-lower-expression.js";
@@ -382,10 +382,10 @@ export function lowerOptionalChain(
   expr: ts.CallExpression | ts.PropertyAccessExpression | ts.ElementAccessExpression,
 ): IrExpr {
   // `x.f?.()`: the call passes `x` as its receiver, as `x.f()` does.
-  // Not on the WasmGC emitter (the fork's rule: an optional call takes no receiver box). Boxing `this.forward?.(p)`
+  // Not in WasmGC and page programs (the fork's rule: an optional call takes no receiver box). Boxing `this.forward?.(p)`
   // made every instance of an app's event-channel class a dynamic receiver, an arm in every untyped dispatch: a function
   // passed V8's Liftoff budget and its compile time doubled.
-  if (ts.isCallExpression(expr) && expr.questionDotToken && !optionalCallReceivers.has(expr) && !wasmGcEmitterTarget()) {
+  if (ts.isCallExpression(expr) && expr.questionDotToken && !optionalCallReceivers.has(expr) && !wasmGcLaneTarget()) {
     const holder = memberCallHolder(lowerer, expr);
     if (holder !== null)
       return withMemberCallReceiver(lowerer, expr, holder, (receiver) => {

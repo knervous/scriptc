@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { compile, deserializeModule } from "../index.js";
-import { provenInBounds, versionTypedArrayBounds } from "./typed-array-bounds.js";
+import { cloneWithBounds, provenInBounds, versionTypedArrayBounds } from "./typed-array-bounds.js";
+import { versionIntegerLimitLoops } from "./integer-limit-loops-wasmgc.js";
 import type { IrExpr, IrFunction, IrModule, IrStmt } from "./ir.js";
 import { everyStmtList } from "./traverse.js";
 
@@ -73,4 +74,32 @@ test("a never-assigned number parameter the index math needs as an integer is te
   expect(text).toContain('"op":"|"');
   expect(text).toContain('"localId":"band.0"');
   expect(text).not.toContain('"localId":"x.0"');
+});
+
+test("no guard asks for more than an array can have, nor for elements the program itself asks about first", async () => {
+  const lowered = await lower(`
+    function fill(out: Float32Array, count: number): void { for (let i = 0; i < count; i++) { out[i] = i; out[i] = out[i]! + out[i]!; } }
+    function into(out: Float32Array, x: number): void { out[0] = x; out[1] = x + 1; if (out.length > 2) out[2] = x + 2; if (out.length > 3) out[3] = x + 3; }
+    function four(out: Float32Array, x: number): void { out[0] = x; out[1] = x + 1; out[2] = x + 2; out[3] = x + 3; if (out.length > 2) out[2] = 9; }
+    const o = new Float32Array(3); fill(o, 3); into(o, 1); four(o, 2);
+    console.log(o.join());
+  `);
+  // A loop's limit is only known below 2^30: its counter is no bound a guard can ask for.
+  const before = versionIntegerLimitLoops(lowered, true), mod = versionTypedArrayBounds(before);
+  expect(fn(mod, "fill")).toBe(fn(before, "fill"));
+  // Two elements ask for themselves; the others stand behind the program's own test of the length.
+  expect(fn(mod, "into")).toBe(fn(before, "into"));
+  // An access behind such a test is proven where the others already ask for it.
+  expect(proven(fn(mod, "four"))).toBe(5);
+});
+
+test("a copied body keeps what the versions proved", async () => {
+  const mod = versionTypedArrayBounds(await lower(`
+    function sum4(m: Float32Array, k: number): number { return m[k]! + m[k + 1]! + m[k + 2]! + m[k + 3]!; }
+    console.log(sum4(new Float32Array(8), 1));
+  `));
+  const f = fn(mod, "sum4"), copy = { ...f, body: cloneWithBounds(f.body) };
+  expect(copy.body).toEqual(f.body);
+  expect(nodes(copy).some((n) => nodes(f).includes(n))).toBe(false);
+  expect(proven(copy)).toBe(proven(f));
 });

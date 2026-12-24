@@ -34,12 +34,15 @@
  * no more other uses than int uses, and an int definition (a parameter with
  * two int uses needs none). */
 import type { IrExpr, IrFunction } from "../../ir/ir.js";
+import { arithmeticNode } from "./num-shadow.js";
 
 export interface IntShadowHooks {
   /** Whether a definition value can come out as an int32 without boxing. */
   intValue(e: IrExpr, shadowed: (id: string) => boolean): boolean;
   /** Whether a call writes its second argument to an i32 struct field (or another int sink). */
   intSink(call: IrExpr & { kind: "call" }): boolean;
+  /** Number shadows (num-shadow.ts) are on: they take the accumulators of values nothing proves an int (below). */
+  numberShadows: boolean;
 }
 
 export interface IntShadow { param: boolean }
@@ -63,6 +66,7 @@ export function computeIntShadows(f: IrFunction, hooks: IntShadowHooks): Map<str
   const intRefs = new Set<IrExpr>();
   const copies: { from: string; to: string; ref: IrExpr }[] = [];
   const isRef = (e: IrExpr | undefined): e is IrExpr & { kind: "varRef" } => e?.kind === "varRef" && candidates.has(e.localId);
+  const bitwise = new Set<string>();
 
   const visit = (n: unknown): void => {
     if (!n || typeof n !== "object") return;
@@ -77,7 +81,7 @@ export function computeIntShadows(f: IrFunction, hooks: IntShadowHooks): Map<str
     if (typeof o.catchLocalId === "string") excluded.add(o.catchLocalId);
     // Int-consuming positions.
     const e = o as unknown as IrExpr;
-    if (e.kind === "libCall" && e.fn === "dyn.bitwise") { for (const a of e.args.slice(0, 2)) if (isRef(a)) intRefs.add(a); }
+    if (e.kind === "libCall" && e.fn === "dyn.bitwise") { for (const a of e.args.slice(0, 2)) if (isRef(a)) { intRefs.add(a); bitwise.add(a.localId); } }
     else if (e.kind === "dynScalarEq" && !e.identity) {
       if (isRef(e.left) && (isNumberConst(e.right) || isRef(e.right) || hooks.intValue(e.right, () => false))) intRefs.add(e.left);
       if (isRef(e.right) && (isNumberConst(e.left) || isRef(e.left) || hooks.intValue(e.left, () => false))) intRefs.add(e.right);
@@ -115,20 +119,29 @@ export function computeIntShadows(f: IrFunction, hooks: IntShadowHooks): Map<str
   // Optimistic start (every candidate shadowed), so chains of copies (a
   // switch's hidden discriminant copied from a local) survive; the shadows
   // are exact for any set, the rounds only pick where they pay.
+  // (Both lists by local: a class-arm dispatcher has thousands of candidates.)
+  const copiesFrom = new Map<string, { to: string }[]>(), valuesOf = new Map<string, IrExpr[]>();
+  const add = <T,>(lists: Map<string, T[]>, id: string, item: T): void => { const list = lists.get(id); if (list) list.push(item); else lists.set(id, [item]); };
+  for (const c of copies) add(copiesFrom, c.from, c);
+  for (const d of defs) add(valuesOf, d.id, d.value);
   let shadowed = new Set(candidates);
   for (let round = 0; round < 8; round++) {
     const next = new Set<string>();
     for (const id of candidates) {
       let ints = intUses.get(id) ?? 0, others = dynUses.get(id) ?? 0;
-      for (const c of copies) if (c.from === id) { if (shadowed.has(c.to)) ints++; else others++; }
+      for (const c of copiesFrom.get(id) ?? []) if (shadowed.has(c.to)) ints++; else others++;
       if (!ints || others > ints) continue;
-      const intDef = defs.some(d => d.id === id && hooks.intValue(d.value, x => shadowed.has(x)));
+      const intDef = (valuesOf.get(id) ?? []).some(value => hooks.intValue(value, x => shadowed.has(x)));
       if (intDef || params.has(id) && ints >= 2) next.add(id);
     }
     const same = next.size === shadowed.size && [...next].every(x => shadowed.has(x));
     shadowed = next;
     if (same) break;
   }
-  for (const id of shadowed) out.set(id, { param: params.has(id) });
+  // `let s = 0; for (const x of a) s += x`: the first sum ends the int shadow (nothing says `x` is an int), and every step
+  // after it boxes. The number shadow holds such a local all along, unless bitwise operators read it as an int.
+  const accumulates = (id: string): boolean => defs.some((d) => d.id === id && arithmeticNode(d.value) &&
+    d.value.args.slice(0, 2).some((a) => a.kind === "varRef" && a.localId === id) && !hooks.intValue(d.value, (x) => shadowed.has(x)));
+  for (const id of shadowed) if (!(hooks.numberShadows && !params.has(id) && !bitwise.has(id) && accumulates(id))) out.set(id, { param: params.has(id) });
   return out;
 }

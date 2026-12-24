@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
@@ -105,6 +105,34 @@ test("program-root discovery does not fetch types for unrelated string calls", (
     expect(checkPreflight(load)).toEqual([]);
   } finally {
     types.mockRestore();
+    load.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file the project's own types take out of the program does not bring the Temporal library", () => {
+  // A linked workspace package is read as the program's own JavaScript until the project's type root answers for it.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "scriptc-temporal-remap-")));
+  const write = (name: string, text: string): string => {
+    const file = join(dir, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  write("package.json", '{ "name": "app", "type": "module" }');
+  write("tsconfig.json", JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", typeRoots: ["./types"], types: [] } }));
+  write("packages/clock/package.json", '{ "name": "clock", "version": "1.0.0", "type": "module", "main": "index.js" }');
+  write("packages/clock/index.js", 'export const now = () => typeof Temporal === "undefined" ? 1 : 2;\n');
+  write("types/clock/index.d.ts", "export declare function now(): number;\n");
+  mkdirSync(join(dir, "node_modules"));
+  symlinkSync(join(dir, "packages/clock"), join(dir, "node_modules/clock"), "junction");
+  const load = loadProgram(write("main.ts", 'import { now } from "clock";\nconsole.log(now());\n'));
+  try {
+    const files = load.program.getSourceFileNames();
+    expect(files.some((name) => name.endsWith("types/clock/index.d.ts"))).toBe(true);
+    expect(files.some((name) => name.endsWith("packages/clock/index.js"))).toBe(false);
+    expect(files.filter((name) => name.endsWith("lib.esnext.temporal.d.ts"))).toEqual([]);
+  } finally {
     load.dispose();
     rmSync(dir, { recursive: true, force: true });
   }

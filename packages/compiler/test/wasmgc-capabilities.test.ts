@@ -81,7 +81,7 @@ test("strict capabilities refuse the string fallback an engine without string su
   expect(auto.capabilities.fallbacks).toEqual(["strings:constants", "strings:polyfill"]);
 });
 
-test("byte views: a fixed memory needs no resizable buffers, and auto builds it as the compat variant", async () => {
+test("byte views: a fixed memory needs no resizable buffers; a browser module has it by default, and as the compat variant of views=resizable", async () => {
   (globalThis as { sink?: unknown }).sink = (u8: Uint8Array) => `len=${u8.length} first=${u8[0]}`;
   const proto = WebAssembly.Memory.prototype as { toResizableBuffer?: unknown };
   const saved = Object.getOwnPropertyDescriptor(proto, "toResizableBuffer");
@@ -89,7 +89,13 @@ test("byte views: a fixed memory needs no resizable buffers, and auto builds it 
   delete proto.toResizableBuffer;
   detectCapabilities(true);
   try {
-    const wasm = await build("views", VIEWS, { browser: true, capabilities: "auto", targets: "chrome>=137,node>=24.15" });
+    // A build that leaves its views open gets one module, with fixed memory (pageViewsMode): it needs no compat variant.
+    const open = await build("views-open", VIEWS, { browser: true, capabilities: "auto", targets: "chrome>=137,node>=24.15" });
+    expect(existsSync(`${open}.variants.json`)).toBe(false);
+    expect(requiredCapabilities(new Uint8Array(readFileSync(open)))?.key).toBe("wgc-cap/1;eh=exnref;views=fixed:256;relaxed=0;threads=off");
+    expect((await run(new Uint8Array(readFileSync(open)))).out).toBe("len=4 first=42 4");
+    // One that asks for resizable views keeps them, and auto adds the fixed memory for the targets without them.
+    const wasm = await build("views", VIEWS, { browser: true, capabilities: "auto,views=resizable", targets: "chrome>=137,node>=24.15" });
     const set = JSON.parse(readFileSync(`${wasm}.variants.json`, "utf8"));
     expect(set.variants.map((v: { key: string }) => v.key)).toEqual([
       "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=off", "wgc-cap/1;eh=exnref;views=fixed:256;relaxed=0;threads=off"]);

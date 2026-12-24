@@ -1,5 +1,3 @@
-// @known-defect(native-any): a list read from a member of two record types is copied into a list of both, so a splice of it never reaches the list the records hold
-// @known-defect-expect: stdout: true 2 a
 // @native-any-only: the production recipe's lane
 interface Detachable { gone?: boolean; owner?: Detachable[]; onEmpty?: () => void }
 interface Shape { name: string; gone?: boolean; owner?: Shape[]; size: number }

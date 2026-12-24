@@ -97,6 +97,46 @@ try {
   check(hosted.status === 0 && hosted.stdout === "scaled 10 20 30\nlater 21\n" && hosted.stderr === "",
     `host: module through scriptw/host: build ${hostedBuild.ms} ms`, { stdout: hosted.stdout, stderr: hosted.stderr, status: hosted.status });
 
+  // Threads through the loader: the one-file `scriptw/host` starts the worker bundled beside it, `scriptw/host.modules` its own.
+  copyDir(path.join(here, "threaded"));
+  const threadedBuild = scriptw(["build", "sum.ts", "--capabilities", "threads=shared", "-o", "sum.wasm"]);
+  for (const entry of ["scriptw/host", "scriptw/host.modules"]) {
+    const threaded = threadedBuild.status === 0 ? sh(process.execPath, ["threads.mjs", entry]) : threadedBuild;
+    check(threaded.status === 0 && threaded.stdout === "2 249500 250000 499500\n" && threaded.stderr === "",
+      `threads=shared on two workers through ${entry}`, { stdout: threaded.stdout, stderr: threaded.stderr, status: threaded.status });
+  }
+
+  // The one-file loader keeps its names: an engine quotes the loader's source in some errors, so both entries give a
+  // program the same text.
+  copyDir(path.join(here, "errors"));
+  const calleeBuild = scriptw(["build", "callee.ts", "--browser", "-o", "callee.wasm"]);
+  const [oneFile, modules] = ["scriptw/host", "scriptw/host.modules"].map((entry) => calleeBuild.status === 0 ? sh(process.execPath, ["run.mjs", entry, "callee.wasm"]) : calleeBuild);
+  check(oneFile.status === 0 && oneFile.stdout.includes("is not a function") && oneFile.stdout === modules.stdout,
+    "an error's text is the same through scriptw/host and scriptw/host.modules", { oneFile: oneFile.stdout + oneFile.stderr, modules: modules.stdout + modules.stderr });
+
+  // --split: record a run, split by it, and run the parts, the ones the recording missed on the spot.
+  copyDir(path.join(here, "split"));
+  const splitBuild = (file, ...flags) => scriptw(["build", "steps.ts", "--browser", "--release", "-o", file, ...flags]);
+  const wholeSteps = splitBuild("steps.wasm"), recordSteps = splitBuild("steps.record.wasm", "--split", "record");
+  const recorded = recordSteps.status === 0 ? sh(process.execPath, ["run-split.mjs", "record"]) : recordSteps;
+  const splitSteps = recorded.status === 0 ? splitBuild("steps.split.wasm", "--split", "steps.json") : recorded;
+  const steps = splitSteps.status === 0 ? sh(process.execPath, ["run-split.mjs", "run"]) : splitSteps;
+  check(wholeSteps.status === 0 && steps.status === 0 && steps.stdout === "first 3\nthen A-B-C\nparts read 1\n" && fs.statSync(path.join(dir, "steps.split.wasm")).size < fs.statSync(path.join(dir, "steps.wasm")).size,
+    `--split record, then by the recording: ${splitSteps.ms} ms`, { stdout: steps.stdout, stderr: steps.stderr, status: steps.status });
+  // --prove-split: the same files, proven; prove-split over them; and a changed file refused by both.
+  const provenBuild = recorded.status === 0 ? splitBuild("steps.proven.wasm", "--split", "steps.json", "--prove-split") : recorded;
+  // (a part's name ends in a hash of its bytes)
+  const partOf = (stem) => fs.readdirSync(dir).filter((f) => f.startsWith(`${stem}.cold.`)).map((f) => f.slice(stem.length)).join();
+  const same = provenBuild.status === 0 && partOf("steps.proven") !== "" && partOf("steps.proven") === partOf("steps.split");
+  check(same && /proven equal to the module built whole: \d+ functions the same/.test(provenBuild.stderr), `--prove-split: ${provenBuild.ms} ms`, provenBuild.stderr);
+  const proven = scriptw(["prove-split", "steps.wasm", "steps.split.wasm"]), other = scriptw(["prove-split", "steps.record.wasm", "steps.split.wasm"]), notSplit = scriptw(["prove-split", "steps.wasm", "steps.wasm"]);
+  check(proven.status === 0 && /^proven: steps\.split\.wasm with its parts is steps\.wasm \(\d+ functions the same/.test(proven.stdout) && other.status === 1 && /^not proven: /.test(other.stdout)
+    && notSplit.status === 1 && /not the first module of a split build/.test(notSplit.stdout), `prove-split: ${proven.ms} ms`, { proven: proven.stdout + proven.stderr, other: other.stdout + other.stderr, notSplit: notSplit.stdout + notSplit.stderr });
+  const noSplit = splitBuild("steps.none.wasm", "--prove-split");
+  check(noSplit.status === 2 && /--prove-split applies to a build with --split <recording\.json>/.test(noSplit.stderr), "--prove-split alone is refused", noSplit.stderr);
+  const noRecording = splitBuild("steps.none.wasm", "--split", "absent.json");
+  check(noRecording.status === 2 && /absent\.json does not exist \(make it with --split record\)/.test(noRecording.stderr), "--split refuses a recording that is not there", noRecording.stderr);
+
   // --compile-packages: an installed CommonJS package compiled into a page program instead of loaded as npm JavaScript.
   copyDir(path.join(here, "compiled-package"));
   const packed = npm(["pack", "--silent", "--pack-destination", dir, path.join(here, "compiled-package", "smoke-cjs")]);

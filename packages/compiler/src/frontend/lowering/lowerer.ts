@@ -1,4 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
+import { LIST_READ_BACK } from "./width-lift.js";
 import { memberCallReceivers, type MemberCallReceivers } from "./member-call-receivers.js";
 import { writeFileSync } from "node:fs";
 import { unshareAcrossFunctions } from "../../ir/unshare.js";
@@ -610,6 +611,7 @@ import {
   declaresWebAssemblyNamespace,
   holdsPrimitiveConstructors,
   noteScopeSensitiveMapping,
+  RecentMappings,
   type SymbolProvenance,
   withNullArm as withNullArmCanonical,
   widenPublicParamRecord,
@@ -5047,7 +5049,7 @@ export class Lowerer {
    * completion parameter declared with an any-typed `data` is pinned here
    * too while the callback lowers (pinAnyDataCompletion). */
   readonly stageSourceTypes = new Map<ts.Symbol, IrType>();
-  /** Set when a match result lowers to execGroups/matchGroups, the inputs
+  /** Set when a match result lowers to execGroups/matchSpans, the inputs
    * of regex span folding. */
   regexGroupResults = false;
 
@@ -7006,6 +7008,8 @@ export class Lowerer {
    * Threaded into every mapType call; its `shapes` array becomes
    * IrModule.records. */
   readonly shapes = new ShapeRegistry();
+  /** "<class>.<field>" for each string field a class declares as a union of string literals (noteClosedStringField). */
+  readonly closedClassFields = new Set<string>();
   /** Union interner: canonical (typeKey-sorted) arm list → unionId.
    * Threaded into every mapType call; its `unions` array becomes
    * IrModule.unions. An arm's index in the canonical list is its runtime
@@ -7039,6 +7043,22 @@ export class Lowerer {
    * public so contexts built from this Lowerer (webassembly.ts's hand-made
    * ctx, property-access.ts passing the Lowerer itself) verify too. */
   readonly verifySymbolProvenance: ((sym: ts.Symbol, answer: SymbolProvenance) => void) | undefined;
+  /** Type answers for one burst of questions about an expression (RecentMappings). What a mapping under typeCtx reads of
+   * this lowerer that lowering changes is listed here, collections by their size; unit recording keeps every mapping. */
+  readonly recentMappings = new RecentMappings(
+    () => this.typeCtx,
+    () => [
+      this.typeParamBindings, this.typeParamTsBindings, this.pinnedTypeParams.length, this.instanceResultClass, this.mixinTypeContext,
+      this.erasingDepth, this.localClassInstantiations, this.localClassInstantiations.length, this.localClassValueTypes.size,
+      this.localClassInstanceTypes.size, this.collectingExprClasses.size, this.collecting, this.classes.size, this.classBySymbol.size,
+      this.genericClassByDecl.size, this.genericDemandOwner, this.degradedTypes.size, this.partialHits.at(-1), this.partialHits.at(-1)?.size,
+      this.partialDegradedTypesMapped, this.interfaceArms, this.armsBuilding.size, this.armsUnionBase.size, this.gainedLayouts.size,
+      this.runtimeOptionalBindingTypes.size, this.jsWidenedReturnDecls.size, this.enumObjects.size, this.neverRunClassFiles.size,
+      this.shapes.declaredOrderRank(), this.shapes.shapes.length, this.unions.unions.length, this.constructorTouches, this.diagSink,
+      this.diagSink?.length, this.diags.length, this.runtimeFences.length, this.onEdge, this.speculativeEdges, this.headerContext,
+      this.shapes.journaling ? {} : null,
+    ],
+  );
   /** The one mapType context: registries + hooks, assembled in the
    * constructor (typeParamResolver reads the CURRENT instantiation bindings
    * through `this`, so the same ctx serves generic bodies too). */
@@ -7137,12 +7157,15 @@ export class Lowerer {
   /** A JavaScript source constructs an ArrayBuffer with a maxByteLength,
    * or reads a member that resizes, grows or detaches a buffer
    * (buffers.ts, t262-dc §2.4). Sets IrModule.bytesHeadersMutable and arms
-   * the scr_js_buffers views registry in %main. Never on the WasmGC
-   * emitter, which has no views registry (arrayBuffer.armMutable,
-   * bytes.requireLive): its buffers keep the fork's model there. */
+   * the scr_js_buffers views registry in %main. Never in WasmGC and page
+   * programs: the WasmGC emitter has no views registry (arrayBuffer.armMutable,
+   * bytes.requireLive), and a native page's postMessage copies a transferred
+   * buffer without detaching it, so one transfer list must not make every typed
+   * array of the program re-read its length and storage. Their buffers keep the
+   * fork's model (a resizable ArrayBuffer is refused). */
   private buffersMutableFact = false;
   get buffersMutable(): boolean {
-    return this.buffersMutableFact && !wasmGcEmitterTarget();
+    return this.buffersMutableFact && !wasmGcLaneTarget();
   }
   set buffersMutable(on: boolean) {
     this.buffersMutableFact = on;
@@ -9626,6 +9649,7 @@ export class Lowerer {
       // that was installed at spread time.
       typeMemoFor: () => this.currentTypeMemo(),
       typeMemoShared: this.sharedTypeMemo,
+      recentMappings: this.recentMappings,
       ...(this.generalNodeStreams ? { generalNodeStreams: true } : {}),
       ...(this.dynNodeStreams ? { dynNodeStreams: true } : {}),
       ...(this.untypedConstructors ? { untypedConstructors: true } : {}),
@@ -18929,10 +18953,11 @@ export class Lowerer {
     // A mutable-buffers program arms the views registry before any buffer
     // exists, so every buffer in it is detachable from the start.
     const buffersMutable = this.buffersMutable && installMutableBuffersArm(functions);
-    // Native units only: the WasmGC emitter's web streams, fetch bodies and
+    // Not in WasmGC and page programs: their web streams, fetch bodies and
     // compression streams are the page's own (no webstream.install or
-    // zlib.compressionStream there).
-    if (!wasmGcEmitterTarget()) {
+    // zlib.compressionStream there; a client that only asks `typeof
+    // DecompressionStream` linked zlib and brotli for it).
+    if (!wasmGcLaneTarget()) {
       this.timedPass("installFetchBodyWebStreams", () => installFetchBodyWebStreams(this, functions));
       this.timedPass("installCompressionStreamZlib", () =>
         installCompressionStreamZlib(this, functions),
@@ -19069,7 +19094,13 @@ export class Lowerer {
             records: artifacts.records,
             ...((): { closedStringFields?: string[] } => {
               const ids = new Set(artifacts.records.map((r) => r.id));
-              const closed = this.shapes.closedStringFields().filter((k) => ids.has(k.slice(0, k.indexOf("."))));
+              const classFields = artifacts.classes.flatMap((c) =>
+                c.fields.map((f) => `${c.name}.${f.name}`).filter((k) => this.closedClassFields.has(k)),
+              );
+              const closed = [
+                ...this.shapes.closedStringFields().filter((k) => ids.has(k.slice(0, k.indexOf(".")))),
+                ...classFields.sort().map((k) => `c:${k}`),
+              ];
               return closed.length ? { closedStringFields: closed } : {};
             })(),
             unions: artifacts.unions,
@@ -23307,7 +23338,8 @@ export class Lowerer {
   readonly typeParamTsResolver = (t: ts.Type): ts.Type | null => {
     if (!(t.flags & ts.TypeFlags.TypeParameter)) return null;
     noteScopeSensitiveMapping();
-    // The fork's rule on the WasmGC emitter: with no checker bindings
+    // The fork's rule for WasmGC and page programs (those that map without
+    // the walk memo, walkMemoOn): with no checker bindings
     // installed there is no context to consult. The answer (none) is the
     // same in every scope without them, and the type memos are kept per
     // binding scope. Counting it made every type that reaches a standard
@@ -23315,7 +23347,7 @@ export class Lowerer {
     // their own `T`) context-sensitive, so none of them memoized at any depth.
     // Only with no generic bindings of either kind: inside an instantiation the fork binds through typeParamBindings,
     // and an uncounted resolution there let one instantiation's answer serve another (a generic view factory<V, T>).
-    if (!this.typeParamTsBindings && this.typeParamBindings === null && wasmGcEmitterTarget()) return null;
+    if (!this.typeParamTsBindings && this.typeParamBindings === null && wasmGcLaneTarget()) return null;
     noteContextResolution();
     if (!this.typeParamTsBindings) return null;
     const sym: ts.Symbol | undefined = t.getSymbol();
@@ -24143,6 +24175,10 @@ export class Lowerer {
   }
 
   private coerceToExpectedPlanned(expr: IrExpr, expected: IrType, site?: IrType): IrExpr {
+    // `cond ? Promise.reject(e) : load()`: a promise that can only reject is one of any type. What it would settle with is
+    // never seen, so the rejection is made as the promise the slot takes.
+    if (expr.kind === "intrinsic" && expr.name === "promise.reject" && expected.kind === "promise" && !typeEquals(expr.type, expected))
+      return { ...expr, type: expected };
     if (expr.kind === "dynCheck") expr = this.checkedOnce(expr, expected);
     // A union of a class and its subclasses (or of several subclasses) into a slot of that base class: each arm upcasts.
     if (expr.type.kind === "union" && expected.kind === "object") {
@@ -25581,12 +25617,57 @@ export class Lowerer {
   /** experimentalTsUntyped: a `T[]` given where a `(T | null)[]` is expected is the same list, so what the other side
    * writes into it arrives (`lines.fill(result)`). A class instance, a record and null are all one pointer. */
   sameList(value: IrExpr, dst: IrType & { kind: "array" }): IrExpr | null {
-    return value.type.kind === "array" && this.isSameList(value.type, dst) ? { kind: "upcast", value, type: dst, loc: value.loc } : null;
+    if (value.type.kind !== "array" || !this.isSameList(value.type, dst)) return null;
+    this.elementsReadBack(value.type.elem, dst.elem, value.loc);
+    return { kind: "upcast", value, type: dst, loc: value.loc };
   }
   isSameList(src: IrType & { kind: "array" }, dst: IrType & { kind: "array" }): boolean {
+    if (this.sameElements(src.elem, dst.elem)) return true;
     if (!tsUntyped() || dst.elem.kind !== "union") return false;
     const { elem } = src, rest = (this.unions.get(dst.elem.unionId)?.arms ?? []).filter((arm) => !isUnitType(arm));
     return rest.length === 1 && typeEquals(rest[0]!, elem) && (elem.kind === "record" || elem.kind === "object" && this.classes.get(elem.className)?.def.runtime !== true && this.classes.has(elem.className));
+  }
+
+  /** `items: Item[]` handed over as `Base[]`, whose holder adds a record of the wider layout: what the narrower list then reads
+   * is that record as an Item, its missing numbers undefined, as `base as Item` reads it. One function per pair of layouts,
+   * which the backend calls by its name's prefix where an element read finds the wider layout (listGet), and whose answer
+   * takes the element's place in the list, so that every later read finds one and the same record. */
+  private elementsReadBack(from: IrType, to: IrType, loc: SrcLoc): void {
+    if (from.kind !== "record" || to.kind !== "union") return;
+    for (const arm of this.unions.get(to.unionId)?.arms ?? []) {
+      if (arm.kind !== "record" || arm.shapeId === from.shapeId) continue;
+      const key = `list.as:${arm.shapeId}:${from.shapeId}`;
+      if (this.valueHelpers.has(key)) continue;
+      const helper = this.recordWidthHelper(arm.shapeId, from.shapeId, loc, undefined, true);
+      if (!helper) continue;
+      const name = keyedHelperName(this, LIST_READ_BACK, key);
+      this.valueHelpers.set(key, name);
+      this.unreachedRoots = [...this.unreachedRoots, name];
+      this.liftedFns.push({ name, params: [{ localId: "a.0", name: "a", type: arm }], returnType: from, locals: [{ id: "a.0", name: "a", type: arm, mutable: true }],
+        body: [{ kind: "return", value: { kind: "call", callee: helper, args: [varRef("a.0", arm, loc)], type: from, loc }, loc }], loc });
+    }
+  }
+
+  /** Whether an element of one list is, as the pointer it is, an element of the other: records and program classes, given for
+   * a union that has them as arms or for a base class. The WasmGC backend stores such lists alike (GcTypes.listFamilies), so
+   * `keep(items)` with `items: Dog[]` and `keep(list: Animal[])` hands over the caller's own list. */
+  sameElements(from: IrType, to: IrType): boolean {
+    if (!wasmGcEmitterTarget() || !nativeDyn() || this.objectUnit || process.env["SCRIPTC_COPIED_LISTS"] === "1") return false;
+    const armsOf = (t: IrType): readonly IrType[] => t.kind === "union" ? this.unions.get(t.unionId)?.arms ?? [] : [t];
+    const pointer = (t: IrType): boolean => {
+      if (t.kind === "record") { const shape = this.shapes.get(t.shapeId); return shape !== undefined && !shape.tuple && !shape.indexValue; }
+      return t.kind === "object" && this.classes.has(t.className) && this.classes.get(t.className)?.def.runtime !== true;
+    };
+    const units = (arms: readonly IrType[]): string => arms.filter(isUnitType).map((arm) => arm.kind).sort().join();
+    const source = armsOf(from), target = armsOf(to), into = target.filter((arm) => !isUnitType(arm)), given = source.filter((arm) => !isUnitType(arm));
+    if (given.length === 0 || !into.every(pointer) || !given.every(pointer) || units(source) !== "" && units(source) !== units(target)) return false;
+    const below = (sub: IrType, base: IrType): boolean => {
+      if (typeEquals(sub, base)) return true;
+      if (sub.kind !== "object" || base.kind !== "object") return false;
+      for (let at = this.classes.get(sub.className)?.def.base; at; at = this.classes.get(at)?.def.base) if (at === base.className) return true;
+      return false;
+    };
+    return given.every((arm) => into.some((wide) => below(arm, wide)));
   }
 
   arrayWidthHelper(
@@ -27052,13 +27133,13 @@ export class Lowerer {
         ownArmSite = site;
         // In a slot the checker types as this record, an arm it still sees
         // that has no conversion is refused like that arm's plain flow. The
-        // fork's answer on the WasmGC emitter: a slot only a type assertion
+        // fork's answer in WasmGC and page programs: a slot only a type assertion
         // types (`(c ? a : b) as Std`) holds the program's claim, and the
         // checked extraction below holds the value to it (an arm the claim
         // excludes throws the catchable TypeError).
         if (
           this.slotTypedAs(node, expected) &&
-          !(wasmGcEmitterTarget() && assertionTypedSlot(node))
+          !(wasmGcLaneTarget() && assertionTypedSlot(node))
         )
           this.requireSeenArmsConvert(node, expr.type.unionId, site, expected);
         // A generic instance's binding that kept its arms: the extraction
@@ -32697,10 +32778,11 @@ export class Lowerer {
         this.pageViews.set(made, expr);
       return made;
     }
-    // The WasmGC emitter has none of upstream's native builtin objects
+    // WasmGC and page programs use none of upstream's native builtin objects
     // (WebAssembly, EventTarget, Blob, streams, ...): there the page's own
-    // constructors build them, and only the fork's four lowerings apply.
-    if (wasmGcEmitterTarget()) {
+    // constructors build them (a page dispatches its own Event, not the
+    // runtime's), and only the fork's four lowerings apply.
+    if (wasmGcLaneTarget()) {
       const builtin =
         lowerAbortControllerNew(this, expr) ??
         lowerFetchWebNew(this, expr) ??

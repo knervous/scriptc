@@ -45,8 +45,8 @@ const PROTOTYPE_NAMES = new Set<string>([Object.prototype, Array.prototype, Stri
   Boolean.prototype, Map.prototype, Set.prototype, Promise.prototype, RegExp.prototype, Date.prototype, Error.prototype,
   Object.getPrototypeOf(Uint8Array.prototype) as object, Symbol.prototype].flatMap((p) => Object.getOwnPropertyNames(p)));
 
-export function copyStableCaptures(mod: IrModule): IrModule {
-  const flow = new CaptureFlow(mod.functions);
+export function copyStableCaptures(mod: IrModule, facts?: CaptureFactsCache): IrModule {
+  const flow = new CaptureFlow(mod.functions, facts);
   let changed = false;
   const functions = mod.functions.map((fn) => {
     const next = flow.annotateCalls(fn.name, flow.rewrite(fn));
@@ -105,7 +105,9 @@ function closureLiteral(e: IrExpr | null): string | null {
   return e.kind === "dynFrom" && e.value.kind === "closure" ? e.value.fnName : null;
 }
 
-interface FunctionFacts {
+export interface FunctionFacts {
+  /** The closures the body creates, in order. */
+  created: { fnName: string; captures: string[] }[];
   locals: Map<string, IrLocal>;
   declarations: Map<string, Declaration>;
   /** Rebinding writes per binding: statement and expression assignments, increments, loop, catch and rethrow
@@ -126,9 +128,12 @@ interface FunctionFacts {
   params: Set<string>;
 }
 
+/** Each function's own facts, kept across the passes that build a CaptureFlow over mostly the same functions. */
+export type CaptureFactsCache = WeakMap<IrFunction, FunctionFacts>;
+
 /** Capture-flow facts over the whole module. Capture chains follow lexical nesting and cannot cycle; provisional
  * memo entries only bound work on malformed input. */
-class CaptureFlow {
+export class CaptureFlow {
   private readonly functions = new Map<string, IrFunction>();
   private readonly facts = new Map<string, FunctionFacts>();
   private readonly unchangedMemo = new Map<string, boolean>();
@@ -136,10 +141,13 @@ class CaptureFlow {
   private readonly sites = new Map<string, { owner: string; captures: string[] }[]>();
   private readonly statementIds = new Map<IrStmt, { reads: Map<string, number>; captures: Set<string> }>();
 
-  constructor(functions: readonly IrFunction[]) {
+  constructor(functions: readonly IrFunction[], private readonly cache?: CaptureFactsCache) {
     for (const fn of functions) this.functions.set(fn.name, fn);
-    // Creation sites are collected while scanning each body.
-    for (const fn of functions) this.factsOf(fn);
+    // Creation sites are collected from each body's facts.
+    for (const fn of functions) for (const c of this.factsOf(fn).created) {
+      const list = this.sites.get(c.fnName), site = { owner: fn.name, captures: c.captures };
+      if (list === undefined) this.sites.set(c.fnName, [site]); else list.push(site);
+    }
   }
 
   /** The bindings a statement reads (with counts) and captures, at any depth. */
@@ -168,7 +176,7 @@ class CaptureFlow {
   /** A TDZ binding no read can reach before its initialization: every environment created before the initializing
    * assignment is the direct value of an unshared local of this function whose every read follows that assignment,
    * and so is every read of the binding itself. Its carrier is then filled before any code can observe it. */
-  private orderedTdz(fn: IrFunction, id: string): boolean {
+  orderedTdz(fn: IrFunction, id: string): boolean {
     const facts = this.factsOf(fn);
     const init = facts.tdzInits.get(id);
     if (init === undefined || (facts.writes.get(id) ?? 0) !== 1) return false;
@@ -198,10 +206,11 @@ class CaptureFlow {
     return nodes === (facts.edges.get(id)?.length ?? 0) && !facts.classCaptured.has(id);
   }
 
-  private factsOf(fn: IrFunction): FunctionFacts {
-    const known = this.facts.get(fn.name);
-    if (known !== undefined) return known;
+  factsOf(fn: IrFunction): FunctionFacts {
+    const known = this.facts.get(fn.name) ?? this.cache?.get(fn);
+    if (known !== undefined) { this.facts.set(fn.name, known); return known; }
     const facts: FunctionFacts = {
+      created: [],
       locals: new Map(fn.locals.map((local) => [local.id, local])),
       declarations: new Map(), writes: new Map(), hoisted: new Map(), tdzInits: new Map(),
       classCaptured: new Set(), reads: new Map(), edges: new Map(), captureIndex: new Map(),
@@ -210,6 +219,7 @@ class CaptureFlow {
     };
     (fn.captures ?? []).forEach((c, index) => { if (!facts.captureIndex.has(c.localId)) facts.captureIndex.set(c.localId, index); });
     this.facts.set(fn.name, facts);
+    this.cache?.set(fn, facts);
     const capturesIn = (e: IrExpr): Set<string> => {
       const ids = new Set<string>();
       const visitExpr = (node: IrExpr): boolean => {
@@ -257,9 +267,7 @@ class CaptureFlow {
         case "varRef": facts.reads.set(e.localId, (facts.reads.get(e.localId) ?? 0) + 1); break;
         case "assignExpr": case "incDec": write(e.localId); break;
         case "closure": {
-          let list = this.sites.get(e.fnName);
-          if (list === undefined) this.sites.set(e.fnName, (list = []));
-          list.push({ owner: fn.name, captures: e.captures });
+          facts.created.push({ fnName: e.fnName, captures: e.captures });
           e.captures.forEach((source, index) => {
             let edges = facts.edges.get(source);
             if (edges === undefined) facts.edges.set(source, (edges = []));
@@ -302,7 +310,7 @@ class CaptureFlow {
 
   /** Nothing rebinds `id` in `fnName` (declarations aside, and `ownWrites` writes of its own body) or in any body
    * that shares its carrier through closure captures. */
-  private unchanged(fnName: string, id: string, ownWrites = 0): boolean {
+  unchanged(fnName: string, id: string, ownWrites = 0): boolean {
     const key = `${fnName}\0${id}\0${ownWrites}`;
     const known = this.unchangedMemo.get(key);
     if (known !== undefined) return known;
@@ -323,7 +331,7 @@ class CaptureFlow {
 
   /** A boxed binding of `fn` itself (not a capture) whose carrier is filled once, before any environment observes
    * it, and never written again. */
-  private stableOrigin(fn: IrFunction, id: string): boolean {
+  stableOrigin(fn: IrFunction, id: string): boolean {
     const facts = this.factsOf(fn);
     const local = facts.locals.get(id);
     if (local?.boxed !== true || skippedType(local)) return false;
@@ -337,7 +345,7 @@ class CaptureFlow {
   }
 
   /** A closure capture holding one value for the environment's life. */
-  private stableCapture(fnName: string, id: string): boolean {
+  stableCapture(fnName: string, id: string): boolean {
     const key = `${fnName}\0${id}`;
     const known = this.stableMemo.get(key);
     if (known !== undefined) return known;
@@ -360,6 +368,18 @@ class CaptureFlow {
       if (!this.stableOrigin(owner, source) && !this.stableCapture(site.owner, source)) return false;
     }
     return this.unchanged(fnName, id);
+  }
+
+  /** The places that create closure function `name`. */
+  creations(name: string): readonly { owner: string; captures: string[] }[] { return this.sites.get(name) ?? []; }
+
+  /** No closure (at any depth) that captures `id` of `fnName` writes it: while `fnName` waits in a call, `id` keeps its value. */
+  closuresLeave(fn: IrFunction, id: string): boolean {
+    const facts = this.factsOf(fn);
+    return !facts.classCaptured.has(id) && (facts.edges.get(id) ?? []).every((edge) => {
+      const capture = this.functions.get(edge.target)?.captures?.[edge.index];
+      return capture !== undefined && this.unchanged(edge.target, capture.localId);
+    });
   }
 
   /** The numeric constant every execution binds to `id`, if any. */

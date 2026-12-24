@@ -122,10 +122,11 @@
 import { spawn, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import module from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compilerProvenance, staleDist } from "../provenance.mjs";
-import { createChecker, line } from "./gate-check.mjs";
+import { compileThroughTool, createChecker, line } from "./gate-check.mjs";
 import { fixtureDirs, fixtureIndex, reportsDir } from "./fixture-dirs.mjs";
 import { rerunWithWasmFlags, wasmNodeArgs } from "./node-flags.mjs";
 
@@ -247,7 +248,8 @@ if (worker) {
   // A worker: compile serially against one shared tsgo server; report each
   // fixture as a JSON line for the coordinator.
   process.env.SCRIPTC_SHARE_TS7_HOST = "1";
-  const { compile } = await import("../../packages/compiler/dist/index.js");
+  module.enableCompileCache?.();
+  const compile = compileThroughTool((await import("../../packages/compiler/dist/index.js")).compile);
   // The worker's fixtures share batch programs BATCH_CHUNK at a time: a batch compile's frontend passes (diagnostics,
   // program-root discovery) scale with its whole program, so one program of every fixture costs far more than the
   // programs it saves (tests/wasmgc-browser/GATE-SPEED.md).

@@ -18,7 +18,7 @@ The ordinary workspace build does not rebuild packaged native artifacts. When ch
 The WasmGC lanes have their own gate, and it is the default check for every compiler change that can reach them:
 
 ```bash
-pnpm gate                              # quick: every browser fixture, engine, native and production lanes, dev builds
+pnpm gate                              # quick: every browser fixture, engine, native, production and native-sim lanes, dev builds
 pnpm gate --domain records,classes     # a slice while iterating: whole domains, --grep REGEX and fixture names add up
 pnpm gate my-fixture --full            # named fixtures in every lane, dev and release builds
 pnpm gate:full                         # before a release: every lane and build, compiler units, corpus, Mac suites
@@ -28,6 +28,8 @@ node scripts/release-candidate.mjs --electron=<binary> --worktree --prepare=<com
 ```
 
 `node tests/wasmgc-browser/domain-gate.mjs --list-domains` names the domains. Run a slice per change, `pnpm gate` before a change reaches the main branch, and `pnpm gate:full` before a release. A fixture whose known defect is gone fails the gate until its `@known-defect` directive is removed, so the gate stays green on the main branch. `tests/wasmgc-browser/gate.mjs`, the fixture-by-fixture gate, judges the same cases each in its own program; use it only to compare against the domain gate. `tests/wasmgc-browser/GATE-SPEED.md` describes both.
+
+On Linux x86_64, run `vendor/binaryen-133/fetch-wasm-merge.sh` once per checkout (a 111 MB download, pinned by sha256) to optimize with the native wasm-opt 133. Release builds write the same modules without it, but each then runs the wasm32 `wasm-opt.js` in Node: about 3 s a small fixture instead of 0.6 s with four at once. macOS arm64 needs the native tool and refuses a build without it.
 
 ### Sharing a machine: the GNU make jobserver
 

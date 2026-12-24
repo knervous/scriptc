@@ -5,7 +5,7 @@
  * Representations:
  * - record      struct per shape, mutable fields in shape order
  * - object      struct per class; subclasses extend the base prefix (open)
- * - array       struct { len: mut i32, data: mut ref array<E>, states: mut ref array<i8> }
+ * - array       struct { len: mut i32, states: mut ref array<i8>, data: mut ref array<E> }
  *               `states` stays null until a hole or a present undefined exists
  * - union       by its arms (UnionRep, unionRep()):
  *               box   struct { tag: i32, num: f64, ref: anyref, str: externref }; the
@@ -16,8 +16,11 @@
  *               refs  reference arms with null and/or undefined otherwise: eqref; the
  *                     null reference is undefined, the $dyn.null singleton is null, a
  *                     reference arm is told apart by ref.test (most derived class first)
- *               No representation allocates for a reference arm or a unit.
- *               A record or class field of a box union with one number or boolean arm
+ *               vals  string, boolean and number arms among at most MAX_VALS_REFS reference
+ *                     arms and units: anyref; units and reference arms as in refs, a string
+ *                     as itself (any.convert_extern), a boolean an i31, a number a struct { f64 }
+ *               No representation but box allocates for anything but a number.
+ *               A record or class field of a union with one number or boolean arm
  *               and undefined and/or null is held inline instead (InlineField: an i64
  *               or i32 in the field itself), so a write allocates nothing.
  * - func        closure struct { code: ref $sig, env: structref }; $sig takes env first
@@ -41,7 +44,7 @@ import { FORK_BYTES_ELEMENT_NAME, RUNTIME_ERROR_CLASSES, type IrBytesElem, type 
 
 type Unsupported = (construct: string) => never;
 
-export interface ArrayInfo { ref: number; data: number; states: number; elem: number }
+export interface ArrayInfo { ref: number; data: number; states: number; elem: number; /** What its storage holds: `elem`, or the wider type of its family (storedElem). */ store: number; /** The element type, where an element read has to look at what it finds (storedElem has arms this type has not). */ of: IrType | null; }
 /** A record that can come from untyped data keeps the source's own keys (in the source's order) in an optional extension subtype:
  * `ext.src` is the field holding the source dyn object (types.ts recordExtOf). */
 export interface RecordExt { ref: number; heap: number; src: number }
@@ -103,6 +106,8 @@ export const IC_ASHAPE = 7, IC_ASLOT = 8;
 /** Closure tables are typed `(ref null $sig)`: a call is a table read and call_ref, no cast. Binaryen cannot type an element segment
  * that finely, so a start function fills them with table.set. SCRIPTC_FNTAB_CAST=1 (A/B only) uses untyped funcref tables, filled by
  * active element segments, with a cast before every call; measured slightly slower. */
+/** SCRIPTC_WASMGC_NO_LIST_BASE=1: typed arrays and tuples have no common supertype, and whether a value is one, and which, is asked type by type. */
+const NO_LIST_BASE = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_LIST_BASE"] === "1";
 const FNTAB_CAST = typeof process !== "undefined" && !!process.env?.["SCRIPTC_FNTAB_CAST"];
 const SLOT_BITS = 20, SLOT_MASK = (1 << SLOT_BITS) - 1;
 /** A module may declare at most 100 tables (wasmparser's limit, which wasmtime enforces; V8 allows more): the most frequent closure
@@ -147,11 +152,17 @@ export function callCode(m: binaryen.Module, slot: number, operands: readonly nu
   if (t.sig === null) return m.call_ref(m.ref.cast(m.table.get(t.name, index, binaryen.funcref), binaryen.getTypeFromHeapType(sig, false)), operands, result);
   return m.call_ref(m.table.get(t.name, index, binaryen.getTypeFromHeapType(sig, true)), operands, result);
 }
-/** Declare the tables and fill them (call once, after the last slot was handed out). A module with more than MAX_TABLES tables cannot be emitted. */
-export function finishFnTables(m: binaryen.Module): void {
+/** From this many functions on, a typed table is filled by a loop from the untyped one: 60 bytes of code against 7 per function. */
+const COPIED_TABLE_MIN = 16;
+/** Declare the tables and fill them (call once, after the last slot was handed out). A module with more than MAX_TABLES tables cannot be emitted.
+ * `copied`: a typed table of many functions takes them from the untyped table, whose element segment names each in two or three bytes. */
+export function finishFnTables(m: binaryen.Module, copied = false): void {
   const r = fnTables.get(m);
   if (!r) return;
-  const typed = [...r.tables.values()], count = typed.length + (r.sharedUsed ? 1 : 0);
+  const typed = [...r.tables.values()], long = copied && typed.length < MAX_TABLES ? typed.filter((t) => t.funcs.length >= COPIED_TABLE_MIN) : [];
+  const from = new Map<FnTable, number>();
+  for (const t of long) { from.set(t, r.shared.funcs.length); r.shared.funcs.push(...t.funcs); r.sharedUsed = true; }
+  const count = typed.length + (r.sharedUsed ? 1 : 0);
   if (count > MAX_TABLES) throw new Error(`wasmgc backend: internal error: ${count} closure tables exceed the limit of ${MAX_TABLES} per module`);
   const addTable = (name: string, size: number, type: number) => (m as unknown as { addTable(name: string, initial: number, max: number, type: number): unknown }).addTable(name, size, size, type);
   if (r.sharedUsed) {
@@ -161,11 +172,18 @@ export function finishFnTables(m: binaryen.Module): void {
   const sets: number[] = [];
   for (const t of typed) {
     addTable(t.name, Math.max(t.funcs.length, 1), binaryen.getTypeFromHeapType(t.sig!, true));
-    t.funcs.forEach((f, k) => sets.push(m.table.set(t.name, m.i32.const(k), m.ref.func(f, binaryen.getTypeFromHeapType(t.sig!, false)))));
+    const base = from.get(t);
+    if (base !== undefined) {
+      const i = () => m.local.get(0, binaryen.i32), loop = `fill.${t.name}`;
+      sets.push(m.local.set(0, m.i32.const(t.funcs.length)), m.loop(loop, m.block(null, [
+        m.local.set(0, m.i32.sub(i(), m.i32.const(1))),
+        m.table.set(t.name, i(), m.ref.cast(m.table.get(r.shared.name, m.i32.add(i(), m.i32.const(base)), binaryen.funcref), binaryen.getTypeFromHeapType(t.sig!, false))),
+        m.br(loop, i())])));
+    } else t.funcs.forEach((f, k) => sets.push(m.table.set(t.name, m.i32.const(k), m.ref.func(f, binaryen.getTypeFromHeapType(t.sig!, false)))));
   }
   if (sets.length) {
     const previous = m.getStart();
-    m.addFunction("$ftab.init", binaryen.none, binaryen.none, [], m.block(null, [...sets, ...(previous ? [m.call(binaryen.getFunctionInfo(previous).name, [], binaryen.none)] : [])], binaryen.none));
+    m.addFunction("$ftab.init", binaryen.none, binaryen.none, from.size ? [binaryen.i32] : [], m.block(null, [...sets, ...(previous ? [m.call(binaryen.getFunctionInfo(previous).name, [], binaryen.none)] : [])], binaryen.none));
     m.setStart(m.getFunction("$ftab.init"));
   }
 }
@@ -193,7 +211,13 @@ export const UNION_TAG = 0, UNION_NUM = 1, UNION_REF = 2, UNION_STR = 3;
 export type UnionRep =
   | { kind: "box" }
   | { kind: "ref1"; refTag: number; unitTag: number }
-  | { kind: "refs"; refTags: number[]; nullTag: number; undefTag: number };
+  | { kind: "refs"; refTags: number[]; nullTag: number; undefTag: number }
+  | { kind: "vals"; refTags: number[]; nullTag: number; undefTag: number; numTag: number; boolTag: number; strTag: number };
+/** The most reference arms a vals union has: each is a ref.test on the way to the last one's tag, where a box loads it. With three
+ * a chain over the arms takes about 1 ns longer than on a box, and a value costs 2.4 ns and an object less to make; with four, 1.6 ns. */
+const MAX_VALS_REFS = 3;
+/** SCRIPTC_WASMGC_BOXED_UNIONS=1: unions with a string, boolean or number arm among others are boxes, as before vals. */
+const BOXED_UNIONS = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_BOXED_UNIONS"] === "1";
 /** A boxed scalar union stored in a record or class field itself (inlineField): one scalar arm (number or boolean) and
  * undefined and/or null. `num`: an i64, the f64 form's bits XOR `key`; `bool`: an i32, 1 false, 2 true, 3 null. Stored
  * 0 is always the union's null reference (undefined; a never-written field of a union without undefined), so a field
@@ -201,14 +225,22 @@ export type UnionRep =
  * INLINE_NULL_BITS. Under a union without undefined the key is INLINE_DEFAULT_BITS, and a number whose form is a
  * reserved pattern stores canonical NaN (JS never produces one: only raw bits can). */
 export interface InlineField { kind: "num" | "bool"; unionId: string; scalarTag: number; undefTag: number; nullTag: number; key: bigint }
+const MODULE_CLASS_INLINE = typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_NO_MODULE_CLASS_INLINE"] !== "1";
 export const INLINE_NULL_BITS = 0x7ff4000000000003n;
 export const INLINE_DEFAULT_BITS = 0x7ff4000000000004n;
 const INLINE_UNDEF_BITS = 0x7ff4000000000001n;
 /** Arm kinds held as a non-null struct reference: the reference stands for
  * itself in a ref union (the SIMD v128 class is not one). A string arm is a
  * ref1 arm too (chooseRep), but never in refs. */
-const REF_ARM_KINDS = new Set(["object", "record", "array", "func", "map", "set", "promise", "bytes"]);
-export const ARRAY_LEN = 0, ARRAY_DATA = 1, ARRAY_STATES = 2;
+export const REF_ARM_KINDS = new Set(["object", "record", "array", "func", "map", "set", "promise", "bytes"]);
+/** Element kinds of the typed arrays untyped code reads and writes in place (alias-preserving; records and nested arrays by identity; a typed
+ * byte array is an element by identity too: its dyn form is its page view, `[new Uint8Array(n), ...]`). */
+const LIST_ELEMS = new Set(["f64", "bool", "string", "jsval", "date", "dyn", "symbol", "bigint", "record", "array", "object", "union", "promise", "bytes",
+  // (SCRIPTC_WASMGC_NO_CALLBACK_LISTS=1: without these a list of functions, Maps or Sets was no array to untyped code)
+  ...(typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_NO_CALLBACK_LISTS"] !== "1" ? ["func", "map", "set"] : [])]);
+export const sharedWithDyn = (elem: IrType): boolean => LIST_ELEMS.has(elem.kind) && (elem.kind !== "array" || sharedWithDyn(elem.elem));
+/** An array's length and element states stand first: they are the fields of $listbase, the supertype of the typed arrays (listBase). */
+export const ARRAY_LEN = 0, ARRAY_STATES = 1, ARRAY_DATA = 2;
 /** The match-result subtype of arr<string> (a regex exec/match/matchAll row): the string[] fields, then the
  * own data properties index and input, the groups object (the one null-prototype untyped object; null: undefined). Untyped code sees the struct itself. */
 export const MATCH_INDEX = 3, MATCH_INPUT = 4, MATCH_DGROUPS = 5;
@@ -217,10 +249,16 @@ export const BYTES_BASE = 0, BYTES_LEN = 1, BYTES_OWNER = 2, BYTES_CAP = 3;
  * the owner itself, so buffer identity costs no host table, and the collector reclaims owner and buffer together (a
  * host table of them was a root: natively nothing that ever had a `.buffer` was freed). */
 export const BYTES_BUFFER = 4;
+/** On the compiled copy of a page's typed array, and on every view of that copy, the page's array: writes go on to it
+ * (ir/page-array-writes-wasmgc.ts). Null on every other typed array and on native hosts. */
+export const BYTES_PAGE = 5;
+/** A small array whose storage is part of a chunk it shares with others (bytes.ts): the chunk, which stays as long as any
+ * of them does and is what the host frees. Null where the array has storage of its own, and on views. */
+export const BYTES_CHUNK = 6;
 /** The storage owner's host finalization token (bytes.track's result; null on views and on hosts that finalize the
  * owner themselves): it lives exactly as long as the owner, so a native host frees the storage when it is swept.
  * The last field: the native host reads it there. */
-export const BYTES_TOKEN = 5;
+export const BYTES_TOKEN = 7;
 /** The element kinds, each its own $Bytes subtype (bytesType). */
 const BYTES_ELEMS = Object.keys(FORK_BYTES_ELEMENT_NAME) as IrBytesElem[];
 
@@ -357,7 +395,7 @@ export class GcTypes {
     this.slot("classbase", (b, i) => { b.setStructType(i, this.classPrefix()); b.setOpen(i); });
   }
   private readonly indexValues: Map<string, IrType>;
-  private readonly classDefs: Map<string, { base?: string; fields: { name: string; type: IrType }[] }>;
+  private readonly classDefs: Map<string, { base?: string; runtime?: true; fields: { name: string; type: IrType }[] }>;
   private built = false;
   /** The program has typed regex match results: arr<string> is open and `matcharr` subtypes it. */
   private matchArrays = false;
@@ -386,6 +424,7 @@ export class GcTypes {
     this.engineDyn = engineDyn;
     this.browser = browser;
     this.nativeDyn = browser && !engineDyn;
+    this.listBase = this.nativeDyn && !sharedRuntime && !NO_LIST_BASE;
     this.sharedRuntime = sharedRuntime && this.nativeDyn;
     this.unionDefs = new Map((mod.unions ?? []).map(u => [u.id, u.arms]));
     this.recordDefs = new Map((mod.records ?? []).map(r => [r.id, r.fields]));
@@ -413,7 +452,14 @@ export class GcTypes {
   }
 
   /* ── collection ──────────────────────────────────────────────────── */
-  collect(reachable: Iterable<IrFunction>): void {
+  /** Types the reachability scan names. They are built first in `collect`, once the list families are known: a class built
+   * before would give its list fields a storage of their own. */
+  private readonly named = new Map<string, IrType>();
+  requireLater(t: IrType): void { this.named.set(GcTypes.typeKey(t), t); }
+  collect(functions: Iterable<IrFunction>): void {
+    const reachable = [...functions];
+    if (this.nativeDyn && !this.sharedRuntime) this.findListFamilies(reachable);
+    for (const t of this.named.values()) this.require(t);
     this.baseSlots();
     if (this.sharedRuntime) this.ensureSharedRuntime();
     for (const name of this.classDefs.keys()) if (RUNTIME_ERROR_CLASSES.has(name)) this.klass(name);
@@ -427,7 +473,7 @@ export class GcTypes {
         if (obj["kind"] === "dynCheck" && obj["type"] && typeof obj["type"] === "object") this.markSrc(obj["type"] as IrType);
         if (obj["kind"] === "libCall" && obj["fn"] === "record.carry" && obj["type"] && typeof obj["type"] === "object") this.markSrc(obj["type"] as IrType);
         if (obj["kind"] === "libCall" && obj["fn"] === "record.freeze" && this.browser && !this.sharedRuntime) this.frozenBit = true;
-        for (const value of Object.values(obj)) scan(value);
+        for (const key in obj) if (key !== "loc" && key !== "type") scan(obj[key]);
       };
       for (const f of fns) scan(f.body);
     }
@@ -442,7 +488,7 @@ export class GcTypes {
       if (obj["kind"] === "libCall" && typeof obj["fn"] === "string" && (obj["fn"] as string).startsWith("timers.")) {
         this.require({ kind: "func", params: [], ret: { kind: "void" } });
       }
-      for (const value of Object.values(obj)) visit(value);
+      for (const key in obj) if (key !== "loc") visit(obj[key]);
     };
     for (const g of this.mod.globals ?? []) visit(g.type);
     for (const [key, members] of this.scopeGroups) {
@@ -465,12 +511,12 @@ export class GcTypes {
       // The plain string array is then an open BASE nothing instantiates: its instances are of a final subtype `<key>!`.
       if (!this.sharedRuntime) this.slot(`${key}!`, (b, i) => {
         b.setStructType(i, [
-          field(binaryen.i32), field(b.getTempRefType(this.htIndex(b, this.slots.get(`data:${key}`)!), true)), field(b.getTempRefType(this.htIndex(b, this.slots.get(`states:${key}`)!), true))]);
+          ...this.arrayFields(b, key)]);
         b.setSubType(i, this.htIndex(b, this.slots.get(key)!));
       });
       this.slot("matcharr", (b, i) => {
         b.setStructType(i, [
-          field(binaryen.i32), field(b.getTempRefType(this.htIndex(b, this.slots.get(`data:${key}`)!), true)), field(b.getTempRefType(this.htIndex(b, this.slots.get(`states:${key}`)!), true)),
+          ...this.arrayFields(b, key),
           field(binaryen.f64), field(binaryen.externref), field(binaryen.anyref)]);
         b.setSubType(i, this.htIndex(b, this.slots.get(key)!));
       });
@@ -580,6 +626,13 @@ export class GcTypes {
     b.setSignatureType(0, binaryen.createType(params), result);
     return b.buildAndDispose()[0]!;
   }
+  /** The array of 16-bit code units the `wasm:js-string` array builtins take: a type of its own, not one of this module's
+   * recursion group. */
+  static charArrayHeap(): number {
+    const b = new binaryen.TypeBuilder(1);
+    b.setArrayType(0, binaryen.i32, binaryen.i16, true);
+    return b.buildAndDispose()[0]!;
+  }
   /** Peer vtable layout (shared runtime). */
   peerVt(): { ref: number; heap: number; arr: number; arrHeap: number } {
     const heap = this.heaps[this.slots.get("peervt")!]!, arrHeap = this.heaps[this.slots.get("peers")!]!;
@@ -680,6 +733,7 @@ export class GcTypes {
     if (this.slots.has("bytes")) return;
     const fields = () => [this.bytesField(binaryen.i32), this.bytesField(binaryen.i32), this.bytesField(binaryen.anyref), this.bytesField(binaryen.i32),
       { type: binaryen.anyref, packedType: binaryen.notPacked, mutable: true },
+      { type: binaryen.externref, packedType: binaryen.notPacked, mutable: true }, this.bytesField(binaryen.anyref),
       { type: binaryen.externref, packedType: binaryen.notPacked, mutable: true }];
     this.slot("bytes", (b, i) => { b.setStructType(i, fields()); b.setOpen(i); });
     for (const elem of BYTES_ELEMS) this.slot(`bytes:${elem}`, (b, i) => { b.setStructType(i, fields()); b.setSubType(i, this.htIndex(b, this.slots.get("bytes")!)); });
@@ -751,6 +805,15 @@ export class GcTypes {
     ]));
   }
 
+  /** The storage a map or set keeps values of `t` in: a list's, or one of its own where the lists of `t` share the storage of a
+   * wider element (storedElem), which a map never holds. */
+  private collData(t: IrType): string {
+    const key = GcTypes.typeKey({ kind: "array", elem: t });
+    if (GcTypes.typeKey({ kind: "array", elem: this.storedElem(t) }) === key) return `data:${key}`;
+    this.slot(`colldata:${key}`, (b, i) => b.setArrayType(i, this.temp(b, t), binaryen.notPacked, true));
+    return `colldata:${key}`;
+  }
+
   private mapType(key: IrType, value: IrType | null): void {
     // Scalars hash by value; references by identity (emitter: REF_KEY_KINDS).
     const refKey = ["object", "record", "array", "func", "map", "set", "bytes", "promise"].includes(key.kind) || this.isIdentityUnion(key);
@@ -761,15 +824,20 @@ export class GcTypes {
     if (this.slots.has(mapKey)) return;
     this.array(key);
     if (value) this.array(value);
+    for (const t of value ? [key, value] : [key]) this.collData(t);
     this.slot("i8s", (b, i) => b.setArrayType(i, binaryen.i32, binaryen.i8, true));
     this.slot("i32s", (b, i) => b.setArrayType(i, binaryen.i32, binaryen.notPacked, true));
-    const keyData = `data:${GcTypes.typeKey({ kind: "array", elem: key })}`, valData = value ? `data:${GcTypes.typeKey({ kind: "array", elem: value })}` : "i32s";
+    const keyData = this.collData(key), valData = value ? this.collData(value) : "i32s";
     const ref = (b: binaryen.TypeBuilder, slot: string) => b.getTempRefType(this.htIndex(b, this.slots.get(slot)!), true);
     const field = (type: number) => ({ type, packedType: binaryen.notPacked, mutable: true });
-    this.slot(mapKey, (b, i) => b.setStructType(i, [
-      field(ref(b, keyData)), field(ref(b, valData)), field(ref(b, "i8s")), field(ref(b, "i32s")), field(ref(b, "i32s")), field(ref(b, "i32s")),
-      field(binaryen.i32), field(binaryen.i32), field(binaryen.i32),
-    ]));
+    const parent = this.collParent(mapKey, value ? "map" : "set");
+    this.slot(mapKey, (b, i) => {
+      b.setStructType(i, [
+        field(ref(b, keyData)), field(ref(b, valData)), field(ref(b, "i8s")), field(ref(b, "i32s")), field(ref(b, "i32s")), field(ref(b, "i32s")),
+        field(binaryen.i32), field(binaryen.i32), field(binaryen.i32),
+      ]);
+      if (parent) b.setSubType(i, this.htIndex(b, this.slots.get(parent)!));
+    });
   }
 
   /** dyn:obj's fields: {shape, slots, proto, js}; constructor structs repeat them. */
@@ -848,21 +916,130 @@ export class GcTypes {
     return true;
   }
 
+  /** The first fields of every typed array, and with `key` its elements'. */
+  private arrayFields(b: binaryen.TypeBuilder, key?: string) {
+    const ref = (slot: string) => ({ type: b.getTempRefType(this.htIndex(b, this.slots.get(slot)!), true), packedType: binaryen.notPacked, mutable: true });
+    return [{ type: binaryen.i32, packedType: binaryen.notPacked, mutable: true }, ref("liststates"), ...(key === undefined ? [] : [ref(`data:${key}`)])];
+  }
+  /* ── the typed arrays' supertypes ──
+   * Untyped code asks of nearly every value whether it is a typed array, and a large program has hundreds of element types. $listbase is the
+   * supertype of all that untyped code can work with (sharedWithDyn), with the length and the element states, so one type test answers, and the length, the holes and the frozen
+   * marker are read without knowing the element type. An operation on the elements finds the type through two levels of groups
+   * of LIST_GROUP under it; numbers, strings, booleans and untyped elements, tested first, stand directly under $listbase. A tuple
+   * is a subtype of $tuplebase. */
+  readonly listBase: boolean;
+  private static readonly LIST_GROUP = 8;
+  private readonly listGroups = new Map<string, number>();
+  private listParent(key: string, elem: IrType): string | null {
+    if (!this.listBase || !sharedWithDyn(elem)) return null;
+    this.open("listbase", null, (b) => this.arrayFields(b));
+    if (elem.kind === "f64" || elem.kind === "string" || elem.kind === "bool" || elem.kind === "dyn") return "listbase";
+    const group = Math.floor(this.listGroups.size / GcTypes.LIST_GROUP), over = `listover:${Math.floor(group / GcTypes.LIST_GROUP)}`;
+    this.listGroups.set(key, group);
+    this.open(over, "listbase", (b) => this.arrayFields(b));
+    this.open(`listgroup:${group}`, over, (b) => this.arrayFields(b));
+    return `listgroup:${group}`;
+  }
+  /** An open struct type under `parent`: a supertype nothing instantiates. */
+  private open(name: string, parent: string | null, fields: (b: binaryen.TypeBuilder) => Parameters<binaryen.TypeBuilder["setStructType"]>[1] = () => []): void {
+    this.slot(name, (b, i) => { b.setStructType(i, fields(b)); if (parent !== null) b.setSubType(i, this.htIndex(b, this.slots.get(parent)!)); b.setOpen(i); });
+  }
+  /** The same for typed Maps and Sets: $collbase over $mapbase and $setbase, each over groups of LIST_GROUP types. */
+  private readonly collGroups = new Map<string, number>();
+  private readonly collCounts = { map: 0, set: 0 };
+  private collParent(key: string, kind: "map" | "set"): string | null {
+    if (!this.listBase) return null;
+    this.open("collbase", null);
+    this.open(`${kind}base`, "collbase");
+    const group = Math.floor(this.collCounts[kind]++ / GcTypes.LIST_GROUP);
+    this.collGroups.set(key, group);
+    this.open(`${kind}group:${group}`, `${kind}base`);
+    return `${kind}group:${group}`;
+  }
+  /** $collbase, $mapbase or $setbase, or a group of either; null when the program has none. Non-null. */
+  collRef(kind: "coll" | "map" | "set", group?: number): number | null {
+    const slot = this.slots.get(group === undefined ? `${kind}base` : `${kind}group:${group}`);
+    return slot === undefined ? null : binaryen.getTypeFromHeapType(this.heaps[slot]!, false);
+  }
+  collGroup(key: string): number | undefined { return this.collGroups.get(key); }
+  /** $listbase, or the group `group` of arrays, or the group of groups it is in (`over`); non-null. */
+  listRef(group?: number, over = false): number {
+    const slot = group === undefined ? "listbase" : over ? `listover:${Math.floor(group / GcTypes.LIST_GROUP)}` : `listgroup:${group}`;
+    return binaryen.getTypeFromHeapType(this.heaps[this.slots.get(slot)!]!, false);
+  }
+  /** The element states of any typed array: a nullable array of i8. */
+  listStates(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("liststates")!]!, true); }
+  /** The group of the arrays of `elem` (none: directly under $listbase), and that group's group. */
+  listGroup(elem: IrType): { group: number; over: number } | null {
+    const group = this.listGroups.get(GcTypes.typeKey({ kind: "array", elem }));
+    return group === undefined ? null : { group, over: Math.floor(group / GcTypes.LIST_GROUP) };
+  }
+  /** $tuplebase, or null when the program has no tuple. */
+  tupleBaseRef(): number | null { const slot = this.slots.get("tuplebase"); return slot === undefined ? null : binaryen.getTypeFromHeapType(this.heaps[slot]!, false); }
+
+  /** The lists stored alike: `arr<...>` key of a list some code hands over as a wider one (an `upcast` between list types) → the
+   * element type its family stores, the widest of them or a union of all. One struct type, so it is one object under every
+   * one of its types; an element read as a narrower type than the stored one is cast (emitter: listGet). */
+  private readonly listFamilies = new Map<string, IrType>();
+  /** The element type a list of `elem` stores. */
+  storedElem(elem: IrType): IrType { return this.listFamilies.get(GcTypes.typeKey({ kind: "array", elem })) ?? elem; }
+  private findListFamilies(fns: readonly IrFunction[]): void {
+    const up = new Map<string, string>(), elems = new Map<string, IrType>();
+    const root = (key: string): string => { let at = key; while (up.get(at) !== undefined && up.get(at) !== at) at = up.get(at)!; return at; };
+    const scan = (node: unknown): void => {
+      if (Array.isArray(node)) { node.forEach(scan); return; }
+      if (!node || typeof node !== "object") return;
+      const e = node as { kind?: string; type?: IrType; value?: { type?: IrType } };
+      if (e.kind === "upcast" && e.type?.kind === "array" && e.value?.type?.kind === "array") {
+        const [a, b] = [e.value.type, e.type].map((t) => { const key = GcTypes.typeKey(t); elems.set(key, (t as IrType & { kind: "array" }).elem); if (!up.has(key)) up.set(key, key); return key; }) as [string, string];
+        up.set(root(a), root(b));
+      }
+      for (const key in node) if (key !== "loc" && key !== "type") scan((node as Record<string, unknown>)[key]);
+    };
+    for (const f of fns) scan(f.body);
+    const families = new Map<string, string[]>();
+    for (const key of up.keys()) families.set(root(key), [...(families.get(root(key)) ?? []), key]);
+    for (const keys of [...families.values()]) {
+      const armsOf = (t: IrType): readonly IrType[] => t.kind === "union" ? this.unionDefs.get(t.unionId) ?? [] : [t];
+      const all = new Map(keys.flatMap((key) => armsOf(elems.get(key)!)).map((arm) => [GcTypes.typeKey(arm), arm] as const));
+      const baseOf = (arm: IrType): IrType | null => { const base = arm.kind === "object" ? this.classDefs.get(arm.className)?.base : undefined; return base ? { kind: "object", className: base } : null; };
+      const holds = (t: IrType): boolean => { const own = new Set(armsOf(t).map(GcTypes.typeKey)); return [...all.values()].every((arm) => { for (let at: IrType | null = arm; at; at = baseOf(at)) if (own.has(GcTypes.typeKey(at))) return true; return false; }); };
+      let stored = keys.map((key) => elems.get(key)!).find(holds);
+      if (!stored) {
+        // A union of the module as any other: the names of types and the conversions of untyped data ask the module for it. (A
+        // module written out twice has it already.)
+        const named = [...all.keys()].sort().join("|"), unions = (this.mod.unions ??= []);
+        let union = unions.find((u) => u.id.startsWith("%list.") && u.arms.map(GcTypes.typeKey).sort().join("|") === named);
+        if (!union) unions.push(union = { id: `%list.${unions.filter((u) => u.id.startsWith("%list.")).length}`, arms: [...all.values()] });
+        this.unionDefs.set(union.id, union.arms);
+        stored = { kind: "union", unionId: union.id };
+      }
+      for (const key of keys) this.listFamilies.set(key, stored);
+    }
+  }
+
   private array(elem: IrType): void {
     const key = GcTypes.typeKey({ kind: "array", elem });
+    const stored = this.storedElem(elem), storedKey = GcTypes.typeKey({ kind: "array", elem: stored });
+    if (storedKey !== key) {
+      if (this.slots.has(key)) return;
+      this.array(stored);
+      for (const slot of ["data:", ""]) this.slots.set(slot + key, this.slots.get(slot + storedKey)!);
+      const group = this.listGroups.get(storedKey);
+      if (group !== undefined) this.listGroups.set(key, group);
+      return this.require(elem);
+    }
     // Element types sharing one layout key (every Promise<T> is the one
     // promise struct) still each need their own payload types registered:
     // a page facade converting a Promise<B>[] element casts to B even when
     // Promise<A>[] claimed the slot first.
     if (!this.slot(`data:${key}`, (b, i) => b.setArrayType(i, this.temp(b, elem), binaryen.notPacked, true))) return this.require(elem);
-    this.slot(`states:${key}`, (b, i) => b.setArrayType(i, binaryen.i32, binaryen.i8, true));
+    this.slot("liststates", (b, i) => b.setArrayType(i, binaryen.i32, binaryen.i8, true));
+    const parent = this.listParent(key, elem);
     this.slot(key, (b, i) => {
-      b.setStructType(i, [
-        { type: binaryen.i32, packedType: binaryen.notPacked, mutable: true },
-        { type: b.getTempRefType(this.htIndex(b, this.slots.get(`data:${key}`)!), true), packedType: binaryen.notPacked, mutable: true },
-        { type: b.getTempRefType(this.htIndex(b, this.slots.get(`states:${key}`)!), true), packedType: binaryen.notPacked, mutable: true },
-      ]);
+      b.setStructType(i, this.arrayFields(b, key));
       if (this.sharedRuntime) b.setSubType(i, this.htIndex(b, this.slots.get("typedbase")!));
+      else if (parent) b.setSubType(i, this.htIndex(b, this.slots.get(parent)!));
       // Open on the whole browser target (not only with regex): modules linked into one runtime agree on its finality.
       if (this.browser && elem.kind === "string" && (this.sharedRuntime || this.matchArrays)) b.setOpen(i);
     });
@@ -906,6 +1083,7 @@ export class GcTypes {
     // (and its presence mask: bit i % 64 set once bag field i was written, so an unset field's read asks nothing more)
     const bagField = (b: binaryen.TypeBuilder) => sparse ? [{ type: b.getTempRefType(this.htIndex(b, this.slots.get("sparse:bag")!), true), packedType: binaryen.notPacked, mutable: true },
       { type: binaryen.i64, packedType: binaryen.notPacked, mutable: true }] : [];
+    if (this.listBase && this.isTupleShape(id)) this.open("tuplebase", null);
     if (sparse) this.slot("sparse:bag", (b, i) => b.setArrayType(i, binaryen.anyref, binaryen.notPacked, true));
     if (!this.slot(`rec:${id}`, (b, i) => {
       b.setStructType(i, [
@@ -920,6 +1098,7 @@ export class GcTypes {
       ]);
       if (this.nativeDyn && !this.isTupleShape(id)) b.setSubType(i, this.htIndex(b, this.slots.get("typedrec")!));
       else if (this.sharedRuntime) b.setSubType(i, this.htIndex(b, this.slots.get("typedbase")!));
+      else if (this.listBase) b.setSubType(i, this.htIndex(b, this.slots.get("tuplebase")!));
       if (this.srcShapes.has(id) && !this.isTupleShape(id) && !indexValue && this.nativeDyn) b.setOpen(i);
     })) return;
     if (this.hasTid(id)) this.recordTids.set(id, this.recordTids.size + 1);
@@ -979,17 +1158,31 @@ export class GcTypes {
    * runtime boxes them too: a record crossing modules must have one layout. */
   readonly inlineFields = typeof process === "undefined" || process.env?.["SCRIPTC_WASMGC_NO_INLINE_SCALAR_FIELDS"] !== "1";
   private readonly inlineCache = new Map<string, InlineField | null>();
+  private readonly runtimeLayouts = new Map<string, boolean>();
+  /** Whether a class has the runtime's own fixed layout, or a prefix of it: it, or a class it extends, is one the runtime
+   * provides. The whole chain answers alike, so an inherited field has one storage in every class that has it. (Program
+   * classes have `%` names too: a module's, `%m<n>.<name>`, and a class expression's, `%cx<n>.<name>`.
+   * SCRIPTC_WASMGC_NO_MODULE_CLASS_INLINE=1 counts those as the runtime's, an A/B switch.) */
+  private runtimeLayout(cls: string): boolean {
+    const known = this.runtimeLayouts.get(cls);
+    if (known !== undefined) return known;
+    const def = this.classDefs.get(cls);
+    const own = def === undefined || def.runtime === true || (cls.startsWith("%") && !MODULE_CLASS_INLINE);
+    const out = own || (def.base !== undefined && this.runtimeLayout(def.base));
+    this.runtimeLayouts.set(cls, out);
+    return out;
+  }
   /** The inline storage of a field of type `t` (null: held as the value itself). `cls`: the owning class (the runtime's
    * own `%` classes keep their fixed layouts); `shape`: the owning record (a tuple keeps its elements as values). */
   inlineField(t: IrType, owner?: { cls?: string; shape?: string }): InlineField | null {
     if (t.kind !== "union" || !this.inlineFields || this.sharedRuntime || this.unionBoxAll) return null;
     if (owner?.shape !== undefined && (this.isTupleShape(owner.shape) || this.sparse.has(owner.shape))) return null;
-    for (let c = owner?.cls; c !== undefined; c = this.classDefs.get(c)?.base) if (c.startsWith("%")) return null;
+    if (owner?.cls !== undefined && this.runtimeLayout(owner.cls)) return null;
     const cached = this.inlineCache.get(t.unionId);
     if (cached !== undefined) return cached;
     let out: InlineField | null = null;
     const arms = this.unionDefs.get(t.unionId);
-    if (arms && this.unionRep(t.unionId).kind === "box" && arms.length <= 3) {
+    if (arms && (this.unionRep(t.unionId).kind === "box" || this.unionRep(t.unionId).kind === "vals") && arms.length <= 3) {
       const undefTag = arms.findIndex(a => a.kind === "undefinedT"), nullTag = arms.findIndex(a => a.kind === "nullT");
       const scalars = arms.map((a, i) => [a, i] as const).filter(([a]) => a.kind !== "undefinedT" && a.kind !== "nullT");
       const units = (undefTag >= 0 ? 1 : 0) + (nullTag >= 0 ? 1 : 0);
@@ -1070,19 +1263,24 @@ export class GcTypes {
     const strTag = arms.findIndex(a => a.kind === "string" || a.kind === "moduleNs");
     if (strTag >= 0 && arms.length === 2 && (nullTag >= 0 || undefTag >= 0)) return { kind: "ref1", refTag: strTag, unitTag: nullTag >= 0 ? nullTag : undefTag };
     const refTags: number[] = [], heaps = new Set<string>();
+    // Arms no reference holds as itself: at most one of each kind.
+    const numTag = arms.findIndex(a => a.kind === "f64"), boolTag = arms.findIndex(a => a.kind === "bool"), scalars = [numTag, boolTag, strTag].filter(t => t >= 0);
+    // (a shared runtime's records cross modules: one layout, the box)
+    if (scalars.length && (BOXED_UNIONS || this.sharedRuntime)) return box;
     for (let tag = 0; tag < arms.length; tag++) {
       const arm = arms[tag]!;
-      if (arm.kind === "nullT" || arm.kind === "undefinedT") continue;
+      if (arm.kind === "nullT" || arm.kind === "undefinedT" || scalars.includes(tag)) continue;
       if (!REF_ARM_KINDS.has(arm.kind) || arm.kind === "object" && arm.className === this.simdV128) return box;
       // ref.test tells arms apart only by their heap types: every promise is
       // one $Promise; typed arrays by element kind ($Bytes.<elem>).
-      const heap = arm.kind === "bytes" ? `bytes:${arm.elem}` : arm.kind === "promise" || arm.kind === "func" ? arm.kind : GcTypes.typeKey(arm);
+      // (two list types of one family are one heap type: no test tells them apart)
+      const heap = arm.kind === "array" ? GcTypes.typeKey({ kind: "array", elem: this.storedElem(arm.elem) }) : arm.kind === "bytes" ? `bytes:${arm.elem}` : arm.kind === "promise" || arm.kind === "func" ? arm.kind : GcTypes.typeKey(arm);
       if (heaps.has(heap)) return box;
       heaps.add(heap);
       refTags.push(tag);
     }
-    if (!refTags.length) return box;
-    if (refTags.length === 1 && (nullTag < 0) !== (undefTag < 0)) return { kind: "ref1", refTag: refTags[0]!, unitTag: nullTag < 0 ? undefTag : nullTag };
+    if (!refTags.length && !scalars.length || scalars.length && refTags.length > MAX_VALS_REFS) return box;
+    if (!scalars.length && refTags.length === 1 && (nullTag < 0) !== (undefTag < 0)) return { kind: "ref1", refTag: refTags[0]!, unitTag: nullTag < 0 ? undefTag : nullTag };
     // A subclass arm is tested before its base: its instances test as both.
     const depth = (tag: number): number => {
       const arm = arms[tag]!;
@@ -1091,26 +1289,35 @@ export class GcTypes {
       return d;
     };
     refTags.sort((x, y) => depth(y) - depth(x) || x - y);
-    return { kind: "refs", refTags, nullTag, undefTag };
+    return scalars.length ? { kind: "vals", refTags, nullTag, undefTag, numTag, boolTag, strTag } : { kind: "refs", refTags, nullTag, undefTag };
   }
   /** A reference-represented union's own encoding type (the audit wrapper's field). */
   private repTemp(b: binaryen.TypeBuilder, id: string): number {
     const rep = this.unionRep(id);
-    return rep.kind === "ref1" ? this.temp(b, this.unionDefs.get(id)![rep.refTag]!) : binaryen.eqref;
+    return rep.kind === "ref1" ? this.temp(b, this.unionDefs.get(id)![rep.refTag]!) : rep.kind === "vals" ? binaryen.anyref : binaryen.eqref;
   }
   /** The value type of a reference-represented union's own encoding, after build():
-   * the arm's nullable reference (ref1) or eqref (refs); under audit, what the wrapper holds. */
+   * the arm's nullable reference (ref1), eqref (refs) or anyref (vals); under audit, what the wrapper holds. */
   unionRepType(id: string): number {
     const rep = this.unionRep(id);
     if (rep.kind === "box") return this.unionOf(id);
-    return rep.kind === "ref1" ? this.value(this.unionDefs.get(id)![rep.refTag]!) : binaryen.eqref;
+    return rep.kind === "ref1" ? this.value(this.unionDefs.get(id)![rep.refTag]!) : rep.kind === "vals" ? binaryen.anyref : binaryen.eqref;
   }
+  /** A vals union's value where a dyn value could stand too: struct { anyref } (native dyn). */
+  unionCarrierRef(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("uval")!]!, false); }
+  /** A vals union's number: struct { f64 }. */
+  hasUnionNum(): boolean { return this.slots.has("unum"); }
+  unionNumRef(): number { return binaryen.getTypeFromHeapType(this.heaps[this.slots.get("unum")!]!, false); }
 
   private union(id: string): void {
     const arms = this.unionDefs.get(id);
     if (!arms) this.unsupported(`union ${id}`);
     this.unionIds.add(id);
-    if (this.unionRep(id).kind !== "box") {
+    const rep = this.unionRep(id);
+    if (rep.kind !== "box") {
+      // (a vals union's value in an anyref slot that also takes dyn values: promiseBox)
+      if (rep.kind === "vals" && this.nativeDyn) this.slot("uval", (b, i) => b.setStructType(i, [{ type: binaryen.anyref, packedType: binaryen.notPacked, mutable: false }]));
+      if (rep.kind === "vals" && rep.numTag >= 0) this.slot("unum", (b, i) => b.setStructType(i, [{ type: binaryen.f64, packedType: binaryen.notPacked, mutable: false }]));
       if (this.unionAudit) this.slot(`audit:${id}`, (b, i) => b.setStructType(i, [{ type: this.repTemp(b, id), packedType: binaryen.notPacked, mutable: false }]));
       if (!this.unionArmsSeen.has(id)) { this.unionArmsSeen.add(id); for (const arm of arms!) this.require(arm); }
       return;
@@ -1285,7 +1492,7 @@ export class GcTypes {
     const ref = (key: string) => binaryen.getTypeFromHeapType(this.heaps[this.slots.get(key)!]!, true);
     const heap = (key: string) => this.heaps[this.slots.get(key)!]!;
     for (const key of this.slots.keys()) {
-      if (key.startsWith("arr<")) this.arrays.set(key, { ref: ref(key), data: ref(`data:${key}`), states: ref(`states:${key}`), elem: 0 });
+      if (key.startsWith("arr<")) this.arrays.set(key, { ref: ref(key), data: ref(`data:${key}`), states: ref("liststates"), elem: 0, store: 0, of: null });
       else if (key.startsWith("rec:")) {
         const id = key.slice(4), jsFirst = this.recordJsFirst(id), shift = (jsFirst ? 1 + (this.idFields ? 1 : 0) + (this.frozenBit ? 1 : 0) : 0) + (this.hasTid(id) ? 1 : 0);
         const sparse = this.sparse.get(id);
@@ -1383,7 +1590,7 @@ export class GcTypes {
     if (!info) return this.unsupported(`array of ${elem.kind}`);
     if (this.arrayElemBusy.has(info)) return info;
     this.arrayElemBusy.add(info);
-    try { info.elem = this.value(elem); } finally { this.arrayElemBusy.delete(info); }
+    try { info.elem = this.value(elem); info.store = this.value(this.storedElem(elem)); info.of = GcTypes.typeKey(this.storedElem(elem)) === GcTypes.typeKey(elem) ? null : elem; } finally { this.arrayElemBusy.delete(info); }
     return info;
   }
   mapOf(key: IrType, value: IrType | null): MapInfo {
@@ -1397,8 +1604,8 @@ export class GcTypes {
     // (`type Tags = Map<string, Tags> | undefined`) asks for this map's reference from inside them.
     const info: MapInfo = { ref: binaryen.getTypeFromHeapType(heap, true), heap, keys: 0, vals: 0, key: 0, val: 0, i8s: nullable("i8s"), i32s: nullable("i32s") };
     this.maps.set(mapKey, info);
-    info.keys = this.arrayOf(key).data;
-    info.vals = value ? this.arrayOf(value).data : nullable("i32s");
+    info.keys = nullable(this.collData(key));
+    info.vals = nullable(value ? this.collData(value) : "i32s");
     info.key = this.value(key);
     info.val = value ? this.value(value) : binaryen.i32;
     return info;
@@ -1501,13 +1708,24 @@ export class GcTypes {
   /** Add a function whose type is a rec-group signature from the start.
    * Retyping after creation (BinaryenFunctionSetType) leaves state the
    * optimiser asserts on, so the function is built directly with its heap
-   * type. Binaryen interns names permanently: a throwaway function supplies
-   * the name pointer without leaking emscripten stack. */
+   * type. The C API copies the name it is given (it interns names), so a
+   * temporary C string holds it; one outside ASCII, which stringToAscii
+   * cannot write, takes the interned name of a throwaway function. That way
+   * is not for every closure: removing a function searches the module's
+   * whole list for it (4 of 260 s for a module of 155,000 functions). */
   static addFunctionWithHeapType(m: binaryen.Module, name: string, heap: number, vars: number[], body: number): number {
-    m.addFunction(name, binaryen.none, binaryen.none, [], m.nop());
-    const namePtr = raw["_BinaryenFunctionGetName"]!(m.getFunction(name));
-    m.removeFunction(name);
-    const fn = raw["_BinaryenAddFunctionWithHeapType"]!((m as unknown as { ptr: number }).ptr, namePtr, heap, 0, 0, body);
+    const add = (namePtr: number): number => raw["_BinaryenAddFunctionWithHeapType"]!((m as unknown as { ptr: number }).ptr, namePtr, heap, 0, 0, body);
+    let fn: number;
+    if (/^[\x01-\x7f]*$/.test(name)) {
+      const namePtr = raw["_malloc"]!(name.length + 1);
+      (binaryen as unknown as { stringToAscii(text: string, to: number): void }).stringToAscii(name, namePtr);
+      try { fn = add(namePtr); } finally { raw["_free"]!(namePtr); }
+    } else {
+      m.addFunction(name, binaryen.none, binaryen.none, [], m.nop());
+      const namePtr = raw["_BinaryenFunctionGetName"]!(m.getFunction(name));
+      m.removeFunction(name);
+      fn = add(namePtr);
+    }
     for (const type of vars) raw["_BinaryenFunctionAddVar"]!(fn, type);
     return fn;
   }

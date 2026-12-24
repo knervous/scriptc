@@ -1,4 +1,4 @@
-// @known-defect(engine, native, native-any): a function value adapted to a wider slot is wrapped anew at each crossing (%fn.adapt), so the same value passed twice is two functions in the slot list (and, in the engine lane, not === itself after the call)
+// @known-defect(engine): a function value adapted to a wider slot is wrapped anew at each crossing (%fn.adapt), so the same value passed twice is two functions in the slot list, and not === itself after the call
 // @known-defect-expect: stdout: slots false
 // Function literals with fewer parameters than the slot they are passed to (the arrow-arity lever, SCRIPTC_WASMGC_ARROW_WIDE_SIGS,
 // pending): today each crosses through a %fn.adapt wrapper. Whatever lowers them must keep, as JavaScript does: fn.length the

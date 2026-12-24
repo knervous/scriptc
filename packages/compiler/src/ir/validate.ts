@@ -2091,7 +2091,7 @@ function validateFunction(
           if (want) expectType(a, want, `regexIntrinsic ${e.method} arg ${i}`);
         });
         if (
-          (e.method === "execGroups" || e.method === "execSpans") &&
+          (e.method === "execGroups" || e.method === "execSpans" || e.method === "matchSpans") &&
           e.args.slice(1).some((mask) => mask.kind !== "numLit")
         ) {
           err(`regexIntrinsic ${e.method} masks must be numeric literals`, e.loc);
@@ -2100,10 +2100,9 @@ function validateFunction(
           e.method === "match" ||
           e.method === "exec" ||
           e.method === "execGroups" ||
-          e.method === "execSpans"
+          e.method === "execSpans" ||
+          e.method === "matchSpans"
         ) {
-          // (This fork's matchGroups is its browser-target form, a dyn group
-          // record read from a match result: neither this union nor masks.)
           // The `string[] | null` union (program-dependent id) — checked
           // by arms, like the libCall case checks process.envGet.
           const def = e.type.kind === "union" ? unions.get(e.type.unionId) : undefined;
@@ -3214,7 +3213,8 @@ function validateFunction(
         // elements of both are the pointer. Native pages only (the frontend's sameList).
         if (e.kind === "upcast" && e.type.kind === "array" && e.value.type.kind === "array") {
           const from = e.value.type.elem, wide = e.type.elem.kind === "union" ? unions.get(e.type.elem.unionId)?.arms.filter((arm) => !isUnitType(arm)) : undefined;
-          if (from.kind !== "record" && from.kind !== "object" || wide?.length !== 1 || !typeEquals(wide[0]!, from)) err("list upcast requires the same elements beside null or undefined", e.loc);
+          const pointers = (t: IrType): boolean => (t.kind === "union" ? unions.get(t.unionId)?.arms ?? [] : [t]).every((arm) => isUnitType(arm) || arm.kind === "record" || arm.kind === "object");
+          if ((from.kind !== "record" && from.kind !== "object" || wide?.length !== 1 || !typeEquals(wide[0]!, from)) && !(pointers(from) && pointers(e.type.elem))) err("list upcast requires the same elements beside null or undefined", e.loc);
           break;
         }
         if (e.type.kind !== "object" || e.value.type.kind !== "object") {

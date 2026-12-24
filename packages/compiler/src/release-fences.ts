@@ -34,7 +34,8 @@ export function collectFences(mod: IrModule): CompiledFence[] {
       const code = node.args?.[1]?.value, message = node.args?.[2]?.value;
       if (typeof code === "string" && /^SC\d+$/.test(code)) add(expressions, code, typeof message === "string" ? message : "", node.loc ?? around);
     }
-    for (const v of Object.values(n)) if (v && typeof v === "object") visit(v, around);
+    // (A span or a type holds no fence.)
+    for (const key in node) if (key !== "loc" && key !== "type") { const v = (node as Record<string, unknown>)[key]; if (v && typeof v === "object") visit(v, around); }
   };
   const moduleLoc: SrcLoc = { file: mod.sourceFile, start: 0, end: 0 };
   for (const f of mod.functions) visit(f.body, f.loc ?? moduleLoc);

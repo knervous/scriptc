@@ -1,0 +1,159 @@
+{
+ "date": "2026-12-23T04:34:08.930Z",
+ "browser": "159.0.8154.112",
+ "hardware": false,
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 3,
+ "warmup": 20,
+ "frames": 30,
+ "lanes": [
+  "three",
+  "three.base",
+  "three.held"
+ ],
+ "counts": {
+  "1000": {
+   "three": {
+    "median": 0.8799999998882413,
+    "p95": 0.9699999999720603,
+    "checksum": 982,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 1126824917,
+      "drawn": 112120
+     }
+    }
+   },
+   "three.base": {
+    "median": 17.41750000009779,
+    "p95": 17.955000000074506,
+    "checksum": 982,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 1126824917,
+      "drawn": 112120
+     }
+    }
+   },
+   "three.held": {
+    "median": 16.290000000037253,
+    "p95": 16.880000000121072,
+    "checksum": 982,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 982,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 1126824917,
+      "drawn": 112120
+     }
+    }
+   }
+  },
+  "10000": {
+   "three": {
+    "median": 4.537499999976717,
+    "p95": 4.6749999998137355,
+    "checksum": 1787,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 1789,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 3948515797,
+      "drawn": 302370
+     }
+    }
+   },
+   "three.base": {
+    "median": 58.1875,
+    "p95": 62.48999999999069,
+    "checksum": 1787,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 1789,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 3948515797,
+      "drawn": 302370
+     }
+    }
+   },
+   "three.held": {
+    "median": 50.737500000046566,
+    "p95": 53.46500000008382,
+    "checksum": 1787,
+    "gpu": {
+     "adapter": null,
+     "kernels": null
+    },
+    "check": {
+     "checksum": 1789,
+     "uploads": {
+      "buffers": 4,
+      "bytes": 840,
+      "digest": 1247967850,
+      "textures": 9,
+      "textureDigest": 400696213
+     },
+     "pixels": {
+      "hash": 3948515797,
+      "drawn": 302370
+     }
+    }
+   }
+  }
+ },
+ "errors": []
+}

@@ -35,7 +35,7 @@ const READERS = /^%(dyn\.class\.(property\.|index\.get)|arr\.idx)/;
 const CONVERTERS = /^%(rec\.(width|capture)|arr\.width|tup\.arr|map\.width|set\.width)\./;
 const RETAGS = /^%union\./;
 /** The compiler's own functions, whose conversions are part of one of these (the program's lambdas and module bodies also start with %). */
-const OWN = /^%(rec|arr|tup|map|set|union|dyn|obj|json|lib|idx|jsin|clone|downcast|fn\.(adapt|width))\./;
+const OWN = /^%(rec|arr|tup|map|set|union|dyn|obj|json|lib|idx|jsin|clone|downcast|list\.as|fn\.(adapt|width))\./;
 const isBinding = (at: Node): boolean => at.kind === "varRef" || at.kind === "globalRef" || at.kind === "thisRef";
 const copied = (t: IrType): boolean => t.kind === "record" || t.kind === "array" || t.kind === "map" || t.kind === "set";
 

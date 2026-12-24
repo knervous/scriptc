@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { validateModule } from "../src/ir/validate.js";
-import { deserializeModule, serializeModule } from "../src/ir/serialize.js";
+import { IR_VERSION, deserializeModule, serializeModule } from "../src/ir/serialize.js";
 import { fibModule } from "./fixtures/fib-ir.js";
 import { BOOL, F64, type IrModule } from "../src/ir/ir.js";
 
@@ -22,7 +22,7 @@ test("fib module JSON round-trips", () => {
 test("validator rejects type mismatches and bad references", () => {
   const loc = { file: "t.ts", start: 0, end: 0 };
   const bad: IrModule = {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: "t.ts",
     entry: "__main",
     functions: [
@@ -89,7 +89,8 @@ test("serializer round-trips ±Infinity and NaN", () => {
 });
 
 test("deserializer rejects the previous IR version", () => {
-  const json = serializeModule(fibModule).replace('"irVersion": 13', '"irVersion": 12');
+  const json = serializeModule(fibModule).replace(`"irVersion": ${IR_VERSION}`, `"irVersion": ${IR_VERSION - 1}`);
+  expect(json).toContain(`"irVersion": ${IR_VERSION - 1}`);
   expect(() => deserializeModule(json)).toThrow(/version mismatch/);
 });
 

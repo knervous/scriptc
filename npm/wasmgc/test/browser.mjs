@@ -4,7 +4,9 @@
 // import map as a page without a bundler would). Each page's expected document and console lines are in its
 // `.expect.json`.
 //
-//   node npm/wasmgc/test/browser.mjs <package.tgz> [--keep]
+//   node npm/wasmgc/test/browser.mjs <package.tgz> [--modules] [--keep]
+//
+// --modules loads the pages through `scriptw/host.modules`, the loader as separate modules.
 //
 // Playwright is resolved from the working directory or NODE_PATH; it is not a dependency of the package.
 import { spawnSync } from "node:child_process";
@@ -17,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tarball = process.argv[2] && path.resolve(process.argv[2]);
-if (!tarball || !fs.existsSync(tarball)) { console.error("usage: browser.mjs <package.tgz> [--keep]"); process.exit(2); }
+if (!tarball || !fs.existsSync(tarball)) { console.error("usage: browser.mjs <package.tgz> [--modules] [--keep]"); process.exit(2); }
 
 let chromium;
 try {
@@ -43,14 +45,17 @@ const server = http.createServer((req, res) => {
 
 // The page: an import map for `scriptw/host`, then the loader running the module. `window.__hostModules` (set by the
 // test before the page's scripts) supplies typed host modules.
+const hostUrl = () => {
+  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "node_modules/scriptw/package.json"), "utf8"));
+  return exports[process.argv.includes("--modules") ? "./host.modules" : "./host"].default.slice(1);
+};
 const pageHtml = (wasm) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>scriptw</title>
-<script type="importmap">{ "imports": { "scriptw/host": "/node_modules/scriptw/lib/host.mjs" } }</script>
+<script type="importmap">{ "imports": { "scriptw/host": "/node_modules/scriptw${hostUrl()}" } }</script>
 </head><body>
 <script type="module">
 import { instantiateWasmGc } from "scriptw/host";
-const bytes = new Uint8Array(await (await fetch(${JSON.stringify(wasm)})).arrayBuffer());
-const program = await instantiateWasmGc(bytes, { modules: window.__hostModules ?? {} });
+const program = await instantiateWasmGc(fetch(${JSON.stringify(wasm)}), { modules: window.__hostModules ?? {} });
 await program.main();
 </script>
 </body></html>

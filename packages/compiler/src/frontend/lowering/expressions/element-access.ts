@@ -73,7 +73,8 @@ import {
   isGlobalObjectRead,
 } from "../host-globals.js";
 import { hostGlobalValue } from "../host-global-values.js";
-import { isJsSourceFile, locOf, untypedPageJs } from "../../program.js";
+import { withCycleBindingRead } from "./typeof.js";
+import { isJsSourceFile, keyReadChecksBinding, locOf, untypedPageJs } from "../../program.js";
 import { MUTABLE_BUFFER_MEMBERS } from "../buffers.js";
 import { lowerGlobalObjectValue } from "../lower-global-value.js";
 import { constructorStaticValue } from "../builtin-statics.js";
@@ -486,6 +487,12 @@ function computedConstructorKeyedRead(
 }
 
 export function lowerElementAccess(lowerer: Lowerer, expr: ts.ElementAccessExpression): IrExpr {
+  const read = elementRead(lowerer, expr);
+  // A key taken from the type of an import cycle's binding still reads the binding, which may not be initialized yet.
+  return lowerer.cycleInitFlags.size > 0 && keyReadChecksBinding(expr) ? withCycleBindingRead(lowerer, expr.argumentExpression, read, locOf(expr)) : read;
+}
+
+function elementRead(lowerer: Lowerer, expr: ts.ElementAccessExpression): IrExpr {
   // The bracket spelling of the mutableBuffers fact (`b["transfer"]()`,
   // buffers.ts, t262-dc §2.4).
   if (isJsSourceFile(ts.getSourceFileOfNode(expr))) {
@@ -1772,11 +1779,12 @@ export function lowerElementAccess(lowerer: Lowerer, expr: ts.ElementAccessExpre
           lowerer.dynConvertible(receiver.type)) ||
         (receiver && liveStaticsClassValue(lowerer, receiver.type, expr))
       ) {
-        const key = lowerRecordPropertyKey(
-          lowerer,
-          lowerer.lowerExpr(expr.argumentExpression),
-          expr.argumentExpression,
-        );
+        const rawKey = lowerer.lowerExpr(expr.argumentExpression);
+        // (`list["1" as any]`: the key is a page value, which the untyped read converts.)
+        const key =
+          rawKey.type.kind === "jsval" && nativeDyn()
+            ? lowerer.coerceToExpected(rawKey, DYN)
+            : lowerRecordPropertyKey(lowerer, rawKey, expr.argumentExpression);
         return lowerer.maybeNarrow(
           {
             kind: "dynKeyGet",

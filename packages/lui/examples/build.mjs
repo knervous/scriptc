@@ -47,15 +47,13 @@ ${script}
 const loaders = {
   js: `import "./app.js";`,
   wasm: `import { instantiateWasmGc } from "${HOST}";
-const bytes = new Uint8Array(await (await fetch("app.wasm")).arrayBuffer());
-const app = await instantiateWasmGc(bytes, { error: (...x) => console.error(...x) });
+const app = await instantiateWasmGc(fetch("app.wasm"), { error: (...x) => console.error(...x) });
 await app.main();`,
   stream: `import { instantiateLinked } from "${HOST}";
 import { createDomHost } from "${DOM_HOST}";
-const bytes = new Uint8Array(await (await fetch("app.wasm")).arrayBuffer());
 let memory;
 const dom = createDomHost({ memory: () => memory });
-const app = await instantiateLinked(bytes, { "": { error: (...x) => console.error(...x) } }, dom.imports);
+const app = await instantiateLinked(fetch("app.wasm"), { "": { error: (...x) => console.error(...x) } }, dom.imports);
 memory = app.instance.exports.memory;
 await app.modules[""].main();`,
 };

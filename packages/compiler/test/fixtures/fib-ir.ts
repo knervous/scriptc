@@ -10,6 +10,7 @@
  */
 import type { IrExpr, IrModule, SrcLoc } from "../../src/ir/ir.js";
 import { BOOL, F64, VOID } from "../../src/ir/ir.js";
+import { IR_VERSION } from "../../src/ir/serialize.js";
 
 const loc: SrcLoc = { file: "fib.ts", start: 0, end: 0 };
 
@@ -17,7 +18,7 @@ const n = (localId: string): IrExpr => ({ kind: "varRef", localId, type: F64, lo
 const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
 
 export const fibModule: IrModule = {
-  irVersion: 15,
+  irVersion: IR_VERSION,
   sourceFile: "fib.ts",
   entry: "__main",
   functions: [

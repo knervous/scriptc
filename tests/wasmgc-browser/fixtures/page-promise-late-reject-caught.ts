@@ -9,12 +9,13 @@ const page: any = { animate: (ms: number) => later(ms, "interrupted") };
 let controller: any = page;
 function swing(): void {
   const c = controller;
-  void Promise.resolve(c.animate(5)).catch(() => undefined);
-  Promise.resolve(c.animate(6)).catch((e: any) => { console.log("caught", e.message); });
-  c.animate(7).catch(() => { console.log("page catch"); });
+  // (Each timer is set after the ones that are due before it: the first call of this function can take longer than the delays differ.)
   const early = g.Promise.reject(new g.Error("early"));
   setTimeout(() => { void Promise.resolve(early).catch(() => { console.log("early caught"); }); }, 0);
   early.catch(() => undefined);
+  void Promise.resolve(c.animate(5)).catch(() => undefined);
+  Promise.resolve(c.animate(6)).catch((e: any) => { console.log("caught", e.message); });
+  c.animate(7).catch(() => { console.log("page catch"); });
+  setTimeout(() => { controller = null; console.log("done", controller === null); }, 40);
 }
 setTimeout(swing, 1);
-setTimeout(() => { controller = null; console.log("done", controller === null); }, 40);

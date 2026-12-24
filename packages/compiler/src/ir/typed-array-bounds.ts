@@ -57,6 +57,9 @@ const MAX_GUARDS = 6;
 const MAX_REGION_COST = 1200;
 const MAX_FUNCTION_COST = 2400;
 const INT32_MAX = 2147483647;
+/** The widest span of offsets one guard asks for. A counter known only to be under 2^30 (a loop's limit, tested where it
+ * starts) is no size any array has: such a guard never held, and its function ran the outlined original every time. */
+const MAX_SPAN = 1 << 24;
 const SIGNED_RANGE: IntegerRange = { min: -2147483648, max: 2147483647 };
 
 /** The accesses (bytesIntrinsic get, bytesSet) of the versioned copies that are in bounds, to the base local their
@@ -73,6 +76,24 @@ export interface BoundsGuard {
 }
 /** The guard `if` of each bounds version, to its tests. */
 export const boundsGuards = new WeakMap<IrStmt, BoundsGuard>();
+
+/** A deep copy of a body whose nodes keep what the versions proved of the originals (both maps are by node). */
+export function cloneWithBounds(body: IrStmt[]): IrStmt[] {
+  const copy = structuredClone(body);
+  const pair = (from: object, to: object): void => {
+    const node = from as IrStmt;
+    if (provenInBounds.has(node)) provenInBounds.set(to as IrStmt, provenInBounds.get(node)!);
+    const guard = boundsGuards.get(node);
+    if (guard) boundsGuards.set(to as IrStmt, guard);
+    for (const key in from) {
+      if (key === "loc" || key === "type") continue;
+      const value = (from as Record<string, unknown>)[key];
+      if (value !== null && typeof value === "object") pair(value, (to as Record<string, object>)[key]!);
+    }
+  };
+  pair(body, copy);
+  return copy;
+}
 
 export function versionTypedArrayBounds(mod: IrModule): IrModule {
   let changed = false;
@@ -133,7 +154,11 @@ type Access = (IrExpr & { kind: "bytesIntrinsic" }) | (IrStmt & { kind: "bytesSe
 
 /** One access's guard requirement: receiver `p`, base `x` (or null), offsets [lo, hi]; its index and the declarations
  * it saw, to decompose it again. */
-interface Need { access: Access; p: string; x: string | null; lo: number; hi: number; index: IrExpr; visible: ReadonlyMap<string, IrExpr> }
+interface Need {
+  access: Access; p: string; x: string | null; lo: number; hi: number; index: IrExpr; visible: ReadonlyMap<string, IrExpr>;
+  /** Behind a condition that reads the array's length. */
+  asked: boolean;
+}
 
 interface Facts {
   fn: IrFunction;
@@ -279,8 +304,21 @@ function decompose(e: IrExpr, visible: ReadonlyMap<string, IrExpr>, facts: Facts
   return { x, lo, hi };
 }
 
+const NOTHING: ReadonlySet<string> = new Set();
+
+/** `asked`, and the arrays whose length `cond` reads. */
+function askedBy(cond: IrExpr, visible: ReadonlyMap<string, IrExpr>, facts: Facts, asked: ReadonlySet<string>): ReadonlySet<string> {
+  const more = new Set(asked);
+  everyExpr(cond, { stmt: () => true, expr: (e) => {
+    const p = e.kind === "bytesIntrinsic" && e.method === "length" ? receiverOf(e.receiver, visible, facts) : null;
+    if (p !== null) more.add(p);
+    return true;
+  } });
+  return more.size > asked.size ? more : asked;
+}
+
 /** The accesses under `s` with their requirements, seeing single-definition declarations in order. */
-function collect(s: IrStmt, visible: ReadonlyMap<string, IrExpr>, facts: Facts, out: Need[]): void {
+function collect(s: IrStmt, visible: ReadonlyMap<string, IrExpr>, facts: Facts, out: Need[], asked: ReadonlySet<string> = NOTHING): void {
   const exprs = (e: IrExpr): void => {
     everyExpr(e, {
       expr: (x) => {
@@ -294,11 +332,11 @@ function collect(s: IrStmt, visible: ReadonlyMap<string, IrExpr>, facts: Facts, 
     const p = receiverOf(recv, visible, facts);
     if (p === null) return;
     const d = decompose(index, visible, facts);
-    if (d !== null) out.push({ access, p, ...d, index, visible: new Map(visible) });
+    if (d !== null && d.hi - d.lo <= MAX_SPAN && (d.x !== null || d.hi <= MAX_SPAN)) out.push({ access, p, ...d, index, visible: new Map(visible), asked: asked.has(p) });
   };
-  const list = (stmts: IrStmt[], from: ReadonlyMap<string, IrExpr> = visible): void => {
+  const list = (stmts: IrStmt[], from: ReadonlyMap<string, IrExpr> = visible, under = asked): void => {
     const scope = new Map(from);
-    for (const child of stmts) { collect(child, scope, facts, out); declare(child, scope, facts); }
+    for (const child of stmts) { collect(child, scope, facts, out, under); declare(child, scope, facts); }
   };
   // A loop's later iterations see what its body declares: those declarations hide outer ones throughout it.
   const loopScope = (loop: IrStmt): Map<string, IrExpr> => {
@@ -308,19 +346,24 @@ function collect(s: IrStmt, visible: ReadonlyMap<string, IrExpr>, facts: Facts, 
   };
   switch (s.kind) {
     case "block": list(s.body); return;
-    case "if": exprs(s.cond); list(s.then); if (s.else_ !== null) list(s.else_); return;
+    case "if": {
+      // `if (out.length > 2) out[2] = ...`: the program asks itself.
+      const under = askedBy(s.cond, visible, facts, asked);
+      exprs(s.cond); list(s.then, visible, under); if (s.else_ !== null) list(s.else_, visible, under);
+      return;
+    }
     case "while": case "doWhile": {
       const inner = loopScope(s);
-      collect({ kind: "exprStmt", expr: s.cond, loc: s.loc }, inner, facts, out);
+      collect({ kind: "exprStmt", expr: s.cond, loc: s.loc }, inner, facts, out, asked);
       list(s.body, inner);
       return;
     }
     case "for": {
-      if (s.init !== null) collect(s.init, visible, facts, out);
+      if (s.init !== null) collect(s.init, visible, facts, out, asked);
       const inner = loopScope(s);
-      if (s.cond !== null) collect({ kind: "exprStmt", expr: s.cond, loc: s.loc }, inner, facts, out);
+      if (s.cond !== null) collect({ kind: "exprStmt", expr: s.cond, loc: s.loc }, inner, facts, out, asked);
       list(s.body, inner);
-      if (s.update !== null) collect(s.update, inner, facts, out);
+      if (s.update !== null) collect(s.update, inner, facts, out, asked);
       return;
     }
     case "bytesSet":
@@ -331,7 +374,7 @@ function collect(s: IrStmt, visible: ReadonlyMap<string, IrExpr>, facts: Facts, 
       // Other statements (a switch, a labeled statement): their nested statements see none of the declarations made
       // anywhere inside them, as in a loop.
       const inner = loopScope(s);
-      mapStmtChildren(s, (e) => (exprs(e), e), (child) => (collect(child, inner, facts, out), child));
+      mapStmtChildren(s, (e) => (exprs(e), e), (child) => (collect(child, inner, facts, out, asked), child));
     }
   }
 }
@@ -380,13 +423,20 @@ function versionList(stmts: IrStmt[], visible: ReadonlyMap<string, IrExpr>, fact
   const redeclared = new Set<string>();
   everyStmtList(stmts.slice(best), { expr: () => true, stmt: (c) => { if (c.kind === "varDecl") redeclared.add(c.localId); return true; } });
   let chosen = located.filter((l) => l.start <= best && l.at >= best && !redeclared.has(l.need.p) && (l.need.x === null || !redeclared.has(l.need.x))).map((l) => l.need);
+  // An access the program itself puts behind a test of its array's length asks for nothing here (a vector of two elements would
+  // fail the guard for a fourth it never touches); it is proven where the others' span covers it.
   // One guard per (array, base): the offsets its accesses span. The pairs with the most accesses, at most MAX_GUARDS.
   const groups = new Map<string, { p: string; x: string | null; lo: number; hi: number; needs: Need[] }>();
-  for (const need of chosen) {
+  const wanted = chosen.filter((n) => !n.asked);
+  for (const need of wanted) {
     const key = `${need.p}\u0000${need.x ?? ""}`;
     const g = groups.get(key);
     if (g === undefined) groups.set(key, { p: need.p, x: need.x, lo: need.lo, hi: need.hi, needs: [need] });
     else { g.lo = Math.min(g.lo, need.lo); g.hi = Math.max(g.hi, need.hi); g.needs.push(need); }
+  }
+  for (const need of chosen) if (need.asked) {
+    const g = groups.get(`${need.p}\u0000${need.x ?? ""}`);
+    if (g !== undefined && need.lo >= g.lo && need.hi <= g.hi) g.needs.push(need);
   }
   const kept = [...groups.values()].filter((g) => g.hi - g.lo < INT32_MAX).sort((a, b) => b.needs.length - a.needs.length).slice(0, MAX_GUARDS);
   chosen = kept.flatMap((g) => g.needs);

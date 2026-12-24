@@ -691,6 +691,8 @@ Neither moves three.js: the boxes they remove (up to about 20 per mesh and frame
 
 ### Absent names on class instances through a cache of chain shapes (opt-in)
 
+On by default since 2026-12-23; `SCRIPTC_WASMGC_NO_ABSENT_CHAIN=1` turns it off. What follows was measured while it was opt-in.
+
 `camera.isArrayCamera` on a PerspectiveCamera and `object.boundingSphere` on a Mesh read names the receiver's class does not have, but some object does, so each read took the property dispatcher's slow path and walked the instance's property bag and its prototype chain (a shape search per object). With `SCRIPTC_WASMGC_ABSENT_CHAIN=1` the reader front asks a cache of the chain's shapes first (up to five objects, the bag first, read along the objects' current prototype links): a shared shape never changes its keys, so a chain whose objects have the cached shapes, in order, still lacks the name. Two changes widen where the front has that step: a name armed for more than six classes takes it when the front's roots cover all of them (`boundingSphere`, armed for BufferGeometry and its subclasses), and a class whose bag is made over a prototype chosen by `instanceof` tests (a bag helper shared with constructed subclasses: PerspectiveCamera with ArrayCamera) counts as having a plain bag, as one made over its own prototype does.
 
 `SCRIPTC_WASMGC_CHAIN_GET=1` adds the same cache, with the value, to a class arm that reads a name along the bag (`if (hasKey(bag, k)) return bagGet(bag, k)`: a method some code also assigns on an instance), and evaluates the bag once there instead of three times. Interleaved, checksums equal (`receipts/three-absent-chain-cache.json`, 10 pages):
@@ -760,6 +762,8 @@ Level on both, and three.js's module is 64 KB (0.76%) smaller.
 
 ### Fixed properties a constructor defines, read from a slot copy (opt-in)
 
+On by default since 2026-12-23; `SCRIPTC_WASMGC_NO_DEFINED_FIELDS=1` turns it off. What follows was measured while it was opt-in.
+
 three.js's constructors define read-only own properties with `Object.defineProperty(this, 'id', { value: … })` (Object3D, Material, BufferGeometry, Texture and three more classes) and `modelViewMatrix` / `normalMatrix` (Object3D's `defineProperties`). These live in the instance's property bag, so each read went through the name's reader, the bag step, `$cls.bagPeek` and `$cls.bagOwn`. With `SCRIPTC_WASMGC_DEFINED_FIELDS=1` such a property (writable and configurable false) stays in the bag as before (writes, deletes, redefinitions, descriptors, key order and the page facade are unchanged), and a hidden slot of the defining class takes a copy of its value right after the definition, which nothing can change afterwards. The reader gets one arm for the class and its subclasses that reads the slot, which the reader front takes as a subtype test and a field load; for `id`, whose reader has more classes than the front's four tests, the four largest subtrees are tested. Interleaved, checksums equal (`receipts/three-defined-fields-r6.json`, 8 pages, after typed arrays stay compiled in untyped code):
 
 | Build | module | 1,000 meshes | 10,000 meshes |
@@ -772,6 +776,8 @@ three.js's constructors define read-only own properties with `Object.definePrope
 With number paths and both caches, −1.1% at 10,000 meshes (−1.3% in a run on the earlier baseline, `receipts/three-defined-fields.json`) and −1.7% at 1,000. On the default build, within noise (+1.2% here, −0.1% before). The module grows by 4 KB (0.05%). A profile at 10,000 meshes with number paths and both caches (no wasm inlining, one page each, earlier baseline) shows the mechanism: `$cls.bagOwn` falls from 2.6% to 1.4% of self time and `$cls.bagPeek` from 1.2% to 0.8%, the `modelViewMatrix` reader (0.5%) leaves the top sixty, and `id`'s reader falls from 2.0% to 1.3% inclusive. The Babylon Lite module is byte-identical with the variable (564,233 B): none of its JavaScript defines properties on `this`. The configurable ones (`position`, `rotation`, `quaternion`, `scale`) are covered by the next section.
 
 ### Configurable defined properties, read from a slot copy behind a flag per name (opt-in)
+
+On by default since 2026-12-23; `SCRIPTC_WASMGC_NO_DEFINED_CONFIGURABLE=1` turns it off. What follows was measured while it was opt-in.
 
 Object3D's `position`, `rotation`, `quaternion` and `scale` are defined configurable and not writable (`{ configurable: true, enumerable: true, value }`). Unlike the fixed ones, they can be redefined or deleted later, though never written. With `SCRIPTC_WASMGC_DEFINED_CONFIGURABLE=1` (which turns the fixed ones on too), they also stay in the bag, a hidden slot takes a copy of the value after the definition, and the reader reads the copy while the name's flag is 0. The object runtime sets a name's flag, for good, when an object that already holds the key deletes it, redefines it, changes its attributes or takes an integrity level. A constructor's own definition is a new key and sets nothing, and neither does three.js's freezing of its module namespaces at start. Interleaved, checksums equal (`receipts/three-defined-configurable.json`, 8 pages):
 

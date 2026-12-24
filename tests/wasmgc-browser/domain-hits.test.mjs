@@ -16,6 +16,8 @@ test("renumbered helpers count only when their number differs", () => {
 
 test("a case is pinned only for compiled functions it enters alone that are not first-use set-up", () => {
   assert.ok(firstUse("$atoms.seed") && firstUse("$sym.atom.iterator") && firstUse("$iter.proto.base.get"));
+  assert.ok(firstUse(normalizeName("host.js.symbolKey.cold")) && firstUse(normalizeName("host.js.iteratorHelper_40d2.cold")) && firstUse("host.js.symbolKey"));
+  assert.ok(firstUse("$rec.find.cold") && !firstUse("$rec.find") && !firstUse("host.js.get_#.cold"));
   assert.ok(!firstUse("$obj.grow") && !firstUse("$dyn.construct.fixed"));
   assert.deepEqual(lostPaths({ onlyAlone: ["$atoms.seed", "$arr.map.fn.%fn.#"], onlyMerged: ["$dyn.rawTyped.is"] }), ["$arr.map.fn.%fn.#"]);
   assert.deepEqual(lostPaths({ onlyAlone: ["$atoms.seed"], onlyMerged: ["$page.ext"] }), []);

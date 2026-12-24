@@ -323,6 +323,7 @@ import {
   wasmGcEmitterTarget,
   wasmGcLaneTarget,
 } from "../../browser-target.js";
+import { heldFieldTest, outlinedFieldLookup } from "../held-members.js";
 import { lowerSymbolMetadataRead } from "../symbol-metadata.js";
 import { lowerProgramGlobalRead } from "../program-globals.js";
 import { jsSpeculativeTypes } from "../js-speculative-types.js";
@@ -4291,6 +4292,14 @@ export function lowerIntrinsicProperty(
     }
     return lowerer.runtimeOptionalPropertyReceiver(expr.expression, value, expected, name) ?? value;
   };
+  /** `(a = new Float32Array(n)).length` where `a` may also be null: what the assignment answers is the value it was given, of the type
+   * the checker reads there, not one of the local's union. */
+  const assignedValue = (receiver: IrExpr): IrExpr => {
+    if (receiver.type.kind !== "union") return receiver;
+    let node: ts.Expression = expr.expression;
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken ? lowerer.maybeNarrow(receiver, expr.expression) : receiver;
+  };
   if (kind === "child") {
     const loc = locOf(expr);
     // The lifecycle reads, Node's exact shapes (SEMANTICS.md pins the
@@ -4750,6 +4759,7 @@ export function lowerIntrinsicProperty(
           ? lowerer.checkedNarrowCall(helper, receiver, present, locOf(expr.expression))
           : lowerer.maybeNarrow(receiver, expr.expression);
       }
+      receiver = assignedValue(receiver);
       // An island handle behind a typed-array .d.ts surface: the engine
       // property read, exiting at the declared number type (the array
       // .length rule). Chain-handled reads stay jsval.
@@ -4936,6 +4946,7 @@ export function lowerIntrinsicProperty(
         ? lowerer.checkedNarrowCall(helper, receiver, present, locOf(expr.expression))
         : lowerer.maybeNarrow(receiver, expr.expression);
     }
+    receiver = assignedValue(receiver);
     // An island handle behind an array-typed .d.ts surface
     // (`parts().length` on a declared `string[]` return — arrays never
     // exit eagerly, so the value stays jsval): an engine property read,
@@ -6834,6 +6845,9 @@ function probeCastRead(lowerer: Lowerer, expr: ts.PropertyAccessExpression, rece
       }
       reads.push(read);
     }
+    // Every arm is null or undefined (`if (h.extra) h.extra.id` in a call bound to `{ extra: null, ... }`): the read is
+    // reached by no sound code, and throws as the read of a plain null does.
+    if (!common && expected && arms.length > 0 && arms.every(isUnitType)) common = expected;
     if (!common || reads.length === 0) return null;
     const joinAt = common;
     unitRead.type = joinAt;
@@ -7024,11 +7038,11 @@ function unionValueRead(
   // data-field unions keep their `unionDisc` lowering.
   const accessorRead = lowerUnionAccessorRead(lowerer, expr, unionId, value);
   if (accessorRead) return accessorRead;
-  // The WasmGC emitter keeps the fork's reads of a union of number containers (`ArrayLike<number>`,
+  // WasmGC and page programs keep the fork's reads of a union of number containers (`ArrayLike<number>`,
   // `ArrayBufferView`, `Float32Array | Float64Array`): BYTES_PER_ELEMENT by tag, and length, byteLength, byteOffset and
   // buffer through the union's `%arraylike.<op>` helper, which its union-arm loop versions read
   // (ir/union-arm-loops-wasmgc.ts). Other lanes take upstream's indexed-union members below.
-  if (wasmGcEmitterTarget()) {
+  if (wasmGcLaneTarget()) {
     const armsOf = def.arms;
     if (field === "BYTES_PER_ELEMENT" && armsOf.length > 0 && armsOf.every((arm) => arm.kind === "bytes")) {
       const held = lowerer.declareHiddenLocal("%bytesUnion", value.type);
@@ -7073,12 +7087,12 @@ function unionValueRead(
       loc: locOf(expr),
     };
   }
-  // The WasmGC emitter keeps the fork's order: each arm read its own way and
+  // WasmGC and page programs keep the fork's order: each arm read its own way and
   // converted to the read's type (a record arm's field into the checker's
   // record type: `%rec.capture`), then the declared type narrowed as the
   // checker did, before the keyed join (whose consumers narrow the join to
   // one arm unchecked).
-  if (wasmGcEmitterTarget()) {
+  if (wasmGcLaneTarget()) {
     const perArm = unionMemberRead(lowerer, value, field, locOf(expr), lowerer.mapTypeOf(lowerer.typeOf(expr)));
     if (perArm) return perArm;
     const symbol = lowerer.checker.getPropertyOfType(lowerer.typeOf(expr.expression), field);
@@ -8819,14 +8833,14 @@ export function fieldGetExpr(
               loc,
             }
           : dynUndefinedExpr(loc);
-      const absent: IrExpr =
+      const absentFor = (named: IrExpr): IrExpr =>
         view !== null && view.start.prototypeReflectionRefusal === undefined
           ? coerce({
               kind: "libCall",
               fn: "dyn.reflectGet",
               args: [
                 view.prototype,
-                lowerer.coerceToExpected(key, DYN),
+                lowerer.coerceToExpected(named, DYN),
                 lowerer.coerceToExpected(receiver(), DYN),
               ],
               type: DYN,
@@ -8842,24 +8856,30 @@ export function fieldGetExpr(
           type: target.fieldType,
           loc,
         });
-      const tracked: IrExpr = {
-        kind: "ternary",
-        cond: { kind: "dynTest", test: "undefined", value: bag, type: BOOL, loc },
-        then: slot(),
-        else_: {
+      const unopened: IrExpr = { kind: "dynTest", test: "undefined", value: bag, type: BOOL, loc };
+      const has: IrExpr = { kind: "libCall", fn: "dyn.hasOwn", args: [bag, key], type: BOOL, loc };
+      const lookup =
+        outlinedFieldLookup(
+          lowerer,
+          trackedInfo!,
+          target.field,
+          receiver(),
+          { has, slot: slot(), absent: absentFor, type: readType },
+          loc,
+        ) ??
+        ({
           kind: "ternary",
-          cond: {
-            kind: "libCall",
-            fn: "dyn.hasOwn",
-            args: [bag, key],
-            type: BOOL,
-            loc,
-          },
+          cond: has,
           then: slot(),
-          else_: absent,
+          else_: absentFor(key),
           type: readType,
           loc,
-        },
+        } satisfies IrExpr);
+      const tracked: IrExpr = {
+        kind: "ternary",
+        cond: heldFieldTest(lowerer, trackedInfo!, target.field, unopened, loc) ?? unopened,
+        then: slot(),
+        else_: lookup,
         type: readType,
         loc,
       };

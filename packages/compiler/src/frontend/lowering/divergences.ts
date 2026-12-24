@@ -916,7 +916,7 @@ function callsRecordCopyHelper(expr: IrExpr): boolean {
   return visit(expr);
 }
 
-/** The fork's answer on the WasmGC emitter: `const v = x as View` binds
+/** The fork's answer in WasmGC and page programs: `const v = x as View` binds
  * the object `x` holds, not a copy, when the binding's lowered value is
  * that object. The program's own layouts decide it (a view may lower to
  * the stored record's layout, or to a union that holds it as an arm), not
@@ -1031,19 +1031,7 @@ function identityUse(
   resolve?: (id: ts.Identifier) => boolean,
   copyWrite?: (target: ts.Expression) => boolean,
 ): IdentityUse | null {
-  let found: IdentityUse | null = null;
   let shared: IdentityUse | null = null;
-  const isRef = (node: ts.Expression): boolean => {
-    while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node))
-      node = node.expression;
-    return ts.isIdentifier(node) && node.text === name && (resolve === undefined || resolve(node));
-  };
-  const rootOf = (node: ts.Expression): ts.Expression => {
-    let cur = node;
-    while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))
-      cur = cur.expression;
-    return cur;
-  };
   // The text appears only in warnings. A build that reported warnings is
   // not reused after a source edit, so the read is not recorded as a source
   // text dependency (ts.getTextOfNode would record it).
@@ -1051,70 +1039,82 @@ function identityUse(
     const text = ts.getTextOfNode(node);
     return text.length > 60 ? `${text.slice(0, 57)}...` : text;
   };
-  /** Records a write at `target`, or remembers it and keeps scanning when
-   * it lands on a member the copy shares. */
-  const write = (target: ts.Expression): "stop" | undefined => {
-    if (copyWrite === undefined || copyWrite(target)) {
-      found = { kind: "write", text: textOf(target), node: target, copy: true };
-      return "stop";
-    }
-    shared ??= { kind: "write", text: textOf(target), node: target, copy: false };
-    return undefined;
+  /** Whether a nested function after `from` rebinds the name with a parameter. */
+  const rebound = (node: ts.Node): boolean => {
+    for (let at: ts.Node | undefined = node; at !== undefined && at !== root; at = at.parent)
+      if (
+        at.pos >= from &&
+        ts.isFunctionLike(at) &&
+        at.parameters.nodes.some((p) => ts.isIdentifier(p.name) && p.name.text === name)
+      )
+        return true;
+    return false;
   };
-  const visit = (node: ts.Node): "skip" | "stop" | undefined => {
-    if (found !== null) return "stop";
-    if (node.pos < from) return node.end > from ? undefined : "skip";
-    if (
-      node !== root &&
-      ts.isFunctionLike(node) &&
-      node.parameters.nodes.some((p) => ts.isIdentifier(p.name) && p.name.text === name)
-    )
-      return "skip";
+  for (const { node, target, refs } of identitySitesOf(ts.getSourceFileOfNode(root)).get(name) ?? []) {
+    if (node.pos < root.pos || node.end > root.end || node.pos < from || rebound(node)) continue;
+    if (resolve !== undefined && !refs.some((ref) => ref.text === name && resolve(ref))) continue;
+    if (target === null) return { kind: "compare", text: textOf(node) };
+    // A write on a member the copy shares is remembered, and the scan goes on.
+    if (copyWrite === undefined || copyWrite(target))
+      return { kind: "write", text: textOf(target), node: target, copy: true };
+    shared ??= { kind: "write", text: textOf(target), node: target, copy: false };
+  }
+  return shared;
+}
+
+/** A comparison by identity (`target` null) or a write to a member of `target`, and the identifiers it may be about. */
+interface IdentitySite {
+  node: ts.Node;
+  target: ts.Expression | null;
+  refs: readonly ts.Identifier[];
+}
+
+const fileIdentitySites = new WeakMap<ts.SourceFile, ReadonlyMap<string, readonly IdentitySite[]>>();
+
+/** Every site of a file identityUse can answer with, by the name it is about, in source order: one walk of the file for all
+ * of its bindings, not one of the binding's scope for each. */
+function identitySitesOf(file: ts.SourceFile): ReadonlyMap<string, readonly IdentitySite[]> {
+  const known = fileIdentitySites.get(file);
+  if (known !== undefined) return known;
+  const sites = new Map<string, IdentitySite[]>();
+  /** The identifier `node` is, through parentheses and `!`. */
+  const refOf = (node: ts.Expression): ts.Identifier[] => {
+    while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
+    return ts.isIdentifier(node) ? [node] : [];
+  };
+  const add = (node: ts.Node, target: ts.Expression | null, refs: readonly ts.Identifier[]): void => {
+    for (const name of new Set(refs.map((ref) => ref.text))) {
+      const named = sites.get(name);
+      if (named === undefined) sites.set(name, [{ node, target, refs }]);
+      else named.push({ node, target, refs });
+    }
+  };
+  const written = (node: ts.Node, target: ts.Expression): void => {
+    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
+    let base: ts.Expression = target;
+    while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) base = base.expression;
+    add(node, target, refOf(base));
+  };
+  ts.walkPreorder(file, (node) => {
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
       if (
-        (op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-          op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-          op === ts.SyntaxKind.EqualsEqualsToken ||
-          op === ts.SyntaxKind.ExclamationEqualsToken) &&
-        (isRef(node.left) || isRef(node.right)) &&
-        !isNullish(node.left) &&
-        !isNullish(node.right)
+        op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+        op === ts.SyntaxKind.EqualsEqualsToken ||
+        op === ts.SyntaxKind.ExclamationEqualsToken
       ) {
-        found = { kind: "compare", text: textOf(node) };
-        return "stop";
-      }
-      if (
-        op >= ts.SyntaxKind.FirstAssignment &&
-        op <= ts.SyntaxKind.LastAssignment &&
-        (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left)) &&
-        isRef(rootOf(node.left))
-      )
-        return write(node.left);
-    }
-    if (
-      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      (node.operator === ts.SyntaxKind.PlusPlusToken ||
-        node.operator === ts.SyntaxKind.MinusMinusToken) &&
-      (ts.isPropertyAccessExpression(node.operand) || ts.isElementAccessExpression(node.operand)) &&
-      isRef(rootOf(node.operand))
-    )
-      return write(node.operand);
-    if (
-      ts.isDeleteExpression(node) &&
-      (ts.isPropertyAccessExpression(node.expression) ||
-        ts.isElementAccessExpression(node.expression)) &&
-      isRef(rootOf(node.expression))
-    )
-      return write(node.expression);
+        if (!isNullish(node.left) && !isNullish(node.right))
+          add(node, null, [...refOf(node.left), ...refOf(node.right)]);
+      } else if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) written(node, node.left);
+    } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
+      if (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+        written(node, node.operand);
+    } else if (ts.isDeleteExpression(node)) written(node, node.expression);
     return undefined;
-  };
-  ts.walkPreorder(root, visit);
-  // Both bindings are only assigned from the walk's callbacks, and the
-  // self-hosting frontend types `found ?? shared` here as `null | undefined`
-  // and refuses to lower it; two explicit returns say the same thing.
-  if (found !== null) return found;
-  return shared;
+  });
+  fileIdentitySites.set(file, sites);
+  return sites;
 }
 
 /** `expr as T`, possibly through `as unknown`: the viewed value and `T`. */

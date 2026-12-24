@@ -1,0 +1,93 @@
+{
+ "date": "2026-12-23T07:55:32.985Z",
+ "browser": "159.0.8154.112",
+ "hardware": false,
+ "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+ "pages": 6,
+ "warmup": 30,
+ "frames": 60,
+ "lanes": [
+  "lite",
+  "lite.base",
+  "lite.head"
+ ],
+ "counts": {
+  "1000": {
+   "lite": {
+    "median": 0.47000000067055225,
+    "p95": 0.6549999993294477,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   },
+   "lite.base": {
+    "median": 0.6200000010430813,
+    "p95": 0.9250000007450581,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   },
+   "lite.head": {
+    "median": 0.5199999995529652,
+    "p95": 0.7599999997764826,
+    "checksum": 982,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   }
+  },
+  "10000": {
+   "lite": {
+    "median": 4.2099999990314245,
+    "p95": 5.080000000074506,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   },
+   "lite.base": {
+    "median": 6.142500000074506,
+    "p95": 8.095000000670552,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   },
+   "lite.head": {
+    "median": 5.117499999701977,
+    "p95": 7.189999999478459,
+    "checksum": 10098,
+    "gpu": {
+     "adapter": {
+      "vendor": "google",
+      "architecture": "swiftshader"
+     },
+     "kernels": null
+    }
+   }
+  }
+ },
+ "errors": []
+}

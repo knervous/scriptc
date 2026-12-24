@@ -2,12 +2,13 @@ import { expect, test } from "vitest";
 import { emitLlvmModule } from "../src/backend/llvm/emitter.js";
 import { F64, STRING, VOID, arrayOf, type IrExpr, type IrModule } from "../src/ir/ir.js";
 import { validateModule } from "../src/ir/validate.js";
+import { IR_VERSION } from "../src/ir/serialize.js";
 
 test("scalar fromCharCode avoids a heap argument pack in LLVM", () => {
   const loc = { file: "scalar-char.ts", start: 0, end: 0 };
   const value: IrExpr = { kind: "numLit", value: 65, type: F64, loc };
   const mod: IrModule = {
-    irVersion: 15, sourceFile: loc.file, entry: "__main", globals: [],
+    irVersion: IR_VERSION, sourceFile: loc.file, entry: "__main", globals: [],
     functions: [{
       name: "__main", params: [], returnType: VOID, locals: [], loc,
       body: [{ kind: "exprStmt", loc, expr: {

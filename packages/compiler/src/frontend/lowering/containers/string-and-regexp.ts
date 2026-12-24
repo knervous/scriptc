@@ -887,7 +887,7 @@ export function lowerRegexMethodCall(
     // `.index` alongside a read capture needs the full result; every other
     // admitted shape skips the unread captures (and, when none is read,
     // the whole element array).
-    // Not on the WasmGC emitter, which has no execGroups/matchGroups result
+    // Not on the WasmGC emitter, which has no execGroups/matchSpans result
     // elision: the whole result there.
     const elide =
       mask !== null && !wasmGcEmitterTarget() && (!mask.indexRead || mask.capturesUnread);
@@ -964,7 +964,7 @@ export function lowerRegexMethodCall(
     // A result read like execGroups' skips the same captures when the
     // regex is not global (a global regex still answers every match).
     const mask = execResultCaptureMask(lowerer, call);
-    // Not on the WasmGC emitter, which has no execGroups/matchGroups result
+    // Not on the WasmGC emitter, which has no execGroups/matchSpans result
     // elision: the whole result there.
     const elide =
       mask !== null && !wasmGcEmitterTarget() && (!mask.indexRead || mask.capturesUnread);
@@ -973,7 +973,7 @@ export function lowerRegexMethodCall(
       const maskArg = mask!.capturesUnread ? EXEC_RESULT_INDEX_ONLY_MASK : mask!.mask;
       return {
         kind: "regexIntrinsic",
-        method: "matchGroups",
+        method: "matchSpans",
         receiver,
         args: [re, numLit(maskArg, loc), numLit(0, loc)],
         type: resultT,

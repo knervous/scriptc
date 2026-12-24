@@ -623,6 +623,7 @@ export function lowerExpr(lowerer: Lowerer, expr: ts.Expression): IrExpr {
   const outermost = openLoweringBudget(expr);
   const frame = lowerer.openRefusedProbeFrame();
   const operands = lowerer.openOperandFrame();
+  lowerer.recentMappings.enter();
   lowerExprDepth++;
   try {
     if (!outermost && ++lowerExprAttempts > lowerExprAttemptLimit)
@@ -668,6 +669,7 @@ export function lowerExpr(lowerer: Lowerer, expr: ts.Expression): IrExpr {
     throw e;
   } finally {
     lowerExprDepth--;
+    lowerer.recentMappings.leave();
     lowerer.closeOperandFrame(operands);
     lowerer.closeRefusedProbeFrame(frame);
     closeLoweringBudget();
@@ -5122,8 +5124,8 @@ export function lowerDynMemberAssignment(
  * globalThis.AbortSignal === "function" &&` guard the checker narrows a
  * fallback-typed receiver to never, hiding the member's declaration. */
 export function constructorGlobalTypeof(lowerer: Lowerer, tested: ts.Expression): string | null {
-  // On the WasmGC emitter the host answers: a page or the native host may lack Node's Web-platform globals.
-  if (wasmGcEmitterTarget()) return null;
+  // In WasmGC and page programs the host answers: a page or the native host may lack Node's Web-platform globals.
+  if (wasmGcLaneTarget()) return null;
   while (ts.isParenthesizedExpression(tested)) tested = tested.expression;
   const globalName = stdlibGlobalNameOf(lowerer, tested);
   if (globalName !== null && NODE_CONSTRUCTOR_GLOBALS.has(globalName)) return "function";

@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { isErrorPrototypeValue } from "./class-prototypes.js";
-import { browserTarget, wasmGcEmitterTarget } from "../browser-target.js";
+import { browserTarget, wasmGcEmitterTarget, wasmGcLaneTarget } from "../browser-target.js";
 import * as ts from "../ts7/adapter.js";
 import { withoutParenthesesAssertionsNonNull } from "../outer-expressions.js";
 import { literalValues } from "../literal-values.js";
@@ -176,9 +176,10 @@ export function collectClassMethodMutations(
   for (const key of computedMethods)
     for (const name of literalValues(lowerer.typeOf(key)) ?? []) methods.add(String(name));
   const markName = (name: string, site: ts.Node, arrow = false): void => {
-    // (Not on the WasmGC emitter, which keeps no replaced prototype per
-    // instance (mayReplacePrototype): a record's `prototype` field is data.)
-    if ((name === "prototype" || name === "__proto__") && !wasmGcEmitterTarget())
+    // (Not in WasmGC and page programs: a record's `prototype` field is data
+    // there (`stamps.prototype[i] = id`), and the WasmGC emitter keeps no
+    // replaced prototype per instance (mayReplacePrototype).)
+    if ((name === "prototype" || name === "__proto__") && !wasmGcLaneTarget())
       markUnknownKey(site);
     if (methods.has(name)) lowerer.noteMethodAccess(name, site);
     if (!arrow) receiverFields.add(name);
@@ -1102,7 +1103,7 @@ export function collectClassMethodMutations(
       numericKey = site;
     } else if (
       !(flags & ts.TypeFlags.ESSymbolLike) &&
-      // On the WasmGC emitter only a receiver that can be a class instance
+      // In WasmGC and page programs only a receiver that can be a class instance
       // (`(x as any)[key] = f`, a `Record<string, any>` view of one): a
       // dictionary write such as `record[key] = changes[key]` on a
       // `Record<string, unknown>` replaces no method, and every typed method
@@ -1121,7 +1122,7 @@ export function collectClassMethodMutations(
       // made every method of the program replaceable, so the typed copies
       // left the program more dynamic than its JavaScript (the walkthrough's
       // dynamic sites 1729 -> 2278, generated code's 1416 -> 3282).
-      (!wasmGcEmitterTarget() ||
+      (!wasmGcLaneTarget() ||
         (!storesPrimitive(site, target) && !inUncheckedJs(site) && classInstanceCanInhabit(receiver)))
     ) {
       markUnknownKey(site);

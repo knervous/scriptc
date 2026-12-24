@@ -666,12 +666,16 @@ export class Ts7Program {
 export function getPreEmitDiagnostics(
   program: Ts7Program,
   keep?: (fileName: string) => boolean,
+  /** The caller drops the other files' diagnostics, so the full check leaves
+   * them out too where it can (keptSemanticDiagnostics). */
+  keptOnly = false,
 ): readonly Diagnostic[] {
   const config = program.getConfigFileParsingDiagnostics();
   const options = program.getProgramDiagnostics();
   const all = program.getSourceFileNames();
+  let kept: readonly string[] | undefined;
   if (keep !== undefined) {
-    const kept = all.filter((name) => keep(name));
+    kept = all.filter((name) => keep(name));
     if (kept.length < all.length) {
       const partial =
         program.reusedKeptLibDiagnostics(new Set(kept)) ?? keptFileDiagnostics(program, kept);
@@ -693,15 +697,19 @@ export function getPreEmitDiagnostics(
       ...program.getSyntacticDiagnostics(),
       ...reused.semantic.map(ts7Diagnostic),
     ];
-  return fullProgramDiagnostics(program, config, options);
+  return fullProgramDiagnostics(program, config, options, keptOnly && kept !== undefined && kept.length < all.length ? kept : null);
 }
 
 /** The full check, and the batched answer when its one response is over
- * the frame limit: the caller cannot tell which produced it. */
+ * the frame limit: the caller cannot tell which produced it. With `kept`, the
+ * semantic diagnostics are those files' alone where the server can answer for
+ * a list (keptSemanticDiagnostics); the global ones are still those of
+ * checking every file. */
 function fullProgramDiagnostics(
   program: Ts7Program,
   config: readonly Diagnostic[],
   options: readonly Diagnostic[],
+  kept: readonly string[] | null,
 ): readonly Diagnostic[] {
   try {
     return [
@@ -709,7 +717,7 @@ function fullProgramDiagnostics(
       ...options,
       ...program.getGlobalDiagnostics(),
       ...program.getSyntacticDiagnostics(),
-      ...program.getSemanticDiagnostics(),
+      ...((kept && keptSemanticDiagnostics(program, kept)) ?? program.getSemanticDiagnostics()),
     ];
   } catch (error) {
     if (!(error instanceof Ts7FrameLimitError)) throw error;
@@ -723,6 +731,21 @@ function fullProgramDiagnostics(
       ...partial.semantic.map(ts7Diagnostic),
     ];
   }
+}
+
+/** The kept files' part of the full check's semantic diagnostics, in its order, without the other files' records crossing
+ * the channel; null from a server that takes no list. A record holds the source lines around it, and a bundled file's
+ * lines are long: Babylon Lite's 34,288 records were 152 MB, for two that were kept. */
+function keptSemanticDiagnostics(program: Ts7Program, kept: readonly string[]): readonly Diagnostic[] | null {
+  const data = program.project.program.semanticDiagnosticDataOfFiles(kept);
+  if (data === null) return null;
+  const byFile = new Map<string, Ts7DiagnosticData[]>();
+  for (const d of data) {
+    const file = d.fileName ?? "", of = byFile.get(file);
+    if (of === undefined) byFile.set(file, [d]);
+    else of.push(d);
+  }
+  return inFileOrder(byFile).map(ts7Diagnostic);
 }
 
 /** The semantic diagnostics of the kept files, in the full check's order,

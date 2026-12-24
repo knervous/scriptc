@@ -130,6 +130,7 @@ import { elideProgramImports, importElisionOptions, type ImportElisionOptions, t
 import { rewriteLegacyDecorators } from "./legacy-decorators.js";
 import { parseJsonc, stripJsonc } from "./jsonc.js";
 import { parseSourceFile } from "./ts7/source-parser-node.js";
+import type { Ts7SourceInput } from "./ts7/source-parser.js";
 import {
   planDeclProjection,
   resetDeclBoundaryOrigins,
@@ -1655,6 +1656,9 @@ export interface PackageRoots {
   /** The module edges of a package file no program holds yet, read from
    * the text the load's host serves. */
   edges: (file: string) => readonly ModuleEdge[];
+  /** Told the package files whose edges the walk reads next, before it reads
+   * the first of them: their sources can be parsed together. */
+  ahead?: (files: readonly string[]) => void;
   /** The project world, which checks authored code against the packages'
    * published declarations: an edge roots its runtime file only where no
    * declaration answers the specifier (a package that ships none is typed
@@ -1793,8 +1797,15 @@ function entryPackageProgramRoots7(
   }
   if (packageRoots !== null) {
     // Insertion order: the set grows while it is walked.
+    const announced = new Set<string>();
     for (const file of roots) {
       if (npmStaticPackageOfPath(file) === null) continue;
+      if (packageRoots.ahead !== undefined && !announced.has(file)) {
+        // Every file found so far, which the walk is about to read.
+        const next = [...roots].filter((other) => !announced.has(other) && npmStaticPackageOfPath(other) !== null);
+        for (const other of next) announced.add(other);
+        packageRoots.ahead(next);
+      }
       for (const edge of packageRoots.edges(file)) {
         const root = rootOf(file, edge.specifier, edge.kind);
         if (root !== null) roots.add(root);
@@ -2403,6 +2414,16 @@ function loadProgram7(
           : typesAsProject7(program, config.configFile, config.typeResolution, options.paths);
       if (extraRoots.length === 0 && asProject === null) break;
       for (const root of extraRoots) programRoots.push(root);
+      // The temporal library slice (below), decided here when a file of this program or one of the new roots names it: the
+      // next program then has it, in place of one more rebuild after the loop. Not where the project's own resolution
+      // settings can still take a file out of the program (typesAsProject7): only the last program says who names it there.
+      if (
+        (config.typeResolution === undefined || config.configFile === null) &&
+        !options.lib?.includes(TEMPORAL_LIB) &&
+        (programNamesTemporal7(program) ||
+          extraRoots.some((root) => !/\.d\.(?:[mc]?ts|[^.]+\.ts)$/.test(root) && TEMPORAL_WORD.test(host.sourceText(root) ?? "")))
+      )
+        options = { ...options, lib: [...((options.lib as string[] | undefined) ?? []), TEMPORAL_LIB] };
       if (asProject !== null) {
         const paths: Record<string, string[]> = { ...options.paths };
         for (const [specifier, file] of asProject) paths[specifier] = [file];
@@ -2457,7 +2478,7 @@ function loadProgram7(
     // answers (typeof "undefined", ReferenceError on use). Every other
     // program keeps the identical lib set: the slice would add globals to
     // the checker's world for everyone.
-    if (programNamesTemporal7(program)) {
+    if (!options.lib?.includes(TEMPORAL_LIB) && programNamesTemporal7(program)) {
       options = {
         ...options,
         lib: [...((options.lib as string[] | undefined) ?? []), TEMPORAL_LIB],
@@ -2513,7 +2534,7 @@ function loadProgram7(
       const original = program;
       // The project world must read the original text too, so it is built
       // before the rewritten files are served, and only when it is needed.
-      const diagnostics = ts.getPreEmitDiagnostics(original, tscGateFileKept);
+      const diagnostics = ts.getPreEmitDiagnostics(original, tscGateFileKept, true);
       const errors = diagnostics.some((d) => d.category === ts.DiagnosticCategory.Error);
       tscWorld = {
         program: original,
@@ -2575,7 +2596,7 @@ function loadProgram7(
           tscWorld = {
             program: original,
             diagnostics: () =>
-              (diagnostics ??= ts.getPreEmitDiagnostics(original, tscGateFileKept)),
+              (diagnostics ??= ts.getPreEmitDiagnostics(original, tscGateFileKept, true)),
             projectWorld: null,
             declWorldFallback: true,
           };
@@ -2662,7 +2683,7 @@ function loadProgram7(
       // the files as written on the host.
       let gateWorld = tscWorld;
       if (gateWorld === undefined) {
-        const diagnostics = ts.getPreEmitDiagnostics(before, tscGateFileKept);
+        const diagnostics = ts.getPreEmitDiagnostics(before, tscGateFileKept, true);
         gateWorld = {
           program: before,
           diagnostics: () => diagnostics,
@@ -3079,11 +3100,14 @@ export function loadProgram(
   clearProgramBuiltinAliasCache();
   setProgramDefines(opts?.define);
   resetVoidInitializerCasts();
+  // The services the shadow's rewrites parse with: this load's, or, once this load creates a shared host, the host's own
+  // (sharedHostServices). The host asks its first load's shadow for files long after that load's services are closed.
+  let fileServices = services;
   // The casts of `void <literal>` initializers (js-void-initializers.ts) are
   // written into whatever text a world serves for a JavaScript file: the
   // other shadows' text in the lowering world, the file's own in the
   // project world, so both type such a binding the same way.
-  const castVoid = (source: string, path: string) => services.voidInitializerCasts(source, path);
+  const castVoid = (source: string, path: string) => fileServices.voidInitializerCasts(source, path);
   const voidCasts = (path: string, shadowed: string | undefined): string | undefined => {
     if (!isVoidInitializerFile(path)) return shadowed;
     const source = shadowed ?? packageSourceText(path);
@@ -3112,7 +3136,7 @@ export function loadProgram(
     let typedefs = twinTypes.get(path);
     if (typedefs === undefined) {
       const source = projectDtsRuntimeSibling(twin) !== null && trackedFileExists(twin) ? trackedReadFile(path) : null;
-      typedefs = source === null ? "" : npmStaticDeclarationTypedefs(npmStaticDeclarationTypesOf(services, twin), source);
+      typedefs = source === null ? "" : npmStaticDeclarationTypedefs(npmStaticDeclarationTypesOf(fileServices, twin), source);
       twinTypes.set(path, typedefs);
     }
     if (typedefs === "") return text;
@@ -3133,7 +3157,7 @@ export function loadProgram(
           scriptcManifest(path) ??
           withTwinTypes(
             path,
-            programBuiltinAliasSource(services, path) ?? definedSource(services, path) ?? shadowSource(path),
+            programBuiltinAliasSource(fileServices, path) ?? definedSource(fileServices, path) ?? shadowSource(path),
           ),
       ),
     // On the WasmGC lane and the browser target a project declaration twin gives way to its JavaScript
@@ -3159,13 +3183,20 @@ export function loadProgram(
   // Opt-in for serial test runners (SCRIPTC_SHARE_TS7_HOST=1): one tsgo
   // server per directory serves every compile, so lib.dom and the rest of the
   // ambient world parse once instead of per fixture. Only without npm-static
-  // shadowing (whose per-compile file view a shared server cannot honour);
+  // shadowing or --define (whose per-compile file view a shared server cannot honour);
   // a changed source file retires the server and its programs (sharedHostCurrent).
-  const shareKey = process.env.SCRIPTC_SHARE_TS7_HOST === "1" && npmShadow === null && activeSourceRewrite === null ? `${dirname(entryPath)}|${browserTarget()}` : null;
+  const defined = Object.keys(opts?.define ?? {}).length > 0;
+  const shareKey = process.env.SCRIPTC_SHARE_TS7_HOST === "1" && npmShadow === null && activeSourceRewrite === null && !defined ? `${dirname(entryPath)}|${browserTarget()}` : null;
   let shared = shareKey !== null ? sharedHosts.get(shareKey) : undefined;
   // A source revision boundary: the host and its batch programs hold the text they read, so a changed file retires them.
   if (shared && !sharedHostCurrent(shared)) { retireSharedHost(shareKey!, shared); shared = undefined; }
-  if (shareKey !== null && !shared) { shared = services.createProgramHost({ cwd: dirname(entryPath), fsShadow }); sharedHosts.set(shareKey, shared); sharedHostSet.add(shared); }
+  if (shareKey !== null && !shared) {
+    fileServices = services.detached();
+    shared = services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
+    sharedHosts.set(shareKey, shared);
+    sharedHostSet.add(shared);
+    sharedHostServices.set(shared, fileServices);
+  }
   frontendStamp("start");
   let host = shared ?? services.createProgramHost({ cwd: dirname(entryPath), fsShadow });
   frontendStamp("host");
@@ -3185,6 +3216,17 @@ export function loadProgram(
       return edges;
     };
   };
+  // The package files a root walk is about to read, parsed together as their packages wrote them: the first text the
+  // package rewrites and the edge walk parse, unless a source rewrite edits it. One snapshot for many files instead of
+  // one each (Babylon Lite's 1,250 files: half of its frontend load).
+  const parsePackageFilesAhead = (files: readonly string[]): void => {
+    const inputs: Ts7SourceInput[] = [];
+    for (const fileName of files) {
+      const source = /\.[cm]?js$/.test(fileName) ? packageSourceText(fileName) : null;
+      if (source !== null) inputs.push({ fileName, source, kind: "js" });
+    }
+    services.parseAhead(inputs);
+  };
   const untypedPackages = untypedStaticPackages(npmStaticPackages, entryPath);
   let authoredHost: ts.Ts7Host | null = null;
   let authoredLoad: ReturnType<typeof loadProgram7> | null = null;
@@ -3201,7 +3243,7 @@ export function loadProgram(
         entryPath,
         externalTypes,
         npmStaticPackages.length > 0 && untypedPackages.length === 0
-          ? { edges: edgesOfUnloaded(authoredHost), declared: true }
+          ? { edges: edgesOfUnloaded(authoredHost), ahead: parsePackageFilesAhead, declared: true }
           : null,
       );
     }
@@ -3254,7 +3296,7 @@ export function loadProgram(
         from,
         entryPath,
         externalTypes,
-        npmStaticPackages.length > 0 ? { edges: edgesOfUnloaded(from), declared: false } : null,
+        npmStaticPackages.length > 0 ? { edges: edgesOfUnloaded(from), ahead: parsePackageFilesAhead, declared: false } : null,
         projector,
         overlayer,
       );
@@ -3425,6 +3467,8 @@ function frontendStamp(phase: string, detail: Record<string, unknown> = {}): voi
 /** Shared tsgo servers (SCRIPTC_SHARE_TS7_HOST), by directory and target. */
 const sharedHosts = new Map<string, ts.Ts7Host>();
 const sharedHostSet = new Set<ts.Ts7Host>();
+/** The services each shared host's file shadow parses with, open as long as the host. */
+const sharedHostServices = new Map<ts.Ts7Host, FrontendServices>();
 /** Batch programs on shared hosts, by roots and options. */
 const batchPrograms = new Map<string, { host: ts.Ts7Host; program: ts.Program; projectWorld: () => ts.Program }>();
 /** The files each shared host's programs read, with the text read and the file's stat when it was checked against it.
@@ -3488,6 +3532,8 @@ function retireSharedHost(key: string, host: ts.Ts7Host): void {
   sharedHosts.delete(key);
   sharedHostSet.delete(host);
   host.close();
+  sharedHostServices.get(host)?.close();
+  sharedHostServices.delete(host);
 }
 
 /** User TypeScript files (outside node_modules) that import one of the
@@ -7879,7 +7925,7 @@ function computeCycleEarlyBindings7(
           ref.end <= c.end
         )
           continue;
-        const foldable = foldablePosition7(ref);
+        const foldable = foldablePosition7(ref) && !plainNumberLet7(c.name);
         if (inDeferredPosition7(ref)) {
           if (c.exposed && c.deferredReference === null) c.deferredReference = ref;
           if (c.exposed && foldable && c.deferredFolded === null) c.deferredFolded = ref;
@@ -8198,8 +8244,8 @@ function cycleReachedDeferredReferences7(
       ) {
         const hit = out.get(symbol);
         if (hit === undefined) {
-          out.set(symbol, { reference: node, folded: foldablePosition7(node) ? node : null });
-        } else if (hit.folded === null && foldablePosition7(node)) {
+          out.set(symbol, { reference: node, folded: foldablePosition7(node) && !plainNumberLet7(c.name) ? node : null });
+        } else if (hit.folded === null && foldablePosition7(node) && !plainNumberLet7(c.name)) {
           hit.folded = node;
         }
       }
@@ -8687,6 +8733,24 @@ const SYNC_CALLBACK_HOST_APIS7 = new Set([
   "throws",
 ]);
 
+/** True for `const v = o[KEY]` with `o` a plain name (the read may stand in parentheses or casts): its lowering keeps the
+ * read of a flagged binding `KEY` before the member's (lowerElementAccess), so a key taken from the binding's type still
+ * throws Node's ReferenceError before the declaration ran. Any other receiver could run code before the key is read. */
+export function keyReadChecksBinding(access: ts.ElementAccessExpression): boolean {
+  if (!ts.isIdentifier(access.expression) || access.questionDotToken !== undefined) return false;
+  if (!ts.isIdentifier(withoutParenthesesTypeWrappers(access.argumentExpression))) return false;
+  let value: ts.Node = access;
+  while (ts.isParenthesizedExpression(value.parent) || ts.isAsExpression(value.parent) || ts.isSatisfiesExpression(value.parent) || ts.isNonNullExpression(value.parent)) value = value.parent;
+  return ts.isVariableDeclaration(value.parent) && value.parent.initializer === value;
+}
+
+/** True for `let i = 0`: its type is `number` at every read, so no property key can be taken from the type. */
+function plainNumberLet7(name: ts.Identifier): boolean {
+  const d = name.parent;
+  return ts.isVariableDeclaration(d) && d.name === name && d.type === undefined && d.initializer !== undefined && ts.isNumericLiteral(d.initializer) &&
+    ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Let) !== 0;
+}
+
 /** True for a reference whose value the lowering can take from the
  * binding's checker type instead of its storage: a property key (element
  * access argument, computed name, `in` operand, through parentheses,
@@ -8711,7 +8775,7 @@ function foldablePosition7(ref: ts.Identifier): boolean {
       continue;
     }
     if (ts.isTypeOfExpression(p)) return false;
-    if (ts.isElementAccessExpression(p)) return p.argumentExpression === child;
+    if (ts.isElementAccessExpression(p)) return p.argumentExpression === child && !keyReadChecksBinding(p);
     if (ts.isComputedPropertyName(p)) return true;
     if (ts.isBinaryExpression(p))
       return p.operatorToken.kind === ts.SyntaxKind.InKeyword && p.left === child;

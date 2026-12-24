@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { arrayOf, BOOL, DYN, F64, REGEX, STRING, VOID } from "../ir.js";
 import { defineLibFnSignatures } from "./shared.js";
 
@@ -17,7 +18,7 @@ export const regexSignatures = defineLibFnSignatures({
   "regex.newChecked": { argTypes: [DYN, DYN], result: REGEX },
   "regex.callChecked": { argTypes: [DYN, DYN], result: REGEX },
   "regex.replaceCallback": { argTypes: [STRING, REGEX, DYN, BOOL], result: STRING },
-  // Reads of capture args[1] of an execSpans/matchGroups result:
+  // Reads of capture args[1] of an execSpans/matchSpans result:
   // `capture === args[2]`, Number(capture) and parseInt(capture,
   // args[2]). Borrowed; never throw.
   "regex.groupEquals": { argTypes: [arrayOf(STRING), F64, STRING], result: BOOL },

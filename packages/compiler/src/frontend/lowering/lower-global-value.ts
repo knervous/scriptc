@@ -1,7 +1,7 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../ts7/adapter.js";
 import { DYN, STRING, arrayOf, type IrExpr, type SrcLoc, BOOL, JSVAL, funcOf } from "../../ir/ir.js";
-import { browserTarget, wasmGcEmitterTarget } from "../browser-target.js";
+import { browserTarget, wasmGcLaneTarget } from "../browser-target.js";
 import { locOf } from "../program.js";
 import type { Lowerer } from "./lowerer.js";
 import { COMMONJS_MODULE_BINDINGS } from "../builtin-modules.js";
@@ -69,8 +69,8 @@ export function lowerFunctionReturnThis(lowerer: Lowerer, expr: ts.CallExpressio
  * the checker knows no members of would otherwise register an empty table and
  * send every declared name to the runtime's undefined. */
 export function lowerGlobalObjectValue(lowerer: Lowerer, node: ts.Node, loc: SrcLoc): IrExpr {
-  // The WasmGC emitter has no native global object (global.native): the page's globalThis is the value.
-  if (wasmGcEmitterTarget())
+  // WasmGC and page programs have no native global object (global.native): the page's globalThis is the value.
+  if (wasmGcLaneTarget())
     return lowerer.coerceToExpected({ kind: "jsOp", op: "globalGet", name: "globalThis", args: [], type: JSVAL, loc }, DYN);
   return lowerGlobalValueOfType(lowerer, globalObjectType(lowerer, node), loc);
 }

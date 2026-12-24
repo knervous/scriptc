@@ -1,10 +1,14 @@
 // The loader for a module scriptw built: instantiate it with its host imports and run it, in a web page or under Node.
-// Import it as `scriptw/host`. It has no Node-only dependencies.
+// Import it as `scriptw/host`. It has no Node-only dependencies. (The package ships it bundled into one file, and these
+// modules as `scriptw/host.modules`: scripts/assemble.mjs.)
 export {
   instantiateWasmGc,
   instantiateLinked,
   startWasmGcThreads,
   loadWasmGc,
+  linkedCompileOptions,
+  splitRecord,
+  coldModuleAt,
   chooseVariant,
   detectCapabilities,
   requiredCapabilities,

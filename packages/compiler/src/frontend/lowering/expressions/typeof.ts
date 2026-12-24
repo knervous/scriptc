@@ -59,7 +59,7 @@ import {
   builtinObjectOf,
 } from "../builtin-member-writes.js";
 import { moduleLacksProcess, pageWithoutProcess, bundledAsCjs, nodeWorldAbsentGlobal } from "../lower-modules.js";
-import { browserTarget, wasmGcLaneTarget, llvmLaneTarget, undefinedSlots, wasmGcEmitterTarget } from "../../browser-target.js";
+import { browserTarget, wasmGcLaneTarget, llvmLaneTarget, undefinedSlots } from "../../browser-target.js";
 
 /** `typeof <builtin namespace>.<member>` where the member is a FUNCTION on
  * the namespace object: Node answers "function" for the own data property,
@@ -172,8 +172,8 @@ function lowerTypeofAnswer(
   // Folded before every other guess — including the ambient `declare var` fold
   // below, which is exactly where a `declare var WebSocket` probe used to
   // answer "undefined".
-  // (Not on the WasmGC emitter: a page or the native host may lack them, so the host answers below.)
-  if (!wasmGcEmitterTarget() && hostGlobalNameOfTypeofOperand(lowerer, expr.expression) !== null)
+  // (Not in WasmGC and page programs: a page or the native host may lack them, so the host answers below.)
+  if (!wasmGcLaneTarget() && hostGlobalNameOfTypeofOperand(lowerer, expr.expression) !== null)
     return { kind: "strLit", value: "function", type: STRING, loc };
   // A process stream value (or a `const` alias of one, however its
   // annotation widens it) is the stream object; the stream model always

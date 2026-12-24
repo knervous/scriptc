@@ -1,5 +1,5 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
-import { Ts7SourceParser, type Ts7SourceKind } from "./ts7/source-parser.js";
+import { Ts7SourceParser, type Ts7SourceInput, type Ts7SourceKind } from "./ts7/source-parser.js";
 import { Ts7Host, type Ts7ApiFactory, type Ts7HostOptions } from "./ts7/program-host.js";
 import { NpmFetchAnalyzer, type FetchAnalysisModule } from "./npm-fetch-analysis.js";
 import { lowerEsmInitsWithParser, rewriteBundlerCjsWithParser } from "./npm-static-rewrite-host.js";
@@ -145,6 +145,18 @@ export class FrontendServices {
     );
   }
 
+  /** Services over the same host operations that this object's close leaves open: for a program host that outlives the
+   * load that created it. */
+  detached(): FrontendServices {
+    this.ensureOpen();
+    return new FrontendServices(
+      this.createApi,
+      this.cwd,
+      this.comptimeEvaluator,
+      this.runtimeModuleResolver,
+      this.runtimeTypeScriptEmitter,
+    );
+  }
   private ensureOpen(): void {
     if (this.closed) throw new Error("frontend services are closed");
   }
@@ -161,6 +173,10 @@ export class FrontendServices {
   }
   parse(path: string, source: string, kind: Ts7SourceKind): SourceFile {
     return this.sourceParser().parse(path, source, kind);
+  }
+  /** Parses sources the caller is about to ask for together (Ts7SourceParser.parseAhead). */
+  parseAhead(inputs: readonly Ts7SourceInput[]): void {
+    if (inputs.length > 1) this.sourceParser().parseAhead(inputs);
   }
   emitRuntimeTypeScript(path: string, source: string, format: "esm" | "cjs"): string {
     this.ensureOpen();

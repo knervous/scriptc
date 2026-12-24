@@ -189,6 +189,11 @@ export function emitNativeDynLibCall(host: LlvmEmitterContext, e: LibCallExpr): 
       for (const a of e.args) host.emitExpr(a);
       return { name: "true", type: e.type };
     }
+    // WasmGC's flag for a changed prototype member: true keeps the exact lookup.
+    case "dyn.prototypeMemberChanged": {
+      for (const a of e.args) host.emitExpr(a);
+      return { name: "true", type: e.type };
+    }
     // `value instanceof G` for a builtin constructor global G (a literal name): by the value's runtime kind.
     case "dyn.instanceOfGlobal": {
       const global = e.args[1];

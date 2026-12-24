@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* X509Certificate fields (raw, subject, issuer, subjectAltName,
  * infoAccess, serialNumber, fingerprint256, fingerprint512, ca,
  * signatureAlgorithm, signatureAlgorithmOid), linked only into programs
@@ -1923,7 +1924,22 @@ ScrDyn *scr_crypto_x509_legacy_object(ScrBytes *der) {
 /* The handle-properties unit's hooks (scr_dyn.h): a program that links this
  * unit without that one resolves the reference weakly to NULL and reports
  * the release to no one, as the fetch unit does (scr_fetch.c). */
+#ifdef SCR_THREAD_INSTANCES
+/* (A thread-local pointer cannot be a weak reference on COFF: read through
+ * scr_json.c's accessor there, as in scr_fetch.c.) */
+const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks_now(void) __attribute__((weak));
+#if defined(__APPLE__)
+const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks_now(void) { return NULL; }
+#endif
+static const ScrDynHandlePropsHooks *scr_x509_handle_props_hooks(void) {
+  return scr_dyn_handle_props_hooks_now ? scr_dyn_handle_props_hooks_now() : NULL;
+}
+#else
 extern SCR_TL const ScrDynHandlePropsHooks *scr_dyn_handle_props_hooks __attribute__((weak));
+static const ScrDynHandlePropsHooks *scr_x509_handle_props_hooks(void) {
+  return &scr_dyn_handle_props_hooks != NULL ? scr_dyn_handle_props_hooks : NULL;
+}
+#endif
 
 /* The pki unit's certificate-key calls (scr_pki.c): a program that carries a
  * certificate statically does not link it, so the dynamic handle's members
@@ -1963,9 +1979,8 @@ static void scr_x509_dyn_gcfree(void *ptr) {
   ScrX509Dyn *h = ptr;
   /* The handle-property unit's slot for this handle goes with it (the table
    * is ours), as the fetch classes report. */
-  if (&scr_dyn_handle_props_hooks != NULL && scr_dyn_handle_props_hooks != NULL &&
-      scr_dyn_handle_props_hooks->released)
-    scr_dyn_handle_props_hooks->released(h);
+  const ScrDynHandlePropsHooks *hooks = scr_x509_handle_props_hooks();
+  if (hooks != NULL && hooks->released) hooks->released(h);
   if (h->der) scr_bytes_release(h->der);
   h->der = NULL;
   scr_cyc_free(h);

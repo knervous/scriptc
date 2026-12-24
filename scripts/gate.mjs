@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // The gate in one command, at two levels, with one summary.
 //
-//   node scripts/gate.mjs                quick (daily): the WasmGC browser gate in the engine, native and production lanes,
-//                                        dev builds only, and the gate's own tests
+//   node scripts/gate.mjs                quick (daily): the WasmGC browser gate in the engine, native, production and
+//                                        native-sim lanes, dev builds only, and the gate's own tests
 //   node scripts/gate.mjs --full         full (release): every browser lane in dev and release builds, the compiler's
 //                                        unit tests, the native corpus where its packs are built, and the suites that
 //                                        need a Mac (run on macOS when --electron is given, otherwise listed as not run,
@@ -89,10 +89,11 @@ const exists = (p) => fs.existsSync(path.join(root, p));
 const onPath = (bin) => (process.env.PATH ?? "").split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, bin)));
 const hostTag = `${process.platform === "win32" ? "win32" : process.platform}-${process.arch}${process.platform === "linux" ? "-gnu" : process.platform === "win32" ? "-msvc" : ""}`;
 
-// The browser lanes of each level. Quick runs the engine, native and production lanes in dev builds only (the production
-// lane's recipe without its strict release build: domain-gate.mjs --dev). Full adds the native-any and native-sim lanes
-// and release builds in every lane.
-const BROWSER_LANES = lanes ?? (full ? "engine,native,native-any,production,native-sim" : "engine,native,production");
+// The browser lanes of each level. Quick runs the engine, native, production and native-sim lanes in dev builds only (the
+// production lane's recipe without its strict release build: domain-gate.mjs --dev). native-sim holds the hostHandles fixtures
+// alone and takes under a minute; nothing else in the quick level sees a host whose strings and page values are GC objects.
+// Full adds the native-any lane and release builds in every lane.
+const BROWSER_LANES = lanes ?? (full ? "engine,native,native-any,production,native-sim" : "engine,native,production,native-sim");
 
 /** The suites: what each runs, at which level, and why it cannot run here (null when it can). */
 const suites = [

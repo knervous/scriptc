@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Width copies: the conversions that build a second object where
  * JavaScript has one.
  *
@@ -54,6 +55,7 @@ import {
 import type { IrModule } from "../../ir/ir.js";
 import * as ts from "../ts7/adapter.js";
 import {
+  LIST_READ_BACK,
   ARM_EXTRACTION_HELPER,
   COPY_HELPERS,
   PREDICATE_HELPER,
@@ -257,12 +259,15 @@ function elementType(type: IrType): IrType {
  * divergence (or null). Called once, on the final function list. */
 export function collectWidthCopies(
   lowerer: Lowerer,
-  functions: IrFunction[],
+  all: IrFunction[],
   /** Also list the checked conversions between two typed layouts (kind
    * `checked`). They are measured, not reported: whether one copies is the
    * backend's record-view plan's answer. */
   checked = false,
 ): WidthCopyFact[] {
+  // (An element read back from a list handed over as a wider one: the list keeps the narrower record from then on, so both sides
+  // of the list see one record. Only a reference its adder kept beside the list is another; a warning would stand at every such list.)
+  const functions = all.filter((fn) => !fn.name.startsWith(`${LIST_READ_BACK}.`));
   return collectCopies(lowerer, functions, checked, false);
 }
 

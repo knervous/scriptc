@@ -93,6 +93,7 @@ import { withoutParenthesesTypeWrappers } from "../outer-expressions.js";
 import * as ts from "../ts7/adapter.js";
 import { SYMBOL_T, type IrLibFn } from "../../ir/ir.js";
 import { METHODS_INTACT_PREFIX, isClassCallback, methodsIntactMember } from "./class-callbacks.js";
+import { settleHeldFields, settleHeldMethods } from "./held-members.js";
 import { CaughtValueDispatch } from "./caught-value-dispatch.js";
 import { refreshDescriptorGuards } from "./class-descriptors.js";
 import { ClassConstructionDispatch } from "./class-construction.js";
@@ -1695,7 +1696,8 @@ function rootDefinedProperty(lowerer: Lowerer, className: string, name: string):
  * subclasses, no runtime root), and no class of the chain or below declares a method or accessor of the name. */
 export function definedFieldSlot(lowerer: Lowerer, info: ClassInfo, name: string): { slot: string; owner: string; configurable: boolean } | null {
   const slot = DEFINED_FIELD_PREFIX + name;
-  if (!definedFieldsOn() || !info.fields.has(slot)) return null;
+  // (The field first: this runs per receiver of each property dispatch, and the opt-in reads the environment.)
+  if (!info.fields.has(slot) || !definedFieldsOn()) return null;
   const record = rootDefinedProperty(lowerer, info.def.name, name);
   const owner = record ? lowerer.classes.get(record.owner) : undefined;
   if (!record || !owner || !owner.fields.has(slot)) return null;
@@ -1731,6 +1733,8 @@ export function definedSlotsOfCall(lowerer: Lowerer, call: ts.CallExpression, in
  * writes would read it empty, so a disagreement between the analysis and the descriptor lowering stops the build. */
 function checkDefinedFieldSlots(lowerer: Lowerer, functions: IrFunction[]): void {
   if (!definedFieldsOn()) return;
+  // (No class with a slot, no read of one: most programs are not walked.)
+  if (![...lowerer.classes.values()].some((info) => [...info.fields.keys()].some((f) => f.startsWith(DEFINED_FIELD_PREFIX)))) return;
   const written = definedSlotsWritten.get(lowerer) ?? new Set<string>();
   for (const fn of functions) transformStmtList(fn.body, { stmt: (statement) => statement, expr: (expression) => {
     if (expression.kind === "fieldGet" && expression.field.startsWith(DEFINED_FIELD_PREFIX)) {
@@ -4827,6 +4831,30 @@ export class ClassDynamicDispatch {
                   loc,
                 ),
               );
+            // WasmGC: a class instance's methods, `super` calls and instanceof follow its class, not the prototype its bag
+            // holds, so changing that one would half work. The write is Object.setPrototypeOf's: the prototype it has
+            // already passes, another is that call's TypeError. A value that is no object changes nothing, as in JavaScript.
+            if (write && name === "__proto__" && wasmGcBackend() && nativeDyn()) {
+              const value = varRef("p.0", DYN, loc), prototype = varRef("p.1", DYN, loc);
+              const kind = (test: "object" | "function" | "null"): IrExpr => ({ kind: "dynTest", test, value: prototype, type: BOOL, loc });
+              const or = (left: IrExpr, right: IrExpr): IrExpr => ({ kind: "logical", op: "||", left, right, type: BOOL, loc });
+              helper.body.unshift({
+                kind: "if",
+                cond: { kind: "libCall", fn: "dyn.isClassInstance", args: [value], type: BOOL, loc },
+                then: [
+                  {
+                    kind: "if",
+                    cond: or(or(kind("object"), kind("function")), kind("null")),
+                    then: [{ kind: "exprStmt", expr: { kind: "libCall", fn: "dyn.setPrototype", args: [value, prototype], type: DYN, loc }, loc }],
+                    else_: null,
+                    loc,
+                  },
+                  { kind: "return", value: null, loc },
+                ],
+                else_: null,
+                loc,
+              });
+            }
             if (!write && name === "toString" && lowerer.classes.has("%Error")) {
               const value = varRef("p.0", DYN, loc);
               helper.body.unshift({
@@ -9241,6 +9269,8 @@ export class ClassDynamicDispatch {
     if (lowerer) this.groupStaticFieldBranchRuns(lowerer);
     if (lowerer && !wasmGcBackend()) this.indexClassBranches(lowerer);
     if (lowerer) this.settleMethodsIntact(lowerer);
+    if (lowerer) settleHeldFields(lowerer, (className, field) => rootDefinedField(lowerer, className, field) !== null);
+    if (lowerer) settleHeldMethods(lowerer, (info) => this.ensurePropertyBag(info));
   }
 
   /** The read-only twin of a per-class bag helper (`callee`, one of

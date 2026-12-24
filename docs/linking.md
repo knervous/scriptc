@@ -68,7 +68,7 @@ import { instantiateLinked } from "scriptw/host";
 
 const memory = new WebAssembly.Memory({ initial: 2, maximum: 4096, shared: true });
 const lib = await WebAssembly.instantiate(libBytes, { env: { memory } });
-const linked = await instantiateLinked(mainBytes, { "": {} }, { env: { memory }, lib: lib.instance.exports });
+const linked = await instantiateLinked(fetch("/main.wasm"), { "": {} }, { env: { memory }, lib: lib.instance.exports });
 await linked.modules[""].main();
 ```
 

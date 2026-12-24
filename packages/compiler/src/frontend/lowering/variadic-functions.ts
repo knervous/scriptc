@@ -104,7 +104,7 @@
  * here fails there first. */
 
 import { InternalCompilerError } from "../../errors.js";
-import { wasmGcEmitterTarget } from "../browser-target.js";
+import { wasmGcLaneTarget } from "../browser-target.js";
 import type { IrExpr, IrFunction, IrType, SrcLoc } from "../../ir/ir.js";
 import { typeEquals } from "../../ir/ir.js";
 import { everyStmtList } from "../../ir/traverse.js";
@@ -557,12 +557,12 @@ function walkVariadicFunctions(lowerer: Lowerer, functions: readonly IrFunction[
         ),
       );
   }
-  // Not on the WasmGC emitter, which keeps the fork's function values: no
-  // look-through serves a longer caller there (function-views.ts is off),
-  // and the fork stored a variadic function under a fixed signature
-  // through its adapter whatever else the program did with functions of
-  // that type.
-  if (stored.size === 0 || wasmGcEmitterTarget()) return;
+  // Not in WasmGC and page programs, which keep the fork's function values:
+  // the fork stored a variadic function under a fixed signature through its
+  // adapter whatever else the program did with functions of that type (a page
+  // hands its resolvers to setTimeout). On the WasmGC emitter no look-through
+  // serves a longer caller either (function-views.ts is off).
+  if (stored.size === 0 || wasmGcLaneTarget()) return;
   libraryCalls(lowerer, callsLonger, (loc) => boxedAt.has(place(loc)));
 
   for (const { key, text, names, locs, kind } of stored.values()) {

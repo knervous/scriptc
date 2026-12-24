@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,3 +61,27 @@ test("the vendored wasm-opt keeps its 4 GiB heap patch", () => {
   expect(js).toContain("maximum:65536");
   expect(js).toContain("getHeapMax=()=>4294967296");
 });
+
+const linuxNative = fileURLToPath(new URL("../../../../../vendor/binaryen-133/x86_64-linux/binaryen-version_133/bin/wasm-opt", import.meta.url));
+// On Linux the native tool is optional, so a build must not depend on which one a checkout has.
+test.runIf(process.platform === "linux" && existsSync(linuxNative))("on Linux the native wasm-opt and wasm-opt.js write the same module: a release, a staged release, a dev build that coalesces", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "native-same-")), src = join(dir, "p.ts");
+  // Past DEV_COALESCE_LOCALS locals, so the dev build runs wasm-opt too.
+  const wide = Array.from({ length: 300 }, (_, i) => `  const v${i} = n + ${i}; s += v${i} * v${i};`).join("\n");
+  writeFileSync(src, `function wide(n: number): number {\n  let s = 0;\n${wide}\n  return s;\n}\nconst o: any = { a: 1 };\nconsole.log(wide(o.a), o.a, [1, 2, 3].map((v) => v * 2).join(","));\n`);
+  const keys = ["SCRIPTC_WASMOPT_TOOL", "SCRIPTC_WASMOPT_STAGED"] as const, was = keys.map((k) => process.env[k]);
+  const run = async (tool: string | undefined, staged: string | undefined, dev: boolean) => {
+    keys.forEach((k, i) => { const v = [tool, staged][i]; if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+    const out = join(dir, "p.wasm");
+    const r = await compile(src, { outDir: dir, outPath: out, outputKind: "wasmgc", browser: true, dynModel: "native", ...(dev ? { optimization: "dev" as const } : { release: true }) });
+    if (!r.ok || r.artifact.kind !== "wasmgc") throw new Error("compile failed");
+    return { bytes: readFileSync(out).toString("base64"), tool: r.artifact.optimizer?.tool };
+  };
+  try {
+    for (const [staged, dev] of [[undefined, false], ["0", false], [undefined, true]] as const) {
+      const native = await run(undefined, staged, dev), js = await run("js", staged, dev);
+      if (!dev) { expect(native.tool).toHaveProperty("native"); expect(js.tool).toHaveProperty("js"); }
+      expect(native.bytes === js.bytes, `staged ${staged}, dev ${dev}`).toBe(true);
+    }
+  } finally { keys.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; }); }
+}, 240000);

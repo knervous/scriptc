@@ -1001,7 +1001,7 @@ export function lowerCheckedArrayFrom(
       loc,
     },
   ];
-  // Native dyn: a compiled array with the page's untouched iteration protocol
+  // Native dyn: a compiled array (or a typed list held in dyn) with the page's untouched iteration protocol
   // copies index by index (a hole reads undefined, the length is read at each
   // step, as the array iterator does); everything else iterates.
   if (nativeDyn() && !mapper && !numeric && source.kind === "varRef") {
@@ -1011,9 +1011,9 @@ export function lowerCheckedArrayFrom(
     const [outDecl] = stmts.splice(outIndex, 1);
     const fast: IrStmt[] = [
       { kind: "varDecl", localId: at.id, init: numLit(0, loc), loc },
-      { kind: "while", cond: { kind: "libCall", fn: "dyn.isArrayIndex", args: [source, varRef(at.id, F64, loc)], type: BOOL, loc }, body: [
+      { kind: "while", cond: { kind: "bin", op: "<", left: varRef(at.id, F64, loc), right: { kind: "libCall", fn: "dyn.arrLen", args: [source], type: F64, loc }, type: BOOL, loc }, body: [
         { kind: "exprStmt", expr: { kind: "dynInvoke", recv: varRef(out.id, DYN, loc), method: "push", calleeName: "Array.from", args: [
-          { kind: "libCall", fn: "dyn.arrayIndexGet", args: [source, varRef(at.id, F64, loc)], type: DYN, loc }], type: DYN, loc }, loc },
+          { kind: "libCall", fn: "dyn.arrayPatternElement", args: [source, varRef(at.id, F64, loc)], type: DYN, loc }], type: DYN, loc }, loc },
         { kind: "assign", localId: at.id, value: { kind: "bin", op: "+", left: varRef(at.id, F64, loc), right: numLit(1, loc), type: F64, loc }, loc },
       ], loc },
     ];

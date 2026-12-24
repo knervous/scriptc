@@ -24,6 +24,7 @@
  * never cached. */
 import binaryen from "binaryen";
 import type { GcTypes } from "./types.js";
+import { int32Candidate } from "./int32-test.js";
 import { IC_ASHAPE, IC_ASLOT, IC_SHAPE, IC_SLOT, IC_TEPOCH, IC_TFROM, IC_TPROTO, IC_TSLOT, IC_TTO, OBJ_PROTO, OBJ_SHAPE, OBJ_SLOTS, SHAPE_COUNT, SHAPE_DICT, SHAPE_FLAGS, SHAPE_KEYS, SHAPE_PARENT, SHAPE_SLACK, SHAPE_INDEX, SHAPE_TCOUNT, SHAPE_TKEYS, SHAPE_TSHAPES } from "./types.js";
 
 /** Inline absent-key reads (getCached; experiment): SCRIPTC_DYN_INLINE_ABSENT=1 turns them on. */
@@ -34,6 +35,8 @@ export interface DynObjectContext {
   types: GcTypes;
   defineHelper(name: string, define: () => void): string;
   stringConst(value: string): number;
+  /** Whether some code already has `value` as a string constant. */
+  hasStringConst(value: string): boolean;
   stringEq(a: number, b: number): number;
   strLen(v: number): number;
   strCode(v: number, i: number): number;
@@ -51,18 +54,27 @@ export interface DynObjectContext {
   objectProtoHas(atom: number): number;
   /** Whether a constant property name is a member of the default Object.prototype (compile time). */
   objectProtoMember(name: string): boolean;
-  /** A throw expression for a write to a read-only property (strict mode). */
-  readOnlyError(atom: number): number;
+  /** A throw expression for a write object `o` refused (strict mode): the property is read-only, or the object takes no new one. */
+  readOnlyError(o: number, atom: number): number;
   /** Call an accessor's getter (A) with this = receiver (A); returns its result (A). */
   callGetter(fn: number, receiver: number): number;
   /** Call an accessor's setter with this = receiver and one argument (no result). */
   callSetter(fn: number, receiver: number, value: number): number;
+  /** A string slot's null string (JavaScript's undefined) has an atom of its own, ABSENT_ATOM: a field held as an atom reads undefined where a
+   * page object has no such property. */
+  absentAtom?: boolean;
   /** Constructor structs (ctor-structs.ts), in id order: none leaves every path as it was. */
   ctorStructs?: readonly CtorStructLayout[];
   /** Names that are keys of compiled objects from the start (keyUnseen answers no for them): the fields of class
    * instances that are own properties before any bag records them (frontend class-dynamic-dispatch.ts
    * presentFromConstruction: a tracked TypeScript class's bag gets them only when it is made). */
   keyedFromStart?: readonly string[];
+  /** The program marks prototype views (dyn.guardPrototype): the runtime keeps `$proto.epoch` (SHAPE_GUARD). Absent, no
+   * path tests for it. Never with a shared runtime, whose modules would each keep their own epoch. */
+  guardedViews?: boolean;
+  /** Method names the program asks about (dyn.prototypeMemberChanged): with guardedViews, a flag each, set for good when a
+   * marked view's key of the name changes or a marked view gets another prototype. */
+  watchedMembers?: readonly string[];
   /** A number's dyn box (an f64 expression in), for typed constructor fields. */
   boxNum?(v: number): number;
   /** Is a dyn value a number (either form), and its f64 (experimentalDynI31: an i31 or a box). */
@@ -93,6 +105,10 @@ export const SHAPE_STRUCT = 2;
  * a new key; sealed and frozen keys are ATTR_FIXED (and ATTR_READONLY)
  * in SHAPE_FLAGS, which the generic write and delete paths already honor. */
 export const SHAPE_NOEXT = 4;
+/** SHAPE_DICT bit of a guarded prototype view's dictionary shape (guardView): every change of what the view holds under a
+ * key, or of the prototype it links to, advances `$proto.epoch`. The view is a dictionary because no cache holds one: each of its writes, additions and
+ * deletes reaches $obj.setAt, $obj.append, $obj.defineRaw or $obj.delete, which test the bit. */
+export const SHAPE_GUARD = 8;
 /** Constructor-struct fields start after dyn:obj's {shape, slots, proto, js}
  * (under experimentalDynInlineSlots see ctorFieldLayout). */
 export const CTOR_FIELD0 = 4;
@@ -138,11 +154,19 @@ const DICT_INDEX_MIN = 8;
  * front; a symbol key is its reserved name, KEY_MARK then the symbol's id and description (host.ts symbolKey),
  * whose second unit is a digit. So no string key can spell a symbol's name, and a name maps back exactly. */
 export const KEY_MARK = 0xDFFF;
+/** The name behind the atom of a null string (DynObjectContext.absentAtom): one no program uses. */
+const ABSENT_ATOM = `${String.fromCharCode(KEY_MARK)}absent string`;
 /** Entries in the runtime intern cache (a power of two). */
 const INTERN_CACHE = 512;
+/** The atom table's first sizes: names, and hash entries (kept at least twice the names). Both double. */
+const ATOMS_NAMES = 256, ATOMS_HASH = 1024;
+const NO_PACKED_NAMES = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_PACKED_NAMES"] === "1";
+/** Property names packed into one string constant (seedNames; SCRIPTC_WASMGC_NO_PACKED_NAMES=1 turns it off): from how many on, and the most characters of one constant
+ * (Latin-1, so at most twice the bytes; an engine may refuse an import name of more than 100,000). */
+const PACKED_NAMES_FROM = 40, PACKED_NAMES_TEXT = 48000;
 
 export function dynObjects(ctx: DynObjectContext) {
-  const { m, types } = ctx;
+  const { m, types } = ctx, int32Of = int32Candidate(m);
   const A = binaryen.anyref, I = binaryen.i32, ST = binaryen.externref, N = binaryen.none;
   const heap = (t: number) => binaryen.getHeapType(t);
   const nn = (t: number) => binaryen.getTypeFromHeapType(heap(t), false);
@@ -175,6 +199,7 @@ export function dynObjects(ctx: DynObjectContext) {
     if (id === undefined) { id = atomNames.length; atomIds.set(name, id); atomNames.push(name); }
     return id;
   };
+  const watched = ctx.guardedViews ? ctx.watchedMembers ?? [] : [], watchedFlag = (name: string): string => `$proto.changed.${name}`;
   let globalsDeclared = false, noSlotsDeclared = false;
   const declareGlobals = () => {
     if (globalsDeclared) return;
@@ -211,6 +236,8 @@ export function dynObjects(ctx: DynObjectContext) {
     // object: a cached add transition checked against one prototype chain
     // stays valid while the epoch is unchanged.
     rt("$acc.epoch", I, c(0));
+    if (ctx.guardedViews) rt("$proto.epoch", binaryen.f64, m.f64.const(0));
+    for (const name of watched) rt(watchedFlag(name), I, c(0));
   };
   const strs = () => m.global.get("$atoms.strs", STRS()), idxs = () => m.global.get("$atoms.idx", I32S()), table = () => m.global.get("$atoms.hash", I32S());
   const count = () => m.global.get("$atoms.count", I);
@@ -254,10 +281,10 @@ export function dynObjects(ctx: DynObjectContext) {
   const ensure = () => helper("$atoms.ensure", [], N, [], () => {
     declareGlobals();
     return m.if(m.ref.is_null(strs()), m.block(null, [
-      m.global.set("$atoms.strs", m.array.new_default(heap(STRS()), c(256))),
-      m.global.set("$atoms.idx", m.array.new_default(heap(I32S()), c(256))),
-      m.global.set("$atoms.hash", m.array.new_default(heap(I32S()), c(1024))),
-      m.global.set("$atoms.sym", m.array.new_default(heap(I8S()), c(256))),
+      m.global.set("$atoms.strs", m.array.new_default(heap(STRS()), c(ATOMS_NAMES))),
+      m.global.set("$atoms.idx", m.array.new_default(heap(I32S()), c(ATOMS_NAMES))),
+      m.global.set("$atoms.hash", m.array.new_default(heap(I32S()), c(ATOMS_HASH))),
+      m.global.set("$atoms.sym", m.array.new_default(heap(I8S()), c(ATOMS_NAMES))),
       m.global.set("$atoms.count", c(0)),
       m.global.set("$atoms.cacheS", m.array.new_default(heap(STRS()), c(INTERN_CACHE))),
       m.global.set("$atoms.cacheA", m.array.new_default(heap(I32S()), c(INTERN_CACHE))),
@@ -278,6 +305,7 @@ export function dynObjects(ctx: DynObjectContext) {
     const cacheS = () => m.global.get("$atoms.cacheS", STRS()), cacheA = () => m.global.get("$atoms.cacheA", I32S());
     return m.block(null, [
       m.call(ensure(), [], N),
+      ...(ctx.absentAtom ? [m.if(m.ref.is_null(s()), m.return(c(atom(ABSENT_ATOM))))] : []),
       S(1, ctx.strLen(s())),
       ...(escape ? [m.if(m.if(n(), m.i32.eq(ctx.strCode(s(), c(0)), c(KEY_MARK)), c(0)),
         m.block(null, [S(0, ctx.strConcat(ctx.strFromCode(c(KEY_MARK)), s())), S(1, m.i32.add(n(), c(1)))]))] : []),
@@ -347,6 +375,8 @@ export function dynObjects(ctx: DynObjectContext) {
       m.ref.as_non_null(b()),
     ], nn(types.dynBox("dyn:str").ref));
   });
+  /** An atom field's string as dyn: the atom's shared box, or undefined for the atom of a null string. */
+  const atomDyn = () => helper("$atoms.toDyn", [I], A, [], () => m.if(m.i32.eq(L(0, I), c(atom(ABSENT_ATOM))), m.ref.null(A), m.call(atomBox(), [L(0, I)], nn(types.dynBox("dyn:str").ref))));
   /** A key-form name's kind (KEY_MARK): 1 a symbol key's reserved name, 2 an escaped string key, 0 any other string key. */
   const keyKind = (name: () => number): number => m.if(m.i32.gt_u(ctx.strLen(name()), c(1)),
     m.if(m.i32.eq(ctx.strCode(name(), c(0)), c(KEY_MARK)), m.if(m.i32.eq(ctx.strCode(name(), c(1)), c(KEY_MARK)), c(2), c(1)), c(0)), c(0));
@@ -358,6 +388,7 @@ export function dynObjects(ctx: DynObjectContext) {
   /** An atom's key as the program sees it: an escaped string key's own string (one KEY_MARK less), else its name. */
   const atomString = () => helper("$atoms.string", [I], ST, [ST], () => m.block(null, [
     m.call(ensure(), [], N),
+    ...(ctx.absentAtom ? [m.if(m.i32.eq(L(0, I), c(atom(ABSENT_ATOM))), m.return(m.ref.null(ST)))] : []),
     S(1, m.array.get(strs(), L(0, I), ST, false)),
     m.if(m.i32.eq(m.array.get(m.global.get("$atoms.sym", I8S()), L(0, I), I, false), c(2)), ctx.strSlice(L(1, ST), c(1), ctx.strLen(L(1, ST))), L(1, ST)),
   ], ST));
@@ -832,7 +863,8 @@ export function dynObjects(ctx: DynObjectContext) {
    * null; the caller excludes Object.prototype's builtin names); 0 when some object has it or a struct object is on the
    * chain. Cache `ic` (a site's own) keeps the shapes of a chain of up to five shared shapes that lack it: a shared shape
    * never gains a key, so a chain whose objects have those shapes, in order, and ends there lacks it too (whatever the
-   * prototypes are now). A chain with a dictionary shape is not kept. */
+   * prototypes are now). A chain with a dictionary shape is not kept, except a guarded prototype view's: every change of
+   * one advances `$proto.epoch`, which the cache keeps in IC_SLOT and compares (a NaN or a passed 2^32 equals none). */
   const absentChain = () => helper("$obj.absentChain", [OBN(), I, nn(IC())], I, [A, OB(), I, SH()], () => {
     const o = () => L(0, OBN()), a = () => L(1, I), ic = () => L(2, nn(IC())), cur = () => L(3, A), co = () => m.ref.as_non_null(L(4, OB()));
     const n = () => L(5, I), s = () => L(6, SH()), len = () => m.struct.get(IC_TSLOT, ic(), I, false);
@@ -844,19 +876,21 @@ export function dynObjects(ctx: DynObjectContext) {
       if (i + 1 < CHAIN.length) fast.push(m.br("chain.slow", m.i32.eqz(m.ref.test(cur(), OBN()))), S(4, m.ref.cast(cur(), OBN())));
     });
     return m.block(null, [
-      m.block("chain.slow", [m.br("chain.slow", m.i32.eqz(len())), ...fast]),
+      m.block("chain.slow", [m.br("chain.slow", m.i32.eqz(len())),
+        ...(ctx.guardedViews ? [m.br("chain.slow", m.f64.ne(m.global.get("$proto.epoch", binaryen.f64), m.f64.convert_u.i32(m.struct.get(IC_SLOT, ic(), I, false))))] : []), ...fast]),
       S(5, c(0)), S(4, o()),
       m.loop("chain.walk", m.block(null, [
         S(6, shapeOf(co())),
         ...(structOn ? [m.if(isStruct(s()), m.return(c(0)))] : []),
         m.if(m.i32.ge_s(m.call(find(), [s(), a()], I), c(0)), m.return(c(0))),
-        // A dictionary shape changes in place: such a chain is answered, not kept.
-        m.if(shapeGet(SHAPE_DICT, s(), I), S(5, c(1000))),
+        // A dictionary shape changes in place: such a chain is answered, not kept, unless each change of it is counted.
+        m.if(ctx.guardedViews ? m.i32.eq(m.i32.and(shapeGet(SHAPE_DICT, s(), I), c(1 | SHAPE_GUARD)), c(1)) : shapeGet(SHAPE_DICT, s(), I), S(5, c(1000))),
         ...CHAIN.map((f, i) => m.if(m.i32.eq(n(), c(i)), m.struct.set(f, ic(), s()))),
         S(5, m.i32.add(n(), c(1))),
         S(3, protoOf(co())),
         m.if(m.i32.eqz(m.ref.test(cur(), OBN())), m.block(null, [
           m.struct.set(IC_TSLOT, ic(), m.select(m.i32.le_s(n(), c(CHAIN.length)), n(), c(0))),
+          ...(ctx.guardedViews ? [m.struct.set(IC_SLOT, ic(), m.i32.trunc_u_sat.f64(m.global.get("$proto.epoch", binaryen.f64)))] : []),
           m.return(c(1))])),
         S(4, m.ref.cast(cur(), OBN())),
         m.br("chain.walk")])),
@@ -915,6 +949,27 @@ export function dynObjects(ctx: DynObjectContext) {
       m.if(m.ref.is_null(m.struct.get(0, m.ref.cast(L(0, A), nn(ACC())), A, false)), m.ref.null(A),
         ctx.callGetter(m.struct.get(0, m.ref.cast(L(0, A), nn(ACC())), A, false), L(1, A))),
       L(0, A)));
+  /** What an object of shape `s` holds under key `a` (null: under any key it inherits) is about to change: a guarded
+   * prototype view's epoch advances, and the flag of a watched name is set. */
+  const guardedChange = (s: () => number, a: (() => number) | null): number[] => ctx.guardedViews ? [m.if(m.i32.and(shapeGet(SHAPE_DICT, s(), I), c(SHAPE_GUARD)),
+    m.block(null, [m.global.set("$proto.epoch", m.f64.add(m.global.get("$proto.epoch", binaryen.f64), m.f64.const(1))),
+      ...(watched.length ? [m.call(watchedChange(), [a ? a() : c(-1)], N)] : [])]))] : [];
+  /** Sets the watched flag of atom `a`; every flag for -1. */
+  const watchedChange = () => helper("$proto.memberChanged", [I], N, [], () => m.block(null, watched.map((name) =>
+    m.if(m.i32.or(m.i32.eq(L(0, I), c(atom(name))), m.i32.eq(L(0, I), c(-1))), m.global.set(watchedFlag(name), c(1))))));
+  /** Marks prototype view `v` (SHAPE_GUARD). A view that is no compiled object cannot be watched: the epoch becomes NaN,
+   * which equals no epoch a member kept, so every guarded member asks its views from then on. */
+  const guardView = () => helper("$obj.guardView", [A], N, [OB(), SH()], () => {
+    declareGlobals();
+    const o = () => L(1, OB()), d = () => L(2, SH());
+    return m.if(m.ref.test(L(0, A), OBN()), m.block(null, [
+      S(1, m.ref.cast(L(0, A), OBN())),
+      ...demoteFirst(o),
+      S(2, shapeOf(o())),
+      m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), m.block(null, [S(2, m.call(toDict(), [d()], SH())), m.struct.set(OBJ_SHAPE, o(), d())])),
+      m.struct.set(SHAPE_DICT, d(), m.i32.or(shapeGet(SHAPE_DICT, d(), I), c(SHAPE_GUARD)))]),
+      m.block(null, [m.global.set("$proto.epoch", m.f64.const(NaN)), ...(watched.length ? [m.call(watchedChange(), [c(-1)], N)] : [])]));
+  });
   /** Run an accessor's setter (1), or refuse when it has none (0). */
   const runSetter = (acc: number, recv: number, v: number) => m.block(null, [
     m.if(m.ref.is_null(m.struct.get(1, acc, A, false)), m.return(c(0))),
@@ -943,7 +998,7 @@ export function dynObjects(ctx: DynObjectContext) {
         m.if(m.i32.and(m.call(flagsAt(), [s(), k()], I), c(ATTR_READONLY)), m.return(c(0))),
         m.if(m.i32.and(m.i32.eqz(m.ref.is_null(ic())), m.i32.eqz(shapeGet(SHAPE_DICT, s(), I))),
           m.block(null, [m.struct.set(IC_SHAPE, ic(), s()), m.struct.set(IC_SLOT, ic(), k())])),
-        slotSet(o(), k(), v()), m.return(c(1))])),
+        ...guardedChange(s, a), slotSet(o(), k(), v()), m.return(c(1))])),
       // A new own key: an inherited accessor's setter takes the write instead, and an inherited read-only
       // data property refuses it ($acc.any is also set once any read-only property exists).
       m.if(m.global.get("$acc.any", I), m.block(`set.walk.end.${lp}`, [
@@ -1053,6 +1108,7 @@ export function dynObjects(ctx: DynObjectContext) {
       ...demoteFirst(o),
       S(3, shapeOf(o())),
       m.if(m.i32.and(shapeGet(SHAPE_DICT, s(), I), c(SHAPE_NOEXT)), m.return(c(0))),
+      ...guardedChange(s, a),
       S(5, m.call(add(), [s(), a()], SH())),
       S(6, shapeGet(SHAPE_COUNT, ns(), I)),
       m.if(m.i32.gt_s(n(), capOf(o())), m.drop(m.call(grow(), [o(), n(), ns()], ANY()))),
@@ -1068,13 +1124,37 @@ export function dynObjects(ctx: DynObjectContext) {
     return m.block(null, [
       ...demoteFirst(o),
       S(3, m.call(find(), [shapeOf(o()), L(1, I)], I)),
-      m.if(m.i32.ge_s(k(), c(0)), slotSet(o(), k(), L(2, A)), m.block(null, [
+      m.if(m.i32.ge_s(k(), c(0)), m.block(null, [...guardedChange(() => shapeOf(o()), () => L(1, I)), slotSet(o(), k(), L(2, A))]), m.block(null, [
         m.if(m.i32.eqz(m.call(append(), [o(), L(1, I), L(2, A)], I)), m.return()),
         S(3, m.i32.sub(shapeGet(SHAPE_COUNT, shapeOf(o()), I), c(1)))])),
       S(4, m.call(flagsAt(), [shapeOf(o()), k()], I)),
       S(5, m.if(m.ref.test(L(2, A), nn(ACC())), m.i32.or(cur(), c(ATTR_ACCESSOR)), m.i32.and(cur(), c(~ATTR_ACCESSOR)))),
       m.if(m.i32.ne(want(), cur()), m.call(reflagAt(), [o(), k(), want()], N)),
     ]);
+  });
+  /** CopyDataProperties(t, s) for the object `t` a literal is building: `s`'s own enumerable data properties, defined on
+   * t. Answers 0, with nothing copied, when s holds an accessor (its getter is user code, which may change s). While t is
+   * empty and s has a shared shape with only default attributes, t takes that shape and a copy of the slots. */
+  const spreadInto = () => helper("$obj.spreadInto", [OB(), OB()], I, [SH(), I, I, I, I8S(), ANY()], () => {
+    const t = () => L(0, OB()), s = () => L(1, OB()), sh = () => L(2, SH()), n = () => L(3, I), k = () => L(4, I), f = () => L(5, I), fl = () => L(6, I8S()), over = () => L(7, ANY());
+    const overflow = [
+      S(7, m.array.new_default(heap(ANY()), m.i32.sub(n(), c(INL)))),
+      m.array.copy(over(), c(0), slotsOf(s()), c(0), m.i32.sub(n(), c(INL))),
+      m.struct.set(OBJ_SLOTS, t(), over())];
+    return m.block(null, [
+      S(2, shapeOf(s())), S(3, shapeGet(SHAPE_COUNT, sh(), I)), S(6, shapeGet(SHAPE_FLAGS, sh(), I8S())),
+      m.if(m.ref.is_null(fl()),
+        m.if(m.i32.eqz(m.i32.or(shapeGet(SHAPE_DICT, sh(), I), m.i32.or(shapeGet(SHAPE_COUNT, shapeOf(t()), I), shapeGet(SHAPE_DICT, shapeOf(t()), I)))), m.block(null, [
+          ...Array.from({ length: INL }, (_, i) => m.struct.set(OBJ_INLINE0 + i, t(), m.struct.get(OBJ_INLINE0 + i, s(), A, false))),
+          m.if(m.i32.gt_s(n(), c(INL)), m.block(null, overflow)),
+          m.struct.set(OBJ_SHAPE, t(), sh()),
+          m.return(c(1))])),
+        forRange(4, c(0), n, [m.if(m.i32.and(m.call(flagsAt(), [sh(), k()], I), c(ATTR_ACCESSOR)), m.return(c(0)))])),
+      forRange(4, c(0), n, [
+        S(5, m.call(flagsAt(), [sh(), k()], I)),
+        m.if(m.i32.eqz(m.i32.and(f(), c(ATTR_HIDDEN | ATTR_INTERNAL))),
+          m.call(defineRaw(), [t(), m.array.get(shapeGet(SHAPE_KEYS, sh(), I32S()), k(), I, false), slotAt(s(), k())], N))]),
+      c(1)], I);
   });
   /** Slot k of o (not a struct object) takes attribute byte `f`: a shared shape's reflag transition, or a
    * dictionary's byte in place. */
@@ -1102,6 +1182,7 @@ export function dynObjects(ctx: DynObjectContext) {
       ...demoteFirst(o),
       m.if(m.i32.and(m.call(flagsAt(), [shapeOf(o()), k()], I), c(ATTR_FIXED)), m.return(c(0))),
       S(3, shapeOf(o())),
+      ...guardedChange(d, () => L(1, I)),
       // The last key of a shared shape it was added to: back to the shape it was added from (same keys before it,
       // same attributes), which stays shared and cached.
       m.if(m.i32.eqz(shapeGet(SHAPE_DICT, d(), I)), m.if(m.i32.eq(k(), m.i32.sub(shapeGet(SHAPE_COUNT, d(), I), c(1))),
@@ -1361,7 +1442,7 @@ export function dynObjects(ctx: DynObjectContext) {
       const num = m.block(null, [S(3, ctx.numOf!(v())),
         ...(kind === "f64" ? [m.struct.set(idx, t(), f()), m.return(c(1))] : [
           // An int32 (not -0, not NaN): the bit pattern survives the round trip.
-          S(4, m.i32.trunc_s_sat.f64(f())),
+          S(4, int32Of(f())),
           m.if(m.i64.eq(m.i64.reinterpret(m.f64.convert_s.i32(n())), m.i64.reinterpret(f())), m.block(null, [m.struct.set(idx, t(), n()), m.return(c(1))]))])]);
       // dynI31: an i31 fits an i32 field as it stands.
       const small = kind === "i32" && ctx.i31 ? [m.if(m.ref.test(v(), ctx.i31), m.block(null, [m.struct.set(idx, t(), m.i31.get_s(m.ref.cast(v(), ctx.i31))), m.return(c(1))]))] : [];
@@ -1451,10 +1532,11 @@ export function dynObjects(ctx: DynObjectContext) {
 
   /* ── inline caches and literal shapes ───────────────────────────── */
   let icCount = 0, litCount = 0;
+  const emptyIC = (): number => m.struct.new([m.ref.null(SH()), c(0), m.ref.null(SH()), m.ref.null(SH()), c(0), m.ref.null(binaryen.eqref), c(0), m.ref.null(SH()), c(0)], heap(IC()));
   const newIC = (): string => {
     declareGlobals();
     const name = `$ic.${icCount++}`;
-    m.addGlobal(name, nn(IC()), false, m.struct.new([m.ref.null(SH()), c(0), m.ref.null(SH()), m.ref.null(SH()), c(0), m.ref.null(binaryen.eqref), c(0), m.ref.null(SH()), c(0)], heap(IC())));
+    m.addGlobal(name, nn(IC()), false, emptyIC());
     return name;
   };
   /** Allocation sites that remember how large their objects become (`new`):
@@ -1513,7 +1595,7 @@ export function dynObjects(ctx: DynObjectContext) {
         m.if(m.i32.ge_s(m.struct.get(IC_ASLOT, icv(), I, false), c(0)),
           m.if(m.ref.test(slot(), nn(ACC())), m.i32.eqz(m.ref.is_null(m.struct.get(1, m.ref.cast(slot(), nn(ACC())), A, false))), c(0)), c(0)), c(0)),
         accessor(() => m.ref.cast(slot(), nn(ACC()))),
-        m.if(m.i32.eqz(m.call(setIC(), [o(), c(atom(name)), v(), icv()], I)), ctx.readOnlyError(c(atom(name))))));
+        m.if(m.i32.eqz(m.call(setIC(), [o(), c(atom(name)), v(), icv()], I)), ctx.readOnlyError(o(), c(atom(name))))));
   };
   /** A read inline cache whose probe and fill a caller places separately:
    * `ic()` (the cache, for `cacheHit`/`cachedSlot`) and `get(o)` (the full
@@ -1533,7 +1615,7 @@ export function dynObjects(ctx: DynObjectContext) {
     const ic = newIC(), icv = () => m.global.get(ic, nn(IC()));
     return m.if(m.ref.eq(shapeOf(o()), m.struct.get(IC_SHAPE, icv(), SH(), false)),
       slotSet(o(), m.struct.get(IC_SLOT, icv(), I, false), v),
-      m.if(m.i32.eqz(m.call(setIC(), [o(), c(atom(name)), v, icv()], I)), ctx.readOnlyError(c(atom(name)))));
+      m.if(m.i32.eqz(m.call(setIC(), [o(), c(atom(name)), v, icv()], I)), ctx.readOnlyError(o(), c(atom(name)))));
   };
   /** An object literal with distinct constant keys: one shared shape, one allocation. */
   const literal = (keys: string[], values: number[]): number => {
@@ -1549,6 +1631,89 @@ export function dynObjects(ctx: DynObjectContext) {
     return newObj(m.call(fnName, [], SH()), over.length ? m.array.new_fixed(heap(ANY()), over) : noSlots(), values.slice(0, INL));
   };
 
+  /** The seed's body, which leaves the table as interning the names one after another would. Names that only the seed has as
+   * strings are kept in one constant, each ended by a line feed, instead of a constant and a call each: large untyped
+   * programs have thousands. A name some code has as a string too keeps its constant: the table then holds the literal's
+   * own string object, and comparing the two stays a comparison of pointers. */
+  const seedNames = (): number[] => {
+    const packs = (name: string): boolean => /^[\x01-\x09\x0b-\xff]+$/.test(name) && !ctx.hasStringConst(name);
+    const packed = ctx.shared || NO_PACKED_NAMES ? [] : atomNames.filter(packs);
+    if (packed.length < PACKED_NAMES_FROM) return atomNames.map(name => m.drop(m.call(intern(), [ctx.stringConst(name)], I)));
+    const inText = new Set(packed), texts: { from: number; text: string }[] = [];
+    // An empty line is a name with a constant of its own.
+    atomNames.forEach((name, id) => {
+      const line = inText.has(name) ? `${name}\n` : "\n", last = texts.at(-1);
+      if (last && last.text.length + line.length <= PACKED_NAMES_TEXT) last.text += line; else texts.push({ from: id, text: line });
+    });
+    const sizeFor = (first: number, need: number): number => { let n = first; while (n < need) n *= 2; return n; };
+    const names = sizeFor(ATOMS_NAMES, atomNames.length), hash = sizeFor(ATOMS_HASH, 2 * atomNames.length);
+    // Two names never compare equal here, so a name goes to the first free entry.
+    const enter = (id: () => number, h: () => number, at: number): number => {
+      const n = loops++;
+      return m.block(null, [
+        S(at, m.i32.and(h(), m.i32.sub(m.array.len(table()), c(1)))),
+        m.block(`seed.done.${n}`, [m.loop(`seed.probe.${n}`, m.block(null, [
+          m.br(`seed.done.${n}`, m.i32.eqz(m.array.get(table(), L(at, I), I, false))),
+          S(at, m.i32.and(m.i32.add(L(at, I), c(1)), m.i32.sub(m.array.len(table()), c(1)))), m.br(`seed.probe.${n}`)]))]),
+        m.array.set(table(), L(at, I), m.i32.add(id(), c(1))),
+      ]);
+    };
+    // $atoms.seed.line(text, from, id): enters the line that begins at `from`, hashing it as it looks for its end (hashOf), and
+    // answers where the next one begins. A function of its own, so that the engine optimizes it while the seed runs.
+    helper("$atoms.seed.line", [ST, I, I], I, [I, I, I, ST], () => {
+      const text = () => L(0, ST), from = () => L(1, I), id = () => L(2, I), k = () => L(3, I), h = () => L(4, I), u = () => L(5, I), s = () => L(6, ST);
+      const n = loops++;
+      return m.block(null, [
+        S(3, from()), S(4, c(0x811c9dc5 | 0)),
+        m.block(`line.end.${n}`, [m.loop(`line.unit.${n}`, m.block(null, [
+          S(5, ctx.strCode(text(), k())),
+          m.br(`line.end.${n}`, m.i32.eq(u(), c(10))),
+          S(4, m.i32.mul(m.i32.xor(h(), u()), c(16777619))),
+          inc(3), m.br(`line.unit.${n}`)]))]),
+        m.if(m.i32.ne(k(), from()), m.block(null, [
+          S(6, ctx.strSlice(text(), from(), k())),
+          m.array.set(strs(), id(), s()),
+          m.array.set(idxs(), id(), m.if(m.i32.lt_u(m.i32.sub(ctx.strCode(text(), from()), c(48)), c(10)), m.call(indexOf(), [s()], I), c(-1))),
+          enter(id, h, 5)])),
+        m.i32.add(k(), c(1)),
+      ], I);
+    });
+    helper("$atoms.seed.text", [ST, I], N, [I, I], () => {
+      const n = loops++;
+      return m.block(null, [
+        S(2, ctx.strLen(L(0, ST))),
+        m.loop(`text.line.${n}`, m.block(null, [
+          S(3, m.call("$atoms.seed.line", [L(0, ST), L(3, I), L(1, I)], I)), inc(1),
+          m.br(`text.line.${n}`, m.i32.lt_s(L(3, I), L(2, I)))])),
+      ]);
+    });
+    // $atoms.seed.own(name): a name with a constant of its own, in key form, takes the next number no line has taken.
+    m.addGlobal("$atoms.seed.at", I, true, c(0));
+    helper("$atoms.seed.own", [ST], N, [I, I], () => {
+      const s = () => L(0, ST), id = () => L(1, I), n = loops++;
+      return m.block(null, [
+        S(1, m.global.get("$atoms.seed.at", I)),
+        m.block(`own.free.${n}`, [m.loop(`own.next.${n}`, m.block(null, [
+          m.br(`own.free.${n}`, m.ref.is_null(m.array.get(strs(), id(), ST, false))), inc(1), m.br(`own.next.${n}`)]))]),
+        m.array.set(strs(), id(), s()),
+        m.array.set(idxs(), id(), m.call(indexOf(), [s()], I)),
+        m.array.set(m.global.get("$atoms.sym", I8S()), id(), keyKind(s)),
+        enter(id, () => m.call(hashOf(), [s()], I), 2),
+        m.global.set("$atoms.seed.at", m.i32.add(id(), c(1))),
+      ]);
+    });
+    return [
+      m.global.set("$atoms.strs", m.array.new_default(heap(STRS()), c(names))),
+      m.global.set("$atoms.idx", m.array.new_default(heap(I32S()), c(names))),
+      m.global.set("$atoms.sym", m.array.new_default(heap(I8S()), c(names))),
+      m.global.set("$atoms.hash", m.array.new_default(heap(I32S()), c(hash))),
+      ...texts.map(t => m.call("$atoms.seed.text", [ctx.stringConst(t.text), c(t.from)], N)),
+      ...atomNames.filter(name => !inText.has(name)).map(name =>
+        m.call("$atoms.seed.own", [ctx.stringConst(name.charCodeAt(0) === KEY_MARK ? String.fromCharCode(KEY_MARK) + name : name)], N)),
+      m.global.set("$atoms.count", c(atomNames.length)),
+    ];
+  };
+
   /** Call once after emission: seeds the atom table with every compile-time name. */
   const finalize = () => {
     // A shared-runtime owner always exports its state (clients import it),
@@ -1557,7 +1722,7 @@ export function dynObjects(ctx: DynObjectContext) {
     if (!globalsDeclared) return;
     // Constructor-struct shapes are constant globals, built without $shape.add: their keys are recorded here.
     const ctorKeys = [...new Set([...ctors.flatMap(k => k.fields.map(f => atom(f.name))), ...(ctx.keyedFromStart ?? []).map(atom)])];
-    m.addFunction("$atoms.seed", N, N, [], m.block(null, [...atomNames.map(name => m.drop(m.call(intern(), [ctx.stringConst(name)], I))),
+    m.addFunction("$atoms.seed", N, N, [], m.block(null, [...seedNames(),
       ...ctorKeys.map(k => m.call(markKey(), [c(k)], N))]));
     // A shared-runtime client: before any module runs, its own compile-time
     // atoms must take exactly the ids it was compiled with, right after the
@@ -1611,7 +1776,7 @@ export function dynObjects(ctx: DynObjectContext) {
     /** Every compile-time atom name in id order (a shared-runtime owner's link manifest). */
     atomNames: () => atomNames.slice(),
     /** A per-site allocation hint (global name of its IC struct); see newSite. */
-    newSite, siteRef: (name: string) => m.global.get(name, nn(IC())), siteType: () => nn(IC()),
+    newSite, emptySite: emptyIC, siteRef: (name: string) => m.global.get(name, nn(IC())), siteType: () => nn(IC()),
     createAt, noteSize: (site: number, v: number) => m.call(noteSize(), [site, v], N),
     get: (o: number, a: number) => m.call(getAt(), [o, a, m.ref.null(IC())], A),
     /** A write whose refusal is ignored (a sloppy write, initialization of a fresh object): it runs a setter it
@@ -1644,6 +1809,8 @@ export function dynObjects(ctx: DynObjectContext) {
     forInAtoms: (v: number) => m.call(forInAtoms(), [v], I32S()),
     /** An atom's name as its shared dyn string box. */
     atomBox: (a: number) => m.call(atomBox(), [a], nn(types.dynBox("dyn:str").ref)),
+    /** An atom field's string as dyn (atomBox, or undefined where the field holds none: absentAtom). */
+    atomDyn: (a: number) => ctx.absentAtom ? m.call(atomDyn(), [a], A) : m.call(atomBox(), [a], nn(types.dynBox("dyn:str").ref)),
     /** The atom of a string key as the program spelled it. */
     intern: (s: number) => m.call(intern(), [s], I),
     /** The atom of a key already in key form (KEY_MARK): a symbol's reserved name, a key the host encoded. */
@@ -1680,6 +1847,8 @@ export function dynObjects(ctx: DynObjectContext) {
       m.global.set("$acc.any", c(1)), bumpEpoch(),
       m.call(defineRaw(), [o, a, m.struct.new([get, set, m.f32.const(0)], heap(ACC()))], N)]),
     defineValue: (o: number, a: number, v: number) => m.call(defineRaw(), [o, a, v], N),
+    /** 1 when s's own enumerable data properties were defined on t, 0 when it has an accessor (nothing copied). */
+    spreadInto: (t: number, s: number) => m.call(spreadInto(), [t, s], I),
     protoOf, shapeOf,
     /* Constant add transitions (profile guards): what $obj.setIC does for a
      * cached transition, with the shapes and slot known at compile time. */
@@ -1696,6 +1865,13 @@ export function dynObjects(ctx: DynObjectContext) {
     accessorEpoch: () => { declareGlobals(); return m.global.get("$acc.epoch", I); },
     /** Call after changing an existing object's prototype: cached add transitions recheck their chain. */
     protoChanged: () => { declareGlobals(); return bumpEpoch(); },
+    /** Marks a class's prototype view, once built, and the epoch any later change of a marked view advances (guardView). */
+    guardView: (v: number) => m.call(guardView(), [v], N),
+    /** Object `o` is about to get another prototype: a marked view's epoch advances. */
+    guardedChange: (o: () => number) => { declareGlobals(); return guardedChange(() => shapeOf(o()), null); },
+    /** 1 once a marked view's key `name` (one of watchedMembers) changed; always, for a name or a program not watched. */
+    memberChanged: (name: string) => { declareGlobals(); return watched.includes(name) ? m.global.get(watchedFlag(name), I) : c(1); },
+    prototypeEpoch: () => { declareGlobals(); return m.global.get("$proto.epoch", binaryen.f64); },
     parentField: SHAPE_PARENT,
     /** Constructor structs (null when there are none): see ctor-structs.ts. */
     ctor: structOn ? {

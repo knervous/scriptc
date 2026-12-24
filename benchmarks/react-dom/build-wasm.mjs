@@ -19,7 +19,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const argv = process.argv.slice(2);
 const out = path.resolve(argv[0] && !argv[0].startsWith("--") ? argv[0] : path.join(here, "out", "app.wasm"));
-const { compile } = await import(path.join(root, "packages/compiler/dist/index.js"));
+// SCRIPTC_COMPILER_DIST: another build of the compiler than packages/compiler/dist (a snapshot for an A/B), as benchmarks/3d has it.
+const { compile } = await import(path.resolve(process.env.SCRIPTC_COMPILER_DIST ?? path.join(root, "packages/compiler/dist"), "index.js"));
 const extra = process.env.BUILD_OPTIONS ? JSON.parse(process.env.BUILD_OPTIONS) : {};
 const t0 = Date.now();
 fs.mkdirSync(path.dirname(out), { recursive: true });

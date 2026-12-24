@@ -250,6 +250,60 @@ globalThis.auditRecordAdoptOrder = (r, s) => {
 
 // Expando probes: compiled values stored on page objects (React-DOM's fiber
 // and props keys on DOM nodes), read and checked by the page itself.
+// A page object with typed arrays of its own (as an AudioBuffer or an ImageData has) and what the page sees in them.
+// `each` calls back with its arrays, as an audio worklet does with its outputs.
+globalThis.auditArraySource = () => {
+  const floats = new Float32Array([40, 10, 30, 20]), bytes = new Uint8Array(6), clamped = new Uint8ClampedArray(6), ints = new Int32Array(4), doubles = new Float64Array(3);
+  const all = [floats, bytes, clamped, ints, doubles];
+  return {
+    length: floats.length, ints, doubles,
+    data: () => floats,
+    get bytes() { return bytes; }, get pixels() { return clamped; },
+    each: (f) => { f([[floats, doubles]], bytes); },
+    change: (which, at, v) => { all[which][at] = v; },
+    paint: (d, v) => { d[1] = v; d.fill(v + 1, 2, 4); return d.length; },
+    mix: (d) => { bytes[5] = 50 + d[5]; d[0] = 11; },
+    seen: () => all.map((a) => Array.from(a).join(",")).join(" | "),
+    reset: () => { floats.set([40, 10, 30, 20]); for (const a of all.slice(1)) a.fill(0); },
+  };
+};
+// A page array over shared memory and one whose buffer is transferred away.
+globalThis.auditStoredArrays = () => {
+  const shared = new Float32Array(new SharedArrayBuffer(24)), plain = new Float32Array(6), offset = new Float32Array(new ArrayBuffer(32), 8, 4);
+  return { shared, plain, offset, transfer: () => { structuredClone(plain.buffer, { transfer: [plain.buffer] }); }, seen: () => [shared, plain, offset].map((a) => (a.length ? Array.from(a).join(",") : "gone")).join(" | ") };
+};
+// Page arrays that go to and fro: functions that write what they are given, throw, call back, keep it and answer later.
+globalThis.auditLentArrays = () => {
+  const made = [], floats = new Float32Array(2);
+  let kept;
+  const poke = (d, at, v) => { d[at] = v; return d.length; };
+  return {
+    bytes: () => { const d = new Uint8Array(6); made.push(d); return d; }, floats: () => floats, poke,
+    fail: (d, v) => { d[0] = v; d[1] = v + 1; throw new Error("failed"); },
+    each: (d, f) => { for (let i = 0; i < 3; i++) { d[i] = d[i] + 1; f(i); } },
+    both: (a, n, b) => { a[0] = n; b[0] = b[2]; return a.length + b.length; },
+    draw: ({ data, width }) => { data.fill(width, 3, 5); },
+    same: (d) => { d[0]++; return d; },
+    keep: (d) => { kept = d; }, kept: () => `${kept === made[0]} ${kept[4]}`,
+    load: async (d, v) => { await null; d[0] = v; return v + 1; },
+    words: (b) => { new Float32Array(b)[1] = 8; },
+    seen: () => [...made, floats].map((a) => a.join(",")).join(" | "),
+  };
+};
+// A page object whose typed arrays are getters that count how often they are read.
+globalThis.auditFieldArrays = () => {
+  const pixels = new Uint8ClampedArray(8), depth = new Float32Array(4);
+  let reads = 0;
+  return { frame: { get pixels() { reads++; return pixels; }, get depth() { reads++; return depth; }, label: "page" }, reads: () => reads, seen: () => `${pixels.join()} ${depth.join()}` };
+};
+// The same behind the shapes of the DOM's AudioBuffer and ImageData.
+globalThis.auditDomArrays = () => {
+  const s = globalThis.auditArraySource();
+  return { audio: { length: s.length, numberOfChannels: 1, getChannelData: s.data }, image: { width: 3, height: 1, data: s.pixels }, seen: s.seen, reset: s.reset,
+    // An audio context's createBuffer, and a buffer's samples as the page plays them.
+    createBuffer: (channels, length, sampleRate) => { const data = Array.from({ length: channels }, () => new Float32Array(length)); return { length, sampleRate, numberOfChannels: channels, getChannelData: (c) => data[c] }; },
+    played: (b) => Array.from({ length: b.numberOfChannels }, (_, c) => Array.from(b.getChannelData(c)).join(",")).join(" | ") };
+};
 globalThis.auditExpandoNode = () => ({ id: "node" });
 globalThis.auditExpandoRead = (node, key) => {
   const v = node[key];

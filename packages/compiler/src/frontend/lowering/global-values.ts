@@ -24,7 +24,7 @@
  * value reach the runtime by name, so the lookup then holds the names the
  * program reads by name off a value that can be one (storedGlobalReadNames)
  * and not every declared global: a program pays for the builtins it names. */
-import { wasmGcEmitterTarget } from "../browser-target.js";
+import { wasmGcLaneTarget } from "../browser-target.js";
 import * as ts from "../ts7/adapter.js";
 import { withoutParentheses } from "../outer-expressions.js";
 import {
@@ -661,9 +661,9 @@ function storedOnlyNames(lowerer: Lowerer): string[] {
  * the global object as a value and the program reads builtin globals by
  * name off such a value. */
 export function installsGlobalValues(lowerer: Lowerer, sf: ts.SourceFile): boolean {
-  // The WasmGC emitter's global object is the page's own, which holds its
+  // The global object of a WasmGC or page program is the page's own, which holds its
   // values: no lookup to install there (global.installValues).
-  if (wasmGcEmitterTarget()) return false;
+  if (wasmGcLaneTarget()) return false;
   return (
     computedGlobalReadOf(lowerer, sf) !== null ||
     sloppyThisGlobalReadsOf(lowerer, sf).size > 0 ||

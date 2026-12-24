@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { emitLlvmModule } from "../src/backend/llvm/emitter.js";
 import { STRING, VOID, type IrExpr, type IrFunction, type IrLocal, type IrModule, type IrStmt } from "../src/ir/ir.js";
 import { validateModule } from "../src/ir/validate.js";
+import { IR_VERSION } from "../src/ir/serialize.js";
 
 const loc = { file: "string-accumulation.ts", start: 0, end: 0 };
 const str = (value: string): IrExpr => ({ kind: "strLit", value, type: STRING, loc });
@@ -57,7 +58,7 @@ function fixture(): IrModule {
     { kind: "varDecl", localId: "other", init: str("other"), loc },
   );
   return {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: loc.file,
     entry: "__main",
     globals: [{ id: "%g.e.acc", name: "globalAccumulator", type: STRING, mutable: true }],

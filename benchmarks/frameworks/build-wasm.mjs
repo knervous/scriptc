@@ -139,7 +139,8 @@ async function writeSvelteApp(stage, svelteComponent, svelteModule) {
     `export function cycle(): number { return runCycle(); }`, ""].join("\n"));
 }
 
-const { compile } = await import(path.join(root, "packages/compiler/dist/index.js"));
+// SCRIPTC_COMPILER_DIST: another build of the compiler than packages/compiler/dist (a snapshot for an A/B), as benchmarks/3d has it.
+const { compile } = await import(path.resolve(process.env.SCRIPTC_COMPILER_DIST ?? path.join(root, "packages/compiler/dist"), "index.js"));
 const extra = process.env.BUILD_OPTIONS ? JSON.parse(process.env.BUILD_OPTIONS) : {};
 const t0 = Date.now();
 fs.mkdirSync(path.dirname(out), { recursive: true });

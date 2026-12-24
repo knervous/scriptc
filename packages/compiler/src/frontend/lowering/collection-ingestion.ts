@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { keyedHelperName } from "./stable-names.js";
 import * as ts from "../ts7/adapter.js";
 import { InternalCompilerError } from "../../errors.js";
@@ -23,6 +24,8 @@ import {
   builtinMemberMayBeWritten,
   builtinUnknownKeyPrototypeWrites,
 } from "./builtin-member-writes.js";
+import { isJsSourceFile } from "../program.js";
+import { v8CalleeText } from "./expressions/narrowing.js";
 import { handleMemberGranted } from "./handle-properties.js";
 import { iteratorCanStep, iteratorValue } from "./iterator-consumption.js";
 import { newFnCtx, type Lowerer } from "./lowerer.js";
@@ -769,6 +772,16 @@ export function lowerCollectionIteratorFirstValue(
       "compiled code does not read a built-in member from its object, so the read would not see the change (write the member under a literal key, which the build can check against the reads)",
     );
   const collection = input.collection;
+  const held = lowerer.lowerExpr(input.source);
+  // A Map held untyped (a local of a JavaScript file, an `any`) is no native map the primitives below could walk,
+  // whatever the checker inferred for it: the calls run as written, on the value.
+  if (held.type.kind === "dyn") {
+    const call = (recv: IrExpr, method: string, callee: ts.Expression): IrExpr => ({ kind: "dynInvoke", recv, method, calleeName: v8CalleeText(callee), args: [], type: DYN, loc });
+    const iterator = call(held, input.selection, input.access!);
+    const value: IrExpr = { kind: "dynKeyGet", key: strLit("value", loc), value: call(iterator, "next", step.expression), type: DYN, loc };
+    const mapped = isJsSourceFile(ts.getSourceFileOfNode(expr)) ? null : lowerer.mapTypeOf(lowerer.typeOf(expr));
+    return mapped === null ? value : lowerer.coerceInto(expr, value, mapped);
+  }
   const result = lowerer.mapTypeOf(lowerer.typeOf(expr));
   if (result === null || result.kind !== "union") return null;
   const undefinedTag = lowerer.armTag(result.unionId, UNDEFINED_T);
@@ -797,7 +810,7 @@ export function lowerCollectionIteratorFirstValue(
        * is one statically), but an array element or a union-typed storage
        * still lowers to the union value: narrow it to the map arm the
        * checker's type names, the same read the member lowerings make. */
-      init: lowerer.coerceInto(input.source, lowerer.lowerExpr(input.source), collection),
+      init: lowerer.coerceInto(input.source, held, collection),
       loc,
     },
     {

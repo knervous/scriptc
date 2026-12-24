@@ -24,8 +24,24 @@ export function labelled(n: number): number { let s = 0; outer: for (let j = 0; 
 export function guarded(a: Int32Array): number { let i = 0; try { for (; i < a.length; i++) if (a[i]! < 0) throw new Error("x"); } catch { return -i; } return i; }
 export function strided(px: Uint8Array, n: number): number { for (let i = 0; i < n; i += 4) { px[i] = 1; px[i + 3] = 2; } return n; }
 export function step(start: number, end: number, by: number): number { let q = start; for (; q < end; q += by) {} return q; }
-const u8 = new Uint8Array(32);
-console.log(cursor(u8, 9), product(4), unsigned(new Uint32Array(3)), halves(5), impure(3), pure(u8, 4), labelled(5),
+export function planeTest(planes: Float32Array, x: number, y: number, r: number): number {
+  for (let p = 0; p < 24; p += 4) if (planes[p]! * x + planes[p + 1]! * y < -r) return p;
+  return -1;
+}
+export function firstAbove(xs: Int32Array, limit: number): number { let i = 0; while (i < xs.length && xs[i]! <= limit) i++; return i; }
+export function compact(out: Uint32Array, flags: Uint8Array, n: number): number { let w = 0; for (let i = 0; i < n; i++) if (flags[i]) { out[w++] = i; out[w++] = 0; } return w; }
+export function mixed(out: Uint32Array, n: number): number { let w = 9; for (let i = 0; i < n; i++) { out[w] = i; w += 2; if (i > 3) w--; } return w; }
+export function gather(out: Float32Array, src: Float32Array, idx: Uint16Array, n: number): number { let s = 0; for (let i = 0; i < n; i++) { const a = idx[i]! * 8; s += src[a]! + src[a + 1]!; } return s; }
+export function masked(t: Uint8Array, a: Uint16Array): number { let s = 0; for (let i = 0; i < a.length; i++) s = (s + t[a[i]! & 40959]!) | 0; return s; }
+export function three(a: Float32Array, at: number): number { let s = 0; for (let k = 0; k < 3; k++) s += a[at + k]!; return s; }
+export function five(a: Float32Array, at: number): number { let s = 0; for (let k = 0; k < 5; k++) s += a[at + k]!; return s; }
+export function overList(out: Uint32Array, xs: number[]): number { let w = 1; for (let i = 0; i < xs.length; i++) { out[w] = xs[i]!; out[w + 1] = i; w += 2; } return w; }
+export function noCounter(xs: Uint8Array): number { let p = 0; while (xs[p] !== 0) p += 3; return p; }
+const u8 = new Uint8Array(32); console.log(overList(new Uint32Array(9), [1, 2]), noCounter(new Uint8Array(9)));
+console.log(compact(new Uint32Array(8), u8, 4), mixed(new Uint32Array(20), 5), gather(new Float32Array(9), new Float32Array(9), new Uint16Array(2), 2),
+  masked(new Uint8Array(40960), new Uint16Array(3)), three(new Float32Array(4), 1), five(new Float32Array(6), 1));
+console.log(planeTest(new Float32Array(24), 0.5, 1, 2), firstAbove(new Int32Array(3), 4),
+  cursor(u8, 9), product(4), unsigned(new Uint32Array(3)), halves(5), impure(3), pure(u8, 4), labelled(5),
   guarded(new Int32Array(2)), strided(u8, 8), step(0, 5, 2));
 `;
 
@@ -125,4 +141,45 @@ test("a step read from a local is tested non-negative", () => {
   const p = plan("step")!;
   const by = [...p.narrowed].find(([id]) => id.startsWith("by."))!;
   expect(by[1]).toEqual({ min: 0, max: 2 ** 30 });
+});
+
+test("a comparison over floats narrows none of its operands", () => {
+  const plane = plan("planeTest")!;
+  // The counter, not the point: testing `x` for an integer on every entry would fail for real points.
+  expect(ids(plane)).toEqual(["p"]);
+  expect(plane.inBounds.size).toBe(2);
+  // Both sides integers in the copy: the limit is one of them.
+  expect(ids(plan("firstAbove"))).toEqual(["i", "limit"]);
+});
+
+test("a local the loop only adds literals to is bounded by its last pass", () => {
+  const p = plan("compact")!;
+  expect(ids(p)).toContain("w");
+  expect([...p.sums].map(([id, step]) => [id.replace(/\.\d+$/, ""), step])).toEqual([["w", 2]]);
+  expect(p.trip?.step).toBe(1);
+  // The second write of a pass is one past the sum at the pass's head.
+  expect(p.bounds.map((b) => [b.sym.replace(/\.\d+$/, ""), b.k])).toContainEqual(["sum:w", 1]);
+  // A write that subtracts is no sum: `w` stays a double there.
+  expect(ids(plan("mixed"))).not.toContain("w");
+});
+
+test("a running sum whose passes nothing bounds on entry is tested at each pass", () => {
+  const open = (name: string) => [...plan(name)!.open].map(([id, step]) => [id.replace(/\.\d+$/, ""), step]);
+  // A list's length may change while the loop runs; the counter compared with it needs no test of its own.
+  expect(ids(plan("overList"))).toEqual(expect.arrayContaining(["i", "w"]));
+  expect(open("overList")).toEqual([["w", 2]]);
+  expect(open("noCounter")).toEqual([["p", 3]]);
+  expect(open("compact")).toEqual([]);
+});
+
+test("an index known only by its interval asks for a length arrays have", () => {
+  // Up to 524281 through a 16-bit index: no array is tested for that, and the read keeps its own test.
+  expect(plan("gather")!.bounds.map((b) => b.sym)).not.toContain("const");
+  // A mask spells the table's length.
+  expect(plan("masked")!.bounds.map((b) => [b.sym, b.k])).toContainEqual(["const", 40959]);
+});
+
+test("a loop of a few constant passes is not copied", () => {
+  expect(plan("three")).toBeNull();
+  expect(plan("five")).not.toBeNull();
 });

@@ -202,6 +202,9 @@ for (const server of servers)
         prefetchCollectionTypes: () => facade.prefetchCollectionTypes([]),
         prefetchClassCollection: () => facade.prefetchClassCollection([], []),
         prefetchTypeQueries: () => facade.prefetchTypeQueries([]),
+        prefetchShapeQueries: () => facade.prefetchShapeQueries([]),
+        prefetchDeclaredSignatures: () => facade.prefetchDeclaredSignatures([]),
+        prefetchAliasedSymbols: () => facade.prefetchAliasedSymbols([]),
         getTypeAtLocation: () => facade.getTypeAtLocation(name),
         getSymbolAtLocation: () => facade.getSymbolAtLocation(name),
         getTypeOfSymbol: () => facade.getTypeOfSymbol(symbol),
@@ -764,6 +767,60 @@ for (const server of servers)
       expect(settled - before).toBeLessThanOrEqual(1);
       expect(facade.getConstructSignatures(emptyType)).toEqual([]);
       expect(h.rpc.timing().requests).toBe(settled);
+    } finally {
+      h.close();
+    }
+  });
+
+for (const server of servers)
+  test(`answers asked for together are the direct ones and are not asked again (${server.name})`, () => {
+    const h = connect(server, {
+      "tsconfig.json": config,
+      "main.ts": `import { helper, type Shape } from "./dependency.js";
+export const shape: Shape = { size: 1, area() { return 2; } };
+export function stated(v: Shape, n: number): string { return helper(v.size + n); }
+export function inferred(v: Shape) { return { v, text: helper(v.size) }; }
+`,
+      "dependency.ts": `export interface Shape { size: number; area(): number; readonly [key: string]: unknown }
+export const helper = (n: number): string => String(n);
+`,
+    });
+    try {
+      const snapshot = h.session.updateSnapshot({ openProjects: [h.path("tsconfig.json")] });
+      const project = snapshot.getProjects()[0]!;
+      const root = project.program.getSourceFile(h.path("main.ts"))!;
+      const batched = new CheckerFacade(project.checker, { project: project.checker.project });
+      const direct = new CheckerFacade(project.checker, { project: project.checker.project });
+      const type = batched.getTypeAtLocation(declaration(root, "shape").name!);
+      const functions = [declaration(root, "stated"), declaration(root, "inferred")];
+      const imported = root.statements.nodes[0]!.importClause!.namedBindings!.elements!.nodes.map((element) => batched.getSymbolAtLocation(element.name!)!);
+      expect(imported.every((symbol) => (symbol.flags & SymbolFlags.Alias) !== 0)).toBe(true);
+
+      batched.prefetchShapeOf(type);
+      batched.prefetchDeclaredSignatures(functions);
+      batched.prefetchAliasedSymbols([undefined, ...imported, ...imported]);
+      const asked = h.rpc.timing().requests;
+      const answers = (facade: CheckerFacade) => ({
+        properties: facade.getPropertiesOfType(type),
+        calls: facade.getCallSignatures(type),
+        constructs: facade.getConstructSignatures(type),
+        arrayLike: facade.isArrayLikeType(type),
+        symbol: type.getSymbol(),
+        signatures: functions.map((node) => facade.getSignatureFromDeclaration(node)),
+        results: functions.map((node) => facade.getReturnTypeOfSignature(facade.getSignatureFromDeclaration(node)!)),
+        parameters: functions.map((node) => facade.getSignatureFromDeclaration(node)!.getParameters()),
+        aliased: imported.map((symbol) => facade.getAliasedSymbol(symbol)),
+      });
+      const together = answers(batched), infos = batched.getIndexInfosOfType(type);
+      expect(h.rpc.timing().requests).toBe(asked);
+      const single = answers(direct);
+      expect(h.rpc.timing().requests).toBeGreaterThan(asked);
+      for (const key of Object.keys(single) as (keyof typeof single)[]) {
+        const mine = [together[key]].flat(2), theirs = [single[key]].flat(2);
+        expect(mine.length, key).toBe(theirs.length);
+        mine.forEach((answer, i) => expect(answer === theirs[i], `${key} ${i}`).toBe(true));
+      }
+      expect(infos.map((info) => batched.typeToString(info.keyType))).toEqual(direct.getIndexInfosOfType(type).map((info) => direct.typeToString(info.keyType)));
     } finally {
       h.close();
     }

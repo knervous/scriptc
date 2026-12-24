@@ -34,7 +34,7 @@ export interface SemanticTransport {
 }
 
 /** How a pipelined reply is read: as the matching request* method would read it. */
-export type SemanticReplyKind = "symbols" | "signatures" | "types" | "json";
+export type SemanticReplyKind = "symbol" | "symbols" | "signature" | "signatures" | "type" | "types" | "json";
 
 export type SemanticDocument = string | { uri: string };
 
@@ -474,15 +474,25 @@ export class SemanticProject {
     });
   }
 
-  /** A pipelined reply read as requestTypes, requestSymbols, requestSignatures or request read it. */
+  /** A pipelined reply read as requestType, requestTypes, requestSymbols, requestSignatures or request read it. */
   private decodeReply(kind: SemanticReplyKind, bytes: Uint8Array): unknown {
     if (kind === "json") return parseSemanticJson(bytes.length === 0 ? "null" : Buffer.from(bytes).toString("utf8"));
     const references = this.snapshot.references;
+    if (kind === "type") {
+      const cached = (id: number): SemanticType | undefined => this.types.get(id);
+      if (references !== undefined) return decodeSemanticObject(bytes, cached, (data: Ts71TypeData) => this.type71(data)) ?? undefined;
+      return decodeSemanticObject(bytes, cached, (data: TypeResponse) => this.type(data)) ?? undefined;
+    }
     if (kind === "types") {
       const cached = (id: number): SemanticType | undefined => this.types.get(id);
       if (references !== undefined)
         return (decodeSemanticObjects(bytes, cached, (data: Ts71TypeData) => this.type71(data)) ?? []).map((item) => item ?? undefined);
       return (decodeSemanticObjects(bytes, cached, (data: TypeResponse) => this.type(data)) ?? []).map((item) => item ?? undefined);
+    }
+    if (kind === "symbol") {
+      if (references !== undefined)
+        return decodeSemanticObject(bytes, (): SemanticSymbol | undefined => undefined, (data: Ts71SymbolData) => this.symbol(references.symbolData(data, this.id))) ?? undefined;
+      return decodeSemanticObject(bytes, (id: number) => this.snapshot.cachedSymbol(id), (data: SymbolResponse) => this.symbol(data)) ?? undefined;
     }
     if (kind === "symbols") {
       if (references !== undefined)
@@ -492,6 +502,10 @@ export class SemanticProject {
       return (decodeSemanticObjects(bytes, (id: number) => this.snapshot.cachedSymbol(id), (data: SymbolResponse) => this.symbol(data)) ?? []).map((item) => item ?? undefined);
     }
     const cached = (id: number): SemanticSignature | undefined => this.signatures.get(id);
+    if (kind === "signature") {
+      if (references !== undefined) return decodeSemanticObject(bytes, cached, (data: Ts71SignatureData) => this.signature(references.signatureData(data, this.id))) ?? undefined;
+      return decodeSemanticObject(bytes, cached, (data: SignatureResponse) => this.signature(data)) ?? undefined;
+    }
     if (references !== undefined)
       return (
         decodeSemanticObjects(bytes, cached, (data: Ts71SignatureData) => this.signature(references.signatureData(data, this.id))) ?? []
@@ -685,6 +699,10 @@ export class SemanticProject {
     const symbol = this.requestSymbol(method, { objectId: source });
     if (symbol === undefined) throw new Error(`${method} returned null symbol for ${source}`);
     return symbol;
+  }
+
+  symbolToFetch(handle: number): boolean {
+    return this.snapshot.cachedSymbol(handle) === undefined;
   }
 
   fetchSignature(
@@ -972,6 +990,10 @@ export class SemanticType {
   getSymbol(): SemanticSymbol | undefined {
     return this.project.fetchSymbol(this.id, "getSymbolOfType", this.data.symbol);
   }
+  /** Whether getSymbol() has a symbol to ask the server for. */
+  symbolToFetch(): boolean {
+    return (this.data.symbol ?? 0) !== 0 && this.project.symbolToFetch(this.data.symbol!);
+  }
   getAliasSymbol(): SemanticSymbol | undefined {
     return this.project.fetchSymbol(this.id, "getAliasSymbolOfType", this.data.aliasSymbol);
   }
@@ -1200,6 +1222,10 @@ export class SemanticSignature {
       "getParametersOfSignature",
       this.data.parameters ?? [],
     );
+  }
+  /** Whether getParameters() has parameters to ask the server for. */
+  parametersToFetch(): boolean {
+    return (this.data.parameters ?? []).some((id) => this.project.symbolToFetch(id));
   }
   getThisParameter(): SemanticSymbol | undefined {
     return this.project.fetchSymbol(

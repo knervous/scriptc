@@ -26,6 +26,14 @@ output/
 /packages/runtime-*/runtime-pack.json
 /packages/runtime-*/runtime-pack.verified.json
 /packages/runtime-*/.runtime-pack-*
+# native Binaryen 133 tools (vendor/binaryen-133/fetch-wasm-merge.sh)
+/vendor/binaryen-133/arm64-macos/
+/vendor/binaryen-133/x86_64-linux/
+/vendor/binaryen-133/*.tar.gz
+
+# the optional wasmshake tool (vendor/wasmshake/UPSTREAM.md)
+/vendor/wasmshake/wasmshake
+/vendor/wasmshake/out/
 !tests/fixtures/fetch/node_modules/eventsource-parser/dist/
 !tests/fixtures/npm/node_modules/*/dist/
 !tests/fixtures/npm/workspace/*/dist/

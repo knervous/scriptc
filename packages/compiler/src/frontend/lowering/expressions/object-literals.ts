@@ -14,7 +14,7 @@ import { BOOL, DYN, F64, JSVAL, REF_TRUTHY_KINDS, STRING, UNDEFINED_T, VOID, arr
 import type { IrExpr, IrLocal, IrRecordShape, IrStmt, IrType, SrcLoc } from "../../../ir/ir.js";
 import { isCjsExportTableLiteral, isJsSourceFile, locOf } from "../../program.js";
 import { NARROW_FIRST } from "../surfaces.js";
-import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, sharedUnionTagsKept, tsUntyped, wasmGcEmitterTarget } from "../../browser-target.js";
+import { browserTarget, llvmLaneTarget, nativeDyn, nativePageWithoutEngine, sharedUnionTagsKept, tsUntyped, wasmGcEmitterTarget, wasmGcLaneTarget } from "../../browser-target.js";
 import { lowerIslandObjectLiteral } from "../lower-stdlib.js";
 import {
   recordShapeMismatchDiag,
@@ -2567,13 +2567,13 @@ export function lowerObjectLiteral(
             }
             shapeMismatch(prop);
           }
-          // The fork's answer on the WasmGC emitter: an arm that lacks the
+          // The fork's answer in WasmGC and page programs: an arm that lacks the
           // name leaves the EARLIER contributor's value in place (spread
           // presence semantics: `{ a: 1, ...(c ? { a: 2 } : {}) }` keeps 1
           // when c is false, and a second conditional spread of a name keeps
           // the first one's answer). The earlier value is already captured
           // (the snapshot above), so the merged entry evaluates nothing twice.
-          const earlierAt = wasmGcEmitterTarget()
+          const earlierAt = wasmGcLaneTarget()
             ? fields.findIndex((f) => f.name === name && f.overflow !== true)
             : -1;
           // An 'unknown' slot holds the checked-dynamic undefined for the
@@ -2804,7 +2804,7 @@ export function lowerObjectLiteral(
               widthDrops = true;
               continue;
             }
-            if (conditionalNames.has(f.name) && !wasmGcEmitterTarget()) {
+            if (conditionalNames.has(f.name) && !wasmGcLaneTarget()) {
               const conditionalDyn = conditionalFallback();
               if (conditionalDyn) return conditionalDyn;
               lowerer.unsupported(
@@ -3211,7 +3211,7 @@ export function lowerObjectLiteral(
         // re-tag, nested reshape) — the same per-field rule the slot
         // coercion applies.
         if (lift) value = lowerer.applyWidthLift(lift, value, targetType, locOf(prop));
-        if (conditionalNames.has(f.name) && !wasmGcEmitterTarget()) {
+        if (conditionalNames.has(f.name) && !wasmGcLaneTarget()) {
           const conditionalDyn = conditionalFallback();
           if (conditionalDyn) return conditionalDyn;
           lowerer.unsupported(
@@ -3501,7 +3501,7 @@ export function lowerObjectLiteral(
     // values keep their source-order evaluation among themselves. A
     // conditional-spread entry cannot be overridden (its ternary IS the
     // spread's evaluation; splicing it out would drop that).
-    if (conditionalNames.has(name) && !wasmGcEmitterTarget()) {
+    if (conditionalNames.has(name) && !wasmGcLaneTarget()) {
       const conditionalDyn = conditionalFallback();
       if (conditionalDyn) return conditionalDyn;
       lowerer.unsupported(

@@ -72,6 +72,41 @@ test("the parse cache evicts older versions until the retained source fits its b
   expect(parser.parse("input.ts", "var x=1;", "ts")).toBe(longer);
 });
 
+test("sources parsed ahead answer their parse calls, with the trees they get alone", () => {
+  // More files than one snapshot takes, with imports of one another, and a script beside a module.
+  const inputs = Array.from({ length: 140 }, (_, i) => ({
+    fileName: `pkg/m${i}.js`,
+    source: i % 7 === 0 ? `var shared = ${i}; exports.at = shared;` : `import { v${i - 1} as a } from "./m${i - 1}.js";\nexport const v${i} = (a ?? 0) + ${i};\nexport { a };`,
+    kind: "js" as const,
+  }));
+  const shape = (file: ts.SourceFile): string => {
+    const parts: string[] = [];
+    const visit = (node: ts.Node): void => {
+      parts.push(`${node.kind}:${node.pos}-${node.end}:${node.flags}`);
+      ts.forEachChild(node, visit);
+    };
+    visit(file as unknown as ts.Node);
+    return parts.join(" ");
+  };
+  const { parser } = create();
+  parser.parseAhead(inputs);
+  // One file given again, and one whose text changed since.
+  parser.parseAhead(inputs.slice(0, 1));
+  const alone = create().parser;
+  const first = parser.parse(inputs[0]!.fileName, inputs[0]!.source, "js");
+  for (const { fileName, source, kind } of inputs) {
+    const ahead = parser.parse(fileName, source, kind);
+    expect(ahead.text).toBe(source);
+    expect(shape(ahead)).toBe(shape(alone.parse(fileName, source, kind)));
+  }
+  expect(parser.parse(inputs[0]!.fileName, inputs[0]!.source, "js")).toBe(first);
+  const edited = parser.parse("pkg/m3.js", "export const other = 1;", "js");
+  expect(edited.text).toBe("export const other = 1;");
+  expect(parser.parse("pkg/m3.js", inputs[3]!.source, "js").text).toBe(inputs[3]!.source);
+  parser.close();
+  expect(() => parser.parseAhead(inputs)).toThrow("closed");
+});
+
 test("the syntax filesystem hides project configuration, dependencies and libraries", () => {
   const { parser, directory, fs } = create();
   writeFileSync(

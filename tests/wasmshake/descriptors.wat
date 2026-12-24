@@ -1,0 +1,15 @@
+(module
+  (rec
+    (type $o (sub (descriptor $v) (struct (field (mut i32)))))
+    (type $v (sub (describes $o) (struct (field externref)))))
+  (global $vt (ref (exact $v)) (struct.new $v (ref.null noextern)))
+  (func (export "f") (param $x anyref) (result i32)
+    (local $p (ref null (exact $o)))
+    (local.set $p (struct.new_desc $o (i32.const 4) (global.get $vt)))
+    (drop (struct.new_default_desc $o (global.get $vt)))
+    (drop (ref.get_desc $o (local.get $p)))
+    (drop (ref.cast_desc_eq (ref (exact $o)) (local.get $x) (global.get $vt)))
+    (drop (block $l (result (ref null (exact $o)))
+      (drop (br_on_cast_desc_eq $l anyref (ref null (exact $o)) (local.get $x) (global.get $vt)))
+      (ref.null none)))
+    (i32.const 0)))

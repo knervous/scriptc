@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* The binding-write scan the specifier bounder (specifier-bounds.ts) and the
  * lowering share. It reads only the AST and a symbol resolver, and imports
  * nothing from the lowering: program.ts loads it at run time (the bounder
@@ -48,7 +49,6 @@ export function fileWritesBinding(
   afterPos?: number,
 ): boolean {
   if (declarationsWriteBinding(sym)) return true;
-  let written = false;
   /** Whether a write at `n` can execute after `afterPos`. */
   const lateEnough = (n: ts.Node): boolean => {
     if (afterPos === undefined || n.getStart(file) > afterPos) return true;
@@ -63,57 +63,65 @@ export function fileWritesBinding(
     }
     return false;
   };
-  // Text pre-check keeps the file walk cheap: only same-named
-  // identifiers pay a symbol resolution.
-  const symText = ts.symbolName(sym);
-  const namesSym = (e: ts.Node): boolean =>
-    ts.isIdentifier(e) && e.text === symText && resolve(e) === sym;
-  const scanTarget = (t: ts.Expression): void => {
+  // Only same-named identifiers pay a symbol resolution.
+  for (const { at, target } of bindingWritesOf(file).get(ts.symbolName(sym)) ?? [])
+    if (lateEnough(at) && resolve(target) === sym) return true;
+  return false;
+}
+
+/** An identifier a file may write, and the expression or statement that writes it. */
+interface BindingWrite {
+  at: ts.Node;
+  target: ts.Identifier;
+}
+
+const fileBindingWrites = new WeakMap<ts.SourceFile, ReadonlyMap<string, readonly BindingWrite[]>>();
+
+/** Every identifier `file`'s assignments, `++`/`--` and for-of/for-in expression heads may write, by its text, in source
+ * order: one walk of the file for all of its bindings, not one for each binding asked about. */
+function bindingWritesOf(file: ts.SourceFile): ReadonlyMap<string, readonly BindingWrite[]> {
+  const known = fileBindingWrites.get(file);
+  if (known !== undefined) return known;
+  const writes = new Map<string, BindingWrite[]>();
+  const add = (at: ts.Node, target: ts.Identifier): void => {
+    const named = writes.get(target.text);
+    if (named === undefined) writes.set(target.text, [{ at, target }]);
+    else named.push({ at, target });
+  };
+  const scanTarget = (at: ts.Node, t: ts.Expression): void => {
     let e: ts.Expression = t;
     while (ts.isParenthesizedExpression(e)) e = e.expression;
-    if (namesSym(e)) {
-      written = true;
-      return;
-    }
+    if (ts.isIdentifier(e)) add(at, e);
     // Destructuring assignment targets: any identifier inside the LHS
     // pattern could be the binding — over-approximate by scanning.
     if (ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e)) {
       const walk = (n: ts.Node): void => {
-        if (namesSym(n)) written = true;
-        else ts.forEachChild(n, walk);
+        if (ts.isIdentifier(n)) add(at, n);
+        ts.forEachChild(n, walk);
       };
       walk(e);
     }
   };
   const visit = (n: ts.Node): void => {
-    if (written) return;
     if (ts.isBinaryExpression(n)) {
       const k = n.operatorToken.kind;
-      if (
-        k >= ts.SyntaxKind.FirstAssignment &&
-        k <= ts.SyntaxKind.LastAssignment &&
-        lateEnough(n)
-      ) {
-        scanTarget(n.left);
-      }
+      if (k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment) scanTarget(n, n.left);
     } else if (
       (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) &&
-      (n.operator === ts.SyntaxKind.PlusPlusToken ||
-        n.operator === ts.SyntaxKind.MinusMinusToken) &&
-      lateEnough(n)
+      (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)
     ) {
-      scanTarget(n.operand as ts.Expression);
+      scanTarget(n, n.operand as ts.Expression);
     } else if (
       (ts.isForOfStatement(n) || ts.isForInStatement(n)) &&
-      !ts.isVariableDeclarationList(n.initializer) &&
-      lateEnough(n)
+      !ts.isVariableDeclarationList(n.initializer)
     ) {
-      scanTarget(n.initializer as ts.Expression);
+      scanTarget(n, n.initializer as ts.Expression);
     }
     ts.forEachChild(n, visit);
   };
   ts.forEachChild(file, visit);
-  return written;
+  fileBindingWrites.set(file, writes);
+  return writes;
 }
 /** True when `sym`'s own declarations write it after it holds a value:
  * a `var` in a for-in or for-of head is written on every iteration, a

@@ -5,17 +5,18 @@ import { nativeDyn, wasmGcLaneTarget } from "../browser-target.js";
  * `configurable` false, `Object.defineProperty(this, "id", { value: n })`) stays in the instance's property bag, which
  * keeps its attributes, its key order and every write, delete and redefinition as before. Its value can never change
  * once defined, so a hidden slot of the class (`%defined:<name>`) holds a copy, written right after the definition, and
- * the name's property reads take the slot. Opt-in (SCRIPTC_WASMGC_DEFINED_FIELDS=1), native dyn on the WasmGC lane.
+ * the name's property reads take the slot. Native dyn on the WasmGC lane; SCRIPTC_WASMGC_NO_DEFINED_FIELDS=1 turns the
+ * slots off, the configurable ones below too.
  *
  * A configurable one that is not writable (`{ configurable: true, enumerable: true, value }`) can still be redefined
  * or deleted, never written: its slot copy is read while no object's property of that name has been redefined or
  * deleted (`dyn.definedChanged`, a one-way flag per name the object runtime sets), and the bag answers after.
- * Opt-in (SCRIPTC_WASMGC_DEFINED_CONFIGURABLE=1, which turns the fixed ones on too). */
+ * SCRIPTC_WASMGC_NO_DEFINED_CONFIGURABLE=1 turns these off alone. */
 export const DEFINED_FIELD_PREFIX = "%defined:";
 
 const env = (name: string): boolean => typeof process !== "undefined" && process.env?.[name] === "1";
-export const definedConfigurableOn = (): boolean => env("SCRIPTC_WASMGC_DEFINED_CONFIGURABLE") && wasmGcLaneTarget() && nativeDyn();
-export const definedFieldsOn = (): boolean => (env("SCRIPTC_WASMGC_DEFINED_FIELDS") || env("SCRIPTC_WASMGC_DEFINED_CONFIGURABLE")) && wasmGcLaneTarget() && nativeDyn();
+export const definedFieldsOn = (): boolean => !env("SCRIPTC_WASMGC_NO_DEFINED_FIELDS") && wasmGcLaneTarget() && nativeDyn();
+export const definedConfigurableOn = (): boolean => definedFieldsOn() && !env("SCRIPTC_WASMGC_NO_DEFINED_CONFIGURABLE");
 
 const literalName = (name: ts.PropertyName): string | null => ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null;
 

@@ -1,5 +1,3 @@
-// @known-defect(native-any): a value seen as another type is copied, so a function that takes a list of a base interface writes to copies of the elements
-// @known-defect-expect: stdout: a 1
 // @native-any-only: the production recipe's lane
 interface Named { name: string }
 interface Item extends Named { price: number }

@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 /* Types of untyped JavaScript collections that their uses prove.
  *
  * In a JavaScript file, `const m = new Map()`, `new Set()` and `[]` type as
@@ -169,17 +170,20 @@ function inferFile(lowerer: Lowerer, file: ts.SourceFile): Candidate[] {
     [...candidates.values()].map((c) => (c.declaration.name as ts.Identifier).text),
   );
   const refused = new Set<ts.Symbol>();
-  const references = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && names.has(node.text)) {
-      const symbol = referencedSymbol(lowerer, node);
-      const candidate = symbol !== undefined ? candidates.get(symbol) : undefined;
-      if (symbol !== undefined && candidate !== undefined && node !== candidate.declaration.name) {
-        if (recordUse(candidate, node)) candidate.names.push(node);
-        else refused.add(symbol);
-      }
+  const references: ts.Identifier[] = [];
+  ts.walkPreorder(file, (node) => {
+    if (ts.isIdentifier(node) && names.has(node.text)) references.push(node);
+  });
+  // One batched request for the file's references, not one each.
+  lowerer.checker.prefetchSymbolNodesExact(references);
+  for (const node of references) {
+    const symbol = referencedSymbol(lowerer, node);
+    const candidate = symbol !== undefined ? candidates.get(symbol) : undefined;
+    if (symbol !== undefined && candidate !== undefined && node !== candidate.declaration.name) {
+      if (recordUse(candidate, node)) candidate.names.push(node);
+      else refused.add(symbol);
     }
-  };
-  ts.walkPreorder(file, references);
+  }
   for (const symbol of refused) candidates.delete(symbol);
   const proven = [...candidates.values()].filter(
     (c) => c.valueWrites.length > 0 || c.keyWrites.length > 0,

@@ -26,7 +26,7 @@ export function preservesRegexInputs(method: string): boolean {
     case "exec":
     case "execGroups":
     case "execSpans":
-    case "matchGroups":
+    case "matchSpans":
     case "match":
     case "search":
     case "matchAll":

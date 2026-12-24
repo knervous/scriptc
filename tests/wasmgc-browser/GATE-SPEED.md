@@ -314,6 +314,8 @@ From an empty cache the domain gate takes 14 % of the old gate's time for these 
 
 `pnpm gate`, the quick gate (the engine, native and production lanes in dev builds, and the gate's own tests), took 401 s after those runs (engine and native warm, the production lane from an empty cache; this run recorded the splits the last warm run reused). Run again with every cache warm, it took 342 s (compile 1,335 s of work, runs 3 s). A day's run after a compiler change compiles as much and runs again whatever the change made emit differently, so 342 s is the least a quick run costs here.
 
+Since 2026-12-23 the quick gate also runs the native-sim lane (the hostHandles fixtures, on a host that stands in for the native one). A change that passed the three other lanes had broken six of its fixtures and reached the main branch. Alone on four cores the lane takes 40 s.
+
 ### Every lane, on the branch's base (measured earlier)
 
 On commit A, the base of this branch, with the base compiler, while other work ran beside some of the runs:
@@ -412,7 +414,7 @@ The gate meets this as a domain that does not compile and splits it in halves, s
 
 **7. `long-call-chains` compiles in tens of seconds, and costs more inside a larger program.** Its header says the chains compile in linear time. Alone it took 38 to 61 s per lane in the full run (production, dev and release builds, 61 s), the slowest case of every lane by a factor of two; in a domain of 37 cases it added about 34 s to the domain's compile (the same domain without it: 3.7 s). It is kept alone.
 
-**8. Release builds here run `wasm-opt.js`.** The compiler uses the native wasm-opt 133 only on darwin-arm64 (`vendor/binaryen-133/arm64-macos`); on this machine it runs the vendored wasm32 build in Node, which took 79 % of a production release compile (2.2 s of 2.8 s per small fixture, sampled). Production-lane times here therefore overstate what the Mac spends.
+**8. Release builds here run `wasm-opt.js`.** The compiler uses the native wasm-opt 133 only on darwin-arm64 (`vendor/binaryen-133/arm64-macos`); on this machine it runs the vendored wasm32 build in Node, which took 79 % of a production release compile (2.2 s of 2.8 s per small fixture, sampled). Production-lane times here therefore overstate what the Mac spends. (Since 2026-12-23 Linux x86_64 uses the native tool when `vendor/binaryen-133/fetch-wasm-merge.sh` has fetched it, with the same output; the times in this report were taken without it.)
 
 **9. Fixtures that compile alone and not beside one other fixture.** `domain-bisect.mjs --compile` found the smallest set of neighbours for each case the full run sent alone because its domain did not compile:
 

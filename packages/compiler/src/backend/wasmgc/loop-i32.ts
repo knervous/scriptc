@@ -33,6 +33,7 @@
  * leave another way that a later read of the function observes are not versioned: a loop inside a try statement (a
  * throw reaches the handler), with a try statement inside, or with a labelled jump past itself. */
 import type { IrExpr, IrFunction, IrStmt } from "../../ir/ir.js";
+import { defaultedRead } from "./optional-number.js";
 import { bitwiseRange, integerArithmeticRange, isBitwiseOp, type IntegerRange } from "../../ir/integer-ranges.js";
 
 const INT32: IntegerRange = { min: -(2 ** 31), max: 2 ** 31 - 1 };
@@ -46,11 +47,24 @@ const LENGTH: IntegerRange = { min: 0, max: 2 ** 31 - 1 };
 const MAX_OFFSET = 2 ** 20;
 /** The largest interval maximum an index known by its interval alone may have to count as a candidate for the test. */
 const MAX_CONST_INDEX = 2 ** 24;
+/** Whether an array read at an index of at most `k`, known only by its interval, is likely longer than that. The entry
+ * test asks it of the whole loop, so a wrong guess loses the copy: a table indexed by a masked or byte value is that
+ * long (`t[x & 4095]`), an array gathered through 16-bit indices (`pos[index[i] * 8]`, at most 524280) almost never is.
+ * Other accesses keep their own bounds test in the copy. */
+const likelyWithin = (index: IrExpr, k: number): boolean =>
+  k < 1024 || (k < 2 ** 14 && (k & (k + 1)) === 0) || (k <= MAX_CONST_INDEX && (WIDE_CONST_BOUNDS
+    || (index.kind === "bin" && index.op === "&" && [index.left, index.right].some((x) => x.kind === "numLit" && x.value === k))));
+/** SCRIPTC_WASMGC_I32_CLONE_WIDE_BOUNDS=1: any index below MAX_CONST_INDEX is tested, as before (an A/B switch). */
+const WIDE_CONST_BOUNDS = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_WIDE_BOUNDS"] === "1";
+const COMPARES = new Set(["<", "<=", ">", ">=", "===", "!=="]);
+/** SCRIPTC_WASMGC_I32_CLONE_FLOAT_COMPARES=1: a comparison over floats narrows its operands too, as before (an A/B switch). */
+const FLOAT_COMPARES = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_FLOAT_COMPARES"] === "1";
 /** Loops larger than this (IR nodes) are not copied: the copy doubles the loop's code. */
 const MAX_NODES = 1500;
 
 /** A symbolic bound: `local:<id>` (a narrowed local the loop only reads), `length:<id>` (a stable array's length) or
- * `last:<id>` (a strided counter's last value, I32Stride). */
+ * `last:<id>` (a strided counter's last value, I32Stride), or `sum:<id>` (the value a running sum has at the head of the
+ * loop's last pass, I32ClonePlan.sums). */
 export interface Up { sym: string; k: number }
 
 export interface I32BoundsTest {
@@ -83,6 +97,16 @@ export interface I32ClonePlan {
   inBounds: Set<IrExpr | IrStmt>;
   bounds: I32BoundsTest[];
   stride: I32Stride | null;
+  /** Running sums (`out[o++] = …`, `w += 4`): locals the loop only adds literals to, with the most one pass adds. Over a
+   * for loop whose counter has a known last value (`trip`) such a local never exceeds its entry value plus that much a
+   * pass, so the entry test proves it an int32 (that total stays below 2^31), and bounds the accesses it indexes. */
+  sums: Map<string, number>;
+  /** The counter that bounds the passes, when `sums` has any. */
+  trip: I32Stride | null;
+  /** Running sums of a loop whose passes nothing known on entry bounds (its counter runs to a list's length, or it has no
+   * counter), with the most one pass adds. The copy tests each at the head of every pass: one that could leave the int32
+   * range in that pass ends the copy, and the loop goes on as it is from there. */
+  open: Map<string, number>;
   /** The receivers (varRefs) of those accesses: arrays nothing can replace, move or resize while the copy runs. */
   receivers: Map<string, IrExpr>;
 }
@@ -150,9 +174,11 @@ const writesIn = (node: unknown): Set<string> => {
   });
   return out;
 };
+/** Math but `random`, and the notes of page array writes (ir/page-array-writes-wasmgc.ts), which read what they are given. */
+const stableLibCall = (e: { fn: string }): boolean => (e.fn.startsWith("math.") && e.fn !== "math.random") || e.fn.startsWith("bytes.pageNote");
 /** Expression and statement kinds a loop with stable array lengths may contain (anything else might reach a host). */
 const STABLE_KINDS = new Set(["numLit", "boolLit", "strLit", "varRef", "bin", "unary", "toBool", "logical", "ternary", "assignExpr", "incDec",
-  "bytesIntrinsic", "bytesSet", "varDecl", "assign", "exprStmt", "if", "block", "break", "continue", "return"]);
+  "bytesIntrinsic", "bytesSet", "varDecl", "assign", "exprStmt", "if", "block", "break", "continue", "return", "seqExpr"]);
 const STABLE_BYTES = new Set(["get", "length"]);
 
 /** Whether calling `name` leaves every typed array's length and every binding outside the callee as they were: its
@@ -171,7 +197,7 @@ export function inertFunction(name: string, functions: ReadonlyMap<string, IrFun
   walk(f.body, (v) => {
     if (!ok || typeof v.kind !== "string") return;
     if (v.kind === "call") { if (!lowered(v) && !inertFunction(v.callee, functions, cache, lowered)) ok = false; }
-    else if (v.kind === "libCall") { if (!String(v.fn).startsWith("math.") || v.fn === "math.random") ok = false; }
+    else if (v.kind === "libCall") { if (!stableLibCall(v)) ok = false; }
     else if (v.kind === "bytesIntrinsic") { if (!STABLE_BYTES.has(v.method)) ok = false; }
     else if (v.kind === "fieldGet") { /* a read */ }
     else if (!STABLE_KINDS.has(v.kind) && v.kind !== "throw") ok = false;
@@ -209,10 +235,22 @@ export function returnRange(f: IrFunction | undefined): IntegerRange | null {
   return ok && lastStmt?.kind === "return" ? out : null;
 }
 
+/** The passes of `for (let i = a; i < b; i += c)` over literals, or Infinity when they are not written so. */
+function constantPasses(loop: IrStmt & { kind: "for" | "while" }): number {
+  if (loop.kind !== "for" || loop.init?.kind !== "varDecl" || loop.init.init?.kind !== "numLit" || loop.cond?.kind !== "bin" || (loop.cond.op !== "<" && loop.cond.op !== "<=")) return Infinity;
+  const id = loop.init.localId, u = loop.update, c = loop.cond;
+  if (c.left.kind !== "varRef" || c.left.localId !== id || c.right.kind !== "numLit" || u?.kind !== "assign" || u.localId !== id || u.value.kind !== "bin" || u.value.op !== "+"
+    || u.value.left.kind !== "varRef" || u.value.left.localId !== id || u.value.right.kind !== "numLit" || !(u.value.right.value > 0)) return Infinity;
+  return Math.ceil((c.right.value - loop.init.init.value + (c.op === "<=" ? 1 : 0)) / u.value.right.value);
+}
+/** A loop of at most this many passes known here (`for (let row = 0; row < 3; row++)`) is not copied: the entry test costs
+ * what the copy saves, and the code is twice the size. SCRIPTC_WASMGC_I32_CLONE_SHORT_LOOPS=1 copies it (an A/B switch). */
+const SHORT_LOOP = typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_I32_CLONE_SHORT_LOOPS"] === "1" ? 0 : 4;
 /** The plan for `loop` (a for or while statement), or null when it is not worth or not safe to copy. */
 export function planI32Clone(loop: IrStmt, ctx: I32CloneContext, insideTry: boolean): I32ClonePlan | null {
   if (loop.kind !== "for" && loop.kind !== "while") return null;
   if (insideTry || !loop.cond) return null;
+  if (constantPasses(loop) <= SHORT_LOOP) return null;
   const parts: unknown[] = loop.kind === "for" ? [loop.cond, loop.body, loop.update] : [loop.cond, loop.body];
   // Innermost loops only, no try statement, no jump past the loop, bounded size.
   let nodes = 0, ok = true, stable = true;
@@ -228,7 +266,7 @@ export function planI32Clone(loop: IrStmt, ctx: I32CloneContext, insideTry: bool
     const was = stable;
     if (v.kind === "call") { if (!ctx.inertCall(v)) stable = false; }
     else if (v.kind === "callValue") { if (!ctx.inertValueCall(v)) stable = false; }
-    else if (v.kind === "libCall") { if (!String(v.fn).startsWith("math.") || v.fn === "math.random") stable = false; }
+    else if (v.kind === "libCall") { if (!stableLibCall(v) && v.fn !== "num.isUndefined") stable = false; }
     else if (v.kind === "bytesIntrinsic") { if (!STABLE_BYTES.has(v.method)) stable = false; }
     else if (!STABLE_KINDS.has(v.kind)) stable = false;
     if (was && !stable && process.env["SCRIPTC_WASMGC_I32_CLONE_STATS"] === "1") console.error(`  unstable: ${v.kind} ${v.callee ?? v.fn ?? v.method ?? ""}`);
@@ -266,16 +304,30 @@ export function planI32Clone(loop: IrStmt, ctx: I32CloneContext, insideTry: bool
       if (self.kind === "varRef" && self.localId === id && step.kind === "varRef" && !written.has(step.localId) && narrowed.has(step.localId)) nonNegative.add(step.localId);
   }
 
-  for (let round = 0; round <= 2 * referenced.size + 2; round++) {
-    const result = analyze(loop, ctx, narrowed, nonNegative, written, stable, strideOf(loop, narrowed, written));
+  const added = runningSums(parts), open = new Map<string, number>();
+  for (let round = 0; round <= 3 * referenced.size + 2; round++) {
+    const trip = RUNNING_SUMS ? strideOf(loop, narrowed, written, 1) : null;
+    const sums = new Map(trip ? [...added].filter(([id]) => id !== trip.id && nonNegative.has(id) && narrowed.has(id)) : []);
+    const result = analyze(loop, ctx, narrowed, nonNegative, written, stable, strideOf(loop, narrowed, written), sums.size ? { ...trip!, sums } : null, open);
     if (result.killed.size === 0 && result.widened.size === 0) {
       // An invariant is narrowed only where integer work reads it: a comparison, an index, or a narrowed local's
       // write. Any other (a time step read by float math) would only make the entry test fail.
       const relevant = new Set<string>();
       const readsInto = (node: unknown): void => walk(node, (v) => { if (v.kind === "varRef" && typeof v.localId === "string") relevant.add(v.localId); });
-      readsInto(loop.cond);
-      // A comparison anywhere bounds what follows it (`if (p < end) … data[p++]`).
-      walk(parts, (v) => { if (v.kind === "bin" && (v.op === "<" || v.op === "<=" || v.op === ">" || v.op === ">=" || v.op === "===" || v.op === "!==")) readsInto(v); });
+      // A comparison anywhere bounds what follows it (`if (p < end) … data[p++]`), when both its sides are integers in
+      // the copy. One over floats (a plane test `plane[p] * x + … < -r`) stays a double comparison there, and testing its
+      // operands on every entry would only make a copy that indexes with `p` fail.
+      const floatCompare = (v: any): boolean => v.kind === "bin" && COMPARES.has(v.op) && !FLOAT_COMPARES && !(result.ranges.has(v.left) && result.ranges.has(v.right));
+      const intReads = (node: unknown): void => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const x of node) intReads(x); return; }
+        const v = node as any;
+        if (floatCompare(v)) return;
+        if (v.kind === "varRef" && typeof v.localId === "string") relevant.add(v.localId);
+        for (const [k, x] of Object.entries(v)) if (k !== "type" && k !== "loc" && x && typeof x === "object") intReads(x);
+      };
+      intReads(loop.cond);
+      walk(parts, (v) => { if (v.kind === "bin" && COMPARES.has(v.op)) intReads(v); });
       walk(parts, (v) => { if (v.kind === "bytesSet") readsInto(v.index); else if (v.kind === "bytesIntrinsic" && v.method === "get") readsInto(v.args); });
       for (const [id, values] of writeValues) if (narrowed.has(id)) for (const value of values) readsInto(value);
       const idle = [...narrowed].filter((id) => !written.has(id) && !relevant.has(id));
@@ -287,22 +339,49 @@ export function planI32Clone(loop: IrStmt, ctx: I32CloneContext, insideTry: bool
       for (const id of narrowed) entry.set(id, !written.has(id) ? (nonNegative.has(id) ? NON_NEGATIVE_INVARIANT : I32_CLONE_INVARIANT) : nonNegative.has(id) ? NON_NEGATIVE : INT32);
       const wrapped = new Set([...writtenNarrowed].filter((id) => entry.get(id) === INT32 && readsOnlyAsInt32(parts, id)));
       return { narrowed: entry, written: writtenNarrowed, wrapped, ranges: result.ranges, inBounds: result.inBounds, bounds: result.bounds, receivers: result.receivers,
-        stride: result.bounds.some((b) => b.sym.startsWith("last:")) ? result.stride : null };
+        stride: result.bounds.some((b) => b.sym.startsWith("last:")) ? result.stride : null, sums: result.trip ? sums : new Map(), trip: result.trip, open };
     }
-    for (const id of result.killed) { narrowed.delete(id); nonNegative.delete(id); }
+    for (const id of result.killed) {
+      const step = OPEN_SUMS && nonNegative.has(id) && !open.has(id) ? added.get(id) : undefined;
+      if (step !== undefined) { open.set(id, step); continue; }
+      narrowed.delete(id); nonNegative.delete(id); open.delete(id);
+    }
     for (const id of result.widened) nonNegative.delete(id);
     if (narrowed.size === 0) return null;
   }
   return null;
 }
 
+/** SCRIPTC_WASMGC_NO_RUNNING_SUMS=1: a running sum stays a double, as before (an A/B switch). */
+const RUNNING_SUMS = !(typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_RUNNING_SUMS"] === "1");
+/** SCRIPTC_WASMGC_NO_OPEN_SUMS=1: a running sum whose passes nothing bounds on entry stays a double, as before (an A/B switch). */
+const OPEN_SUMS = !(typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_OPEN_SUMS"] === "1");
+/** The locals the loop writes only by adding a literal from 0 to 4096 (`o++`, `o += 4`), with the most one pass adds: the
+ * sum over its writes, each of which runs at most once a pass (there is no loop inside). */
+function runningSums(parts: unknown[]): Map<string, number> {
+  const sums = new Map<string, number>(), other = new Set<string>();
+  const add = (id: string, step: number | null): void => { if (step === null) other.add(id); else sums.set(id, (sums.get(id) ?? 0) + step); };
+  const literal = (e: IrExpr): number | null => e.kind === "numLit" && Number.isInteger(e.value) && e.value >= 0 && !Object.is(e.value, -0) && e.value <= 4096 ? e.value : null;
+  const step = (id: string, e: IrExpr): number | null => {
+    if (e.kind !== "bin" || e.op !== "+") return null;
+    return e.left.kind === "varRef" && e.left.localId === id ? literal(e.right) : e.right.kind === "varRef" && e.right.localId === id ? literal(e.left) : null;
+  };
+  walk(parts, (v) => {
+    if (typeof v.catchLocalId === "string") other.add(v.catchLocalId);
+    if (!WRITE_KINDS.has(v.kind) || typeof v.localId !== "string") return;
+    add(v.localId, v.kind === "incDec" ? (v.op === "+" ? 1 : null) : v.kind === "assign" || v.kind === "assignExpr" ? step(v.localId, v.value) : null);
+  });
+  for (const id of other) sums.delete(id);
+  return sums;
+}
+
 /** The loop's strided counter (I32Stride), without its bound's symbol (filled in by the analysis), or null. */
-function strideOf(loop: IrStmt & { kind: "for" | "while" }, narrowed: ReadonlySet<string>, written: ReadonlySet<string>): Omit<I32Stride, "bound"> & { x: IrExpr } | null {
+function strideOf(loop: IrStmt & { kind: "for" | "while" }, narrowed: ReadonlySet<string>, written: ReadonlySet<string>, least = 2): Omit<I32Stride, "bound"> & { x: IrExpr } | null {
   if (loop.kind !== "for" || !loop.update || loop.update.kind !== "assign" || !loop.cond) return null;
   const u = loop.update, id = u.localId, v = u.value;
   if (!narrowed.has(id) || v.kind !== "bin" || v.op !== "+" || v.left.kind !== "varRef" || v.left.localId !== id || v.right.kind !== "numLit") return null;
   const step = v.right.value;
-  if (!Number.isInteger(step) || step < 2 || step > 4096) return null;
+  if (!Number.isInteger(step) || step < least || step > 4096) return null;
   if (writesIn(loop.body).has(id) || writesIn(loop.cond).size > 0) return null;
   const cond = loop.cond;
   if (cond.kind !== "bin" || (cond.op !== "<" && cond.op !== "<=")) return null;
@@ -316,7 +395,8 @@ function strideOf(loop: IrStmt & { kind: "for" | "while" }, narrowed: ReadonlySe
 }
 
 function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext, narrowed: ReadonlySet<string>, nonNegative: ReadonlySet<string>,
-    written: ReadonlySet<string>, stable: boolean, strideShape: (Omit<I32Stride, "bound"> & { x: IrExpr }) | null) {
+    written: ReadonlySet<string>, stable: boolean, strideShape: (Omit<I32Stride, "bound"> & { x: IrExpr }) | null,
+    tripShape: (Omit<I32Stride, "bound"> & { x: IrExpr; sums: ReadonlyMap<string, number> }) | null, open: ReadonlyMap<string, number>) {
   const killed = new Set<string>(), widened = new Set<string>();
   const recorded = new Map<IrExpr, IntegerRange | null>();
   const record = (e: IrExpr, r: IntegerRange | null): IntegerRange | null => {
@@ -324,7 +404,10 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
     recorded.set(e, prior === undefined ? r : prior && r ? union(prior, r) : null);
     return r;
   };
-  const headRange = (id: string): IntegerRange => !written.has(id) ? (nonNegative.has(id) ? NON_NEGATIVE_INVARIANT : I32_CLONE_INVARIANT) : nonNegative.has(id) ? NON_NEGATIVE : INT32;
+  let trip: I32Stride | null = null;
+  // (a running sum: at the head of a pass the pass's own additions still fit, by the entry test)
+  const headRange = (id: string): IntegerRange => trip && tripShape!.sums.has(id) ? { min: 0, max: 2 ** 31 - 1 - tripShape!.sums.get(id)! }
+    : open.has(id) ? { min: 0, max: 2 ** 31 - 1 - open.get(id)! } : !written.has(id) ? (nonNegative.has(id) ? NON_NEGATIVE_INVARIANT : I32_CLONE_INVARIANT) : nonNegative.has(id) ? NON_NEGATIVE : INT32;
   // Accesses and the bounds they need: per access, the receiver key and bound, combined over its evaluations.
   const accesses = new Map<IrExpr | IrStmt, { receiver: IrExpr; up: Up } | null>();
   /** A receiver whose length the loop cannot change: a local or global the loop does not assign. */
@@ -332,7 +415,7 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
     stable && e.kind === "varRef" && e.type.kind === "bytes" && !written.has(e.localId) && ctx.readable(e.localId) ? e.localId : null;
   const access = (node: IrExpr | IrStmt, receiver: IrExpr, index: IrExpr, s: State): boolean => {
     // An index known only by its interval needs that interval below the length (a table lookup `t[x & 255]`).
-    const key = stableReceiver(receiver), r = pure(index, s), up = symUp(index, s) ?? (r && r.max <= MAX_CONST_INDEX ? { sym: "const", k: r.max } : null);
+    const key = stableReceiver(receiver), r = pure(index, s), up = symUp(index, s) ?? (r && likelyWithin(index, r.max) ? { sym: "const", k: r.max } : null);
     const prior = accesses.get(node);
     let next: { receiver: IrExpr; up: Up } | null = null;
     if (key !== null && r && r.min >= 0 && up) {
@@ -541,9 +624,22 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
         else r = opaque(e, s);
         break;
       case "strIntrinsic":
-        if (e.method === "length" || e.method === "charCodeAt") { ev(e.receiver, s); for (const a of e.args) ev(a, s); r = ctx.base(e); }
+        if (e.method === "length" || e.method === "charCodeAt") { ev(e.receiver, s); for (const a of e.args) ev(a, s); r = e.method === "length" ? meet(LENGTH, ctx.base(e)) : ctx.base(e); }
         else r = opaque(e, s);
         break;
+      case "seqExpr": {
+        // `a[i] ?? d`: an element, or the default. (The read's own temporary may hold undefined: it stays a double.)
+        const read = defaultedRead(e);
+        if (read === null) { r = opaque(e, s); break; }
+        ev(read.receiver, s);
+        ev(read.args[0]!, s);
+        access(read, read.receiver, read.args[0]!, s);
+        for (const id of writesIn(e.stmts)) if (narrowed.has(id)) killed.add(id);
+        const missing = copy(s), d = ev((e.result as IrExpr & { kind: "ternary" }).then, missing), element = elementRange(read);
+        merge(s, copy(s), missing);
+        r = element && d ? union(element, d) : null;
+        break;
+      }
       case "fieldGet": ev(e.obj, s); r = ctx.base(e); break;
       case "strLit": case "boolLit": r = null; break;
       default: r = opaque(e, s);
@@ -594,6 +690,11 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
     return true;
   };
 
+  if (tripShape) {
+    // The bound as it stands on entry (no narrowed local has a symbolic bound of its own yet).
+    const bound = symUpPure(tripShape.x, { r: new Map([...narrowed].map((id) => [id, headRange(id)])), u: new Map() });
+    if (bound) trip = { id: tripShape.id, step: tripShape.step, c: tripShape.c, strict: tripShape.strict, bound };
+  }
   const head: State = { r: new Map([...narrowed].map((id) => [id, headRange(id)])), u: new Map() };
   const cond = loop.cond!;
   ev(cond, head);
@@ -607,6 +708,7 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
       inside.u.set(stride.id, { sym: `last:${stride.id}`, k: 0 });
     }
   }
+  if (trip) for (const id of tripShape!.sums.keys()) inside.u.set(id, { sym: `sum:${id}`, k: 0 });
   const through = list(loop.body, inside);
   if (loop.kind === "for" && loop.update) {
     const ends = [...continues, ...(through ? [inside] : [])];
@@ -634,7 +736,7 @@ function analyze(loop: IrStmt & { kind: "for" | "while" }, ctx: I32CloneContext,
     const prior = tests.get(key);
     tests.set(key, { receiver: need.receiver, sym: need.up.sym, k: Math.max(prior?.k ?? -Infinity, need.up.k) });
   }
-  return { killed, widened, ranges, inBounds, bounds: [...tests.values()], stride, receivers };
+  return { killed, widened, ranges, inBounds, bounds: [...tests.values()], stride, trip, receivers };
 }
 
 /** Whether every read of `id` in `parts` is through ToInt32 (an operand of a bitwise operator, an argument of
@@ -645,7 +747,7 @@ function readsOnlyAsInt32(parts: unknown[], id: string): boolean {
     if (!ok || node === null || typeof node !== "object") return;
     if (Array.isArray(node)) { for (const x of node) visit(x, false); return; }
     const v = node as Record<string, unknown> & { kind?: unknown };
-    if (typeof v.kind !== "string") return;
+    // (A record literal's field and a switch's case are objects without a kind: what they hold is read as it is.)
     if (v.kind === "varRef") { if (v.localId === id && !int32) ok = false; return; }
     if (v.localId === id && v.kind !== "assign" && v.kind !== "assignExpr") { ok = false; return; }
     if (v.kind === "bin" && isBitwiseOp(v.op as string)) { visit(v.left, true); visit(v.right, true); return; }

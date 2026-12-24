@@ -512,16 +512,12 @@ function handleAdditions(lowerer: Lowerer): HandleAdditions {
   if (known) return known;
   const grants = new Map<string, Set<string>>();
   let any = false;
-  const files = lowerer.program
-    .getImplementationSourceFiles()
-    .filter((sf) => !sf.isDeclarationFile && isJsSourceFile(sf));
-  const integrity = new Set([
-    "defineProperty",
-    "defineProperties",
-    "preventExtensions",
-    "seal",
-    "freeze",
-  ]);
+  // Every JavaScript file of the program, not only those the entry's modules reach. The checker answers for the sites'
+  // receivers in batches first, so the census makes no request per node.
+  const sites = handleCensusSites(lowerer.program.getImplementationSourceFiles());
+  const receivers = censusReceivers(sites);
+  lowerer.checker.prefetchCollectionTypes(receivers);
+  lowerer.checker.prefetchSymbolNodesExact(receivers.filter(ts.isIdentifier));
   // A grant for `name` of `cls`: a member name is granted when the class's
   // own properties may shadow it; any other name is an ordinary table entry.
   const grant = (cls: string, name: string): void => {
@@ -563,68 +559,52 @@ function handleAdditions(lowerer: Lowerer): HandleAdditions {
   // (collectLocalClassForType leaves it reported instead of poisoning the
   // compile).
   lowerer.speculativeTypeQueries(() => {
-    for (const sf of files) {
-      walkFile(sf, (node) => {
-        if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) {
-          const written = (
-            access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
-          ): void => {
-            const cls = handleClassOf(lowerer, access.expression);
-            const name = literalKeyOf(access);
-            if (cls)
-              record(
-                cls,
-                name,
-                name !== null && hasDeclaredProperty(lowerer, access.expression, name),
-              );
-          };
-          if (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
-            written(node.left);
-          else destructuredTargets(node.left, written);
-        } else if (
-          ts.isDeleteExpression(node) &&
-          (ts.isPropertyAccessExpression(node.expression) ||
-            ts.isElementAccessExpression(node.expression))
-        ) {
-          const cls = handleClassOf(lowerer, node.expression.expression);
-          const name = literalKeyOf(node.expression);
-          // Deleting a name the class declares removes no own property of a
-          // handle that has none, and the ordinary delete keeps its answer.
-          if (
-            cls &&
-            (name === null || !hasDeclaredProperty(lowerer, node.expression.expression, name))
-          )
-            record(cls, name, false);
-        } else if (
-          ts.isCallExpression(node) &&
-          ts.isPropertyAccessExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          (node.expression.expression.text === "Object" ||
-            node.expression.expression.text === "Reflect") &&
-          integrity.has(node.expression.name.text)
-        ) {
-          const [target, second] = node.arguments.nodes;
-          if (!target) return true;
-          const cls = handleClassOf(lowerer, target);
-          if (!cls) return true;
-          const method = node.expression.name.text;
-          if (method !== "defineProperty" && method !== "defineProperties") {
-            any = true;
-            return true;
-          }
-          if (!second) return true;
-          if (method === "defineProperty" || !ts.isObjectLiteralExpression(second)) {
-            recordDefined(cls, target, second, method === "defineProperty");
-          } else {
-            for (const prop of second.properties.nodes) {
-              const nameNode = prop.name;
-              if (nameNode !== undefined) recordDefined(cls, target, nameNode, true);
-              else any = true;
-            }
+    for (const node of sites) {
+      if (ts.isBinaryExpression(node)) {
+        const written = (
+          access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+        ): void => {
+          const cls = handleClassOf(lowerer, access.expression);
+          const name = literalKeyOf(access);
+          if (cls)
+            record(
+              cls,
+              name,
+              name !== null && hasDeclaredProperty(lowerer, access.expression, name),
+            );
+        };
+        if (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
+          written(node.left);
+        else destructuredTargets(node.left, written);
+      } else if (ts.isDeleteExpression(node)) {
+        const access = node.expression as ts.PropertyAccessExpression | ts.ElementAccessExpression;
+        const cls = handleClassOf(lowerer, access.expression);
+        const name = literalKeyOf(access);
+        // Deleting a name the class declares removes no own property of a
+        // handle that has none, and the ordinary delete keeps its answer.
+        if (cls && (name === null || !hasDeclaredProperty(lowerer, access.expression, name)))
+          record(cls, name, false);
+      } else if (ts.isCallExpression(node)) {
+        const [target, second] = node.arguments.nodes;
+        if (!target) continue;
+        const cls = handleClassOf(lowerer, target);
+        if (!cls) continue;
+        const method = (node.expression as ts.PropertyAccessExpression).name.text;
+        if (method !== "defineProperty" && method !== "defineProperties") {
+          any = true;
+          continue;
+        }
+        if (!second) continue;
+        if (method === "defineProperty" || !ts.isObjectLiteralExpression(second)) {
+          recordDefined(cls, target, second, method === "defineProperty");
+        } else {
+          for (const prop of second.properties.nodes) {
+            const nameNode = prop.name;
+            if (nameNode !== undefined) recordDefined(cls, target, nameNode, true);
+            else any = true;
           }
         }
-        return true;
-      });
+      }
     }
   });
   const frozen = { grants, any } as HandleAdditions;
@@ -842,13 +822,46 @@ function memberGranted(lowerer: Lowerer, receiver: ts.Expression, name: string):
   return cls !== null && additions.grants.get(cls)?.has(name) === true;
 }
 
-/** The nodes the own-property census above reads the type of: every
+const INTEGRITY_CALLS: ReadonlySet<string> = new Set([
+  "defineProperty",
+  "defineProperties",
+  "preventExtensions",
+  "seal",
+  "freeze",
+]);
+
+/** The nodes the own-property census above looks at in the JavaScript files among `sourceFiles`, in the order it reads
+ * them: assignments, deletes of a member, and Object/Reflect integrity calls. */
+function handleCensusSites(sourceFiles: readonly ts.SourceFile[]): ts.Node[] {
+  const sites: ts.Node[] = [];
+  for (const sf of sourceFiles) {
+    if (sf.isDeclarationFile || !isJsSourceFile(sf)) continue;
+    walkFile(sf, (node) => {
+      if (
+        ts.isBinaryExpression(node)
+          ? ts.isAssignmentOperator(node.operatorToken.kind)
+          : ts.isDeleteExpression(node)
+            ? ts.isPropertyAccessExpression(node.expression) ||
+              ts.isElementAccessExpression(node.expression)
+            : ts.isCallExpression(node) &&
+              ts.isPropertyAccessExpression(node.expression) &&
+              ts.isIdentifier(node.expression.expression) &&
+              (node.expression.expression.text === "Object" ||
+                node.expression.expression.text === "Reflect") &&
+              INTEGRITY_CALLS.has(node.expression.name.text)
+      )
+        sites.push(node);
+      return true;
+    });
+  }
+  return sites;
+}
+
+/** The nodes the own-property census reads the type of at `sites`: every
  * JavaScript write receiver, delete target and integrity-call target, plus
  * the expression chain `Lowerer.typeOf` walks for a property-access
- * receiver. `Lowerer.emitReachable` batches their types ahead of
- * collection so the census makes no per-node checker request inside a
- * deferred body. */
-export function handlePropertyScanRoots(sourceFiles: readonly ts.SourceFile[]): ts.Node[] {
+ * receiver. */
+function censusReceivers(sites: readonly ts.Node[]): ts.Node[] {
   const roots: ts.Node[] = [];
   const receiver = (e: ts.Expression): void => {
     for (let n: ts.Expression = e; ;) {
@@ -864,37 +877,24 @@ export function handlePropertyScanRoots(sourceFiles: readonly ts.SourceFile[]): 
       else return;
     }
   };
-  for (const sf of sourceFiles) {
-    if (sf.isDeclarationFile || !isJsSourceFile(sf)) continue;
-    walkFile(sf, (node) => {
-      if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) {
-        if (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
-          receiver(node.left.expression);
-        else destructuredTargets(node.left, (access) => receiver(access.expression));
-      } else if (
-        ts.isDeleteExpression(node) &&
-        (ts.isPropertyAccessExpression(node.expression) ||
-          ts.isElementAccessExpression(node.expression))
-      )
-        receiver(node.expression.expression);
-      else if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        (node.expression.expression.text === "Object" ||
-          node.expression.expression.text === "Reflect") &&
-        (node.expression.name.text === "defineProperty" ||
-          node.expression.name.text === "defineProperties" ||
-          node.expression.name.text === "preventExtensions" ||
-          node.expression.name.text === "seal" ||
-          node.expression.name.text === "freeze") &&
-        node.arguments.nodes[0] !== undefined
-      )
-        receiver(node.arguments.nodes[0]);
-      return true;
-    });
+  for (const node of sites) {
+    if (ts.isBinaryExpression(node)) {
+      if (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
+        receiver(node.left.expression);
+      else destructuredTargets(node.left, (access) => receiver(access.expression));
+    } else if (ts.isDeleteExpression(node)) {
+      receiver((node.expression as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression);
+    } else if (ts.isCallExpression(node) && node.arguments.nodes[0] !== undefined) {
+      receiver(node.arguments.nodes[0]);
+    }
   }
   return roots;
+}
+
+/** What `Lowerer.emitReachable` batches ahead of collection for the census: the receivers in the program's own modules.
+ * The census batches those of the other files when it runs. */
+export function handlePropertyScanRoots(sourceFiles: readonly ts.SourceFile[]): ts.Node[] {
+  return censusReceivers(handleCensusSites(sourceFiles));
 }
 
 /** The typed handle kinds a JavaScript program can hold (Date, ArrayBuffer,

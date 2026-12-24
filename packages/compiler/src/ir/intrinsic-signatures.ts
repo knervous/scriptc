@@ -53,9 +53,8 @@ export const REGEX_INTRINSIC_SIGS: Record<
   exec: { receiver: STRING, argTypes: [REGEX], result: VOID },
   execGroups: { receiver: STRING, argTypes: [REGEX, F64], result: VOID },
   execSpans: { receiver: STRING, argTypes: [REGEX, F64, F64], result: VOID },
-  // Upstream's native `matchGroups` (a string receiver, the regex and two capture masks) shares its name with this
-  // fork's browser-target match-result property read below; this fork's frontend emits only the latter, so its
-  // signature is the one kept (upstream's LLVM lowering of the native form stays, unreachable).
+  // Upstream's native `matchGroups`, under a name of its own: this fork's `matchGroups` below reads a result's groups.
+  matchSpans: { receiver: STRING, argTypes: [REGEX, F64, F64], result: VOID },
   lastIndex: { receiver: REGEX, argTypes: [], result: F64 },
   matchAll: { receiver: STRING, argTypes: [REGEX], result: arrayOf(arrayOf(STRING)) },
   matchAllCaptures: { receiver: STRING, argTypes: [REGEX], result: arrayOf(arrayOf(STRING)) },

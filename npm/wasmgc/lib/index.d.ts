@@ -41,6 +41,14 @@ export interface CompileOptions {
   /** Link the module with another wasm module (a C, Rust or compiled TypeScript module) in one memory: the object, or
    * the path of a JSON file holding it. Instantiate the result with `instantiateLinked` (`scriptw/host`). */
   link?: string | WasmGcLink;
+  /** Splits the module, so that a page first loads only what it runs at the start. `"record"` builds a module that
+   * records: use the page, then keep `program.recording()` as JSON. Building with that file (or several, in the order a
+   * visit gets to them) writes the first module to `outPath` and the rest beside it, as `<out>.cold.<hash>.wasm`;
+   * `loadWasmGc` finds and loads them. A recording decides what comes first, never what the program does. */
+  split?: "record" | string | string[];
+  /** With `split` and recordings: prove that the files together are the module built whole, before they are written. The
+   * build fails with SC3030 and the reason when that cannot be shown. */
+  proveSplit?: boolean;
   /** Where to write the module. Default: the entry with a `.wasm` extension. Its host sidecar, the list of host
    * imports it uses, is written beside it as `<outPath>.host.json`. */
   outPath?: string;
@@ -186,6 +194,15 @@ export function compile(entry: string, options?: CompileOptions): Promise<Compil
 
 /** A diagnostic as text: `file:line: code: message`, with the parts it has, and its hint on a second line. */
 export function formatDiagnostic(diagnostic: Diagnostic): string;
+
+/** What a split's proof compared, or why there is none. */
+export type SplitProof =
+  | { proven: true; functions: number; unreached: number; stubs: number; partStubs: number; globals: number; imports: number; twoReferences: number }
+  | { proven: false; reason: string };
+
+/** Proves that a split build is the program built whole: `whole` is the file of the same build without `split`, `first`
+ * the split build's first file, with the others beside it. Rejects when one of the two cannot be read. */
+export function proveSplit(whole: string, first: string): Promise<SplitProof>;
 
 export interface MigrationEdit { rule: string; level: "exact" | "assume"; file: string; line: number; summary: string; assumption?: string; start: number; end: number; text: string }
 export interface MigrationPlan { kept: MigrationEdit[]; dropped: { edit: MigrationEdit; reason: string }[]; baseline: number; checks: number }

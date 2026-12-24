@@ -41,7 +41,7 @@ Each module also imports `wasm:js-string` builtins (94 of 105) and string consta
 Each capability in turn:
 
 **GC types and typed function references.**
-- *Where:* everywhere. Compiled objects are structs, arrays are GC arrays, closures are typed function references (`call_ref` through `types.ts`). i31 references appear in the dyn model, and `experimentalDynI31` makes them the representation of small integers.
+- *Where:* everywhere. Compiled objects are structs, arrays are GC arrays, closures are typed function references (`call_ref` through `types.ts`; `wasm-opt -O2` turns nearly all of them into `call_indirect`). i31 references appear in the dyn model, and `experimentalDynI31` makes them the representation of small integers.
 - *Mode:* always.
 - *Without it:* the module fails to compile.
 - *Fallback:* none, and none is plausible. The whole object model is GC. This is the non-negotiable baseline.
@@ -81,7 +81,7 @@ Each capability in turn:
 **Relaxed SIMD.**
 - *Where:* only with `experimentalRelaxedSimd: true`, which lowers the SIMD library's `relaxed_madd` and `relaxed_nmadd` to relaxed instructions.
 - *Mode:* opt-in.
-- *Without it:* compile failure. Safari ships it only behind a JSC flag and rejects a module that contains any relaxed instruction.
+- *Without it:* compile failure: an engine without it rejects a module that contains any relaxed instruction. Safari was the last, and has it since 27.3 (2026-12-14).
 - *Fallback:* the non-relaxed lowering, which is the default build. Choosing it needs a second artifact or a build-time decision.
 
 **Atomics (the threads proposal's atomic instructions).**
@@ -95,6 +95,9 @@ Each capability in turn:
 - *Where, conditional:* a module has a linear memory only if it uses typed arrays (`bytes.ts`, `setMemory(1, 65536, "memory")`: one page initially, a 4 GiB maximum, growing on demand).
 - *Byte views:* when compiled code hands a typed array to JavaScript (host import `bytes.toJs`), the host returns a view over module memory. It takes it from `memory.toResizableBuffer()`, so the view stays valid across `memory.grow`.
 - *Mode:* conditional. A byte view crosses whenever a typed array is passed to a page or host function.
+- *Page arrays:* a typed array the page made (`audio.getChannelData(0)`, `image.data`) enters typed code as a copy in module memory (`bytes.fromJs`), and typed code's writes to the copy go on to the page's array (`ir/page-array-writes-wasmgc.ts`; host imports `bytes.pageSet`, `bytes.pageWrite`, `bytes.pageWriteAll`). A write costs what it writes, not what the array holds: an element or a run of neighbours goes at once, and a loop that runs nothing but the program's own arithmetic sends what it wrote after its last iteration, or before an error leaves it. `SCRIPTC_WASMGC_NO_PAGE_ARRAY_WRITES=1` turns this off. The other direction:
+  - The page and untyped code get the page's own array back, not a view of the copy (`bytes.pageView`), so `===` holds there, and an array that enters again after that is the same copy. The copy is read again, whole, when the call that was given the array returns or throws, when the page calls compiled code meanwhile, and after `await` of that call. A loop of such calls that reads no element of a page array itself reads it once, after the loop; that is seen for calls of page values, not for methods of an interface the program declares, which read it after each call.
+  - An element the page writes at any other time is seen by typed code that holds the copy only when the array enters again: a known defect (`page-array-later-page-writes`).
 - *Buffers:* no page ArrayBuffer can alias part of the memory. So a compiled ArrayBuffer crosses as a `Uint8Array` over its storage (host import `bytes.bufferToJs`), and so does a compiled typed array's `buffer` read by untyped code. Its `byteOffset` there is the JavaScript one.
   - A typed-array or DataView constructor given that byte view builds a view of module memory at the storage's address, with JavaScript's range checks. It is kept with the storage it aliases, and it enters typed code as a compiled view of the same bytes (`bytes.storageOf`).
   - A page ArrayBuffer entering compiled code is still copied in (`bytesAdoptPage`), so a view of it does not reach the page's buffer: a known defect.
@@ -111,7 +114,7 @@ Each capability in turn:
 
 All of these ship in every engine that has WasmGC, so none of them needs a mode. Absence would show up as a compile error.
 
-**Not in the set**, and so never emitted: memory64, multi-memory, branch hints, FP16, wide arithmetic, custom page sizes, compact imports, custom descriptors, stack switching, and shared-everything threads. The policy comment explains: they are flagged or unshipped, and `-all` would enable proposals V8 rejects.
+**Not in the set**, and so never emitted: memory64, multi-memory, branch hints, FP16, wide arithmetic, custom page sizes, compact imports, custom descriptors, stack switching, and shared-everything threads. The policy comment explains: the module has no use for them, or they do not ship everywhere, and `-all` would enable proposals V8 rejects. As of 2026-12-23, memory64, multi-memory and branch hints ship in all three browsers, wide arithmetic and compact imports in Firefox alone (155), and the rest in none.
 
 **wasm-opt's assumptions.**
 - wasm-opt runs with exactly `WASMGC_FEATURE_FLAGS`, closed world (`binaryen.setClosedWorld(true)`), and never with `--all-features`. Merge tools (`wasm-merge` in the link) must use the same flags.
@@ -119,7 +122,7 @@ All of these ship in every engine that has WasmGC, so none of them needs a mode.
 - So a mode that removes a feature must also remove its flag. The build should then re-validate the output under the reduced set, which is what `features.mjs` does.
 
 **Custom sections a host reads:**
-- `scriptc.host-abi`: the bridge contract version (`scriptc-wasmgc-host/7`). The host refuses a mismatch.
+- `scriptc.host-abi`: the bridge contract version (`scriptc-wasmgc-host/8`). The host refuses a mismatch.
 - `scriptc.host-modules`: typed host-module signatures.
 
 There is no section recording which capabilities a module needs today.
@@ -150,7 +153,7 @@ Sources: `packages/compiler/src/backend/wasmgc/host.ts`, the package entry `npm/
 - *Plain resizable ArrayBuffers:* nothing creates them (no `new ArrayBuffer(n, { maxByteLength })`). They are only reported when a page hands one in.
 
 **Other host dependencies:**
-- `FinalizationRegistry`: typed-array storage is freed through `bytesFree`.
+- `FinalizationRegistry`: typed-array storage is freed through `bytesFree`. Arrays of up to 128 bytes share chunks of 1 KB, registered once per chunk (`bytes.ts` `$bytes.chunkTake`).
 - `WeakMap` and `WeakRef`, for the facade and view caches.
 - `TextDecoder`.
 - On the browser target: `queueMicrotask`, `MessageChannel` and `setTimeout` for the scheduler, and `requestIdleCallback` and `AbortController` when the program reaches them.
@@ -223,20 +226,20 @@ The Node column is checked against `deps/v8/src/wasm/wasm-feature-flags.h` at th
 | WasmGC (struct, array, i31) | 119 | 120 | 18.2 | 22.0 | — |
 | Typed function references | 119 | 120 | 18.0 | 22.0 | — |
 | Legacy EH (`try`/`catch`) | 95 | 100 | 15.2 | 17.0 | still on by default in V8 (`--wasm-legacy-eh`) |
-| exnref EH (`try_table`, `throw_ref`) | 137 | 131 | 18.4 | 24.15 by source; probed on in 22.23.5 and 24.22.1 | Node 24.0–24.14: `--experimental-wasm-exnref` |
-| `WebAssembly.JSTag` | 115 | 131 | 18.4 (BCD) or 26.0 (WebKit): unresolved | 22 | — |
-| JS String Builtins (`builtins: ["js-string"]`) | 130 | 134 | 26.2 | 24.0; probed on in 22.23.5 | Node 22.0: `--experimental-wasm-imported-strings` |
-| Imported string constants (`importedStringConstants`) | 130 | 134 | 26.2 (WebKit blog; BCD disagrees) | 24.0 | Node 22: absent even with the flag (probed) |
-| JSPI (`Suspending`, `promising`) | 137 | 153 | 27 | 25.0 by source; probed on in 24.22.1 | Node 24.0: `--experimental-wasm-jspi`; Node 22's flag exposes the old `Suspender` API. Firefox ≤ 152: `javascript.options.wasm_js_promise_integration` |
+| exnref EH (`try_table`, `throw_ref`) | 137 | 131 | 18.4 | 22.19 and 24.15; probed on in 22.23.5 and 24.22.1 | Node 24.0–24.14: `--experimental-wasm-exnref` |
+| `WebAssembly.JSTag` | 115 | 131 | 26.0 (Apple's notes; the 18.4 notes name exnref, not JSTag) | 22 | — |
+| JS String Builtins (`builtins: ["js-string"]`) | 130 | 134 | 26.2 | 22.19 and 24.0; probed on in 22.23.5 | Node 22.0–22.18: `--experimental-wasm-imported-strings` |
+| Imported string constants (`importedStringConstants`) | 130 | 134 | 26.2 for a module compiled from bytes, 26.6 when it streams (Apple's notes; BCD disagrees) | 24.0 | Node 22: absent even with the flag (probed) |
+| JSPI (`Suspending`, `promising`) | 137 | 153 | 27 | 24.20 and 25.0; probed on in 24.22.1 | Node 24.0–24.19: `--experimental-wasm-jspi`; Node 22's flag exposes the old `Suspender` API. Firefox ≤ 152: `javascript.options.wasm_js_promise_integration` |
 | SIMD128 | 91 | 89 | 16.4 | 16.4 | — |
-| Relaxed SIMD | 114 | 145 (features.json) or 146 (BCD) | not in stable; JSC `useWebAssemblyRelaxedSIMD` | 21.0 | Safari flag only |
+| Relaxed SIMD | 114 | 146 (Nightly only at the 145.0 tag) | 27.3 | 21.0 | Safari before 27.3: JSC `useWebAssemblyRelaxedSIMD` |
 | Tail calls | 112 | 121 | 18.2 | 20.0 | — |
 | Bulk memory | 75 | 79 | 15 or 15.1 | 12.5 | — |
 | Sign-ext, non-trapping float-to-int, multi-value, mutable globals, reference types | ≤ 96 | ≤ 79 | ≤ 15.1 | ≤ 17.2 | — |
 | Extended-const | 114 | 112 | 17.4 | 21.0 | — |
-| Multi-memory (not emitted) | 120 | 125 | not in stable | 22.0 | — |
-| Memory64 (not emitted) | 133 | 134 | not in stable | 24.0; probed on in 22.23.5 | — |
-| Branch hints (not emitted) | 137 | 148 (BCD) or pref-only (features.json): unresolved | 16 | 25.0 | Node 24: `--experimental-wasm-branch-hinting` |
+| Multi-memory (not emitted) | 120 | 125 | 27.3 (no switch left in its source; the notes do not name it) | 22.0 | — |
+| Memory64 (not emitted) | 133 | 134 | 27.3 | 22.19 and 24.0; probed on in 22.23.5 | — |
+| Branch hints (not emitted) | 137 | 148 (Nightly only at the 147.0 tag) | 16 | 25.0 | Node 24: `--experimental-wasm-branch-hinting` |
 | Wasm threads (shared memory, atomics) | 74 | 79 | 14.1 or 15.2 | 16.4 | browsers need cross-origin isolation for shared memory |
 | `SharedArrayBuffer` | 92 (needs isolation) | 79 (needs isolation) | 15.2 (needs isolation) | 8.10 | — |
 | `crossOriginIsolated`, COOP/COEP `require-corp` | 87 / 83 | 72 / 79 | 15.2 | n/a | — |
@@ -254,12 +257,11 @@ Citations by row:
 - **Safari:** [Safari 26.2](https://webkit.org/blog/17640/webkit-features-for-safari-26-2/) (resizable buffers integration, string builtins, JSTag), WebKit's WWDC26 post on Safari 27, blog entry 17967 on [webkit.org/blog](https://webkit.org/blog/) (JSPI; its full URL was not re-checked); all other rows from BCD.
 - **Node:** V8 per Node major from [`v8-version.h`](https://raw.githubusercontent.com/nodejs/node/v24.0.0/deps/v8/include/v8-version.h) (22.0 has V8 12.4, 24.0 has 13.6, 26.0 has 14.6). Flag state from `deps/v8/src/wasm/wasm-feature-flags.h` at [v22.22.0](https://github.com/nodejs/node/blob/v22.22.0/deps/v8/src/wasm/wasm-feature-flags.h), [v24.0.0](https://github.com/nodejs/node/blob/v24.0.0/deps/v8/src/wasm/wasm-feature-flags.h), [v24.15.0](https://github.com/nodejs/node/blob/v24.15.0/deps/v8/src/wasm/wasm-feature-flags.h), [v25.0.0](https://github.com/nodejs/node/blob/v25.0.0/deps/v8/src/wasm/wasm-feature-flags.h) and [v26.0.0](https://github.com/nodejs/node/blob/v26.0.0/deps/v8/src/wasm/wasm-feature-flags.h). The Node 22 constants gap is in [V8 12.4's `wasm-js.cc`](https://github.com/v8/v8/blob/12.4-lkgr/src/wasm/wasm-js.cc), which has no `importedStringConstants`.
 
-**Not confirmed:**
-- JSTag in Safari (18.4 or 26.0).
-- Relaxed SIMD in Firefox (145 or 146).
-- Branch hints in Firefox.
-- `importedStringConstants` in Firefox and Safari. BCD lists Safari's compile options as unsupported, which contradicts the WebKit post. Firefox 134 comes only from BCD's whole-options entry.
-- The minor-release backports in Node 22 and 24. Probes show Node 22.23.5 with exnref, the string builtins and memory64 on by default, and Node 24.22.1 with JSPI on by default. The release-tag sources show these flags later, so the first minor release that has each feature is not pinned here.
+**Settled on 2026-12-23**, from the engines' own sources and notes:
+- Relaxed SIMD and branch hints in Firefox: `modules/libpref/init/StaticPrefList.yaml` at the [145.0](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_145_0_RELEASE/modules/libpref/init/StaticPrefList.yaml), [146.0](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_146_0_RELEASE/modules/libpref/init/StaticPrefList.yaml), 147.0 and [148.0](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_148_0_RELEASE/modules/libpref/init/StaticPrefList.yaml) release tags.
+- Safari: Apple's release notes for [26.0](https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes) (JSTag), [26.6](https://developer.apple.com/documentation/safari-release-notes/safari-26_6-release-notes) (compile options for the streaming calls) and [27.3](https://developer.apple.com/documentation/safari-release-notes/safari-27_3-release-notes) (relaxed SIMD, Memory64).
+- Node's minor releases: `src/node.cc` passes the V8 flags itself, so V8's flag file still shows them off. The JavaScript string builtins, exnref and Memory64 are passed from [22.19.0](https://github.com/nodejs/node/blob/v22.19.0/src/node.cc) on and not at 22.18.0; JSPI from [24.20.0](https://github.com/nodejs/node/blob/v24.20.0/src/node.cc) on and not at 24.19.0.
+- The data sets lag: browser-compat-data 8.1.14 (2026-12-17) still lists Safari's compile options as unsupported, and the webassembly.org table lists Node's string builtins as flagged.
 
 Older rows where the two data sets disagree give both values.
 
@@ -344,7 +346,7 @@ $ node tests/capabilities/features.mjs tests/capabilities/out/*.wasm
 
 ### 3.1 Chromium flags no longer switch these features off
 
-Chromium 158 (V8 15.8) has removed the flags for every shipped feature in question. `--js-flags=--help` lists no `--experimental-wasm-exnref`, `-imported-strings`, `-jspi`, `-relaxed-simd` or `-rab-integration`; only `--wasm-legacy-eh` and staging or experimental flags remain. Passing the old names is silently ignored: with all five set, the page reports exnref valid, both string features native, `toResizableBuffer` present and JSPI running, and every probe module runs.
+Chromium 158 (V8 15.8) has removed the flags for every shipped feature in question. `--js-flags=--help` lists no `--experimental-wasm-exnref`, `-imported-strings`, `-jspi`, `-relaxed-simd` or `-rab-integration`; only `--wasm-legacy-eh` and staging or experimental flags remain. Passing the old names is silently ignored: with all five set, the page reports exnref valid, both string features native, `toResizableBuffer` present and JSPI running, and every probe module runs. Chromium 159 dropped `experimental-` from the flags that are left (`--wasm-custom-descriptors`, `--wasm-compact-imports`, `--wasm-fp16`).
 
 So a flag matrix in current Chromium can't test a missing capability. Missing JS-API entry points can be simulated by deleting them before page scripts run (§3.2). Missing wasm features need an older engine: Node with V8 flags (§3.3), or a pinned older Chromium.
 
@@ -428,7 +430,7 @@ Keep variants to two at most: the preferred one and one `compat`. Each variant d
 **Build time:**
 - *EH:* `exnref`, unless a target predates it (Chrome < 137, Firefox < 131, Safari < 18.4, Node < 24.15). Then add a `legacy` variant.
 - *Byte views:* `resizable`, except a browser module that crosses byte views and whose build names no view mode: `fixed:256` (`pageViewsMode`). Page APIs whose WebIDL buffer source parameters lack `[AllowResizable]` (`GPUQueue.writeBuffer` among them) refuse a view over a resizable buffer, so resizable views fail at the first such call; `views=resizable` asks for them anyway. If a target lacks `toResizableBuffer` (Chrome < 144, Firefox < 145, Safari < 26.2, Node < 26) **and the program crosses byte views** (the module imports `bytes.toJs`; the emitter knows), also build a `fixed` variant. Otherwise warn that those targets will refuse.
-- *Relaxed SIMD:* only on request. If it is requested and a target lacks it (Safari today), add a non-relaxed variant.
+- *Relaxed SIMD:* only on request. If it is requested and a target lacks it (Safari before 27.3), add a non-relaxed variant.
 - *JSPI:* only by manifest. If a target lacks it, the build fails, naming the target, because no variant can help.
 - *Threads:* only by link configuration (§4.3).
 
@@ -546,7 +548,7 @@ Current Chromium can't switch features off (§3.1), so the matrix combines lanes
 | Chromium, default and cross-origin isolated | `threads=auto` picking each side, with the same output |
 | Chromium with JS-API entry points deleted by init script (`toResizableBuffer`, `Suspending`/`promising`, `Atomics.waitAsync`, `SharedArrayBuffer`) | the load-time refusals and fallbacks for JS-API capabilities |
 | A pinned older Chrome for Testing (136 for no exnref/JSPI/`toResizableBuffer`; 129 for no string builtins) | wasm-level absence in a real browser |
-| Playwright WebKit and Firefox | Safari's relaxed-SIMD refusal and the compat variant; Firefox's version floor |
+| Playwright WebKit and Firefox | the relaxed-SIMD refusal of Safari before 27.3 and the compat variant; Firefox's version floor |
 | Electron (current), every process kind (§2.1) | one artifact runs in every layer; which realms are web realms; threads=shared wherever memory can be shared, and a refusal elsewhere |
 
 Each lane runs `tests/capabilities` plus a slice of the differential corpus under each mode it supports. It asserts the same stdout, stderr and exit status across modes: a fallback is exact or it isn't one. `fallbacks` lets a lane assert that it took the path it meant to test, rather than passing by accident on a capable engine.
@@ -578,7 +580,7 @@ The Playwright install in this environment has Chromium only. Firefox, WebKit an
    - **Then:** offer `views=fixed:<MiB>` as the compat variant `auto` builds for older targets when a program crosses byte views.
    - **Why:** the engines field promises Node 24, and a program that passes one typed array to a host function breaks that promise today.
 4. **Keep threads opt-in.** Implement `threads=auto` only together with the single-threaded consumer, so `auto` never changes what a program computes. Why: isolation is the page's choice, and the default output has no use for threads.
-5. **Keep JSPI and relaxed SIMD opt-in,** with build-time refusal against declared targets. Why: JSPI has no exact fallback; relaxed SIMD changes results in the low bits and Safari rejects it.
+5. **Keep JSPI and relaxed SIMD opt-in,** with build-time refusal against declared targets. Why: JSPI has no exact fallback; relaxed SIMD changes results in the low bits, and Safari rejects it before 27.3.
 6. **Don't build a legacy-EH variant by default.** Keep it available as `eh=legacy`. Why: it only reaches Chrome 119–136, Firefox 120–130 and Safari 18.2–18.3, all auto-updating channels already past the gap. It costs a lane in CI.
 7. **Record the resolved set in every artifact,** in the `scriptc.capabilities` section and the sidecar. Have the host compare it with `detectCapabilities()` before instantiation, so every failure is an actionable refusal at load, never a `CompileError` or `LinkError` from deep inside the engine.
 
@@ -627,16 +629,20 @@ The Playwright install in this environment has Chromium only. Firefox, WebKit an
 - A suspending FFI import with a target lacking JSPI, or with `-jspi`, is a build error (SC3002) naming the targets.
 - `targets` also takes `electron>=N`, the Chrome target of Electron N's Chromium (2N + 64 from Electron 15), for every process of an Electron app (§2.1).
 - The CLI has `--capabilities`, `--targets` and `--explain-capabilities`. `scriptw build` reports every file it wrote.
-- `relaxed-simd` in the list turns `experimentalRelaxedSimd` on. A target without relaxed SIMD (Safari) gets a variant without it.
+- `relaxed-simd` in the list turns `experimentalRelaxedSimd` on. A target without relaxed SIMD (Safari before 27.3) gets a variant without it.
 - `threads=shared` records the shared-memory and cross-origin-isolation requirements, and without a `wasmLink` of its own builds the module on a shared link memory (§5.7). `threads=auto` without a `wasmLink` is refused; with one, it records the mode only. A link build on a shared memory (`wasmLink.memory.shared`) resolves to `threads=shared` unless it asked for `auto`. JSPI is not part of the key: a module that uses it records `jspi` among its requirements.
 
 ### 5.6 The loader
 
 `scriptw/host` exports:
 
-- `loadWasmGc(url, { read? })`: reads a variant set (or a `.wasm`, with its set beside it when there is one), picks the first variant whose hard requirements `detectCapabilities()` meets, downloads only that one, and reports `variant`.
+- `loadWasmGc(url, { read?, stream? })`: reads a variant set (or a `.wasm`, with its set beside it when there is one), picks the first variant whose hard requirements `detectCapabilities()` meets, downloads only that one, and reports `variant`.
 - `chooseVariant`, `detectCapabilities` (probes once per realm), `requiredCapabilities`, `deploymentCapabilities` and `requireDeploymentCapabilities`.
-- A module this engine cannot compile, given as bytes, is refused by name from its recorded requirements (read from the raw bytes), not with the engine's `CompileError`.
+- `instantiateWasmGc`, `instantiateLinked` and `startWasmGcThreads` take a module's bytes, the compiled module, or a response holding it (`fetch(url)`, awaited or not).
+- A response from the network is compiled with `compileStreaming` (`moduleOfResponse` in `host.ts`), which is also the only way Chromium caches a module's optimized code. It is read as bytes instead when it is not `application/wasm`, under `stream: false` or a `strings` mode that replaces the engine's strings, and on an engine whose `compileStreaming` ignores the string options its `compile` takes (`streamingKeepsStrings`, a probe: Safari 26.2 to 26.5).
+- A module this engine cannot compile is refused by name from its recorded requirements (read from the raw bytes), not with the engine's `CompileError`. One that was streamed is read again for that.
+- In the npm package `scriptw/host` is one file, and `scriptw/host.modules` the same loader as separate modules. The one file has its whitespace and comments removed and its names kept: an engine quotes the loader's source in some errors (`o[k] is not a function`), which a program can catch, so a renamed loader would change what programs see.
+- **Checked by** `tests/capabilities/loader.mjs`: every way of loading, on a page and in a worker, in headless Chromium, or in a Firefox release with `--firefox=<binary>` (last run with 162.0.2).
 
 ### 5.7 Threads
 

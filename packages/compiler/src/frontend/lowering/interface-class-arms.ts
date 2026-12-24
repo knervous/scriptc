@@ -3,13 +3,13 @@ import { constituentTypes } from "../ts7/checker.js";
 import { BOOL, DYN, F64, STRING, type IrType } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import type { FileParts } from "./lower-modules.js";
-import { nativePageWithoutEngine, tsUntyped, wasmGcEmitterTarget } from "../browser-target.js";
+import { nativePageWithoutEngine, tsUntyped, wasmGcLaneTarget } from "../browser-target.js";
 import { isJsSourceFile } from "../program.js";
 import { forEachLiveChild } from "./switched-off.js";
 import { literalValues } from "../literal-values.js";
 import { interfacesBehindAnApi, interfacesGivenMappedValues, interfacesJavaScriptImplements, proxiedInterfaces } from "./proxied-interfaces.js";
 import { interfacesMadeEmpty } from "./untyped-slots.js";
-import { isolatedFromContext, mapType, ShapeRegistry, UnionRegistry, type TypeMapperCtx } from "../type-mapper.js";
+import { isolatedFromContext, mapType, RecentMappings, ShapeRegistry, UnionRegistry, type TypeMapperCtx } from "../type-mapper.js";
 
 /* Structural types that accept classes and narrower records by reference
  * (option `interfaceClassArms`).
@@ -229,6 +229,10 @@ function constrainedCallables(parts: readonly FileParts[]): Set<string> {
   return names;
 }
 
+/** Types without call signatures, or with members beside them (a string's are String's): no function type, whatever the checker answers. */
+const NEVER_CALLABLE = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void |
+  ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.NonPrimitive;
+
 export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[]): InterfaceArmsTable {
   const counting = process.env["SCRIPTC_ICA_COUNTS"] === "1" ? countingChecker(lowerer.checker) : null;
   const checker = counting?.checker ?? lowerer.checker;
@@ -264,6 +268,11 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     mixinClassInstance: () => null,
     mixinIntersectionInstance: () => null,
   };
+  // The scan maps in its own registries, under no generic bindings, and lowers nothing: a type that maps to nothing, or whose
+  // mapping asks a type parameter, has one answer for as long as it runs.
+  const recent = new RecentMappings(() => ctx, () => [lowerer.diags.length]);
+  ctx.recentMappings = recent;
+  recent.enter();
   const classArms = new Map<string, Map<string, ObjectType>>();
   // Record shapes flowing into a wider shape BY VALUE (not a literal, which
   // builds the wider shape directly): source shapes by destination.
@@ -299,7 +308,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
    * successes at each refusal, so Array's `find` and `filter` over a large app's render types took about 225 s of the render
    * piece's 300. The fork's mapping had no erasure and answered at once. */
   const functionOnly = (t: ts.Type): boolean =>
-    !t.isUnionType() && !t.isIntersectionType() && checker.getCallSignatures(t).length > 0 &&
+    (t.flags & NEVER_CALLABLE) === 0 && !t.isUnionType() && !t.isIntersectionType() && checker.getCallSignatures(t).length > 0 &&
     checker.getPropertiesOfType(t).length === 0 && checker.getConstructSignatures(t).length === 0 &&
     checker.getIndexInfosOfType(t).length === 0;
   const recordShapeOf = (t: ts.Type): string | null => {
@@ -591,8 +600,11 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       into.set(dst, Math.min(into.get(dst) ?? Infinity, depth));
     }
   };
-  /** The members that some code assigns, through an interface's type. */
-  let assigned: Set<ts.Symbol> | undefined;
+  /** The members that some code assigns, through an interface's type, and their declarations: `item.when = ...` where `item`
+   * is one of two interfaces, or a member of an intersection, names a symbol made for the pair, which declares what both do. */
+  let assigned: Set<ts.Symbol | ts.Node> | undefined;
+  /** The record shapes some code assigns a member of: two types written out alike in two places are one layout. */
+  const assignedShapes = new Set<string>();
   const isAssigned = (member: ts.Symbol): boolean => {
     if (!assigned) {
       assigned = new Set();
@@ -600,11 +612,15 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         const target = ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind) ? node.left
           : (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) ? node.operand : undefined;
         const symbol = target && ts.isPropertyAccessExpression(target) && target.expression.kind !== ts.SyntaxKind.ThisKeyword ? checker.getSymbolAtLocation(target.name) : undefined;
-        if (symbol) assigned!.add(symbol);
+        if (symbol) { assigned!.add(symbol); for (const declared of symbol.declarations ?? []) assigned!.add(declared); }
+        if (symbol && target && ts.isPropertyAccessExpression(target)) for (const part of present(checker.getTypeAtLocation(target.expression))) {
+          const shape = programClassOf(part) || isUntyped(part) ? null : recordShapeOf(part);
+          if (shape) assignedShapes.add(shape);
+        }
         return undefined;
       });
     }
-    return assigned.has(member);
+    return assigned.has(member) || (member.declarations ?? []).some((declared) => assigned!.has(declared));
   };
   /** `normalize(data.lines)` with `lines: Line[]` and `normalize(points: Point[])`, which writes to each point: the elements
    * are the same records, so Line is a layout of Point, as it is where one record is passed. */
@@ -621,6 +637,48 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       built.add(into);
     }
   };
+  /** A function used where one of another type is expected (`read: () => Mark = readPass`, `passes.forEach(bump)` with
+   * `bump(m: Mark)`): what it answers flows into the expected result, and what it is given into its own parameters, as
+   * one value given for that type does. No expression has the wider type there, and without an arm the adapted function
+   * copied the record: another identity, and writes on either side unseen by the other. */
+  const functionFlow = (src: ts.Type, dst: ts.Type, depth: number): void => {
+    const from = checker.getCallSignatures(src), to = checker.getCallSignatures(dst);
+    if (from.length !== 1 || to.length !== 1) return;
+    slotFlow(checker.getReturnTypeOfSignature(from[0]!), checker.getReturnTypeOfSignature(to[0]!), depth);
+    const given = to[0]!.getParameters();
+    from[0]!.getParameters().forEach((parameter, i) => { if (given[i]) slotFlow(checker.getTypeOfSymbol(given[i]), checker.getTypeOfSymbol(parameter), depth); });
+  };
+  const slotFlow = (src: ts.Type, dst: ts.Type, depth: number): void => {
+    if (src === dst || depth > 4) return;
+    for (const d of present(dst)) for (const s of present(src)) {
+      if (s === d || isUntyped(s) || isUntyped(d)) continue;
+      const ps = promiseOf(s), pd = promiseOf(d);
+      if (ps && pd) { slotFlow(ps, pd, depth + 1); continue; }
+      const se = elementOf(s), de = elementOf(d);
+      if (se && de) { writtenElements(se, de); continue; }
+      if (functionOnly(d)) { if (functionOnly(s)) functionFlow(s, d, depth + 1); continue; }
+      if (programClassOf(d)) continue;
+      const dstShape = recordShapeOf(d), cls = dstShape && programClassOf(s), srcShape = dstShape && !cls ? recordShapeOf(s) : null;
+      if (!dstShape || (!cls && (!srcShape || srcShape === dstShape)) || !checker.isTypeAssignableTo(s, d)) continue;
+      if (cls) addClassArm(dstShape, outerClassOf(cls, d));
+      else recordSources.set(dstShape, (recordSources.get(dstShape) ?? new Set<string>()).add(srcShape!));
+    }
+  };
+  const promiseOf = (t: ts.Type): ts.Type | null => {
+    if (t.getSymbol()?.name !== "Promise") return null;
+    try {
+      return checker.getTypeArguments(t as ts.TypeReference)[0] ?? null;
+    } catch {
+      return null;
+    }
+  };
+  /** Whether a function-valued expression can have a type of its own beside the expected one: a literal without
+   * annotations takes its types from there. */
+  const annotatesItself = (node: ts.Expression): boolean => {
+    let bare: ts.Expression = node;
+    while (ts.isParenthesizedExpression(bare)) bare = bare.expression;
+    return !(ts.isArrowFunction(bare) || ts.isFunctionExpression(bare)) || bare.type !== undefined || bare.parameters.nodes.some((p) => p.type !== undefined);
+  };
   const deepFlowParts = (src: ts.Type, dst: ts.Type, depth: number): void => {
     for (const d of present(dst)) {
       for (const s of present(src)) {
@@ -633,6 +691,10 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
           continue;
         }
         if (se || de) continue;
+        if (functionOnly(d)) {
+          if (functionOnly(s)) functionFlow(s, d, depth + 1);
+          continue;
+        }
         const dstShape = programClassOf(d) ? null : recordShapeOf(d);
         // experimentalTsUntyped: an instance that generic code puts in a list or a field of its generic interface (`renderers.map((r)
         // => new Wrapping(r))` handed on as a `Renderer<Node<T>, unknown>[]`) opens the interface, as one assigned to it does (record).
@@ -662,6 +724,61 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
           const sp = own.get(prop.name) ?? (mayInherit(prop.name) ? checker.getPropertyOfType(s, prop.name) : undefined);
           if (sp) deepFlow(checker.getTypeOfSymbol(sp), checker.getTypeOfSymbol(prop), depth + 1);
         }
+      }
+    }
+  };
+  /** Whether some code adds to, removes from or reorders a list of these elements (`list.push(b)`, `list[0] = b`): the list
+   * a narrower one is given for must then be that list, and its elements the same records (writtenMembers). */
+  let grownLists: Set<string> | null = null;
+  const GROWS = new Set(["push", "unshift", "splice", "pop", "shift", "sort", "reverse", "fill", "copyWithin"]);
+  const isGrown = (elem: ts.Type): boolean => {
+    if (!grownLists) {
+      const grown = (grownLists = new Set<string>());
+      const note = (list: ts.Expression): void => {
+        for (const part of present(checker.getTypeAtLocation(list))) for (const held of present(elementOf(part) ?? part)) {
+          const shape = held === part || programClassOf(held) ? null : recordShapeOf(held);
+          if (shape) grown.add(shape);
+        }
+      };
+      for (const { sf } of parts) ts.walkPreorder(sf, (node) => {
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && GROWS.has(node.expression.name.text)) note(node.expression.expression);
+        else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+          if (ts.isElementAccessExpression(node.left)) note(node.left.expression);
+          else if (ts.isPropertyAccessExpression(node.left) && node.left.name.text === "length") note(node.left.expression);
+        }
+        return undefined;
+      });
+    }
+    return present(elem).some((part) => { const shape = programClassOf(part) ? null : recordShapeOf(part); return shape !== null && grownLists!.has(shape); });
+  };
+  const membersFollowed = new Map<ts.Type, Map<ts.Type, number>>();
+  /** `keep(held)` with `held: { base: { id: string; size: number } }` and `keep(h: Holder)`, where `Holder.base` is a wider
+   * record that some code assigns to: the member is the caller's own record, so its shape is a layout of the wider one, as it
+   * is where the record is passed itself. Without it the holder's conversion copied the member, and a write through what the
+   * callee kept of it never reached the caller's. Lists below a member the same. `src` is the type of a value that exists
+   * already: a literal written in place is built as the type expected of it, with all that is written in it. */
+  const writtenMembers = (src: ts.Type, dst: ts.Type, depth: number, grown = false): void => {
+    if (depth > 4 || src === dst || !grown && (membersFollowed.get(src)?.get(dst) ?? Infinity) <= depth) return;
+    let followedInto = membersFollowed.get(src);
+    if (!followedInto) membersFollowed.set(src, (followedInto = new Map()));
+    followedInto.set(dst, depth);
+    for (const d of present(dst)) for (const s of present(src)) {
+      if (s === d || isUntyped(s) || isUntyped(d)) continue;
+      const se = elementOf(s), de = elementOf(d);
+      if (se && de) { writtenMembers(se, de, depth + 1, isGrown(de)); continue; }
+      if (se || de || functionOnly(d) || programClassOf(s) || programClassOf(d)) continue;
+      const into = recordShapeOf(d), from = recordShapeOf(s);
+      // (`patch(options: Options & Required)`: an intersection can have no shape of its own; its members are looked at all the same.)
+      if (!from || !into && !d.isIntersectionType() || !checker.isTypeAssignableTo(s, d)) continue;
+      if (depth > 0 && into && into !== from && (grown || checker.getPropertiesOfType(d).some(isAssigned) || assignedShapes.has(into))) {
+        recordSources.set(into, (recordSources.get(into) ?? new Set<string>()).add(from));
+        // (As in writtenElements: a record of the wider shape itself can come from elsewhere, and nothing may build one here.)
+        built.add(into);
+      }
+      const own = ownProperties(s);
+      for (const prop of checker.getPropertiesOfType(d)) {
+        const held = prop.name.startsWith("__@") ? undefined : own.get(prop.name);
+        if (held) writtenMembers(checker.getTypeOfSymbol(held), checker.getTypeOfSymbol(prop), depth + 1);
       }
     }
   };
@@ -871,7 +988,34 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       if (process.env.SCRIPTC_DEBUG_ICA) console.error(`ICA-ERASED ${dst ? "taken" : "made"} ${lowerer.classNamer(decl)} ${i} ${checker.typeToString(src).slice(0, 80)} as ${dst ? checker.typeToString(dst).slice(0, 80) : ""} ${node.getSourceFile().fileName.split("/").slice(-2).join("/")}: ${node.getText().slice(0, 60).replace(/\s+/g, " ")}`);
     });
   };
+  const bareOf = (node: ts.Expression): ts.Expression => {
+    let bare = node;
+    while (ts.isAsExpression(bare) || ts.isSatisfiesExpression(bare) || ts.isParenthesizedExpression(bare)) bare = bare.expression;
+    return bare;
+  };
+  /** The expressions whose value `node` answers: the branches of `c ? a : b`, the operands of `a ?? b` and `a || b`, the
+   * right one of `a && b` and `(a, b)`. The checker gives each the type expected of `node`. */
+  const answersOf = (node: ts.Expression): readonly ts.Expression[] => {
+    let at = node;
+    while (ts.isParenthesizedExpression(at)) at = at.expression;
+    if (ts.isConditionalExpression(at)) return [...answersOf(at.whenTrue), ...answersOf(at.whenFalse)];
+    if (ts.isBinaryExpression(at)) {
+      const op = at.operatorToken.kind;
+      if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) return [...answersOf(at.left), ...answersOf(at.right)];
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.CommaToken) return answersOf(at.right);
+    }
+    return [at];
+  };
+  /** The name in `{ options: { hidden: true } }` or `<Row options={...}>`. It is no value: the checker answers the literal's own
+   * type for it and the type expected of the value, which looked like a record of another shape on its way into that type. */
+  const isMemberName = (node: ts.Expression): boolean => {
+    const parent = node.parent as (ts.Node & { name?: ts.Node }) | undefined;
+    return parent !== undefined && (ts.isPropertyAssignment(parent) || ts.isJsxAttribute(parent)) && parent.name === node;
+  };
+  /** SCRIPTC_LITERAL_ARMS=1: literals below another literal or in a branch count as layouts of the type they are built as, as they did. */
+  const literalArms = process.env["SCRIPTC_LITERAL_ARMS"] === "1";
   const record = (node: ts.Expression): void => {
+    if (!literalArms && isMemberName(node)) return;
     ica.records++;
     const ownType = checker.getTypeAtLocation(node);
     const own = present(ownType);
@@ -912,7 +1056,12 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       if (target) outside.push({ type: target, methods: true, node });
     }
     const sources: Array<{ type: ts.Type; cls: ObjectType | null; shape: string | null }> = [];
-    for (const part of own.flatMap((t) => present(constraintOf(t) ?? t))) {
+    // `f(c ? { hidden: true } : { hidden: true, into })`: each literal is built as the shape it flows into, on its own
+    // visit, as one that stands there alone is. The type of the whole names their own shapes, which nothing here has: as
+    // arms they made every read of the type choose between layouts (an interface runtime's attributes, one such call in it).
+    const answers = literalArms || ts.isObjectLiteralExpression(bareOf(node)) ? [] : answersOf(node), others = answers.filter((e) => !ts.isObjectLiteralExpression(bareOf(e)));
+    const given = others.length === answers.length || castThroughTopTarget(node) ? own : others.flatMap((e) => present(checker.getTypeAtLocation(e)));
+    for (const part of given.flatMap((t) => present(constraintOf(t) ?? t))) {
       const cls = programClassOf(part);
       const shape = cls ? null : recordShapeOf(part);
       if (cls || shape) sources.push({ type: part, cls, shape });
@@ -942,14 +1091,18 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     {
       const nestedTarget = checker.getContextualType(node);
       flowNode = node;
-      if (nestedTarget) deepFlow(ownType, nestedTarget, 0);
+      if (nestedTarget && annotatesItself(node)) deepFlow(ownType, nestedTarget, 0);
+      if (nestedTarget) for (const answer of isMemberName(node) ? [] : answersOf(node)) {
+        const bare = bareOf(answer);
+        if (!ts.isObjectLiteralExpression(bare) && !ts.isArrayLiteralExpression(bare)) writtenMembers(checker.getTypeAtLocation(answer), nestedTarget, 0);
+      }
     }
     // A list of class instances asserted to a list of a structural type (`(nodes as readonly (View | undefined)[] |
     // undefined) ?? []`): the assertion keeps the list and its elements, so each class is an arm of the element type, as
     // a direct flow of one instance makes it. The nested flows above take plain classes from direct flows only, and
     // without an arm the asserted list's elements had no representation: its checked re-tag threw on a present list.
-    // WasmGC emitter only (the fork's checked re-tag, narrowing.ts).
-    if (wasmGcEmitterTarget()) {
+    // WasmGC and page programs only (the fork's checked re-tag, narrowing.ts).
+    if (wasmGcLaneTarget()) {
       let operand: ts.Expression = node, at: ts.Node | undefined = node.parent;
       while (at && ts.isParenthesizedExpression(at)) { operand = at; at = at.parent; }
       if (at && (ts.isAsExpression(at) || ts.isTypeAssertion(at)) && at.expression === operand && elementOfList(ownType))
@@ -964,9 +1117,7 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
     if (!target) return;
     // An object literal (or one asserted to its type) is built as the shape
     // it flows into; it is a record of that shape, never an arm of it.
-    let bare: ts.Expression = node;
-    while (ts.isAsExpression(bare) || ts.isSatisfiesExpression(bare) || ts.isParenthesizedExpression(bare)) bare = bare.expression;
-    const literal = ts.isObjectLiteralExpression(bare);
+    const literal = ts.isObjectLiteralExpression(bareOf(node));
     for (const dst of present(target)) {
       if (programClassOf(dst)) {
         if (tsUntyped()) for (const src of sources) if (src.cls) noteOpenInstance(src.type, dst, node);
@@ -1029,9 +1180,10 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
   // The visit asks the checker for the type of every expression below: one batched request per chunk instead of one IPC
   // round trip per node (the per-node path was ~10 s of the scan on a large program).
   {
-    const expressions: ts.Node[] = [];
+    const expressions: ts.Node[] = [], declarations: ts.Node[] = [];
     const collectExpressions = (node: ts.Node): void => {
       if (ts.isTypeNode(node)) return;
+      if (ts.isFunctionLike(node)) declarations.push(node);
       if (ts.isExpression(node) && !ts.isParenthesizedExpression(node)) expressions.push(node);
       ts.forEachChild(node, collectExpressions);
     };
@@ -1051,6 +1203,8 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
       if (contextual) seenTypes.push(contextual);
     }
     checker.prefetchShapeQueries(seenTypes.flatMap((t) => (t.flags & ts.TypeFlags.Union) ? present(t) : [t]));
+    // Collecting the program's signatures asks these next, and lowering its function expressions later.
+    checker.prefetchDeclaredSignatures(declarations);
   }
   ica.phases["prefetch"] = Math.round(performance.now() - icaStart);
   const visitStart = performance.now();
@@ -1340,8 +1494,15 @@ export function scanInterfaceArms(lowerer: Lowerer, parts: readonly FileParts[])
         try {
           const ownType = checker.getTypeOfSymbol(own), dstType = checker.getTypeOfSymbol(prop);
           const ownReturn = returnOf(ownType), dstReturn = returnOf(dstType);
-          if (ownReturn && dstReturn) memberFlow(ownReturn, dstReturn, 0);
-          else if (!ownReturn && !dstReturn) memberFlow(ownType, dstType, 0);
+          if (ownReturn && dstReturn) {
+            memberFlow(ownReturn, dstReturn, 0);
+            // `sync(inputs: readonly Input[])` of an interface, with a class whose own `sync` takes a list of a wider record and
+            // writes to it: what callers give the interface's method is what the class's gets, and no expression shows both types.
+            const given = checker.getCallSignatures(dstType)[0]!.getParameters();
+            checker.getCallSignatures(ownType)[0]!.getParameters().forEach((parameter, i) => {
+              if (given[i]) writtenMembers(checker.getTypeOfSymbol(given[i]), checker.getTypeOfSymbol(parameter), 1);
+            });
+          } else if (!ownReturn && !dstReturn) memberFlow(ownType, dstType, 0);
         } catch {
           // a member type the checker API cannot answer for is no flow
         }

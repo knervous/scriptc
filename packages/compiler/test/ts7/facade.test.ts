@@ -349,15 +349,15 @@ void top;
   const { proxy, counts, calls } = countingChecker(w.p7.project.checker);
   const facade = new CheckerFacade(proxy);
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const functions = sf.statements.filter(ad.isFunctionDeclaration);
-  const cls = sf.statements.find(ad.isClassDeclaration)!;
+  const functions = sf.statements.nodes.filter(ad.isFunctionDeclaration);
+  const cls = sf.statements.nodes.find(ad.isClassDeclaration)!;
   const withClass = functions[2]!;
-  const nested = withClass.body!.statements.find(ad.isClassDeclaration)!;
+  const nested = withClass.body!.statements.nodes.find(ad.isClassDeclaration)!;
   const reachedBody = functions[0]!.body!;
   const deadBody = functions[1]!.body!;
-  const nestedMethodBody = nested.members.find(ad.isMethodDeclaration)!.body!;
-  const defaultValue = functions[0]!.parameters[0]!.initializer!;
-  const fieldValue = cls.members.find(ad.isPropertyDeclaration)!.initializer!;
+  const nestedMethodBody = nested.members.nodes.find(ad.isMethodDeclaration)!.body!;
+  const defaultValue = functions[0]!.parameters.nodes[0]!.initializer!;
+  const fieldValue = cls.members.nodes.find(ad.isPropertyDeclaration)!.initializer!;
   const inside = (node: Node, root: Node): boolean =>
     node.getStart() >= root.getStart() && node.end <= root.end;
 
@@ -406,7 +406,7 @@ export function dead(input: number): number {
   const { proxy, counts, calls } = countingChecker(w.p7.project.checker);
   const facade = new CheckerFacade(proxy);
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const body = sf.statements.find(ad.isFunctionDeclaration)!.body!;
+  const body = sf.statements.nodes.find(ad.isFunctionDeclaration)!.body!;
   const identifiers: Node[] = [];
   ad.walkPreorder(body, (node) => {
     if (ad.isIdentifier(node)) identifiers.push(node);
@@ -437,7 +437,7 @@ ${locals}
   const { proxy, counts, calls } = countingChecker(w.p7.project.checker);
   const facade = new CheckerFacade(proxy);
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const body = sf.statements.find(ad.isFunctionDeclaration)!.body!;
+  const body = sf.statements.nodes.find(ad.isFunctionDeclaration)!.body!;
   const identifiers: Node[] = [];
   ad.walkPreorder(body, (node) => {
     if (ad.isIdentifier(node)) identifiers.push(node);
@@ -483,8 +483,8 @@ console.log("ok");
   const facade = new CheckerFacade(proxy, { project: w.p7.project.checker.project });
   (w.p7 as unknown as { checkerFacade: CheckerFacade | null }).checkerFacade = facade;
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const cls = sf.statements.find(ad.isClassDeclaration)!;
-  const ctor = cls.members.find(ad.isConstructorDeclaration)!;
+  const cls = sf.statements.nodes.find(ad.isClassDeclaration)!;
+  const ctor = cls.members.nodes.find(ad.isConstructorDeclaration)!;
   const insideCtor = (node: Node): boolean =>
     node.getStart() >= ctor.getStart() && node.end <= ctor.end;
 
@@ -513,9 +513,9 @@ test("signature collection batches exact types of deferred function defaults", (
   const facade = new CheckerFacade(proxy, { project: w.p7.project.checker.project });
   (w.p7 as unknown as { checkerFacade: CheckerFacade | null }).checkerFacade = facade;
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const initializers = sf.statements
+  const initializers = sf.statements.nodes
     .filter(ad.isFunctionDeclaration)
-    .map((decl) => decl.parameters[0]!.initializer!);
+    .map((decl) => decl.parameters.nodes[0]!.initializer!);
 
   lowerToIr(w.p7, sf, [sf]);
 
@@ -542,10 +542,10 @@ test("class-shape collection batches deferred method default types", () => {
   const facade = new CheckerFacade(proxy, { project: w.p7.project.checker.project });
   (w.p7 as unknown as { checkerFacade: CheckerFacade | null }).checkerFacade = facade;
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const cls = sf.statements.find(ad.isClassDeclaration)!;
-  const initializers = cls.members
+  const cls = sf.statements.nodes.find(ad.isClassDeclaration)!;
+  const initializers = cls.members.nodes
     .filter(ad.isMethodDeclaration)
-    .map((member) => member.parameters[0]!.initializer!);
+    .map((member) => member.parameters.nodes[0]!.initializer!);
 
   lowerToIr(w.p7, sf, [sf]);
 
@@ -573,7 +573,7 @@ console.log(pick(42));
   const facade = new CheckerFacade(proxy, { project: w.p7.project.checker.project });
   (w.p7 as unknown as { checkerFacade: CheckerFacade | null }).checkerFacade = facade;
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const fn = sf.statements.find(ad.isFunctionDeclaration)!;
+  const fn = sf.statements.nodes.find(ad.isFunctionDeclaration)!;
   const insideBody = (node: Node): boolean =>
     node.getStart() >= fn.body!.getStart() && node.end <= fn.body!.end;
 
@@ -616,7 +616,7 @@ console.log(reached(1));
   // lowering and this assertion observe the same memo/batch traffic.
   (w.p7 as unknown as { checkerFacade: CheckerFacade | null }).checkerFacade = facade;
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const deadBody = sf.statements
+  const deadBody = sf.statements.nodes
     .filter(ad.isFunctionDeclaration)
     .find((decl) => decl.name?.text === "dead")!.body!;
   const insideDeadBody = (node: Node): boolean =>
@@ -660,7 +660,7 @@ export function f(input: number): number {
   }, host);
   worlds.push(w);
   const sf = w.p7.getSourceFile(w.files[0]!)!;
-  const body = sf.statements.find(ad.isFunctionDeclaration)!.body!;
+  const body = sf.statements.nodes.find(ad.isFunctionDeclaration)!.body!;
   const identifiers: Node[] = [];
   ad.walkPreorder(body, (node) => {
     if (ad.isIdentifier(node)) identifiers.push(node);

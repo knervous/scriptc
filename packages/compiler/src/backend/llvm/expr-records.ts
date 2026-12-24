@@ -171,7 +171,7 @@ function directRegexOperandMethod(method: string): boolean {
     case "exec":
     case "execGroups":
     case "execSpans":
-    case "matchGroups":
+    case "matchSpans":
     case "match":
     case "search":
     case "matchAll":
@@ -358,7 +358,8 @@ function emitRegexOperation(
     case "match":
     case "exec":
     case "execGroups":
-    case "execSpans": {
+    case "execSpans":
+    case "matchSpans": {
       // +1 string[] or NULL from the runtime; the `string[] | null`
       // union wraps type-directedly, the envGet convention.
       if (e.type.kind !== "union")
@@ -376,11 +377,12 @@ function emitRegexOperation(
         B.line(
           `${raw} = call ptr @scr_regex_exec_groups(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name})`,
         );
-      } else if (e.method === "execSpans") {
+      } else if (e.method === "execSpans" || e.method === "matchSpans") {
         // args[1] selects the read captures, args[2] the lazily read ones.
-        host.declare(`declare ptr @scr_regex_exec_spans(ptr, ptr, double, double)`);
+        const spans = e.method === "execSpans" ? "scr_regex_exec_spans" : "scr_regex_match_groups";
+        host.declare(`declare ptr @${spans}(ptr, ptr, double, double)`);
         B.line(
-          `${raw} = call ptr @scr_regex_exec_spans(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name}, double ${args[2]!.name})`,
+          `${raw} = call ptr @${spans}(ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1]!.name}, double ${args[2]!.name})`,
         );
       } else {
         const symbol = e.method === "exec" ? "scr_regex_exec" : "scr_regex_match";

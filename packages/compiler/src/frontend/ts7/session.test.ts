@@ -171,6 +171,39 @@ for (const server of ts7TestServers())
   });
 
 for (const server of ts7TestServers())
+  test(`a change of lib keeps the syntax trees, a change of target does not (${server.name})`, () => {
+    const dir = mkdtempSync(join(tempRoot, "scriptc-session-lib-"));
+    const project = protocolPath(join(dir, "a.json")), file = protocolPath(join(dir, "main.ts"));
+    let options: Record<string, unknown> = { strict: true, target: "esnext", types: [], lib: ["esnext"] };
+    const readFile = (path: string) => path === project ? JSON.stringify({ compilerOptions: options, files: [file] }) : path === file ? "export const value = 1;" : undefined;
+    const session = connect(server, dir, { ...fallback, readFile, fileExists: (path) => path === project || path === file ? true : undefined }, true);
+    const update = (changed: Record<string, unknown>) => {
+      options = { ...options, ...changed };
+      return session.updateSnapshot({ fileChanges: { changed: [project] } }).getProject(project)!.program;
+    };
+    try {
+      const first = session.updateSnapshot({ openProjects: [project] }).getProject(project)!.program;
+      const tree = first.getSourceFile(file)!, key = tree.file.wire.parseOptionsKey;
+      const fetched = session.getTimingInfo().totals.sourceFilesFetched;
+      const more = update({ lib: ["esnext", "dom"] });
+      expect(more.getSourceFileNames().some((name) => /lib\.dom\.d\.ts$/.test(name))).toBe(true);
+      expect(more.getSourceFile(file)).toBe(tree);
+      expect(session.getTimingInfo().totals.sourceFilesFetched).toBe(fetched);
+      // The server parses the file as before: a tree it is asked for afresh has the same options.
+      session.cache.clear();
+      const again = update({ lib: ["esnext"] }).getSourceFile(file)!;
+      expect(again).not.toBe(tree);
+      expect(again.file.wire.parseOptionsKey).toBe(key);
+      expect(session.getTimingInfo().totals.sourceFilesFetched).toBe(fetched + 1);
+      update({ target: "es2020" }).getSourceFile(file);
+      expect(session.getTimingInfo().totals.sourceFilesFetched).toBe(fetched + 2);
+    } finally {
+      session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+for (const server of ts7TestServers())
   test(`virtual updates share active ASTs and refetch after releasing their baseline (${server.name})`, () => {
     const dir = mkdtempSync(join(tempRoot, "scriptc-session-updates-"));
     const a = protocolPath(join(dir, "a.json")),

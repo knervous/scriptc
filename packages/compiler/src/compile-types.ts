@@ -168,8 +168,8 @@ export interface CompileBaseOptions {
    * build to guard typed paths on. */
   profile?: string;
   /** Number shadows for untyped locals and number sinks for untyped element writes (browser native WasmGC): "compact"
-   * (a tree over local leaves tests them once) or "full" (every node tests its operands). Off by default; also on with
-   * SCRIPTC_JS_SPECULATIVE_TYPES=1 (compact, or SCRIPTC_WASMGC_NUM_SHADOWS=full), off with SCRIPTC_WASMGC_NO_NUM_SHADOWS=1. */
+   * (a tree over local leaves tests them once, the default there; SCRIPTC_WASMGC_NUM_SHADOWS=full for the other) or
+   * "full" (every node tests its operands). Off with SCRIPTC_WASMGC_NO_NUM_SHADOWS=1. */
   experimentalNumberShadows?: "compact" | "full";
   /** EXPERIMENT (browser native WasmGC, without a site profile; or SCRIPTC_JS_STATIC_PLAIN_SITES=1): plain-object property
    * sites whose receiver the program shows comes from exactly one object literal test that literal's layout first
@@ -467,6 +467,24 @@ export interface CompileBaseOptions {
    * is a number and every index it reaches is in range; otherwise the loop runs as written
    * (backend/wgsl/loop-twins.ts). */
   experimentalTypedLoopTwins?: boolean;
+  /** WasmGC modules: leave the functions a recorded run did not reach out of the module a page loads first
+   * (backend/wasmgc/split.ts). "record" builds the module that records: run the page, then keep recordedFunctions' answer
+   * for it as JSON. A path (relative to the entry's directory) names that recording: the build writes the first module to
+   * `outPath` and the rest to `<stem>.cold.<hash>.wasm`, which loadWasmGc finds beside it and loads after the program
+   * starts, or at once when the program calls into it earlier. Several paths, separated by commas, are recordings in the
+   * order a visit gets to them: what each later one adds is a file of its own, loaded in that order, before the rest. What
+   * is larger than 8 MB, which Chrome would refuse to load at once, goes into several files. A recording from another
+   * version of the program still gives a correct build, only a less useful split. `<out>.split.json` says what went
+   * where, or why the module stayed whole. Off by default. */
+  experimentalColdSplit?: string;
+  /** With experimentalColdSplit and recordings: before anything is written, prove that the first module and its parts are the
+   * module they were made from (backend/wasmgc/split-proof.ts), or fail the build with SC3030 and the reason. A module the
+   * split leaves whole needs no proof. `<out>.split.json` says what was proven. Off by default. */
+  experimentalSplitProof?: boolean;
+  /** Browser native dyn: `{ ...o }` and `f(...xs)` in untyped code copy a compiled object's properties or a compiled
+   * array's items inside the module; a page value, an object with an accessor, one the page has seen and any other
+   * iterable still go through the page, as every spread does with `false`. On by default, but for native hosts. */
+  experimentalNativeSpread?: boolean;
   /** Browser native dyn: a page ArrayBuffer (a WebGPU mapped range, a fetch body) stays the page's own value when
    * it enters untyped code, instead of being copied into compiled memory at the crossing. It is copied in, once
    * per page buffer, only where compiled code builds a view over it (`new Float32Array(buf)`, `new DataView(buf)`,

@@ -12,11 +12,16 @@ let installedDeclarationRoot: string | null = null;
  * Lowering asks for them once per mapped type (isFallbackDtsPath), and each
  * answer without an installed root costs a package resolution. */
 const declarationPaths = new Map<string, string>();
+/** compilerOwnedFileRoots' answer for the current root. Every file the
+ * checker's host serves asks for it (compilerOwnedFileName), and the shim
+ * root without an installed one costs a package resolution too. */
+let ownedFileRoots: readonly { from: string; to: string }[] | undefined;
 
 /** A native distribution supplies its relocatable declaration directory. */
 export function setDeclarationRoot(root: string): void {
   installedDeclarationRoot = root;
   declarationPaths.clear();
+  ownedFileRoots = undefined;
 }
 
 function declarationPath(name: string): string {
@@ -56,7 +61,7 @@ export function packageShimRoot(): string {
  * (compilerOwnedFileName). IR artifacts spell source locations in them this
  * way (serializeModuleParts). */
 export function compilerOwnedFileRoots(): readonly { from: string; to: string }[] {
-  return [{ from: tsgoPath(packageShimRoot()) + "/", to: "scriptc:shims/" }];
+  return (ownedFileRoots ??= [{ from: tsgoPath(packageShimRoot()) + "/", to: "scriptc:shims/" }]);
 }
 
 /** The name of a file scriptc itself ships (a package shim or one of the

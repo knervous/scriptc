@@ -1,0 +1,17 @@
+{
+  "schema": "wgc-cap/1",
+  "key": "wgc-cap/1;eh=exnref;views=resizable;relaxed=0;threads=off",
+  "mode": {
+    "eh": "exnref",
+    "views": "resizable",
+    "relaxedSimd": false,
+    "threads": "off"
+  },
+  "variant": "preferred",
+  "requires": [
+    "wasm-gc",
+    "exnref",
+    "js-string-builtins",
+    "imported-string-constants"
+  ]
+}

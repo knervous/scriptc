@@ -81,7 +81,7 @@ import {
   plainAssignmentTarget,
 } from "./asserted-receiver.js";
 import { DELETE_NULLISH_RECEIVER } from "./erased-delete.js";
-import { wasmGcEmitterTarget,
+import { wasmGcEmitterTarget, wasmGcLaneTarget,
   nativeDyn,
   checkedJsdocEnabled,
   tsUntyped,
@@ -2791,9 +2791,9 @@ export function lowerAsExpression(
   } finally {
     if (assertedOperand) lowerer.coercions.assertedOperand--;
   }
-  // WasmGC emitter: what the operand holds, for a binding's write through the
+  // WasmGC and page programs: what the operand holds, for a binding's write through the
   // assertion (divergences.ts assertionBindingKeepsValue).
-  if (wasmGcEmitterTarget()) noteAssertionOperandType(expr, inner.type);
+  if (wasmGcLaneTarget()) noteAssertionOperandType(expr, inner.type);
   // `(payload as { source: string }).source = source` over an untyped value: the member is read from, or written to, the
   // object itself. Checking the whole value as the record would also cost more than the one member.
   // The same for `(err as Error).message`, where a worker's error event or a plain object may stand for the error.

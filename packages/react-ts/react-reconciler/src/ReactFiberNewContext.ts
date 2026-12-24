@@ -43,8 +43,8 @@ export function pushProvider<T>(providerFiber: Fiber, context: ReactContext<T>, 
         ;
     }
 }
-export function popProvider(context: ReactContext<any>, providerFiber: Fiber): void {
-    const currentValue = valueCursor.current;
+export function popProvider<T>(context: ReactContext<T>, providerFiber: Fiber): void {
+    const currentValue = valueCursor.current as T;
     if (isPrimaryRenderer) {
         context._currentValue = currentValue;
         ;

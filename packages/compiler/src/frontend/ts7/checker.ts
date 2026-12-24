@@ -56,8 +56,9 @@ import {
   isTypeNode,
   walkPreorder,
 } from "./ast.js";
-import { ObjectFlags, SignatureKind, SyntaxKind, TypeFlags, type SymbolFlags } from "./enums.js";
+import { ObjectFlags, SignatureKind, SymbolFlags, SyntaxKind, TypeFlags } from "./enums.js";
 import { getSourceFileOfNode } from "./node-functions.js";
+import { hasNoContextualType } from "./contextual-position.js";
 
 /** Array-overload chunk size: large enough that per-request overhead
  * vanishes, small enough to keep any single JSON-RPC payload modest. */
@@ -472,13 +473,28 @@ export class CheckerFacade {
   prefetchContextualTypes(nodes: readonly Node[]): void {
     if (!NODE_BATCH_QUERIES) return;
     this.ensureActive();
-    const missing = [...new Set(nodes)].filter((node) => !this.cache.contextualType.has(node));
+    const memo = this.cache.contextualType;
+    const missing = [...new Set(nodes)].filter((node) => {
+      if (memo.has(node)) return false;
+      if (!hasNoContextualType(node)) return true;
+      memo.set(node, ABSENT);
+      return false;
+    });
     this.batchNodes(
       "getContextualTypes",
       missing,
       (chunk) => this.raw.getContextualTypes(chunk),
-      (node, type) => this.cache.contextualType.set(node, type ?? ABSENT),
+      (node, type) => memo.set(node, type ?? ABSENT),
     );
+    // tsgo has no batch method: the same queries one by one, pipelined. A refused one stays out of the memo here too.
+    if (!this.unknownBatchMethods.has("getContextualTypes")) return;
+    if (process.env["SCRIPTC_TS7_NO_PIPELINE"] === "1") return;
+    const answers = this.raw.project.requestPipelined(
+      missing.map((node) => ({ method: "getContextualType", query: { location: node.id }, kind: "type" as const })),
+    );
+    answers.forEach((answer, i) => {
+      if (!(answer instanceof Error)) memo.set(missing[i]!, (answer as Type | undefined) ?? ABSENT);
+    });
   }
 
   /** Batches the resolved signature of each call (getResolvedSignature). */
@@ -863,6 +879,18 @@ export class CheckerFacade {
     return aliased;
   }
 
+  /** Asks getAliasedSymbol of every alias among `symbols` in one pipelined exchange. A refused one is left for the direct
+   * query to meet. SCRIPTC_TS7_NO_PIPELINE=1 turns it off (A/B). */
+  prefetchAliasedSymbols(symbols: readonly (Ts7Symbol | undefined)[]): void {
+    this.ensureActive();
+    if (process.env["SCRIPTC_TS7_NO_PIPELINE"] === "1") return;
+    const memo = this.cache.aliasedSymbol;
+    const missing = [...new Set(symbols)].filter((symbol): symbol is Ts7Symbol => symbol !== undefined && (symbol.flags & SymbolFlags.Alias) !== 0 && !memo.has(symbol));
+    if (missing.length === 0) return;
+    const answers = this.raw.project.requestPipelined(missing.map((symbol) => ({ method: "getAliasedSymbol", query: { symbol: symbol.id }, kind: "symbol" as const })));
+    answers.forEach((answer, i) => { if (answer !== undefined && !(answer instanceof Error)) memo.set(missing[i]!, answer as Ts7Symbol); });
+  }
+
   /** The symbol one declaration further along an alias chain (the export
    * an import names, the binding a local export passes on), or undefined
    * where the chain ends. getAliasedSymbol answers the chain's end. */
@@ -901,7 +929,7 @@ export class CheckerFacade {
     this.ensureActive();
     const cached = this.cache.contextualType.get(node);
     if (cached !== undefined) return cached === ABSENT ? undefined : cached;
-    const type = this.raw.getContextualType(node as never);
+    const type = hasNoContextualType(node) ? undefined : this.raw.getContextualType(node as never);
     this.cache.contextualType.set(node, type ?? ABSENT);
     return type;
   }
@@ -1068,7 +1096,7 @@ export class CheckerFacade {
   }
 
   /**
-   * The per-type queries the type mapper asks of an object type (properties, call and construct signatures, index
+   * The per-type queries the type mapper asks of an object type (its symbol, properties, call and construct signatures, index
    * infos, array-likeness, and for a reference arrayness and tupleness), for every type given whose answers are not
    * memoized yet, in one pipelined exchange: the memo then answers the mapper's own queries. Each answer is the one the
    * direct query gives (the same request, read the same way); a refused or malformed reply is left unmemoized, so the
@@ -1077,13 +1105,15 @@ export class CheckerFacade {
   prefetchShapeQueries(types: readonly Type[]): void {
     this.ensureActive();
     if (process.env["SCRIPTC_TS7_NO_PIPELINE"] === "1") return;
-    const requests: { method: string; query: { type: number; kind?: number }; kind: "symbols" | "signatures" | "json"; store: (answer: unknown) => void }[] = [];
+    const requests: { method: string; query: { type: number; kind?: number } | { objectId: number }; kind: "symbol" | "symbols" | "signatures" | "json"; store: (answer: unknown) => void }[] = [];
     const seen = new Set<Type>();
     const allPresent = <T>(answer: unknown): answer is T[] => Array.isArray(answer) && answer.every((item) => item !== undefined);
     for (const type of types) {
       if (seen.has(type) || !(type.flags & TypeFlags.Object)) continue;
       seen.add(type);
       const cache = this.cache;
+      // (The project keeps the symbol as it reads it.)
+      if (type.symbolToFetch()) requests.push({ method: "getSymbolOfType", query: { objectId: type.id }, kind: "symbol", store: () => {} });
       if (!cache.propertiesOfType.has(type)) requests.push({ method: "getPropertiesOfType", query: { type: type.id }, kind: "symbols",
         store: (a) => { if (allPresent<Ts7Symbol>(a)) cache.propertiesOfType.set(type, a); } });
       if (!cache.callSigsOf.has(type)) requests.push({ method: "getSignaturesOfType", query: { type: type.id, kind: SignatureKind.Call }, kind: "signatures",
@@ -1105,6 +1135,44 @@ export class CheckerFacade {
     if (requests.length === 0) return;
     const answers = this.raw.project.requestPipelined(requests);
     answers.forEach((answer, i) => { if (!(answer instanceof Error)) requests[i]!.store(answer); });
+  }
+
+  /**
+   * The signature of each declaration, its result type and its parameters, in two pipelined exchanges: collecting a
+   * program's functions and classes asks for them one at a time. Only what the direct queries read is filled, with their
+   * answers; a refused or malformed reply is left for the direct query to meet. SCRIPTC_TS7_NO_PIPELINE=1 turns it off (A/B).
+   */
+  prefetchDeclaredSignatures(declarations: readonly Node[]): void {
+    this.ensureActive();
+    if (process.env["SCRIPTC_TS7_NO_PIPELINE"] === "1") return;
+    const cache = this.cache;
+    interface Query { method: string; query: Record<string, unknown>; kind: "symbols" | "signature" | "type"; store: (answer: unknown) => void }
+    const send = (queries: readonly Query[]): void => {
+      if (queries.length === 0) return;
+      this.raw.project.requestPipelined(queries as never).forEach((answer, i) => {
+        if (!(answer instanceof Error)) queries[i]!.store(answer);
+      });
+    };
+    send(declarations.filter((node) => !cache.signatureFromDeclaration.has(node)).map((node) => ({
+      method: "getSignatureFromDeclaration", query: { location: node.id }, kind: "signature" as const,
+      store: (answer: unknown) => { cache.signatureFromDeclaration.set(node, answer as Signature | undefined); },
+    })));
+    send(declarations.flatMap((node) => {
+      const signature = cache.signatureFromDeclaration.get(node), queries: Query[] = [];
+      if (signature === undefined) return queries;
+      if (!cache.returnTypeOf.has(signature))
+        queries.push({ method: "getReturnTypeOfSignature", query: { signature: signature.id }, kind: "type",
+          store: (answer) => { cache.returnTypeOf.set(signature, (answer as Type | undefined) ?? ABSENT); } });
+      // (The project keeps the parameters' symbols as it reads them.)
+      if (signature.parametersToFetch())
+        queries.push({ method: "getParametersOfSignature", query: { objectId: signature.id }, kind: "symbols", store: () => {} });
+      return queries;
+    }));
+  }
+
+  /** prefetchShapeQueries for the one type the mapper is about to ask for its properties: the questions that follow come with them. */
+  prefetchShapeOf(type: Type): void {
+    if ((type.flags & TypeFlags.Object) !== 0 && !this.cache.propertiesOfType.has(type)) this.prefetchShapeQueries([type]);
   }
 
   getIndexInfosOfType(type: Type): readonly IndexInfo[] {

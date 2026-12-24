@@ -30,7 +30,11 @@ test("targets parse and compare by version", () => {
   expect(errors).toEqual([]);
   expect(targetsLacking("exnref", targets).map(t => t.engine)).toEqual(["node"]);
   expect(targetsLacking("resizable-memory-buffer", targets).map(t => t.engine)).toEqual(["chrome", "node"]);
-  expect(targetsLacking("relaxed-simd", parseTargets("safari>=99").targets)).toHaveLength(1);
+  // Safari 27.3 (2026-12-14) and Node 24.20 were the last to get these.
+  expect(targetsLacking("relaxed-simd", parseTargets("safari>=27").targets)).toHaveLength(1);
+  expect(targetsLacking("relaxed-simd", parseTargets("safari>=27.3,firefox>=146").targets)).toHaveLength(0);
+  expect(targetsLacking("jspi", parseTargets("node>=24.19").targets)).toHaveLength(1);
+  expect(targetsLacking("jspi", parseTargets("node>=24.20").targets)).toHaveLength(0);
   expect(parseTargets("ie>=11").errors).toHaveLength(1);
 });
 

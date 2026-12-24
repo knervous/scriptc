@@ -4671,7 +4671,10 @@ export function islandFuncValueFence(
     let unsharedOnly = false;
     for (const part of declared.isUnionType() ? ts.constituentTypes(declared) : [declared]) {
       const symbol = part.getSymbol();
-      if (!symbol || !VIEW_TYPE_NAMES.has(symbol.name) || !lowerer.isStdlibSymbol(symbol)) continue;
+      if (!symbol || !lowerer.isStdlibSymbol(symbol)) continue;
+      // `BufferSource | SharedArrayBuffer`, as @webgpu/types writes [AllowShared]: a buffer that is shared, so views of one too.
+      if (symbol.name === "SharedArrayBuffer") return false;
+      if (!VIEW_TYPE_NAMES.has(symbol.name)) continue;
       const buffer = checker.getTypeArguments(part as ts.TypeReference)[0];
       // A view over a SharedArrayBuffer (or any buffer) is admitted: no copy.
       if (!buffer || buffer.isUnionType() || buffer.getSymbol()?.name !== "ArrayBuffer") return false;

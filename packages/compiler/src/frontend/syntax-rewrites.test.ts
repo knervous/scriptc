@@ -5,7 +5,7 @@ import { rewriteStaticBlockFields } from "./static-block-fields.js";
 import { rewriteComputedErrorBases } from "./computed-error-base.js";
 import { rewriteAsyncMethodBodies } from "./async-method-bodies.js";
 import { rewriteDecoratedMembers } from "./decorated-members.js";
-import { rewriteLegacyDecorators } from "./legacy-decorators.js";
+import { mayDecorateParameter, rewriteLegacyDecorators } from "./legacy-decorators.js";
 import { parseSourceFile } from "./ts7/source-parser-node.js";
 
 test("constructor parameter decorators become calls after the class, last parameter first", () => {
@@ -17,6 +17,20 @@ test("a class expression runs them in a static block, and member decorators stay
     .toBe("const c = class { constructor(   a: A) {}  static { A(this, undefined, 0); } };");
   expect(rewriteLegacyDecorators("/v/a.ts", "class P { @memo get x() { return 1; } }", parseSourceFile)).toBeNull();
 });
+test("only a text whose `@` may decorate a constructor's parameter is parsed for one", () => {
+  const cls = (parameter: string): string => `class P { constructor(${parameter}) {} }`;
+  for (const text of [
+    cls("@A a: A"), cls("a: A, @B() b: B"), cls("@A @B b: B"), cls("private @A a: A"), cls("/* c */ @A a: A"),
+    cls("// a note\n  @A a: A"), cls("// 'quoted'\n@A a: A"), cls("// starred *\n  @A a: A"), `import a from "@x/a";\n/** @see a */\n${cls("@A a: A")}`,
+    'class P { "constructor"(@A a: A) {} }', "class P { \\u0063onstructor(@A a: A) {} }",
+  ]) expect(mayDecorateParameter(text), text).toBe(true);
+  for (const text of [
+    "@memo class P {}", 'import a from "@x/a";', `import a from "@x/a";\n${cls("a: A")}`, `${cls("a: A")}\n/** @returns one */ f();`,
+    `${cls("a: A")}\n/**\n * @param a first\n   @internal */`.replace("   @internal", " * @internal"), `${cls("a: A")}\n// @ts-expect-error\nf();`,
+    `${cls("a: A")}\nconst m = import('@x/b');`,
+  ]) expect(mayDecorateParameter(text), text).toBe(false);
+});
+
 test("an import used only in types becomes a type import, and one used as a value or a base stays", () => {
   const src = 'import { T } from "./t.js";\nimport { Base } from "./b.js";\nimport { f } from "./f.js";\nclass C extends Base<T> implements T { x: T = f(); }';
   expect(rewriteTypeOnlyImports("/v/a.ts", src, parseSourceFile)).toBe(src.replace("import { T }", "import type { T }"));

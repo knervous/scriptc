@@ -1,9 +1,10 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../../ts7/adapter.js";
 import type { Lowerer } from "../lowerer.js";
 import { identifiersNamed } from "../identifier-uses.js";
 import { isMatchSliceType } from "../expressions/property-access.js";
 
-/** Passed to `execGroups`/`matchGroups` instead of a capture bit mask of 0:
+/** Passed to `execGroups`/`matchSpans` instead of a capture bit mask of 0:
  * no element of the result can be observed (only its nullness, truthiness
  * or `.index`), so the runtime may return an empty array carrying just the
  * index. Capture bits stay below 2^53. */

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { emitLlvmModule } from "../src/backend/llvm/emitter.js";
 import { BOOL, F64, VOID, bytesOf, type IrBytesElem, type IrExpr, type IrLocal, type IrModule, type IrStmt } from "../src/ir/ir.js";
 import { validateModule } from "../src/ir/validate.js";
+import { IR_VERSION } from "../src/ir/serialize.js";
 
 const loc = { file: "bytes-hot-loop.ts", start: 0, end: 0 };
 const elems: IrBytesElem[] = ["u8", "u32", "i32", "f32"];
@@ -65,7 +66,7 @@ function fixture(): IrModule {
   );
 
   return {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: loc.file,
     entry: "__main",
     functions: [{ name: "__main", params: [], returnType: VOID, locals, body, loc }],
@@ -135,7 +136,7 @@ function receiverReassignmentFixture(): IrModule {
   ];
 
   return {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: loc.file,
     entry: "__main",
     functions: [{ name: "__main", params: [], returnType: VOID, locals, body, loc }],
@@ -200,7 +201,7 @@ function integerLoopFixture(mutatesIndex = false): IrModule {
     { kind: "bytesSet", arr: bytesRef(), index: indexRef(), value: ref("sum"), loc },
   );
   return {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: loc.file,
     entry: "__main",
     functions: [{
@@ -307,7 +308,7 @@ test("large record clones stay outlined while small clones remain inlineable", (
     const fields = Array.from({ length: count }, (_, i) => ({ name: `f${i}`, type: F64 }));
     const type = { kind: "record", shapeId: id } as const;
     return {
-      irVersion: 15,
+      irVersion: IR_VERSION,
       sourceFile: "record-clone.ts",
       entry: "__main",
       records: [{ id, fields }],

@@ -54,6 +54,49 @@ export function compileOptions(L, { outDir, outPath, extraOptions = {}, batch, w
   return { outDir, outPath, outputKind: "wasmgc", browser: true, dynModel, ...(nativeAny ? {experimentalTsNativeAny:true}:{}), ...(production ? { interfaceClassArms: true, conditions: ["wasmgc"] } : {}), ...(specialize ? { experimentalJsSpecialize: specialize } : {}), ...(i31 ? { experimentalDynI31: true } : {}), ...(fuseCasts ? { fuseTestCasts: true } : {}), ...(nativeSim ? { noPageFacades: true } : {}), ...(inlineSlots !== null ? { experimentalDynInlineSlots: inlineSlots } : {}), ...extraOptions, batchRoots: world === "dom-only" ? undefined : batch, ...(mode === "dev" ? { optimization: "dev" } : {}), ...(strictRelease && mode === "release" ? { release: true } : {}) };
 }
 
+/** With GATE_WASM_TOOL set to a build of vendor/wasmshake, `compile` puts every module it builds through the tool before
+ * the gate runs it: decoding it and encoding it again must give the same bytes; the module split by a random half of its
+ * functions (seeded by their names) must be proven to be the whole one; then every index is moved up by one and what
+ * nothing reaches is taken out, and that module has to run as the compiled one would. A failure reads as a compiler crash
+ * of the case. GATE_WASM_TOOL_LOG names a file that gets one line per module: its name, size, size after the tool, and
+ * why it cannot be split or `proven`, the split's stubs in the first module and in the parts, and the functions with
+ * several references. */
+export function compileThroughTool(compile, tool = process.env.GATE_WASM_TOOL) {
+  if (!tool) return compile;
+  const run = (...args) => {
+    const r = spawnSync(tool, args, { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`wasmshake ${args[0]}: ${(r.stderr || r.stdout || String(r.error ?? r.signal)).trim().split("\n")[0]}`);
+    return r.stdout;
+  };
+  /** The module in a first half and two parts, checked against it; answers what the log says. */
+  const prove = async (wasm) => {
+    const { splitModule, functionNames, withoutNames, RAN_SCHEMA, SplitUnsupportedError } = await import("../../packages/compiler/dist/backend/wasmgc/split.js");
+    const binary = new Uint8Array(fs.readFileSync(wasm)), dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-split-"));
+    try {
+      const names = functionNames(binary), whole = withoutNames(binary), functions = [...names.values()].filter((n) => createHash("sha1").update(n).digest()[0] & 1);
+      const { first, parts } = splitModule(whole, { schema: RAN_SCHEMA, functions }, { names, file: (k) => `part${k}.wasm`, minParts: 2 });
+      const files = [["whole.wasm", whole], ["first.wasm", first], ...parts.map((p) => [p.file, p.bytes])].map(([name, bytes]) => { fs.writeFileSync(path.join(dir, name), bytes); return path.join(dir, name); });
+      const [, stubs, inParts, references] = /(\d+) stubs, (\d+) more in parts.*; (\d+) functions with several references/.exec(run("verify-parts", ...files));
+      return `proven ${stubs} ${inParts} ${references}`;
+    } catch (e) {
+      if (!(e instanceof SplitUnsupportedError)) throw e;
+      return `whole: ${e.message}`;
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  return async (entry, options) => {
+    const r = await compile(entry, options), wasm = options.outPath;
+    if (!r.ok) return r;
+    const bytes = fs.statSync(wasm).size, moved = `${wasm}.moved`;
+    run("roundtrip", wasm, "--quiet");
+    const split = await prove(wasm);
+    run("roundtrip", wasm, "--shift", "--quiet", "-o", moved);
+    run("shake", moved, "--quiet", "-o", wasm);
+    fs.rmSync(moved);
+    if (process.env.GATE_WASM_TOOL_LOG) fs.appendFileSync(process.env.GATE_WASM_TOOL_LOG, `${path.basename(wasm)} ${bytes} ${fs.statSync(wasm).size} ${split}\n`);
+    return r;
+  };
+}
+
 /** Whether `list` (a directive's lane list, or undefined for every lane) includes the lane. */
 export const lanesOf = (L, list) => list === undefined || list.split(",").map((x) => x.trim()).includes(L.lane) || (L.nativeSim && list.split(",").map((x) => x.trim()).includes("native-any"));
 

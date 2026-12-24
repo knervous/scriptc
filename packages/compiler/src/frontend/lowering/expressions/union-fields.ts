@@ -22,7 +22,7 @@ import {
 import { keyedHelperName } from "../stable-names.js";
 import { buildUnionNarrow } from "../union-narrow.js";
 import { locOf, isJsSourceFile } from "../../program.js";
-import { wasmGcEmitterTarget } from "../../browser-target.js";
+import { wasmGcEmitterTarget, wasmGcLaneTarget } from "../../browser-target.js";
 import { classCallbackStore, isClassCallback } from "../class-callbacks.js";
 
 /** One class or record arm of a union receiver and its declared field. */
@@ -331,9 +331,9 @@ export function lowerUnionFieldWrite(
   /** The statically known key of an element write (`o[k] = v`, k a literal or a literal-bound key parameter). */
   elementKey?: string,
 ): IrExpr | null {
-  // On the WasmGC emitter the fork's plan answers first, as it did alone before the rebase: the value keeps the
+  // In WasmGC and page programs the fork's plan answers first, as it did alone before the rebase: the value keeps the
   // declared field type (an optional arm takes undefined as itself) and each arm retags it into its own slot.
-  if (wasmGcEmitterTarget()) {
+  if (wasmGcLaneTarget()) {
     const planned = lowerPlannedUnionFieldWrite(lowerer, access, rhs, elementKey);
     if (planned) return planned;
   }

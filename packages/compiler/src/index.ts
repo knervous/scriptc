@@ -171,7 +171,7 @@ import {
   replaceLibraryIdentity,
   stripLibraryIdentity,
 } from "./backend/library-identity-markers.js";
-import { ffiNativeBuildDiag, iceDiag, nativeCodegenDiag, type ScrDiagnostic, intrinsicsDiag } from "./diagnostics/diagnostic.js";
+import { ffiNativeBuildDiag, iceDiag, nativeCodegenDiag, type ScrDiagnostic, intrinsicsDiag, splitProofDiag } from "./diagnostics/diagnostic.js";
 import { setBundlerJsxRuntimes } from "./frontend/jsx-rewrite.js";
 import { libnodeCacheKey, libnodeTarget } from "./node-islands/libnode.js";
 import { loadLibraryProfile, type LibraryProfile } from "./library/library-profile.js";
@@ -192,7 +192,8 @@ import { indexSiteProfile, SiteProfileError, type SiteProfileIndex } from "./bac
 import { profileRecordPass, SITE_SLOTS, VALUE_KINDS } from "./ir/profile-record.js";
 import { coldFunctions, countFunctions, type FunctionDecision } from "./profile/functions.js";
 import { entryFunctionExports, requestedThreads, THREAD_MEMORY } from "./backend/wasmgc/thread-build.js";
-import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
+import { mergeRecordings, recordingModule, splitModule, SplitUnsupportedError, withoutNames, type RanProfile } from "./backend/wasmgc/split.js";
+import { DEFAULT_TARGETS, pageViewsMode, parseCapabilities, parseTargets, planVariants, preferredMode, VARIANTS_SCHEMA, type AppliedSubstitution, type CapabilityMode, type CapabilityRequest, type CapabilityUses, type Requirement, type VariantSet } from "./backend/wasmgc/capabilities.js";
 import { classesLeftOut, intrinsicSubstitutions, kernelLibraryFile, planSubstitutions, readIntrinsicsManifest, setIntrinsicSubstitutions, versionSatisfies } from "./frontend/intrinsic-substitutions.js";
 import { FAST_ALIASES, FAST_ALIAS_PACKAGES } from "./frontend/fast-aliases.js";
 import { planUploadKernels, resetUploadKernels, uploadKernelsReport } from "./frontend/upload-kernels.js";
@@ -256,6 +257,7 @@ export type { NativeLinkInfo, NativeLinkFeatures } from "./backend/native-link-i
 export type { WindowsSubsystem } from "./backend/targets.js";
 
 export * as capabilities from "./backend/wasmgc/capabilities.js";
+export { functionNames, mergeRecordings, recordedFunctions, recordingModule, RAN_EXPORT, splitModule, SplitUnsupportedError, type RanProfile, type SplitOptions, type SplitReport } from "./backend/wasmgc/split.js";
 
 export { InternalCompilerError } from "./errors.js";
 export type { ProjectGenConfig, ProjectGenResult } from "./profile/project-gen.js";
@@ -4273,16 +4275,15 @@ async function emitWasmGcArtifacts(mod: IrModule, opts: CompileRequestOptions, e
   const explicitCaps = opts.capabilities !== undefined || opts.targets !== undefined;
   const request: CapabilityRequest = { ...parsedCaps.request, ...(explicitCaps ? {} : { preset: "baseline" as const }), ...(parsedCaps.request.relaxedSimd === undefined && opts.experimentalRelaxedSimd === true ? { relaxedSimd: true } : {}) };
   let preferred = preferredMode(request);
-  let first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred", observed);
-  if (!first.ok || first.artifact.kind !== "wasmgc") return first;
   // A browser module that hands byte views to the page gets fixed memory unless the build asked for resizable views
-  // (pageViewsMode): whether it does is known once the module is emitted, so the preferred artifact is emitted again.
-  const fixedViews = pageViewsMode(request, preferred, first.artifact.capabilityUses!, opts.browser === true);
-  if (fixedViews) {
-    preferred = fixedViews;
-    first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred", observed);
-    if (!first.ok || first.artifact.kind !== "wasmgc") return first;
-  }
+  // (pageViewsMode): whether it does is known once the module is built, so the emitter asks then (settleMode).
+  const settleMode = (uses: CapabilityUses): CapabilityMode | null => {
+    const fixedViews = pageViewsMode(request, preferred, uses, opts.browser === true);
+    if (fixedViews) preferred = fixedViews;
+    return fixedViews;
+  };
+  const first = await emitWasmGcArtifact(mod, opts, entryPath, sourceTexts, profileSites, fences0(mod), preferred, "preferred", observed, settleMode);
+  if (!first.ok || first.artifact.kind !== "wasmgc") return first;
   const uses = first.artifact.capabilityUses!;
   const plan = planVariants(request, preferred, uses, parsedTargets.targets);
   if (plan.errors.length) return { ok: false, diagnostics: plan.errors.map(m => nativeCodegenDiag("SC3002", m, entryPath)), sourceTexts };
@@ -4339,7 +4340,8 @@ function hostMathOn(opts: CompileRequestOptions): boolean {
 }
 
 async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, entryPath: string, sourceTexts: Map<string, string>,
-  profileSites: SiteProfileIndex | undefined, collected: ReturnType<typeof collectFences>, capabilityMode: CapabilityMode, capabilityVariant: "preferred" | "compat", observed?: ObservedIndex): Promise<CompileRequestResult> {
+  profileSites: SiteProfileIndex | undefined, collected: ReturnType<typeof collectFences>, capabilityMode: CapabilityMode, capabilityVariant: "preferred" | "compat", observed?: ObservedIndex,
+  settleMode?: (uses: CapabilityUses) => CapabilityMode | null): Promise<CompileRequestResult> {
   // One list for the release gate and the fence receipt (the emitter copies before it changes the IR), so a fence
   // refuses a release exactly when the receipt reports it.
   const fences = collected;
@@ -4361,7 +4363,7 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
       try { return readFileSync(file, "utf8"); } catch { return undefined; }
     };
     try {
-      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(recordSiteCounts.has(mod) ? { profileRecordSites: recordSiteCounts.get(mod)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...(observed ? { observed } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
+      emitted = emitWasmGcModule(mod, { jsFences: !opts.release, ...(wantSourceMap ? { sourceMap: { sourceText, url: opts.sourceMapUrl ?? process.env["SCRIPTC_WASMGC_SOURCE_MAP_URL"] ?? `${basename(opts.outPath)}.map`, sourcesContent: opts.sourceMapContent === true || process.env["SCRIPTC_WASMGC_SOURCE_MAP_CONTENT"] === "1" } } : {}), fuseTestCasts: opts.fuseTestCasts === true, noPageFacades: opts.noPageFacades === true, ...(opts.inModuleMath === false ? { inModuleMath: false } : {}), ...(opts.inModuleIntStrings === false ? { inModuleIntStrings: false } : {}), ...(hostMathOn(opts) ? { hostTrig: true } : {}), ...(opts.fastMath !== false ? { fastTrig: true } : {}), experimentalTsNativeAny: opts.experimentalTsNativeAny === true, experimentalOpaquePageExpandos: opts.experimentalOpaquePageExpandos === true, experimentalRelaxedSimd: capabilityMode.relaxedSimd, capabilityMode, capabilityVariant, ...(settleMode ? { settleMode } : {}), ...(substitutionReport?.applied.length ? { substitutions: substitutionReport.applied } : {}), experimentalDynI31: opts.experimentalDynI31 === true, experimentalDomMirror: opts.experimentalDomMirror === true, experimentalPageBuffersStayPage: opts.experimentalPageBuffersStayPage === true, undefinedSlots: opts.experimentalUndefinedSlots !== false && process.env["SCRIPTC_NO_UNDEFINED_SLOTS"] !== "1", castWriteThrough: opts.experimentalCastWriteThrough === true || process.env["SCRIPTC_WASMGC_CAST_WRITE_THROUGH"] === "1", hostHandles: opts.hostHandles === true, stripSourceSites: opts.stripSourceSites === true, ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}), experimentalJsConstructorStructs: opts.experimentalJsConstructorStructs === true, experimentalJsLiteralStructs: opts.experimentalJsLiteralStructs === true, experimentalJsPointsTo: opts.experimentalJsPointsTo === true, optimizeLevel: opts.optimization === "dev" ? 0 : 2, engineDyn: opts.browser === true && opts.dynModel !== "native", browser: opts.browser === true, ...(opts.experimentalJsSpecialize === "guarded" ? { experimentalJsSpecialize: opts.experimentalJsSpecialize, experimentalJsSpecializeProperties: opts.experimentalJsSpecializeProperties, experimentalJsSpecializeCounters: opts.experimentalJsSpecializeCounters } : {}), ...(classSitesOption(opts, entryPath) ? { classSites: classSitesOption(opts, entryPath)! } : {}), ...(recordSiteCounts.has(mod) ? { profileRecordSites: recordSiteCounts.get(mod)! } : {}), ...(opts.experimentalNumberShadows ? { numberShadows: opts.experimentalNumberShadows } : {}), ...(profileSites ? { profileSites, profileMinInvocations: Number(process.env["SCRIPTC_PGO_MIN_INVOCATIONS"] ?? 0) || 0, profileCounters: opts.experimentalJsSpecializeCounters === true } : {}), ...(observed ? { observed } : {}), ...(opts.experimentalColdSplit ? { keepNames: true } : {}), ...(nativeSpread(opts) ? { nativeSpread: true } : {}), ...((opts as { wasmLink?: WasmGcLink }).wasmLink ? { link: (opts as { wasmLink?: WasmGcLink }).wasmLink } : {}) });
     } catch (err) {
       if (!(err instanceof WasmGcUnsupportedError)) throw err;
       return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", err.message, entryPath)], sourceTexts };
@@ -4375,6 +4377,14 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
     if (opts.wasmTransforms?.length) emitted = await applyWasmTransforms(emitted, opts.wasmTransforms, { entryPath, outPath: opts.outPath, release: opts.release === true, ...(emitted.pendingFinish ? { pendingFinish: emitted.pendingFinish } : {}) });
     const writeStart = performance.now();
     await mkdir(dirname(opts.outPath), { recursive: true });
+    if (opts.experimentalColdSplit) {
+      if (emitted.sourceMap !== undefined) return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", "experimentalColdSplit does not carry a source map yet: build without one", entryPath)], sourceTexts };
+      const recordings = opts.experimentalColdSplit === "record" ? [] : await readRecordings(opts.experimentalColdSplit, entryPath);
+      if (typeof recordings === "string") return { ok: false, diagnostics: [nativeCodegenDiag("SC3002", recordings, entryPath)], sourceTexts };
+      const split = await coldSplit(emitted.binary, opts, recordings);
+      if (typeof split === "string") return { ok: false, diagnostics: [splitProofDiag(split, entryPath)], sourceTexts };
+      emitted = { ...emitted, binary: split };
+    } else await rm(`${opts.outPath}.split.json`, { force: true });
     await writeFile(opts.outPath, emitted.binary);
     if (emitted.sourceMap !== undefined) await writeFile(`${opts.outPath}.map`, emitted.sourceMap);
     else await rm(`${opts.outPath}.map`, { force: true });
@@ -4437,6 +4447,41 @@ async function emitWasmGcArtifact(mod: IrModule, opts: CompileRequestOptions, en
   }
 }
 
+/** The recordings experimentalColdSplit names, in order, or why one cannot be used. */
+async function readRecordings(list: string, entryPath: string): Promise<RanProfile[] | string> {
+  const recordings: RanProfile[] = [];
+  for (const name of list.split(",")) {
+    const file = resolve(dirname(entryPath), name.trim());
+    try { recordings.push(mergeRecordings([JSON.parse(await readFile(file, "utf8")) as RanProfile])); }
+    catch (e) { return `${shownFrom(entryPath, file)} is no recording to split by: ${(e as Error).message}`; }
+  }
+  return recordings;
+}
+
+/** experimentalColdSplit over a finished module that kept its function names: answers the module to write at `outPath`,
+ * and writes its other parts and the report beside it. With experimentalSplitProof, why the split is not proven instead,
+ * and nothing written. */
+async function coldSplit(binary: Uint8Array, opts: CompileRequestOptions, [ran, ...then]: RanProfile[]): Promise<Uint8Array | string> {
+  const reportPath = `${opts.outPath}.split.json`, keepNames = opts.optimization === "dev" || !!process.env["SCRIPTC_WASMGC_NAMED"];
+  try {
+    // An earlier build's parts, of which this one may have fewer.
+    const before = await readFile(reportPath, "utf8").then((t) => JSON.parse(t) as { parts?: { file: string }[] }, () => null);
+    for (const part of before?.parts ?? []) await rm(join(dirname(opts.outPath!), basename(part.file)), { force: true });
+    if (opts.experimentalColdSplit === "record") { await rm(reportPath, { force: true }); return recordingModule(binary); }
+    const stem = basename(opts.outPath!).replace(/\.wasm$/, "");
+    const { first, parts, report } = splitModule(binary, ran!, { then, ...(process.env["SCRIPTC_SPLIT_ALL_TYPES"] === "1" ? { allTypes: true } : {}), ...(process.env["SCRIPTC_SPLIT_FIRST_STUBS"] === "1" ? { firstStubs: true } : {}), file: (_, bytes) => `${stem}.cold.${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}.wasm`, keepNames });
+    const proof = opts.experimentalSplitProof ? await (await import("./backend/wasmgc/split-proof.js")).proveSplit(binary, first, parts) : null;
+    if (proof?.proven === false) return proof.reason;
+    for (const part of parts) await writeFile(join(dirname(opts.outPath!), part.file), part.bytes);
+    await writeFile(reportPath, JSON.stringify({ schema: "scriptw-split-report/2", split: true, ...report, ...(proof ? { proof } : {}) }, null, 1) + "\n");
+    return first;
+  } catch (e) {
+    if (!(e instanceof SplitUnsupportedError)) throw e;
+    await writeFile(reportPath, JSON.stringify({ schema: "scriptw-split-report/2", split: false, reason: e.message }, null, 1) + "\n");
+    return keepNames ? binary : withoutNames(binary);
+  }
+}
+
 /** CompileBaseOptions.wasmTransforms over an emitted module, in order. Each sees the parts the previous one left. */
 async function applyWasmTransforms(emitted: WasmGcEmitResult, transforms: readonly WasmGcTransform[], context: WasmGcTransformContext): Promise<WasmGcEmitResult> {
   let out = emitted;
@@ -4472,6 +4517,9 @@ function classSitesOption(opts: CompileRequestOptions, entryPath: string): strin
  * GC_DISCOVERY.md, wave 9 w9-gc-floor): one allocation for objects of up to five
  * properties. A shared runtime keeps 0 (dyn:obj's layout is its ABI). */
 export const DEFAULT_DYN_INLINE_SLOTS = 5;
+/** Whether spreads of compiled values stay in the module: the option when given, else on in every page build (a native
+ * host's emitter copies them by its own path). */
+const nativeSpread = (opts: CompileRequestOptions): boolean => opts.experimentalNativeSpread ?? !opts.hostHandles;
 /** The inline-slot count a compile uses: the option when given (0 turns it off), else the default. */
 function dynInlineSlots(opts: CompileRequestOptions): number {
   if (opts.experimentalDynInlineSlots !== undefined) return opts.experimentalDynInlineSlots;
@@ -4508,6 +4556,8 @@ function wasmGcManifest(mod: IrModule, emitted: WasmGcEmitResult, opts: CompileR
     ...(opts.experimentalJsPointsTo ? { experimentalJsPointsTo: true } : {}),
     ...(opts.experimentalRelaxedSimd ? { experimentalRelaxedSimd: true } : {}),
     ...(opts.experimentalDynI31 ? { experimentalDynI31: true } : {}),
+    ...(opts.experimentalNativeSpread !== undefined ? { experimentalNativeSpread: opts.experimentalNativeSpread } : {}),
+    ...(opts.experimentalColdSplit ? { experimentalColdSplit: opts.experimentalColdSplit === "record" ? "record" : "split" } : {}),
     ...(opts.experimentalDomMirror ? { experimentalDomMirror: true } : {}),
     ...(opts.experimentalPageBuffersStayPage ? { experimentalPageBuffersStayPage: true } : {}),
     ...(dynInlineSlots(opts) ? { experimentalDynInlineSlots: dynInlineSlots(opts) } : {}),

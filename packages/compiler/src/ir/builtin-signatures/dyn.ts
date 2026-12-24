@@ -584,8 +584,11 @@ export const dynSignatures = defineLibFnSignatures({
 "dyn.prototypeEpoch": { argTypes: [], result: F64 },
 "dyn.guardPrototype": { argTypes: [DYN], result: VOID },
 "dyn.guardAsked": { argTypes: [], result: VOID },
+// WasmGC: whether any marked prototype view's member of the name (a string literal) has changed since the view was made, by
+// any route, or a marked view got another prototype (frontend/lowering/held-members.ts).
+"dyn.prototypeMemberChanged": { argTypes: [STRING], result: BOOL },
 // Whether a configurable defined property of the name (a string literal) has been redefined or deleted on any object
-// (WasmGC, SCRIPTC_WASMGC_DEFINED_CONFIGURABLE: its slot copies are then stale and reads consult the bag).
+// (WasmGC, frontend class-defined-fields.ts: its slot copies are then stale and reads consult the bag).
 "dyn.definedChanged": { argTypes: [STRING], result: BOOL },
 "dyn.needsOpen": { argTypes: [DYN], result: BOOL },
 "dyn.reflectValue": { argTypes: [DYN], result: DYN },

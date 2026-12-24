@@ -3271,8 +3271,8 @@ export function lowerInGlobalObject(
   loc: SrcLoc,
 ): IrExpr | null {
   if (
-    // The page's global object answers `in` itself (WasmGC emitter).
-    wasmGcEmitterTarget() ||
+    // The page's global object answers `in` itself (WasmGC and page programs).
+    wasmGcLaneTarget() ||
     !isGlobalObjectRead(lowerer, receiver) ||
     lowerer.mapTypeOf(lowerer.typeOf(keyNode))?.kind === "symbol"
   )

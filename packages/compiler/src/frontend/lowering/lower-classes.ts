@@ -47,7 +47,7 @@ import {
 } from "./override-abi.js";
 import {
   browserTarget,
-  wasmGcEmitterTarget,
+  wasmGcEmitterTarget, wasmGcLaneTarget,
   checkedJsdocEnabled,
   llvmLaneTarget,
   nativeAnyEnabled,
@@ -131,6 +131,7 @@ import {
 } from "../../ir/ir.js";
 import {
   ERASED,
+  isClosedStringType,
   isGenericCallableMemberType,
   isolatedFromContext,
   isUnitOnlyTsType,
@@ -332,6 +333,20 @@ import { identifierReadSymbol, calleeNamed } from "./surfaces.js";
 import { classStaticsSubtreeReadable } from "./class-static-tables.js";
 import { bindingNeverReassigned } from "../binding-writes.js";
 import { staticFieldValue } from "./expressions/property-access.js";
+
+/** Records a string field a TypeScript class declares as a union of string literals (`phase: "ready" | "strike"`): a
+ * closed set of values, which the WasmGC backend may hold as atoms (IrModule.closedStringFields). */
+function noteClosedStringField(
+  lowerer: Lowerer,
+  className: string,
+  field: string,
+  type: IrType,
+  name: ts.Node,
+): void {
+  if (type.kind !== "string" || isJsSourceFile(ts.getSourceFileOfNode(name))) return;
+  if (isClosedStringType(lowerer.typeOf(name))) lowerer.closedClassFields.add(`${className}.${field}`);
+}
+
 
 export function returnsOnlyThis(member: ts.MethodDeclaration): boolean {
   const body = member.body;
@@ -4881,6 +4896,7 @@ export function collectClassShapeInner(
           }
         }
         fields.set(member.name.text, type);
+        noteClosedStringField(lowerer, className, member.name.text, type, member.name);
         fieldOrder.push({
           name: member.name.text,
           type,
@@ -4967,6 +4983,7 @@ export function collectClassShapeInner(
           if (redeclaresInheritedMember(lowerer, base, name, true)) {
             lowerer.unsupported("SC1090", p.name, "fields shadowing inherited accessors");
           }
+          if (!slot) noteClosedStringField(lowerer, className, name, type, p.name);
           paramProps.push({ name, type, param: p, ...(slot ? { slot } : {}) });
         }
         ctor = member;
@@ -6648,7 +6665,7 @@ export function collectClassShapeInner(
         }
       }
       // A fixed data property the constructor defines on `this`
-      // (SCRIPTC_WASMGC_DEFINED_FIELDS=1): a hidden slot for a copy of its
+      // (the WasmGC native lane): a hidden slot for a copy of its
       // value (class-defined-fields.ts); the property itself stays in the
       // instance's bag.
       for (const slot of definedFieldSlots(ctor)) {
@@ -7543,10 +7560,10 @@ function literalSensitiveTypeParams(lowerer: Lowerer, gci: GenericClassInfo): Se
       symbol.flags & ts.SymbolFlags.Alias ? lowerer.checker.getAliasedSymbol(symbol) : symbol;
     const known = reaches.get(target);
     if (known !== undefined) return known;
-    // On the WasmGC emitter a standard-library type (Array, whose `flat` answers a conditional FlatArray) does not make
+    // In WasmGC and page programs a standard-library type (Array, whose `flat` answers a conditional FlatArray) does not make
     // a parameter literal-sensitive: no member layout of the class depends on it, and keying by the checker type split
     // `EventChannel<string>` into one instance per spelling of string (generic-alias-keyof-instances).
-    if (wasmGcEmitterTarget() && lowerer.isStdlibSymbol(target)) {
+    if (wasmGcLaneTarget() && lowerer.isStdlibSymbol(target)) {
       reaches.set(target, false);
       return false;
     }
@@ -18768,30 +18785,39 @@ function definedThroughReflection(lowerer: Lowerer, decl: ts.ClassLikeDeclaratio
     return false;
   const symbol = lowerer.checker.getSymbolAtLocation(name);
   if (symbol === undefined) return false;
-  let found = false;
-  ts.walkPreorder(sf, (node) => {
-    if (found) return "stop";
+  for (const node of reflectiveDefinitionsOf(sf)) {
+    const callee = node.expression as ts.PropertyAccessExpression;
+    const member = callee.name.text === "deleteProperty" ? "Reflect" : "Object";
+    if (lowerer.stdlibGlobalMember(callee, member) === null) continue;
+    const target = node.arguments.nodes[0];
     if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      (((node.expression.name.text === "defineProperty" ||
-        node.expression.name.text === "defineProperties") &&
-        lowerer.stdlibGlobalMember(node.expression, "Object") !== null) ||
-        (node.expression.name.text === "deleteProperty" &&
-          lowerer.stdlibGlobalMember(node.expression, "Reflect") !== null))
-    ) {
-      const target = node.arguments.nodes[0];
-      if (
-        target !== undefined &&
-        ts.isIdentifier(target) &&
-        target.text === name.text &&
-        lowerer.checker.getSymbolAtLocation(target) === symbol
-      )
-        found = true;
+      target !== undefined &&
+      ts.isIdentifier(target) &&
+      target.text === name.text &&
+      lowerer.checker.getSymbolAtLocation(target) === symbol
+    )
+      return true;
+  }
+  return false;
+}
+
+const fileReflectiveDefinitions = new WeakMap<ts.SourceFile, readonly ts.CallExpression[]>();
+
+/** The calls of a member named `defineProperty`, `defineProperties` or `deleteProperty` in a file, in source order: one
+ * walk of the file for all of its classes. */
+function reflectiveDefinitionsOf(sf: ts.SourceFile): readonly ts.CallExpression[] {
+  const known = fileReflectiveDefinitions.get(sf);
+  if (known !== undefined) return known;
+  const calls: ts.CallExpression[] = [];
+  ts.walkPreorder(sf, (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const member = node.expression.name.text;
+      if (member === "defineProperty" || member === "defineProperties" || member === "deleteProperty") calls.push(node);
     }
     return undefined;
   });
-  return found;
+  fileReflectiveDefinitions.set(sf, calls);
+  return calls;
 }
 
 /** The failure group of a class the program declares but did not collect

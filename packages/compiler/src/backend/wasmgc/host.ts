@@ -5,8 +5,10 @@
 
 import { memorySpan, moduleAddress } from "./address.js";
 import { requireThreads, threadedModule, threadMemory, type ThreadsOption } from "./threads.js";
-import { CAPABILITY_SECTION, decodeCapabilitySection, detectCapabilities, fixedMiB, missingRequirements, readCustomSections, refusalText, supportText, VARIANTS_SCHEMA, type EngineCapabilities, type ResolvedCapabilities, type VariantSet } from "./capabilities.js";
+import { CAPABILITY_SECTION, decodeCapabilitySection, detectCapabilities, fixedMiB, missingRequirements, readCustomSections, refusalText, streamingKeepsStrings, supportText, VARIANTS_SCHEMA, type EngineCapabilities, type ResolvedCapabilities, type VariantSet } from "./capabilities.js";
 import { KERNEL_HOST_MODULE } from "./kernel-dispatch.js";
+import { coldModuleAt, linkSplit, splitRecord, type ColdModuleSource, type SplitLink } from "./split-host.js";
+import { PRIMARY_PREFIX, RAN_EXPORT, recordingOf, SPLIT_MODULE, type RanProfile } from "./split.js";
 import { CPU_KERNEL_MODULE } from "../wgsl/kernel-host.js";
 import { DATE_HOST_MEMBERS, DATE_LOCALE_METHODS, DATE_UTC_ARITIES } from "../../ir/date-host.js";
 
@@ -66,6 +68,8 @@ export interface WasmGcHostOptions {
   /** threads=shared: the shared WebAssembly.Memory the module imports (one the workers' instances share), or the
    * limits of the one the host makes, in 64 KiB pages. */
   memory?: object | { initial?: number; maximum?: number };
+  /** A module built with experimentalColdSplit: where its other parts come from (loadWasmGc finds them beside the first). */
+  cold?: ColdModuleSource;
 }
 
 /* The compiler's tsconfig carries no DOM/WebAssembly lib; type the engine
@@ -89,6 +93,10 @@ export interface WasmGcInstance {
   stopTimers(): void;
   /** A module built threads=shared: the shared memory it runs on (pass it to the other threads' instances). */
   memory?: object;
+  /** A split module: settles when every part is in place. */
+  cold?: Promise<void>;
+  /** A module built to record (experimentalColdSplit: "record"): the functions that have run so far. */
+  recording?(): RanProfile;
 }
 
 /* Property keys crossing as strings are in key form (dyn-object.ts KEY_MARK). A symbol interns, by identity, as a
@@ -259,6 +267,9 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "json.errorMessage": (text: string) => { try { JSON.parse(text); return "Unexpected token"; } catch (e) { return (e as Error).message; } },
     "str.toUpperCase": (value: string) => value.toUpperCase(),
     "str.toLowerCase": (value: string) => value.toLowerCase(),
+    "str.indexOf": (value: string, search: string, from: number) => value.indexOf(search, from),
+    "str.lastIndexOf": (value: string, search: string, from: number) => value.lastIndexOf(search, from),
+    "json.quote": (value: string) => JSON.stringify(value),
     "str.normalize": (value: string, form: string) => value.normalize(form),
     "str.replaceLiteral": (value: string, search: string, replacement: string, all: number) =>
       (all ? value.replaceAll(search, replacement) : value.replace(search, replacement)),
@@ -494,8 +505,14 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     return o[K(k)];
   };
   host["bytes.unwrap"] = (v: unknown, kind: number) => {
-    const owner = v !== null && typeof v === "object" ? viewOwners.get(v) : undefined;
-    if (!owner) return null;
+    const object = v !== null && typeof v === "object" ? v : null, owner = object && viewOwners.get(object);
+    if (!owner) {
+      // An array of the page's that compiled code handed over before: the same copy, read again.
+      const copy = object && pageCopies?.get(object);
+      if (!copy || viewKind(v) !== kinds[kind]!.name || (v as ArrayBufferView).byteLength !== copy.bytes) return null;
+      readBack(copy);
+      return copy.owner;
+    }
     if (viewKind(v) !== kinds[kind]!.name) throw new TypeError(`expected a ${kinds[kind]!.name}, got ${(v as object).constructor?.name}`);
     return owner;
   };
@@ -576,6 +593,82 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const at = span(base, bytes);
     new Uint8Array(at.buffer, at.start, bytes).set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
   };
+  // The compiled copy of a page's typed array and that array (bytes.ts pageArrayOp): `n` bytes at `base` in module memory,
+  // and at byte `at` of the page's view. A page array whose buffer has gone (transferred to a worker) takes nothing,
+  // as in JavaScript, and one that got shorter takes what still fits.
+  const pageArrayBytes = (v: ArrayBufferView, at: number, n: number): Uint8Array | null => {
+    if (v.buffer.byteLength === 0) return null;
+    const fits = Math.min(n, v.byteLength - at);
+    return fits > 0 ? new Uint8Array(v.buffer, v.byteOffset + at, fits) : null;
+  };
+  const copyBytes = (base: number, n: number): Uint8Array => { const at = span(base, n); return new Uint8Array(at.buffer, at.start, n); };
+  interface PageCopy { owner: object; view: ArrayBufferView; base: number; bytes: number }
+  /** The page's arrays that compiled code handed back to the page, each with its copy: one that enters again is that copy. */
+  let pageCopies: WeakMap<object, PageCopy> | undefined;
+  const readBack = ({ view, base, bytes }: PageCopy): void => { const page = pageArrayBytes(view, 0, bytes); if (page) copyBytes(base, page.length).set(page); };
+  // The page's form of a copy (`len` elements from byte `at` of its page array on): that array itself, or a view over the
+  // same buffer. `kind` -1: its ArrayBuffer, where the array is all of it. Null where there is none to give.
+  host["bytes.pageView"] = (v: ArrayBufferView, owner: object, at: number, kind: number, base: number, len: number) => {
+    const Ctor = kinds[kind], size = Ctor?.BYTES_PER_ELEMENT ?? 1, whole = at === 0 && len * size === v.byteLength;
+    if (v.buffer.byteLength === 0) return null;
+    if (!Ctor) return whole && v.buffer.byteLength === v.byteLength ? v.buffer : null;
+    let view = views.get(owner);
+    if (!view || view.buffer !== v.buffer) {
+      if (whole && viewKind(v) === Ctor.name) view = v;
+      else if ((v.byteOffset + at) % size === 0 && at + len * size <= v.byteLength) view = new Ctor(v.buffer as ArrayBuffer, v.byteOffset + at, len) as unknown as ArrayBufferView;
+      else return null;
+      views.set(owner, view);
+    }
+    if (pageCopies?.get(view)?.owner !== owner) (pageCopies ??= new WeakMap()).set(view, { owner, view, base, bytes: len * size });
+    return view;
+  };
+  /** The arrays the page has from calls still running (bytes.ts pageLend): their copies are read again as each call ends,
+   * and whenever the page calls compiled code meanwhile. */
+  const lent: PageCopy[] = [];
+  const entered = (): void => { if (lent.length) for (const copy of lent) readBack(copy); };
+  // (Once for one call or loop: the ones it lent start at `from`.)
+  host["bytes.pageLent"] = (v: ArrayBufferView | ArrayBuffer, base: number, bytes: number, from: number) => {
+    for (let k = lent.length - 1; k >= from; k--) if (lent[k]!.base === base && lent[k]!.bytes === bytes) return 0;
+    lent.push({ owner: v, view: ArrayBuffer.isView(v) ? v : new Uint8Array(v), base, bytes });
+    return 1;
+  };
+  host["bytes.pageReturned"] = (from: number) => { for (let k = from; k < lent.length; k++) readBack(lent[k]!); lent.length = from; };
+  host["bytes.pageRead"] = (v: ArrayBufferView, at: number, base: number, n: number) => { const page = pageArrayBytes(v, at, n); if (page) copyBytes(base, page.length).set(page); };
+  /** Module memory as elements of each kind, made once per buffer. */
+  let elementsOf: ArrayBuffer | undefined, elements: (ArrayLike<number> | undefined)[] = [];
+  host["bytes.pageWrite"] = (v: ArrayBufferView, at: number, base: number, n: number, kind: number) => {
+    const Ctor = kinds[kind]!, size = Ctor.BYTES_PER_ELEMENT;
+    if (n <= 64 && v instanceof Ctor && at % size === 0) {
+      // A few elements: one by one, without a view made for either side.
+      const { buffer, start } = span(base, n);
+      if (buffer !== elementsOf) { elementsOf = buffer; elements = []; }
+      const from = elements[kind] ??= new Ctor(buffer, 0, (buffer as { resizable?: boolean }).resizable ? undefined : Math.floor(buffer.byteLength / size)), to = v as unknown as number[];
+      if (start % size === 0) { for (let i = at / size, k = start / size, end = i + n / size; i < end; i++, k++) to[i] = from[k]!; return; }
+    }
+    const page = pageArrayBytes(v, at, n);
+    if (page) page.set(copyBytes(base, page.length));
+  };
+  // `count` stretches of the copy whose storage starts at `base`: pairs of address and byte count at `list`.
+  host["bytes.pageWriteAll"] = (v: ArrayBufferView, base: number, list: number, count: number) => {
+    const at = span(list, count * 8), pairs = new Int32Array(at.buffer, at.start, count * 2);
+    let end = 0;
+    for (let k = 0; k < pairs.length; k += 2) end = Math.max(end, ((pairs[k]! - base) >>> 0) + pairs[k + 1]!);
+    const page = pageArrayBytes(v, 0, end);
+    if (!page) return;
+    const copy = copyBytes(base, page.length), size = (v as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
+    // Whole elements where both line up, so that another thread never reads a mix of two.
+    const Ctor = page.byteOffset % size === 0 && copy.byteOffset % size === 0 ? [undefined, Uint16Array, Uint32Array, undefined, Float64Array][size >> 1] : undefined, unit = Ctor ? size : 1;
+    const to = Ctor ? new Ctor(page.buffer as ArrayBuffer, page.byteOffset, Math.floor(page.length / size)) : page, from = Ctor ? new Ctor(copy.buffer as ArrayBuffer, copy.byteOffset, to.length) : copy;
+    for (let k = 0; k < pairs.length; k += 2) {
+      const first = (pairs[k]! - base) >>> 0, last = Math.min(first + pairs[k + 1]!, page.length);
+      if (last - first > 64 || (first | last) % unit !== 0) page.set(copy.subarray(first, last), first); else for (let i = first / unit; i < last / unit; i++) to[i] = from[i]!;
+    }
+  };
+  host["bytes.pageSet"] = (v: ArrayBufferView, at: number, kind: number, x: number) => {
+    const Ctor = kinds[kind]!;
+    if (v instanceof Ctor) (v as unknown as number[])[at / Ctor.BYTES_PER_ELEMENT] = x;
+    else pageArrayBytes(v, at, Ctor.BYTES_PER_ELEMENT)?.set(new Uint8Array(new Ctor([x]).buffer));
+  };
   // A page view loop's copy back (ir/page-view-loops-wasmgc.ts): the compiled copy's bytes at `base` into the view.
   host["bytes.copyBack"] = (v: ArrayBufferView, base: number) => {
     if (compiledView(v)) return;
@@ -631,7 +724,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     // the module answers itself.
     "js.typeofGlobalValue": (a: any) => (a !== null && typeof a === "object" && isFacade(a) ? "" : typeof a), "js.typeof.member": (o: any, k: string) => typeof o[k], "js.toStr": strict("string"),
     "js.global": (name: string) => (globalThis as any)[name],
-    "js.get": (o: any, k: any) => pageGet(o, k), "js.set": (o: any, k: any, v: any) => { o[K(k)] = v; },
+    "js.get": (o: any, k: any) => pageGet(o, k), "js.set": (o: any, k: any, v: any) => { const key = K(k); try { o[key] = v; } catch (e) { throw writeRefused(e, o, key); } },
     // A number key read or written by the page itself: o[n]'s ToPropertyKey is n's ToString, the key js.get would get.
     "js.getIndex": (o: any, n: number) => o[n], "js.setIndex": (o: any, n: number, v: any) => { o[n] = v; },
     "js.symbolKey": (s: symbol) => symbolKey(s), "js.symbolOf": (k: string) => K(k),
@@ -646,7 +739,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     "js.callMethodSpread": (recv: any, name: string, pre: any[], spread: any, spelling: string) => callList(recv[name], recv, spreadArguments(pre, spread, spelling), "recv[name]"),
     "js.fromNum": (x: number) => x, "js.fromBool": (b: number) => b !== 0, "js.null": () => null,
     "js.toNum": strict("number"), "js.toBool": strict("boolean"),
-    "js.parse": (text: string) => JSON.parse(text), "js.stringify": (v: unknown) => JSON.stringify(v),
+    "js.parse": (text: string) => JSON.parse(text), "js.stringify": (v: unknown) => pageJson(v, undefined, undefined),
     // Our facades print as plain snapshots (see print.dyn); page values as themselves.
     "print.jsval": (v: unknown) => { pending.push(printSnapshot(v)); },
     // A native compiled value printed by the page console: our live facades
@@ -660,7 +753,7 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       let f = typedFns.get(closure);
       if (!f) {
         const run = state.exports![invoker] as (c: unknown, ...a: unknown[]) => unknown;
-        f = (...args: unknown[]) => { const r = reflectApply(run, undefined, joined([closure], args)); return state.plainValue ? state.plainValue(r) : r; };
+        f = (...args: unknown[]) => { entered(); const r = reflectApply(run, undefined, joined([closure], args)); return state.plainValue ? state.plainValue(r) : r; };
         typedFns.set(closure, f);
         typedFnClosures.set(f, closure);
       }
@@ -1038,13 +1131,26 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const recordHandlers = new Map<string, ProxyHandler<object>>();
   // Set while js.facadeHide defines a record's hidden property on its facade's target (no reshape).
   let facadeHiding = false;
-  const recordFacadeHandler = (base: string, names: string, tuple: number): ProxyHandler<object> => {
-    const get = state.exports![`${base}Get`] as (s: object, i: number) => unknown;
-    const set = state.exports![`${base}Set`] as (s: object, i: number, v: unknown) => void;
+  /** Whether a symbol key was ever put on a record's page object. */
+  let recordSymbols = false;
+  /** The field names of the record type with index `tid`, from the module's tables. */
+  const recordFieldNames = (tid: number): string[] => {
+    const ex = state.exports as any, names: string[] = [];
+    for (let i = 0, a: number; (a = ex.recField(tid, i)) >= 0; i++) names.push(ex.recAtom(a));
+    return names;
+  };
+  const recordFacadeHandler = (base: string, names: string, tuple: number, inPlace?: string[]): ProxyHandler<object> => {
+    // Base `@`: the module's one set of record accessors (recGet, recSet, ...) serves the shape, and `names` starts with
+    // whether the record is open (`1`: it has recKeys and recRead). Any other base names the shape's own exports.
+    const shared = base === "@", open = !shared || names.startsWith("1"), of = shared ? "rec" : base;
+    if (shared) names = names.slice(1);
+    const get = state.exports![`${of}Get`] as (s: object, i: number) => unknown;
+    const set = state.exports![`${of}Set`] as (s: object, i: number, v: unknown) => void;
     // `name:index` entries in JS own-key order; the index addresses the record's canonical field list.
-    // An accessor property is `name:a<get>.<set>` (a half may be empty): run with the facade as `this`.
+    // An accessor property is `name:a<get>.<set>` (a half may be empty): run with the facade as `this`. `inPlace`: the names of a
+    // type whose fields all stand at their index.
     const accessors = new Map<string, { get?: number; set?: number }>();
-    const entries: (readonly [string, number])[] = [];
+    const entries: (readonly [string, number])[] = (inPlace ?? []).map((name, i) => [name, i] as const);
     (names ? names.split(",") : []).forEach((e, i) => {
       const at = e.lastIndexOf(":");
       if (at < 0) { entries.push([e, i]); return; }
@@ -1062,10 +1168,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       const i = accessors.get(k)?.[half];
       return i === undefined ? undefined : get(RecordTarget.struct(t), i) as (this: unknown, ...a: unknown[]) => unknown;
     };
-    const adoptExport = state.exports![`${base}Adopt`] as ((s: object, o: object) => void) | undefined;
+    const adoptExport = state.exports![`${of}Adopt`] as ((s: object, o: object) => number) | undefined;
     // An open record (index signature or unsettable optional fields): its live own keys and any key's value come from the module.
-    const keysExport = state.exports![`${base}Keys`] as ((s: object) => Iterable<string>) | undefined;
-    const readExport = state.exports![`${base}Read`] as ((s: object, k: string) => unknown) | undefined;
+    const keysExport = open ? state.exports![`${of}Keys`] as ((s: object) => Iterable<string>) | undefined : undefined;
+    const readExport = open ? state.exports![`${of}Read`] as ((s: object, k: string) => unknown) | undefined : undefined;
     const liveKeys = (t: object): string[] => joined(keysExport!(RecordTarget.struct(t)) as unknown as ArrayLike<string>);
     // Adopted: the fields now live on the target (the record's page
     // object), and every trap forwards to it — delete, freeze, seal and
@@ -1094,8 +1200,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         Reflect.defineProperty(t, k, { ...(g ? { get: () => Reflect.apply(g, self(), []) } : {}), ...(st ? { set: (v: unknown) => { Reflect.apply(st, self(), [v]); } } : {}), enumerable: true, configurable: true } as PropertyDescriptor);
       }
       for (const e of each(added)) Reflect.defineProperty(t, e[0], e[1]);
-      adoptExport(struct, RecordTarget.proxy(t)!);
+      const level = adoptExport(struct, RecordTarget.proxy(t)!);
       RecordTarget.setAdopted(t);
+      // A record compiled code froze, sealed or made non-extensible: the page object is that from now on.
+      if (level) (level === 3 ? Object.freeze : level === 2 ? Object.seal : Object.preventExtensions)(t);
     };
     const field = (t: object, k: string | symbol) => (typeof k === "string" && !RecordTarget.adopted(t) ? index.get(k) : undefined);
     // A field holding undefined is ABSENT (the record model has no presence state beyond the value: ledger F013): it is not an own key.
@@ -1147,11 +1255,17 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
         if (i !== undefined) { const value = get(RecordTarget.struct(t), i); return value === undefined && !tuple ? undefined : { value, writable: true, enumerable: true, configurable: true }; }
         return Reflect.getOwnPropertyDescriptor(t, k);
       },
-      deleteProperty: (t, k) => { if (field(t, k) !== undefined) adopt(t); return Reflect.deleteProperty(t, k); },
+      deleteProperty: (t, k) => {
+        // (a key an open record holds beside its fields, or an accessor, is on the target only once the record is adopted)
+        if (field(t, k) !== undefined || typeof k === "string" && !RecordTarget.adopted(t) && (accessors.has(k) || keysExport !== undefined && liveKeys(t).includes(k))) adopt(t);
+        return Reflect.deleteProperty(t, k);
+      },
       defineProperty: (t, k, d) => {
         // A hidden property of the compiled record (js.facadeHide): it lives on the target as it is, never on a field.
         if (facadeHiding) return field(t, k) === undefined && Reflect.defineProperty(t, k, d);
         if (field(t, k) !== undefined || typeof k === "string" && !RecordTarget.adopted(t)) adopt(t);
+        // A symbol key lives here alone: the module's own copies of records ($typed.copyOwn) end with the first one.
+        if (typeof k === "symbol" && !recordSymbols) { recordSymbols = true; (state.exports as any).recSymbols?.(); }
         return Reflect.defineProperty(t, k, d);
       },
       preventExtensions: (t) => { adopt(t); return Reflect.preventExtensions(t); },
@@ -1169,6 +1283,23 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     return s;
   };
   type ClassLevel = { b: string; n: string; m: [string, string, string][] };
+  const classLevels = new Map<number, ClassLevel>();
+  /** A level a descriptor names by number: its text, and its members from the module's tables (the first member slot, then name and kind). */
+  const classLevel = (k: number): ClassLevel => {
+    let level = classLevels.get(k);
+    if (level) return level;
+    const ex = state.exports as any, m: [string, string, string][] = [];
+    let slot: number = ex.clsLevel(k, 0);
+    for (let i = 1, e: number; (e = ex.clsLevel(k, i)) >= 0; i++) m.push(["mgsx"[e & 3]!, ex.clsAtom(e >> 2), (e & 3) === 3 ? "" : `#${slot++}`]);
+    classLevels.set(k, level = { ...JSON.parse(ex.clsLevelText(k)), m });
+    return level!;
+  };
+  /** The field names of a class whose descriptor gives its class index. */
+  const classFieldNames = (cid: number): string[] => {
+    const ex = state.exports as any, names: string[] = [];
+    for (let i = 0, a: number; (a = ex.clsField(cid, i)) >= 0; i++) names.push(ex.clsAtom(a));
+    return names;
+  };
   const classProto = (levels: ClassLevel[], at: number, errorBase = false): object => {
     if (at >= levels.length) return errorBase ? Error.prototype : Object.prototype;
     const level = levels[at]!;
@@ -1205,18 +1336,25 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     classCtors.set(proto, ctorFacade);
     ctorLevels.set(ctorFacade, level.b);
     const accessors = new Map<string, { get?: () => unknown; set?: (v: unknown) => void }>();
+    // A member is the export that runs it, or `#<slot>`: the module's one export for methods (clsCall) or getters (clsRead) with that slot.
+    const member = (exp: string, kind: string): ((self: object, arg?: unknown) => unknown) => {
+      if (!exp.startsWith("#")) return (self, arg) => (kind === "g" ? ex[exp](self) : ex[exp](self, arg));
+      const slot = Number(exp.slice(1));
+      return kind === "g" ? (self) => ex.clsRead(slot, self) : (self, arg) => ex.clsCall(slot, self, arg);
+    };
     for (const [kind, name, exp] of level.m) {
       const key = classMemberKey(name), label = typeof key === "symbol" ? `[${String(key.description)}]` : key;
       if (kind === "m") {
-        const fn = { [label]: function (this: unknown, ...args: unknown[]) { return ex[exp](classInstance(this, cls, label), args); } }[label]!;
+        const run = member(exp, kind), fn = { [label]: function (this: unknown, ...args: unknown[]) { return run(classInstance(this, cls, label), args); } }[label]!;
         Object.defineProperty(proto, key, { value: fn, writable: true, enumerable: false, configurable: true });
       } else if (kind === "x") {
         const fn = { [label]: function () { throw new TypeError(`${cls}.prototype.${label} is not available to JavaScript (the compiled class does not carry it)`); } }[label]!;
         Object.defineProperty(proto, key, { value: fn, writable: true, enumerable: false, configurable: true });
       } else {
         const acc = accessors.get(name) ?? {};
-        if (kind === "g") acc.get = function (this: unknown) { return ex[exp](classInstance(this, cls, label)); };
-        else acc.set = function (this: unknown, v: unknown) { ex[exp](classInstance(this, cls, label), v); };
+        const run = member(exp, kind);
+        if (kind === "g") acc.get = function (this: unknown) { return run(classInstance(this, cls, label)); };
+        else acc.set = function (this: unknown, v: unknown) { run(classInstance(this, cls, label), v); };
         accessors.set(name, acc);
       }
     }
@@ -1299,8 +1437,10 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
   const classDesc = (desc: string) => {
     let d = classDescs.get(desc);
     if (d) return d;
-    const parsed = JSON.parse(desc) as { b: string; f: string[]; l: ClassLevel[]; x?: 1; y?: 1 | 2; e?: 1 };
-    const ex = state.exports as any, get = ex[`${parsed.b}Get`] as (s: object, i: number) => unknown, set = ex[`${parsed.b}Set`] as (s: object, i: number, v: unknown) => void;
+    const read = JSON.parse(desc) as { b: string; f: string[] | number; l: (ClassLevel | number)[]; x?: 1; y?: 1 | 2; e?: 1 };
+    const parsed = { ...read, f: typeof read.f === "number" ? classFieldNames(read.f) : read.f, l: read.l.map((l) => (typeof l === "number" ? classLevel(l) : l)) };
+    // (a class without accessors of its own is read and written through the module's one pair, by its class index)
+    const ex = state.exports as any, get = (ex[`${parsed.b}Get`] ?? ex.clsGet) as (s: object, i: number) => unknown, set = (ex[`${parsed.b}Set`] ?? ex.clsSet) as (s: object, i: number, v: unknown) => void;
     // A symbol-keyed field (`%symbol:<description>`) answers a symbol key with that description; string keys never reach it.
     const index = new Map(parsed.f.flatMap((name, i): [string, number][] => name.startsWith("%symbol:") ? [] : [[name, i]])), cls = parsed.l[0]?.n ?? "class";
     const symbolIndex = new Map(parsed.f.flatMap((name, i): [string, number][] => name.startsWith("%symbol:") ? [[name.slice(8), i]] : []));
@@ -1537,6 +1677,15 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     return null;
   };
   const ourFunction = (v: Function): object | undefined => ClosureBrand.closureOf(v) ?? wrapped.get(v);
+  /** JSON.stringify of a value the module handed over. JSON leaves a bare compiled struct out as if it were undefined, where a Map or Set is an object
+   * without properties of its own: while the text is made, js.collectionValue answers `{}` for one. A replacer is given the collection itself. */
+  let jsonDepth = 0;
+  const jsonObject = (v: any): any => typeof v === "object" && v !== null && Object.getPrototypeOf(v) === null && !Object.isExtensible(v) && Reflect.ownKeys(v).length === 0 ? {} : v;
+  const pageJson = (v: any, replacer: any, space: any): string | undefined => {
+    if (typeof replacer === "function") return JSON.stringify(v, function (this: any, key, value) { return jsonObject(Reflect.apply(replacer, this, [key, value])); }, space);
+    jsonDepth++;
+    try { return JSON.stringify(jsonObject(v), replacer, space); } finally { jsonDepth--; }
+  };
   const toDyn = (v: any): unknown => {
     if (v === undefined) return null;
     switch (typeof v) {
@@ -1555,10 +1704,11 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
     const out = (r: unknown): unknown => (state.plainValue ? state.plainValue(r) : r);
     if (!invoker.endsWith("@d")) {
       const run = state.exports![invoker] as (c: unknown, t: unknown, a: unknown[]) => unknown;
-      return (t, a) => out(run(closure, t, a));
+      return (t, a) => { entered(); return out(run(closure, t, a)); };
     }
     const run = state.exports![invoker] as (c: unknown, t: unknown, n: number, a0: unknown, a1: unknown, a2: unknown, a3: unknown, a: unknown[]) => unknown;
     return (t, a) => {
+      entered();
       const n = a.length;
       // A construction (CONSTRUCT as this) passes the count as -1 - n, no receiver.
       return out(run(closure, t === CONSTRUCT ? null : toDyn(t), t === CONSTRUCT ? -1 - n : n, n > 0 ? toDyn(a[0]) : null, n > 1 ? toDyn(a[1]) : null, n > 2 ? toDyn(a[2]) : null, n > 3 ? toDyn(a[3]) : null, a));
@@ -1674,11 +1824,13 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       try { BigInt.prototype.valueOf.call(v); return 4; } catch { /* not a BigInt object */ }
       return 0;
     },
-    "js.jsonStringifyAll": (v: any, replacer: any, space: any) => JSON.stringify(v, replacer, space),
-    "js.jsonStringify": (v: any, replacer: any, indent: string) => JSON.stringify(v, replacer ?? undefined, indent === "" ? undefined : indent),
+    "js.jsonStringifyAll": (v: any, replacer: any, space: any) => pageJson(v, replacer, space),
+    "js.jsonStringify": (v: any, replacer: any, indent: string) => pageJson(v, replacer ?? undefined, indent === "" ? undefined : indent),
+    // A compiled Map or Set crossing to the page: itself, and an empty object while a JSON text is made (pageJson).
+    "js.collectionValue": (v: any) => (jsonDepth ? {} : v),
     // A page value's JSON text inside typed JSON output: null (not undefined) for a value JSON omits, as the module's
     // string slot expects.
-    "js.jsonTextOrNull": (v: any, indent: string) => JSON.stringify(v, undefined, indent === "" ? undefined : indent) ?? null,
+    "js.jsonTextOrNull": (v: any, indent: string) => pageJson(v, undefined, indent === "" ? undefined : indent) ?? null,
     // One-call page-value classification for $dyn.fromJs (native dyn):
     // 0 undefined, 1 number, 2 false, 3 true, 4 one of our wrappers, 5 other.
     "js.classify": (v: any) => (v === undefined ? 0 : typeof v === "number" ? 1 : v === false ? 2 : v === true ? 3
@@ -2008,13 +2160,16 @@ export function wasmGcHostImports(opts: WasmGcHostOptions = {}, state: WasmGcHos
       facadeHiding = true;
       try { Reflect.defineProperty(p, K(k), d); } finally { facadeHiding = false; }
     },
+    // `tuple`: bit 0; above it the type index of a record whose names are its fields', read from the module (recField).
     "js.recordFacade": (struct: object, base: string, names: string, tuple: number) => {
       if (NATIVE_SIM) return struct;
       let p = facades.get(struct);
       if (p) return p;
-      const shapeKey = base + "\u0000" + names + "\u0000" + (tuple ? 1 : 0);
+      const tid = names.length < 2 ? tuple >> 1 : 0;
+      tuple &= 1;
+      const shapeKey = base + "\u0000" + names + "\u0000" + (tid || (tuple ? "t" : ""));
       let handler = recordHandlers.get(shapeKey);
-      if (!handler) recordHandlers.set(shapeKey, handler = recordFacadeHandler(base, names, tuple));
+      if (!handler) recordHandlers.set(shapeKey, handler = recordFacadeHandler(base, names, tuple, tid > 0 ? recordFieldNames(tid) : undefined));
       const t = RecordTarget.make(tuple ? [] : {}, struct);
       p = new Proxy(t, handler);
       RecordTarget.setProxy(t, p);
@@ -2773,6 +2928,16 @@ function notMethod(_o: unknown, k: any, f: unknown): never {
 }
 /** Every compiled array's facade (any instance), and every compiled class's page prototype: what printSnapshot reads. */
 const arrayFacadeSet = new WeakSet<object>(), compiledClassProtos = new WeakSet<object>();
+/** What compiled code's write of `o[k]` throws. A compiled object's page form is a proxy, whose refusal V8 words after the trap: here the
+ * words are those of the same write to a frozen, sealed or non-extensible object. */
+const writeRefused = (e: unknown, o: any, k: string | symbol | number): unknown => {
+  // (a key that is an object is not turned into text again: its toString would run twice)
+  if (!(e instanceof TypeError) || o === null || typeof o !== "object" && typeof o !== "function" || typeof k === "object" || typeof k === "function" || !isAnyFacade(o)
+    || e.message !== `'set' on proxy: trap returned falsish for property '${String(k)}'`) return e;
+  const d = Reflect.getOwnPropertyDescriptor(o, k);
+  return new TypeError(d === undefined ? `Cannot add property ${String(k)}, object is not extensible` : "value" in d
+    ? `Cannot assign to read only property '${String(k)}' of object '${Array.isArray(o) ? "[object Array]" : "#<Object>"}'` : `Cannot set property ${String(k)} of #<Object> which has only a getter`);
+};
 const isAnyFacade = (v: object): boolean => FacadeBrand.structOf(v) !== undefined || arrayFacadeSet.has(v);
 /** A value as console shows it at the call: a compiled value's facade (a live Proxy whose target holds nothing, which a
  * page console or Node's inspect would show empty) becomes a plain copy of what it holds now, and so does a plain page
@@ -2945,7 +3110,7 @@ export function domGeometryImport(kind: "call" | "get", name: string, argc = 0):
  * js.set / js.callMethod.N (A/B measurement). */
 const DOM_DIRECT_OFF = typeof process !== "undefined" && !!(process as { env?: Record<string, string | undefined> }).env?.["SCRIPTC_WASMGC_DOM_LEGACY"];
 /** The host bridge contract this file implements (emitter WASMGC_HOST_ABI). */
-const HOST_ABI = "scriptc-wasmgc-host/7";
+const HOST_ABI = "scriptc-wasmgc-host/8";
 /** The original collection methods (a page that later replaces them does not change how compiled collections cross). */
 const mapHas = Map.prototype.has, setHas = Set.prototype.has, mapKeys = Map.prototype.keys, setValues = Set.prototype.values, mapSet = Map.prototype.set, setAdd = Set.prototype.add, mapForEach = Map.prototype.forEach, setForEach = Set.prototype.forEach;
 /** A check that the page's array iteration protocol is still the engine's
@@ -3265,6 +3430,7 @@ async function hostStringModel(): Promise<HostStringModel> {
     compare: (a: unknown, b: unknown) => { const x = str(a), y = str(b); return x < y ? -1 : x > y ? 1 : 0; },
     fromCodePoint: (cp: number) => { if (cp >>> 0 > 0x10ffff) trap("invalid code point"); return fromJs(String.fromCodePoint(cp)); },
     fromCharCode: (c: number) => fromJs(String.fromCharCode(c)),
+    fromCharCodeArray: (units: unknown, start: number, end: number) => fromJs((jsStringPolyfill["fromCharCodeArray"] as (u: unknown, s: number, e: number) => string)(units, start, end)),
   };
   const wrapFn = (f: Function) => function (this: unknown, ...args: unknown[]) {
     const r = Reflect.apply(f, this, args.map(norm));
@@ -3275,12 +3441,46 @@ async function hostStringModel(): Promise<HostStringModel> {
     wrapExports(view) { for (const k of Object.keys(view)) { const f = view[k]; if (typeof f === "function") view[k] = function (this: unknown, ...a: unknown[]) { return norm(Reflect.apply(f, this, a)); }; } } };
 }
 
-export async function instantiateWasmGc(binary: Uint8Array | object, opts: WasmGcHostOptions = {}): Promise<WasmGcInstance> {
+/** A response as fetch answers it. */
+interface ModuleResponse { ok: boolean; status: number; url: string; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> }
+const isResponse = (x: unknown): x is ModuleResponse => typeof (x as ModuleResponse | null)?.arrayBuffer === "function" && typeof (x as ModuleResponse).status === "number";
+/** Whether a module may be compiled as it arrives: not under a `strings` mode that replaces the engine's own. */
+const mayStream = (opts: WasmGcHostOptions): boolean => opts.strings === undefined || opts.strings === "auto" || opts.strings === "engine";
+
+/** A response's module, compiled as it arrives (which is also what lets Chromium keep the compiled code for the next
+ * visit), or its bytes: when `stream` is off, the response is not `application/wasm` or not from the network, or this
+ * engine would compile it with less than it gives bytes. A module the engine refuses is read again as bytes, whose
+ * recorded requirements then name what is missing (instantiateLinked). */
+async function moduleOfResponse(r: ModuleResponse, stream: boolean, name = r.url || "the module's response"): Promise<Uint8Array | object> {
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  const W = engine as unknown as { compileStreaming?: Function; CompileError: new () => Error }, options = linkedCompileOptions(false);
+  const type = r.headers.get("content-type")?.split(";")[0]!.trim().toLowerCase();
+  if (!stream || typeof W.compileStreaming !== "function" || type !== "application/wasm" || !r.url || !await streamingKeepsStrings(options)) return new Uint8Array(await r.arrayBuffer());
+  try {
+    return await (reflectApply(W.compileStreaming, engine, [r, options]) as Promise<object>);
+  } catch (e) {
+    if (!(e instanceof W.CompileError)) throw e;
+    const again = await (globalThis as unknown as { fetch(url: string): Promise<ModuleResponse> }).fetch(r.url).catch(() => null);
+    if (!again?.ok) throw e;
+    return new Uint8Array(await again.arrayBuffer());
+  }
+}
+
+/** What a loader was given, as bytes or a compiled module: a response, or the promise of one, is streamed. */
+export async function moduleSource(source: Uint8Array | object, opts: WasmGcHostOptions = {}): Promise<Uint8Array | object> {
+  const given: Uint8Array | object = typeof (source as { then?: unknown }).then === "function" ? await (source as Promise<object>) : source;
+  return isResponse(given) ? moduleOfResponse(given, mayStream(opts)) : given;
+}
+
+/** `source`: a module's bytes, the module compiled, or a response holding it (`fetch(url)`, awaited or not), which is
+ * compiled as it arrives. */
+export async function instantiateWasmGc(source: Uint8Array | object, opts: WasmGcHostOptions = {}): Promise<WasmGcInstance> {
+  const binary = await moduleSource(source, opts);
   const threaded = threadedModule(binary);
   if (threaded === null) {
     if (opts.threads === "shared") throw new Error("threads: \"shared\" asks for a module built threads=shared; this one was built without threads: build it with --capabilities threads=shared");
     const linked = await instantiateLinked(binary, { "": opts });
-    return { ...linked.modules[""]!, instance: linked.instance, capabilities: linked.capabilities };
+    return { ...linked.modules[""]!, instance: linked.instance, capabilities: linked.capabilities, ...(linked.cold ? { cold: linked.cold } : {}), ...(linked.recording ? { recording: linked.recording } : {}) };
   }
   if (opts.threads === "off") throw new Error("this module is built threads=shared and runs only on a shared memory; threads: \"off\" refuses it: build it without threads=shared to run it unshared");
   requireThreads();
@@ -3300,6 +3500,10 @@ export interface WasmGcInstanceCapabilities {
 export interface WasmGcLinkedInstance {
   instance: { exports: Record<string, unknown> };
   capabilities: WasmGcInstanceCapabilities;
+  /** A split module: settles when every part is in place. */
+  cold?: Promise<void>;
+  /** A module built to record: the functions that have run so far. */
+  recording?(): RanProfile;
   /** Each compiled module by its link namespace ("" for an unlinked module). */
   modules: Record<string, Omit<WasmGcInstance, "instance" | "capabilities"> & { exports: Record<string, unknown> }>;
 }
@@ -3331,9 +3535,11 @@ export interface WasmGcImportBindings {
  * other wasm such as a Rust kernel). Each namespace gets its own host imports
  * (`ns:host`) and state, and sees its own exports with the `ns.` prefix
  * stripped. `imports` supplies any further import modules the binary needs.
- * `binary` may be the module already compiled with linkedCompileOptions. */
-export async function instantiateLinked(binary: Uint8Array | object, namespaces: Record<string, WasmGcHostOptions>,
+ * `source` may also be the module already compiled with linkedCompileOptions, or a response holding it (moduleSource). */
+export async function instantiateLinked(source: Uint8Array | object, namespaces: Record<string, WasmGcHostOptions>,
   imports: Record<string, Record<string, unknown>> = {}, bindings?: WasmGcImportBindings): Promise<WasmGcLinkedInstance> {
+  // (string constants the environment supplies are compiled as ordinary imports, which a streamed module's are not)
+  const binary = await moduleSource(source, imports["'"] !== undefined ? { strings: "constants" } : Object.values(namespaces).find(o => o.strings !== undefined) ?? {});
   const suppliedStrings = imports["'"] !== undefined;
   const stringConstants = suppliedStrings ? {} : { importedStringConstants: "'" };
   const bytes = binary instanceof Uint8Array ? binary : null;
@@ -3389,6 +3595,15 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
   }
   // Host modules supplied through the options (`modules`, keyed by specifier) serve typed host-module imports too.
   for (const opts of Object.values(namespaces)) for (const [spec, supplied] of Object.entries(opts.modules ?? {})) if (all[spec] === undefined && typeof supplied === "object" && supplied !== null) all[spec] = supplied;
+  // A split module (experimentalColdSplit) runs on its first part; its host imports are every part's.
+  const split = splitRecord(module);
+  let cold: SplitLink | null = null;
+  if (split) {
+    const source = allOpts.find(o => o.cold !== undefined)?.cold;
+    if (source === undefined) throw new Error(`this module is the first part of a split build; the rest is ${split.parts.join(", ")}: load it with loadWasmGc(url), or pass \`cold\``);
+    if (bindings || hostStrings) throw new Error("a split module takes no import bindings and no replaced string model");
+    all[SPLIT_MODULE] = (cold = linkSplit(split, source, all, compileOptions, jsStringPolyfill, suppliedStrings)).imports;
+  }
   const states = new Map<string, WasmGcHostState>();
   const hostModuleOf = (ns: string) => (ns ? `${ns}:host` : "host");
   for (const [ns, opts] of Object.entries(namespaces)) {
@@ -3398,7 +3613,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     all[hostModuleOf(ns)] = Object.assign((wasmGcHostImports(opts, state) as Record<string, Record<string, unknown>>)["host"]!, opts.hostOverrides);
   }
   // What the module imports, by logical name: under bindings, an opaque import reads as the one it stands for.
-  const physicalImports = engine.Module.imports(module);
+  const physicalImports = split ? joined(engine.Module.imports(module), split.imports.map(([module, name]) => ({ module, name, kind: "function" }))) : engine.Module.imports(module);
   const moduleImports = bindings ? joined(
     physicalImports.map(i => { const l = bindings.logical(i.module, i.name); return l ? { ...i, module: l[0], name: l[1] } : i; }),
     (bindings.resolved ?? []).map(([m, n]) => ({ module: m, name: n, kind: "function" })),
@@ -3611,6 +3826,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
   }
   const instance = await engine.instantiate(module, all);
   linkedInstance = instance as unknown as { exports: Record<string, unknown> };
+  cold?.start(instance.exports);
   const modules: WasmGcLinkedInstance["modules"] = {};
   // Promising entries are serialized per INSTANCE (every export of every
   // namespace in this binary shares one queue): the modules share memory and
@@ -3629,7 +3845,7 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     // This module's exports, prefix stripped; shared ones (a linked memory) stay visible.
     const prefix = ns ? `${ns}.` : "";
     const view: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(instance.exports)) if (!prefix || k.startsWith(prefix)) view[k.slice(prefix.length)] = v;
+    for (const [k, v] of Object.entries(instance.exports)) if (cold !== null && k.startsWith(PRIMARY_PREFIX)) continue; else if (!prefix || k.startsWith(prefix)) view[k.slice(prefix.length)] = v;
     if (hostStrings) hostStrings.wrapExports(view);
     // Promising entries return a Promise, through the instance's queue.
     for (const k of Object.keys(view)) {
@@ -3675,7 +3891,11 @@ export async function instantiateLinked(binary: Uint8Array | object, namespaces:
     const bad = link();
     if (bad) throw new Error(`shared runtime: module "${ns}" expects atom ${bad - 1} to be its own, but the shared atom table already holds another name there: link every module before any module runs, and rebuild it against its owner's current link manifest`);
   }
-  return { instance, modules, capabilities: { required, provided, fallbacks } };
+  const recording = typeof instance.exports[RAN_EXPORT] === "function" ? () => {
+    const names = engine.Module.customSections?.(module, "name")?.[0];
+    return recordingOf(instance.exports, names && new Uint8Array(names))!;
+  } : undefined;
+  return { instance, modules, capabilities: { required, provided, fallbacks }, ...(cold ? { cold: cold.settled } : {}), ...(recording ? { recording } : {}) };
 }
 
 const stringTrap = (message: string): never => { throw new (engine as unknown as { RuntimeError: new (m: string) => Error }).RuntimeError(message); };
@@ -3701,7 +3921,36 @@ export const jsStringPolyfill: Readonly<Record<string, (...args: never[]) => unk
   compare: (a: unknown, b: unknown) => { const x = asString(a), y = asString(b); return x < y ? -1 : x > y ? 1 : 0; },
   fromCharCode: (c: number) => String.fromCharCode(c & 0xffff),
   fromCodePoint: (c: number) => (c >>> 0 > 0x10ffff ? stringTrap("invalid code point") : String.fromCodePoint(c >>> 0)),
+  fromCharCodeArray: (units: unknown, start: number, end: number) => {
+    const read = unitReader(), n = units === null ? stringTrap("dereferencing a null pointer") as never : read.len(units);
+    start >>>= 0; end >>>= 0;
+    if (start > end || end > n) stringTrap("array element access out of bounds");
+    let out = "";
+    for (let i = start; i < end; i++) out += String.fromCharCode(read.at(units, i));
+    return out;
+  },
+  intoCharCodeArray: (s: unknown, units: unknown, start: number) => {
+    const t = asString(s), write = unitReader(), n = units === null ? stringTrap("dereferencing a null pointer") as never : write.len(units);
+    start >>>= 0;
+    if (start + t.length > n) stringTrap("array element access out of bounds");
+    for (let i = 0; i < t.length; i++) write.set(units, start + i, t.charCodeAt(i));
+    return t.length;
+  },
 });
+/** Reads and writes the arrays of 16-bit code units the array builtins take, which are opaque to JavaScript: a module of three functions,
+ *   (type $U (array (mut i16)))
+ *   (func (export "len") (param $x externref) (result i32) (array.len (ref.cast (ref $U) (any.convert_extern (local.get $x)))))
+ *   (func (export "at") (param $x externref) (param $i i32) (result i32) (array.get_u $U (ref.cast (ref $U) (any.convert_extern (local.get $x))) (local.get $i)))
+ *   (func (export "set") (param $x externref) (param $i i32) (param $c i32) (array.set $U (ref.cast (ref $U) (any.convert_extern (local.get $x))) (local.get $i) (local.get $c)))
+ * made by the first call (104 bytes, which every engine takes at once). */
+interface UnitArrays { len(x: unknown): number; at(x: unknown, i: number): number; set(x: unknown, i: number, unit: number): void }
+let unitReaderExports: UnitArrays | undefined;
+function unitReader(): UnitArrays {
+  if (unitReaderExports) return unitReaderExports;
+  const bytes = Uint8Array.from(atob("AGFzbQEAAAABFQRedwFgAW8Bf2ACb38Bf2ADb39/AAMEAwECAwcSAwNsZW4AAAJhdAABA3NldAACCi0DCwAgAPsa+xYA+w8LDgAgAPsa+xYAIAH7DQALEAAgAPsa+xYAIAEgAvsOAAs="), (c) => c.charCodeAt(0));
+  const W = engine as unknown as { Module: new (b: Uint8Array) => object; Instance: new (m: object) => { exports: Record<string, unknown> } };
+  return unitReaderExports = new W.Instance(new W.Module(bytes)).exports as unknown as UnitArrays;
+}
 
 /** The capabilities a module records (its scriptc.capabilities section): from a compiled module or raw bytes; null
  * for a module built before capabilities were recorded. */
@@ -3714,6 +3963,7 @@ export { detectCapabilities } from "./capabilities.js";
 export { createTaskRing, runTaskConsumer, taskRingBytes, STATUS_CANCELLED, STATUS_STALE, STATUS_FAILED, RING_FULL, RING_STOPPED, RING_BAD_PUBLISH } from "./task-ring.js";
 export type { TaskRing, TaskRingOptions, TaskRingLayout, TaskRunner } from "./task-ring.js";
 export { startWasmGcThreads } from "./thread-pool.js";
+export { coldModuleAt, splitRecord, type ColdModuleSource } from "./split-host.js";
 export type { WasmGcThreads, WasmGcThreadsOptions } from "./thread-pool.js";
 export { memoryImports, DEFAULT_THREAD_MEMORY_MAXIMUM, type ThreadsOption, type MemoryImport } from "./threads.js";
 
@@ -3731,6 +3981,10 @@ export function chooseVariant(set: VariantSet, caps: EngineCapabilities = detect
 export interface LoadWasmGcOptions extends WasmGcHostOptions {
   /** Reads a URL's bytes (default: fetch). A loader under Node supplies one for file: URLs. */
   read?: (url: URL) => Promise<Uint8Array | ArrayBuffer>;
+  /** Compile the module from the network response as it arrives (compileStreaming), which is also what lets a browser
+   * keep the compiled code for the next visit: Chromium caches no module compiled from bytes. On unless set false. A
+   * response that is not `application/wasm`, a `read` of the caller's own and a `strings` mode compile from the bytes. */
+  stream?: boolean;
 }
 
 /** Loads a module by URL: `<module>.wasm.variants.json` (a variant set: the first variant this engine runs, chosen by
@@ -3754,7 +4008,13 @@ export async function loadWasmGc(source: string | URL, opts: LoadWasmGcOptions =
   }
   if (set !== null && set.schema !== VARIANTS_SCHEMA) throw new Error(`${setUrl.href}: not a variant set (${VARIANTS_SCHEMA})`);
   const chosen = set ? new URL(chooseVariant(set).file, setUrl) : url;
-  const instance = await instantiateWasmGc(await bytesOf(chosen), opts);
+  // (a part of a split module is loaded behind the program's own requests)
+  const fetched = async (u: URL, priority = "auto"): Promise<Uint8Array | object> =>
+    moduleOfResponse(await (globalThis as unknown as { fetch(u: URL, init: unknown): Promise<ModuleResponse> }).fetch(u, { priority }), opts.stream !== false && mayStream(opts), u.href);
+  const compiled = opts.read === undefined ? fetched : bytesOf;
+  const binary = await compiled(chosen), split = opts.cold === undefined ? splitRecord(binary) : null;
+  const parts = split?.parts.map((file) => new URL(file, chosen));
+  const instance = await instantiateWasmGc(binary, parts ? { ...opts, cold: coldModuleAt(parts, (k) => compiled(parts[k]!, "low")) } : opts);
   return { ...instance, variant: chosen.pathname.split("/").pop()! };
 }
 

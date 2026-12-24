@@ -2,7 +2,7 @@
 import * as ts from "../../ts7/adapter.js";
 import { type Lowerer } from "../lowerer.js";
 import { isJsSourceFile, locOf } from "../../program.js";
-import { wasmGcEmitterTarget } from "../../browser-target.js";
+import { wasmGcLaneTarget } from "../../browser-target.js";
 import { BOOL, DYN, type IrExpr, type IrLibFn, type IrStmt } from "../../../ir/ir.js";
 import { lowerDynObjectLiteral } from "../expressions/object-literals.js";
 import {
@@ -141,8 +141,8 @@ function webcryptoReceiverEffectBase(expr: ts.Expression): ts.Expression | null 
 /** `crypto.subtle.<method>(...args)`: the lowered methods become their
  * libCall over the argument vector; every other method is refused. */
 export function lowerWebCryptoCall(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
-  // The WasmGC emitter has no native WebCrypto: crypto.subtle is the page's (the fork's page call).
-  if (wasmGcEmitterTarget()) return null;
+  // WasmGC and page programs have no native WebCrypto: crypto.subtle is the page's (the fork's page call).
+  if (wasmGcLaneTarget()) return null;
   const callee = call.expression;
   if (!ts.isPropertyAccessExpression(callee)) return null;
   const receiver = subtleReceiverOf(lowerer, callee.expression);
@@ -194,7 +194,7 @@ export function lowerCryptoKeyInstanceof(
   lowerer: Lowerer,
   expr: ts.BinaryExpression,
 ): IrExpr | null {
-  if (wasmGcEmitterTarget() || stdlibGlobalNameOf(lowerer, expr.right) !== "CryptoKey") return null;
+  if (wasmGcLaneTarget() || stdlibGlobalNameOf(lowerer, expr.right) !== "CryptoKey") return null;
   const value = lowerer.coerceInto(expr.left, lowerer.lowerExpr(expr.left), DYN);
   return {
     kind: "libCall",
@@ -214,7 +214,7 @@ export function fenceWebCryptoMember(
   access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
   use: "read" | "call",
 ): IrExpr | null {
-  if (use !== "read" || !ts.isPropertyAccessExpression(access) || wasmGcEmitterTarget()) return null;
+  if (use !== "read" || !ts.isPropertyAccessExpression(access) || wasmGcLaneTarget()) return null;
   if (isJsSourceFile(ts.getSourceFileOfNode(access))) return null;
   if (isSubtleReceiver(lowerer, access)) {
     lowerer.noLowering("crypto.subtle as a value", access, SUBTLE_HINT);

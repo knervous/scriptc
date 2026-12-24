@@ -110,3 +110,49 @@ test("the shared memo outlives the scope that filled it", () => {
   expect(inBindings(subject, later, null, () => subject.sharedTypeMemo.get(9))).toBe(entry);
   expect(subject.sharedTypeMemo.get(9)).toBe(entry);
 });
+
+test("a burst's answers serve its own context, while an expression lowers", () => {
+  const subject = lowerer();
+  const recent = subject.recentMappings;
+  expect(recent.serves(subject.typeCtx)).toBe(false);
+  recent.enter();
+  expect(recent.serves(subject.typeCtx)).toBe(true);
+  // A copy (the lenient mapping's, an assertion target's) maps by other rules.
+  expect(recent.serves({ ...subject.typeCtx })).toBe(false);
+  recent.leave();
+  expect(recent.serves(subject.typeCtx)).toBe(false);
+});
+
+test("a burst's answers end when something lowers, or when what a mapping reads changes", () => {
+  const subject = lowerer();
+  const recent = subject.recentMappings;
+  const answer = { mapped: null, moved: [1, 0, 0, 0, 0] };
+  const kept = (): boolean => recent.take(7, recent.now()) === answer;
+  recent.enter();
+  recent.keep(7, recent.now(), answer);
+  expect(kept()).toBe(true);
+  expect(recent.take(8, recent.now())).toBeUndefined();
+  // Another instantiation's bindings give other answers; back in the first scope nothing has changed.
+  inBindings(subject, new Map<TsSymbol, IrType>(), null, () => expect(kept()).toBe(false));
+  expect(kept()).toBe(true);
+  subject.erasingDepth++;
+  expect(kept()).toBe(false);
+  subject.erasingDepth--;
+  subject.shapes.withDeclaredOrderPriority([9, 9], () => expect(kept()).toBe(false));
+  expect(kept()).toBe(true);
+  // An operand began and ended.
+  recent.enter();
+  expect(kept()).toBe(false);
+  recent.leave();
+  expect(kept()).toBe(false);
+});
+
+test("a mapping that changes what mappings read leaves no answer", () => {
+  const subject = lowerer();
+  const recent = subject.recentMappings;
+  recent.enter();
+  const before = recent.now();
+  subject.localClassValueTypes.set(3, { kind: "dyn" });
+  recent.keep(7, before, { mapped: { kind: "dyn" }, moved: [0, 0, 0, 0, 0] });
+  expect(recent.take(7, recent.now())).toBeUndefined();
+});

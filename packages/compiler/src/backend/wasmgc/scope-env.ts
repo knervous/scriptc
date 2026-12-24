@@ -111,7 +111,7 @@ function walk(root: unknown, visit: (node: Record<string, unknown>, container: u
     if (!v || typeof v !== "object") return;
     const o = v as Record<string, unknown>;
     if (typeof o["kind"] === "string") visit(o, container);
-    for (const [k, x] of Object.entries(o)) if (k !== "type" && k !== "loc" && x && typeof x === "object") go(x, null);
+    for (const k in o) if (k !== "type" && k !== "loc") { const x = o[k]; if (x && typeof x === "object") go(x, null); }
   };
   go(root, null);
 }

@@ -70,10 +70,11 @@ export function dropRenumbered(onlyAlone, onlyMerged) {
 }
 
 /** Functions the runtime enters on the first use of a table or a cache it fills lazily (the atom table, well-known
- * symbols, iterator prototypes, builtin closures made on demand, the host adapter's helpers): in a domain an earlier case
+ * symbols, iterator prototypes, builtin closures made on demand, the host adapter's helpers, whose wrappers end in
+ * `.cold`, and the misses of the lookup caches of $rec.find, $cls.find and $ck.find): in a domain an earlier case
  * may have filled it first, so entering one alone and not merged is the runtime's state, not another path of the case. */
 export function firstUse(name) {
-  return /^\$atoms\.|\.make$|^\$sym\.atom\.|^\$iter\.proto\.base\.get$|^host\.js\.(symbolKey|iteratorHelper_#)$/.test(name);
+  return /^\$atoms\.|\.make$|^\$sym\.atom\.|^\$iter\.proto\.base\.get$|^host\.js\.(symbolKey|iteratorHelper_#)(\.cold)?$|^\$(rec|cls|ck)\.find\.cold$/.test(name);
 }
 /** The compiled functions a case's own program enters that its domain program does not, first-use set-up aside: paths
  * the domain does not exercise for the case (a narrowed ABI, a specialized clone, an array representation, a fast path

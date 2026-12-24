@@ -1,3 +1,15 @@
+/** A part of a split module: its bytes, or the module compiled with {@link linkedCompileOptions}. With `imports`, further
+ * import modules of this part's own (string constants supplied per file, under `'`). */
+export type ColdModule = Uint8Array | object | { module: Uint8Array | object; imports: Record<string, Record<string, unknown>> };
+
+/** Where the parts of a split module (experimentalColdSplit) come from, by their number in {@link splitRecord}'s `parts`. */
+export interface ColdModuleSource {
+  /** Asked when the program calls into a part before it has arrived. */
+  now(part: number): ColdModule;
+  /** Asked for each part in turn in the background, once the first module is instantiated. */
+  later?(part: number): Promise<ColdModule>;
+}
+
 /** Options for {@link instantiateWasmGc}. Every field is optional. */
 export interface WasmGcHostOptions {
   /** Where `console.log`, `console.info` and `console.debug` go in a program built without `--browser`. Default:
@@ -31,6 +43,8 @@ export interface WasmGcHostOptions {
   /** With a `threads=shared` module: the shared `WebAssembly.Memory` it runs on (the one the other threads' instances
    * use), or the limits, in 64 KiB pages, of the one the loader makes (default: the module's minimum, up to 16384). */
   memory?: object | { initial?: number; maximum?: number };
+  /** A split module (experimentalColdSplit): where its other parts come from. loadWasmGc finds them beside the first. */
+  cold?: ColdModuleSource;
 }
 
 /** An engine capability a module can require. The two string capabilities are soft: the loader supplies them. */
@@ -88,11 +102,27 @@ export interface WasmGcInstance {
   capabilities: InstanceCapabilities;
   /** A `threads=shared` module: the shared memory it runs on. */
   memory?: object;
+  /** A split module: settles when every part is in place. */
+  cold?: Promise<void>;
+  /** A module built with `--split record`: the functions that have run so far, to keep as JSON and build again with. */
+  recording?(): { schema: string; functions: string[] };
 }
 
-/** Compiles and instantiates a module scriptw built (its bytes, or the module compiled), with its host imports. Call
- * `main()` on the result to run it. */
-export function instantiateWasmGc(binary: Uint8Array | object, opts?: WasmGcHostOptions): Promise<WasmGcInstance>;
+/** A module scriptw built, for a loader: a response holding it, awaited or not (`fetch("/page.wasm")`), its bytes, or
+ * the module compiled. A response from the network is compiled as it arrives when it is served as `application/wasm`,
+ * which is also what lets Chromium keep the compiled code for the next visit; any other response is read first. */
+export type WasmGcSource = ModuleResponse | PromiseLike<ModuleResponse> | Uint8Array | object;
+/** What the loader reads of a response (the global `Response`, which not every program's types have). */
+export interface ModuleResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly url: string;
+  readonly headers: { get(name: string): string | null };
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/** Compiles and instantiates a module scriptw built, with its host imports. Call `main()` on the result to run it. */
+export function instantiateWasmGc(source: WasmGcSource, opts?: WasmGcHostOptions): Promise<WasmGcInstance>;
 
 /** What {@link instantiateLinked} answers. */
 export interface WasmGcLinkedInstance {
@@ -111,7 +141,7 @@ export interface WasmGcLinkedInstance {
  * imports one (`{ env: { memory }, lib: lib.instance.exports }`). Instantiate the modules it imports from first, run
  * any initializer they need, then call each compiled module's `main()` once, before calling its exports. See
  * docs/linking.md. */
-export function instantiateLinked(binary: Uint8Array | object, namespaces: Record<string, WasmGcHostOptions>,
+export function instantiateLinked(source: WasmGcSource, namespaces: Record<string, WasmGcHostOptions>,
   imports?: Record<string, Record<string, unknown>>): Promise<WasmGcLinkedInstance>;
 
 export interface WasmGcThreadsOptions extends Omit<WasmGcHostOptions, "threads"> {
@@ -146,12 +176,34 @@ export interface WasmGcThreads {
  * page's module Workers) plus this thread, all on one shared memory. The calls take scalars and byte arrays as
  * (address, length) in that memory. Refuses a module built without threads, and a page that is not cross-origin
  * isolated, naming what is missing. */
-export function startWasmGcThreads(binary: Uint8Array | object, options: WasmGcThreadsOptions): Promise<WasmGcThreads>;
+export function startWasmGcThreads(source: WasmGcSource, options: WasmGcThreadsOptions): Promise<WasmGcThreads>;
+
+export interface LoadWasmGcOptions extends WasmGcHostOptions {
+  /** Reads a URL's bytes in place of `fetch`, for example for file: URLs under Node. */
+  read?: (url: URL) => Promise<Uint8Array | ArrayBuffer>;
+  /** Compile the module from the network response as it arrives, which is what lets Chromium keep the compiled code for
+   * the next visit. Default: true; false reads the bytes first, as a response that is not `application/wasm`, a `read` of
+   * your own and a `strings` mode always do. */
+  stream?: boolean;
+}
 
 /** Loads a module by URL: a variant set (`app.wasm.variants.json`, of which only the first variant this engine runs
- * is downloaded) or a `.wasm` (with its variant set when one sits beside it). `read` replaces `fetch`, for example for
- * file: URLs under Node. */
-export function loadWasmGc(source: string | URL, opts?: WasmGcHostOptions & { read?: (url: URL) => Promise<Uint8Array | ArrayBuffer> }): Promise<WasmGcInstance & { variant: string }>;
+ * is downloaded) or a `.wasm` (with its variant set when one sits beside it). The other parts of a split module are
+ * found beside the first. */
+export function loadWasmGc(source: string | URL, opts?: LoadWasmGcOptions): Promise<WasmGcInstance & { variant: string }>;
+
+/** The options a page that compiles a module itself (`WebAssembly.compile(bytes, linkedCompileOptions(false))`) compiles
+ * it with, before it hands the compiled module to instantiateWasmGc. `suppliedStrings`: the page serves the
+ * string constants (import module `'`) itself. */
+export function linkedCompileOptions(suppliedStrings: boolean): { builtins: string[]; importedStringConstants?: string };
+
+/** What the first module of a split build (experimentalColdSplit) says about its other parts: their file names, beside it.
+ * Null for a whole module. */
+export function splitRecord(module: Uint8Array | object): { schema: string; parts: string[]; slots: number; imports: [string, string][] } | null;
+
+/** The parts of a split module at `urls` (one, or each part's), for the `cold` option: `later` loads a part once the page
+ * is idle, and a call that cannot wait reads it with a synchronous request. */
+export function coldModuleAt(urls: URL | readonly URL[], later: (part: number) => Promise<ColdModule>): ColdModuleSource;
 
 /** The first variant of a set this engine runs; throws, naming each variant's gap, when none does. */
 export function chooseVariant(set: VariantSet, caps?: EngineCapabilities): VariantSet["variants"][number];

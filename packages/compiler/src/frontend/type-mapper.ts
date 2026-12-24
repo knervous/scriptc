@@ -428,6 +428,14 @@ function comparePriority(left: DeclaredOrderPriority, right: DeclaredOrderPriori
  * the list itself as mapRecordTypeInner builds it; ShapeRegistry.intern reads it (closedStringFields). */
 export const closedStringFieldsOf = new WeakMap<object, ReadonlySet<string>>();
 
+/** A string literal type or a union of nothing else: a closed set of values. */
+export function isClosedStringType(t: ts.Type): boolean {
+  if ((t.flags & ts.TypeFlags.StringLiteral) !== 0) return true;
+  if ((t.flags & ts.TypeFlags.Union) === 0) return false;
+  const arms = ts.constituentTypes(t);
+  return arms.length > 0 && arms.every((c: ts.Type) => (c.flags & ts.TypeFlags.StringLiteral) !== 0);
+}
+
 /** One change a unit made to the shape registry (ShapeRegistry.journalTable):
  * the field list a unit interned under its declared-order rank, the declared
  * order it offered an interned shape, the accessor order it adopted, or the
@@ -2940,6 +2948,8 @@ export interface TypeMapperCtx {
    * typeMemo also holds answers that DID read an unbound type parameter and
    * are therefore only good outside bindings. */
   typeMemoShared?: Map<number, IrType>;
+  /** The answers of the current burst of questions (RecentMappings); it serves the context it was made for, not copies. */
+  recentMappings?: RecentMappings;
   canMemoizeType?: () => boolean;
   /** Whether the walk memo may hold this context's nested answers; absent,
    * canMemoizeType decides. A throwaway context that keeps its answers out
@@ -3275,6 +3285,56 @@ export function noteScopeSensitiveMapping(): void {
   scopeSensitivity++;
 }
 
+/** The counters a mapping moves that a reader outside every mapping sees (contextResolutionCount, erasedParamCount, mapPiece,
+ * untypedSlotType, mapMemberByText). Each asks whether one moved, never how far: a second mapping can move one less far than
+ * the first, which left the types inside it in a memo. The other counters are read within the mapping that moves them. */
+const outerCounters = (): readonly number[] => [contextResolutions, backReferences, unboundParams, tooDeep, erasedParams];
+const movedAtAll = (moved: readonly number[]): string => moved.map((count) => (count === 0 ? "-" : "+")).join("");
+type RuntimeStreamClass = typeof RUNTIME_STREAM_CLASSES extends ReadonlyMap<string, infer C> ? C : never;
+interface RecentAnswer { mapped: IrType | null; moved: readonly number[] }
+const recentMode = process.env["SCRIPTC_RECENT_TYPES"] ?? "";
+
+/** The outermost mappings of one burst of questions, which the memos cannot keep: an answer that consulted the generic
+ * bindings, and "does not map".
+ *
+ * Lowering one property access or call asks each builtin family in turn whether the receiver is its own, and each maps the
+ * receiver's type: some 25 mappings of one type with nothing lowered between them. Inside a generic class none of them was
+ * memoized (a large app's ui mapped 2,000 such types 3.1 million times). An answer is taken again only while the mapping
+ * would run in the state it was made in: the same context object, no expression or statement begun or ended since
+ * (`burst`), and nothing `state` lists changed, by the mapping itself either. A hit moves the counters as the mapping did.
+ *
+ * SCRIPTC_RECENT_TYPES=verify maps again on each hit and fails where the answer, or whether an outer counter moved, differs;
+ * =0 turns it off. */
+export class RecentMappings {
+  private answers = new Map<number, RecentAnswer>();
+  private madeIn: readonly unknown[] = [];
+  private depth = 0;
+  private burst = 0;
+  /** A mapping is being recorded: one it asks for on its way is not the outermost. */
+  recording = false;
+
+  constructor(readonly context: () => TypeMapperCtx, private readonly state: () => readonly unknown[]) {}
+
+  /** An expression or statement begins to lower. */
+  enter(): void { this.depth++; this.burst++; }
+  /** It ends. */
+  leave(): void { this.depth--; this.burst++; }
+
+  serves(ctx: TypeMapperCtx): boolean { return this.depth > 0 && !this.recording && recentMode !== "0" && ctx === this.context(); }
+  now(): readonly unknown[] { return [this.burst, ...this.state()]; }
+  static same(left: readonly unknown[], right: readonly unknown[]): boolean {
+    return left.length === right.length && left.every((value, i) => value === right[i]);
+  }
+  take(key: number, now: readonly unknown[]): RecentAnswer | undefined {
+    return this.answers.size > 0 && RecentMappings.same(this.madeIn, now) ? this.answers.get(key) : undefined;
+  }
+  keep(key: number, before: readonly unknown[], answer: RecentAnswer): void {
+    if (!RecentMappings.same(before, this.now())) return;
+    if (!RecentMappings.same(this.madeIn, before)) { this.answers.clear(); this.madeIn = before; }
+    this.answers.set(key, answer);
+  }
+}
+
 /** SCRIPTC_TYPE_MEMO_VERIFY=1: every hit on a shared (scope-independent)
  * memo entry is recomputed from scratch in the scope that took it and
  * compared. A mismatch is a miscompile the sharing would have introduced,
@@ -3342,11 +3402,12 @@ const walkMemoMode = process.env["SCRIPTC_TYPE_WALK_MEMO"] ?? "";
 let walkMemoEnabled = walkMemoMode !== "0";
 let walkMemoVerify = walkMemoMode === "verify";
 
-/** Whether mappings share a walk memo (and so count steps against the limit). Not on the WasmGC emitter, which keeps
- * the fork's mapping: the fork never had the memo, and on a large app's client (Babylon Lite's EngineContext and
- * StandardMaterialProps) the memo's walks passed the step limit where the fork's mapping completes. The memo changes
- * no answer (SCRIPTC_TYPE_WALK_MEMO=verify), so this only changes the cost. */
-const walkMemoOn = (): boolean => walkMemoEnabled && !wasmGcEmitterTarget();
+/** Whether mappings share a walk memo (and so count steps against the limit). Not for WasmGC or page programs (the
+ * native page lane, a page program on the LLVM backend, among them), which keep the fork's mapping: the fork never had
+ * the memo, and on a large app's client (Babylon Lite's EngineContext and StandardMaterialProps) the memo's walks passed
+ * the step limit where the fork's mapping completes, on either backend. The memo changes no answer
+ * (SCRIPTC_TYPE_WALK_MEMO=verify), so this only changes the cost. */
+const walkMemoOn = (): boolean => walkMemoEnabled && !wasmGcLaneTarget();
 
 /** How many steps one walk may take: a step is a frame it computes, or an
  * entry it finds and cannot use. A walk maps each type it reaches once, so
@@ -4607,6 +4668,8 @@ function mapTypeEntry(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       }
     }
   }
+  if (topLevel && memoKey !== null && !bypassTypeMemo && ctx.recentMappings?.serves(ctx) === true)
+    return recentMapping(type, ctx, memoKey, ctx.recentMappings);
   const sensitivityAtEntry = contextResolutions;
   const backReferencesAtEntry = backReferences;
   const inProgressReadsAtEntry = inProgressReads;
@@ -4808,8 +4871,8 @@ function mapTypeEntry(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   }
   // (mapPiece and untypedSlotType: a type parameter nothing binds here.)
   if (mapped === null && (type.flags & ts.TypeFlags.Instantiable) !== 0) unboundParams++;
-  // The fork's rule on the WasmGC emitter, which maps without the walk memo
-  // (walkMemoOn): a nested answer memoizes too when it is context-free and
+  // The fork's rule for WasmGC and page programs, which map without the walk
+  // memo (walkMemoOn): a nested answer memoizes too when it is context-free and
   // closed (no back-reference into a frame still open, no answer that holds
   // only while one is, no depth-limit refusal). Memoizing only top-level
   // answers re-maps every shared subtree on each path to it, exponential in
@@ -4817,7 +4880,7 @@ function mapTypeEntry(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // rule and past 1.8 million (unbounded) without it.
   const closedNested =
     !topLevel &&
-    wasmGcEmitterTarget() &&
+    wasmGcLaneTarget() &&
     backReferences === backReferencesAtEntry &&
     inProgressReads === inProgressReadsAtEntry &&
     depthLimitHits === depthLimitHitsAtEntry;
@@ -4851,6 +4914,35 @@ function mapTypeEntry(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         shared.set(memoKey, mapped);
     }
   }
+  return mapped;
+}
+
+/** An outermost mapping no memo answered: the burst's answer, or a mapping whose answer the burst keeps (RecentMappings). */
+function recentMapping(type: ts.Type, ctx: TypeMapperCtx, key: number, recent: RecentMappings): IrType | null {
+  const before = recent.now(), hit = recent.take(key, before);
+  if (hit !== undefined && recentMode !== "verify") {
+    const [resolutions, references, unbound, deep, erased] = hit.moved as [number, number, number, number, number];
+    contextResolutions += resolutions;
+    backReferences += references;
+    unboundParams += unbound;
+    tooDeep += deep;
+    erasedParams += erased;
+    return hit.mapped;
+  }
+  const counted = outerCounters();
+  let mapped: IrType | null;
+  recent.recording = true;
+  try { mapped = mapTypeEntry(type, ctx); } finally { recent.recording = false; }
+  const moved = outerCounters().map((count, i) => count - counted[i]!);
+  if (hit !== undefined) {
+    const spell = (answer: IrType | null): string => (answer === null ? "<unmapped>" : typeKey(answer));
+    if (spell(hit.mapped) !== spell(mapped) || movedAtAll(hit.moved) !== movedAtAll(moved))
+      throw new InternalCompilerError(
+        `recent type mapping does not match a fresh one: type ${checkerTypeDescription(type, ctx)} answered ` +
+          `${spell(hit.mapped)} (${movedAtAll(hit.moved)}) and maps to ${spell(mapped)} (${movedAtAll(moved)})`,
+      );
+  }
+  recent.keep(key, before, { mapped, moved });
   return mapped;
 }
 
@@ -5026,6 +5118,47 @@ const MODULE_DYN_TYPES: ReadonlySet<string> = new Set([
   "SourceMapping",
   "SourceOrigin",
 ]);
+
+/** The members a structural child-process interface may declare, and those of which it needs two (mapTypeInner). */
+const CHILD_SURFACE: ReadonlySet<string> = new Set([
+  "pid",
+  "exitCode",
+  "killed",
+  "kill",
+  "on",
+  "once",
+  "off",
+  "removeListener",
+  "unref",
+  "ref",
+  "stdin",
+  "stdout",
+  "stderr",
+  "send",
+  "connected",
+  "disconnect",
+]);
+const CHILD_CORE: ReadonlySet<string> = new Set([
+  "kill",
+  "on",
+  "stdin",
+  "stdout",
+  "stderr",
+  "unref",
+  "exitCode",
+  "send",
+  "connected",
+]);
+/** The runtime stream classes a declaration of this name may be, in the table's order. */
+const NO_STREAMS: readonly (readonly [string, RuntimeStreamClass])[] = [];
+let runtimeStreamsByLib: Map<string, (readonly [string, RuntimeStreamClass])[]> | undefined;
+function runtimeStreamsNamed(name: string): readonly (readonly [string, RuntimeStreamClass])[] {
+  if (runtimeStreamsByLib === undefined) {
+    runtimeStreamsByLib = new Map();
+    for (const entry of RUNTIME_STREAM_CLASSES) runtimeStreamsByLib.set(entry[1].lib, [...(runtimeStreamsByLib.get(entry[1].lib) ?? []), entry]);
+  }
+  return runtimeStreamsByLib.get(name) ?? NO_STREAMS;
+}
 
 function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   const { checker, unions, classNamer, resolveTypeParam } = ctx;
@@ -5379,6 +5512,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         (declaration) => !ctx.isStdlibFile(ts.getSourceFileOfNode(declaration)),
       );
     if (!programClass) {
+      checker.prefetchShapeOf(widened);
       const members = checker.getPropertiesOfType(widened);
       if (members.length > 0 && members.every((member) => member.declarations.some(belongs)))
         return DYN;
@@ -5937,8 +6071,11 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // through `import type` alone) never registers, and the program can
     // hold no instance of it: its instance type maps below as the
     // structural type it describes, like an interface.
+    // On a native page such a class is a page type instead (neverRuns below):
+    // what stands in for an instance is an object the page holds.
     (ctx.isProgramFile(ts.getSourceFileOfNode(classDecl)) ||
-      isJsSourceFile(ts.getSourceFileOfNode(classDecl)))
+      isJsSourceFile(ts.getSourceFileOfNode(classDecl)) ||
+      ctx.neverRuns?.(ts.getSourceFileOfNode(classDecl)) === true)
   ) {
     // A JavaScript class outside the lowered program (jsdoc `typeof
     // import()` over a never-required module) stays unmappable: JSDoc
@@ -6125,9 +6262,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // `interface Error` maps as a record). The '%'-prefixed IR names are the
   // RUNTIME_ERROR_CLASSES table's; the Lowerer registers the matching
   // ClassInfos eagerly, so every consumer of the class name finds them.
-  for (const [irName, rec] of RUNTIME_ERROR_CLASSES) {
-    if (isStdlibInterface(rec.lib)) return { kind: "object", className: irName };
-  }
+  if (provenance?.stdlibInterface === true)
+    for (const [irName, rec] of RUNTIME_ERROR_CLASSES) {
+      if (isStdlibInterface(rec.lib)) return { kind: "object", className: irName };
+    }
   // node:assert's AssertionError is declared as a class (in the shipped
   // fallback and in @types/node), not as a lib interface.
   if (
@@ -6973,7 +7111,10 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     isStdlibInterface("ProcessReport")
   )
     return DYN;
-  if (Object.values(BYTES_ELEMENT_NAME).some((name) => isStdlibInterface(`${name}Constructor`)))
+  if (
+    provenance?.stdlibInterface === true &&
+    Object.values(BYTES_ELEMENT_NAME).some((name) => isStdlibInterface(`${name}Constructor`))
+  )
     return DYN;
   // The ES lib's `ArrayBufferView` is the common supertype of every typed
   // array and DataView, so no single byte-view representation is honest:
@@ -7526,10 +7667,9 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // @types/node's Duplex/Transform/PassThrough classes have no child-stdio
   // reading, so they map to the runtime classes too; its Readable and
   // Writable join them under the general representation.
-  for (const [irName, rec] of RUNTIME_STREAM_CLASSES) {
+  for (const [irName, rec] of runtimeStreamsNamed(psymName)) {
     if (
       psym !== undefined &&
-      psymName === rec.lib &&
       psym.declarations.some(
         (d) =>
           ts.isClassDeclaration(d) &&
@@ -9185,35 +9325,6 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
       (d) => ts.isInterfaceDeclaration(d) && !ctx.isStdlibFile(ts.getSourceFileOfNode(d)),
     )
   ) {
-    const CHILD_SURFACE = new Set([
-      "pid",
-      "exitCode",
-      "killed",
-      "kill",
-      "on",
-      "once",
-      "off",
-      "removeListener",
-      "unref",
-      "ref",
-      "stdin",
-      "stdout",
-      "stderr",
-      "send",
-      "connected",
-      "disconnect",
-    ]);
-    const CHILD_CORE = new Set([
-      "kill",
-      "on",
-      "stdin",
-      "stdout",
-      "stderr",
-      "unref",
-      "exitCode",
-      "send",
-      "connected",
-    ]);
     const props = checker.getPropertiesOfType(widened);
     let core = 0;
     const childMemberType = (p: ts.Symbol): boolean => {
@@ -12595,8 +12706,9 @@ export function withUnitArm(
     if (!def) return null;
     if (def.arms.some((a) => a.kind === kind)) return t;
     const arms = [...def.arms, unit];
-    // Date and Promise arms beside other data arms have no union home.
-    if (!unionContainerArmsOk(arms)) return null;
+    // Date and Promise arms beside other data arms have no union home. (A Map or Set beside data is a union the program already has:
+    // the unit changes nothing about it. An element read of a `(Map<K, V> | number)[]` ended the compiler here.)
+    if (!unionContainerArmsOk(arms) && (unionContainerArmsOk(def.arms) || arms.some((a) => a.kind === "promise"))) return null;
     sortArms(arms);
     return { kind: "union", unionId: unions.transform(def, arms) };
   }
@@ -15081,15 +15193,7 @@ function mapRecordTypeInner(
         ...(optionalCheckedDyn(p, pt) ? { optional: true as const } : {}),
       });
       // A string field declared as a union of string literals (the closed set a discriminant or mode field holds).
-      if (
-        pt.kind === "string" &&
-        ((fieldTs.flags & ts.TypeFlags.StringLiteral) !== 0 ||
-          ((fieldTs.flags & ts.TypeFlags.Union) !== 0 &&
-            ts.constituentTypes(fieldTs).length > 0 &&
-            ts
-              .constituentTypes(fieldTs)
-              .every((c: ts.Type) => (c.flags & ts.TypeFlags.StringLiteral) !== 0)))
-      ) {
+      if (pt.kind === "string" && isClosedStringType(fieldTs)) {
         let closed = closedStringFieldsOf.get(fields) as Set<string> | undefined;
         if (!closed) closedStringFieldsOf.set(fields, (closed = new Set()));
         closed.add(ts.symbolName(p));

@@ -379,6 +379,7 @@ import { guessedOverloadValue } from "./overload-choice.js";
 import { rawUntypedRead } from "./expressions/element-access.js";
 import { isNestedGenericBinding, lowerNestedGenericBinding } from "./lower-functions.js";
 import { incDecOperand } from "./expressions/updates.js";
+const NO_NATIVE_ANY_REST = typeof process !== "undefined" && process.env?.SCRIPTC_NO_NATIVE_ANY_REST === "1";
 
 interface UsingRegistration {
   acquire: IrStmt[];
@@ -2746,7 +2747,12 @@ function withConstructorEpilogue(ret: IrStmt, epilogue: IrStmt[], loc: SrcLoc): 
 }
 
 export function lowerStmt(lowerer: Lowerer, stmt: ts.Statement): IrStmt | IrStmt[] | null {
-  return lowerStmtOrUntyped(lowerer, stmt, () => lowerStmtInner(lowerer, stmt));
+  lowerer.recentMappings.enter();
+  try {
+    return lowerStmtOrUntyped(lowerer, stmt, () => lowerStmtInner(lowerer, stmt));
+  } finally {
+    lowerer.recentMappings.leave();
+  }
 }
 
 
@@ -4032,14 +4038,16 @@ export function lowerDestructuringDecl(
   // other any-typed local, through the dyn object pattern branch. Array
   // patterns of identifiers and holes bind dyn values too
   // (lowerNativeAnyArrayPattern: compiled arrays directly, other sources
-  // through the engine); other array and rest patterns keep the page-value
-  // path: the native backend has no dynIterN or dyn.objectRest.
+  // through the engine); other array patterns keep the page-value path: the
+  // native backend has no dynIterN. A rest binding is dyn.objectRest
+  // (SCRIPTC_NO_NATIVE_ANY_REST=1: the page-value path, a function made from
+  // text at every run, which a page's content security policy may forbid).
   const nativeObjectPattern = (pattern: ts.BindingName): boolean =>
     ts.isIdentifier(pattern) ||
     (ts.isObjectBindingPattern(pattern) &&
       pattern.elements.nodes.every(
         (el) =>
-          !el.dotDotDotToken &&
+          !(el.dotDotDotToken && (!ts.isIdentifier(el.name!) || NO_NATIVE_ANY_REST)) &&
           el.name !== undefined &&
           !(el.propertyName !== undefined && ts.isComputedPropertyName(el.propertyName)) &&
           nativeObjectPattern(el.name),
@@ -6526,11 +6534,11 @@ function lowerUnionObjectPattern(
         propName,
         true,
       );
-      // The fork's read on the WasmGC emitter, where the arms' own answers
+      // The fork's read in WasmGC and page programs, where the arms' own answers
       // do not join (a class arm, or members that convert into the declared
       // one): each arm's member, read as `source.name` does, at the
       // pattern's declared property type.
-      if (joined === null && wasmGcEmitterTarget()) {
+      if (joined === null && wasmGcLaneTarget()) {
         const symbol = lowerer.checker.getPropertyOfType(lowerer.typeOf(pattern), propName);
         const declared = symbol
           ? lowerer.mapTypeOf(lowerer.checker.getTypeOfSymbol(symbol))
@@ -8678,9 +8686,9 @@ function untypedViewCast(lowerer: Lowerer, decl: ts.VariableDeclaration): ts.Exp
   const target = lowerer.shapes.get(to.shapeId);
   const source = lowerer.shapes.get(from.shapeId);
   if (source?.indexValue?.kind !== "dyn" || !target || target.indexValue || target.tuple) return null;
-  // On the WasmGC emitter a target naming a key the record does not declare is the view (the commit that made it):
+  // In WasmGC and page programs a target naming a key the record does not declare is the view (the commit that made it):
   // upstream's width lift would read those keys out of the record's overflow into a copy, and lose what is written.
-  if (wasmGcEmitterTarget() && target.fields.some((field) => !source.fields.some((own) => own.name === field.name)))
+  if (wasmGcLaneTarget() && target.fields.some((field) => !source.fields.some((own) => own.name === field.name)))
     return cast.expression;
   return lowerer.widthLiftPlan(from, to) === null ? cast.expression : null;
 }
@@ -12252,10 +12260,12 @@ export function lowerDeleteStatement(lowerer: Lowerer, expr: ts.DeleteExpression
     // A dyn receiver may be a class instance, whose added properties live in its property bag
     // (where the class-aware computed and named writes put them): delete there. The helper
     // answers any other value itself. (TypeScript too, under native dyn: `delete (inst as any).n` removes the field as
-    // the same delete in JavaScript does.)
+    // the same delete in JavaScript does.) Asked whether or not a class is known yet: one declared in a function is
+    // registered only when that function is lowered, which may be after this delete.
     if (
-      (isJsSourceFile(ts.getSourceFileOfNode(expr)) || nativeDyn()) &&
-      [...lowerer.classes.values()].some((info) => !info.def.runtime && info.decl) &&
+      (nativeDyn() ||
+        (isJsSourceFile(ts.getSourceFileOfNode(expr)) &&
+          [...lowerer.classes.values()].some((info) => !info.def.runtime && info.decl))) &&
       !(obj.kind === "call" && obj.callee === "%dyn.class.properties")
     ) {
       obj = { kind: "call", callee: classPropertiesHelper(lowerer, loc).name, args: [obj], type: DYN, loc };
@@ -21236,10 +21246,10 @@ function refuseAssertionViewWrite(
 ): void {
   if (decl.initializer === undefined || !isAssertionInitializer(decl.initializer)) return;
   if (lowerer.layoutKeptNodes.has(decl.initializer)) return;
-  // On the WasmGC emitter the program's layouts decide: the fork binds the
+  // In WasmGC and page programs the program's layouts decide: the fork binds the
   // object itself where the lowered value is that object.
   if (
-    wasmGcEmitterTarget() &&
+    wasmGcLaneTarget() &&
     assertionBindingKeepsValue(lowerer, decl.initializer, init, settled)
   )
     return;

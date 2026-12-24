@@ -30,7 +30,8 @@
  *            (SC3001 — LLVM IR tier refusal; SC3002 — target/capability
  *            refusal; SC3003 — helper installation/version failure; SC3004
  *            — helper code-generation failure; SC3010 — intrinsics
- *            manifest entry refused; SC3011–SC3014, reserved for the
+ *            manifest entry refused; SC3030 — a split build not proven
+ *            equal to the whole module; SC3011–SC3014, reserved for the
  *            serialized IR input format — unsupported version/capability,
  *            semantic validation failure, runtime-ABI mismatch, and
  *            privileged construct refusal)
@@ -266,6 +267,11 @@ export function nativeCodegenDiag(
     loc: { file, start: 0, end: 0 },
     ...(shown !== undefined ? { hint: shown } : {}),
   };
+}
+
+/** SC3030 — a split build was not proven equal to the module built whole (experimentalSplitProof), so it was not written. */
+export function splitProofDiag(reason: string, file: string): ScrDiagnostic {
+  return { code: "SC3030", message: `the split build is not proven equal to the module built whole: ${reason}`, loc: { file, start: 0, end: 0 } };
 }
 
 /** SC3010 — an intrinsics manifest entry is refused: malformed, unresolvable, a shape that cannot be substituted, or a

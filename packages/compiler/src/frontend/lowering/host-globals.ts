@@ -4,7 +4,7 @@ import { withoutParenthesesTypeWrappers } from "../outer-expressions.js";
 import { arrayOf, type IrExpr, STRING, type SrcLoc, VOID } from "../../ir/ir.js";
 import type { Lowerer } from "./lowerer.js";
 import { stdlibGlobalNameOf } from "./surfaces.js";
-import { wasmGcEmitterTarget } from "../browser-target.js";
+import { wasmGcLaneTarget } from "../browser-target.js";
 
 /* Node 24 globals the native runtime does not implement. Reading one is NOT
  * a feature probe for an absent capability: Node has the value, so answering
@@ -62,24 +62,24 @@ const VALUE_READ_GLOBALS: ReadonlySet<string> = new Set([
   "URLPattern",
 ]);
 
-/** Whether `name` is one of those globals for this build. On the WasmGC
- * target none of them is missing: the page's own constructor (or the JS
+/** Whether `name` is one of those globals for this build. In WasmGC
+ * and page programs none of them is missing: the page's own constructor (or the JS
  * host's, outside a page) is the value there, as for every other global, so
  * `new FormData(form)` constructs the page's FormData (scriptw 0.6.0's
  * answer; the fork's answer wins on WasmGC). */
 export function isNodeGlobalWithoutNative(name: string): boolean {
-  return !wasmGcEmitterTarget() && NODE_GLOBALS_WITHOUT_NATIVE.has(name);
+  return !wasmGcLaneTarget() && NODE_GLOBALS_WITHOUT_NATIVE.has(name);
 }
 
-/** Those globals for this build: none on the WasmGC target. */
+/** Those globals for this build: none in WasmGC and page programs. */
 export function nodeGlobalsWithoutNative(): readonly string[] {
-  return wasmGcEmitterTarget() ? [] : [...NODE_GLOBALS_WITHOUT_NATIVE];
+  return wasmGcLaneTarget() ? [] : [...NODE_GLOBALS_WITHOUT_NATIVE];
 }
 
 /** Whether a stored global object's member read of `name` answers the
- * host-global value: never on the WasmGC target. */
+ * host-global value: never in WasmGC and page programs. */
 function isValueReadGlobal(name: string): boolean {
-  return !wasmGcEmitterTarget() && VALUE_READ_GLOBALS.has(name);
+  return !wasmGcLaneTarget() && VALUE_READ_GLOBALS.has(name);
 }
 
 /** Whether the read is the callee of a call or `new` — the one use a listed

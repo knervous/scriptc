@@ -14,10 +14,10 @@ const PROGRAMS = [
   "114-live-record-delete.ts",
   "1200-regex-test-basics.ts",
   "1631-inspect-arrays.ts",
-  "4900-console-instances.ts",
-  "5612-readable-from-iterables.cjs",
-  "7110-als-completion-callbacks.ts",
-  "7321-speculative-loop-bail-sites.ts",
+  "1679-console-dyn.js",
+  "2572-readable-emitted-readable-flag.cjs",
+  "2213-async-local-storage.cjs",
+  "8366-i32-loop-clones.ts",
 ];
 
 /** The string fields a key walk of `node` finds, as `field=value`. */

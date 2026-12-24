@@ -1,4 +1,4 @@
-import { BOOL, F64, type IrExpr, type IrFunction, type IrLocal, type IrModule, type IrStmt } from "./ir.js";
+import { BOOL, DYN, F64, type IrExpr, type IrFunction, type IrLocal, type IrModule, type IrStmt } from "./ir.js";
 import { copyWithFreshLocals } from "./fresh-locals.js";
 import { everyStmtList, transformStmt } from "./traverse.js";
 
@@ -23,16 +23,27 @@ import { everyStmtList, transformStmt } from "./traverse.js";
  * must start at a non-negative int32 literal and step by one (what the backend's bounded induction takes). A loop
  * holding a closure, class value, try, yield or await, or a labeled statement, is never copied; nor is a loop of more
  * than MAX_LOOP_COST nodes, or past MAX_FUNCTION_COST for one function's copies together.
+ *
+ * Untyped code (`untypedLimits`) writes the same loop over an untyped limit, usually read in the loop's own header:
+ * `for (let i = 0, l = b.length; i < l; i++) a[i] = b[i]`, with `i < l` (or `i !== l` from 0) the untyped comparison, or a
+ * comparison with `l` checked as a number. Its test also asks that the limit is a number, and in the copy the limit is that
+ * number wherever the loop reads it. Only a tight loop is copied (`tight`): one that does nothing but element accesses,
+ * arithmetic, comparisons and branches, where the counter's conversions are much of the work; around a call they are not.
+ * SCRIPTC_WASMGC_NO_UNTYPED_LIMIT_LOOPS=1 leaves those loops alone.
  * SCRIPTC_WASMGC_NO_INT_LIMIT_LOOPS=1 turns it off. */
 const MAX_LOOP_COST = 1500;
 const MAX_FUNCTION_COST = 3000;
 /** The copy's limits are below 2^30 (the test `(n & LIMIT_MASK) === n`). */
 const LIMIT_MASK = 0x3fffffff;
 
-export function versionIntegerLimitLoops(mod: IrModule): IrModule {
+/** The largest tight loop over an untyped limit that is copied (IR nodes). */
+const MAX_UNTYPED_LOOP_COST = 250;
+
+export function versionIntegerLimitLoops(mod: IrModule, untypedLimits = false): IrModule {
+  const untyped = untypedLimits && !(typeof process !== "undefined" && process.env?.["SCRIPTC_WASMGC_NO_UNTYPED_LIMIT_LOOPS"] === "1");
   let changed = false;
   const functions = mod.functions.map((fn) => {
-    const next = rewriteFunction(fn);
+    const next = rewriteFunction(fn, untyped);
     if (next !== fn) changed = true;
     return next;
   });
@@ -50,7 +61,7 @@ export function runsNoUserCode(stmts: readonly IrStmt[]): boolean {
         case "assignExpr": case "ternary":
           return true;
         case "libCall":
-          return e.fn.startsWith("math.");
+          return e.fn.startsWith("math.") || e.fn.startsWith("bytes.pageNote") || e.fn.startsWith("bytes.pageSync");
         case "bytesIntrinsic":
           return e.method === "get" || e.method === "length" || e.method === "byteLength";
         default:
@@ -127,7 +138,94 @@ interface Facts {
   budget: number;
 }
 
-function rewriteFunction(fn: IrFunction): IrFunction {
+const UNTYPED_ELEMENT = /^%dyn\.class\.index\.(get|getOptional|set)$/;
+/** Whether `stmts` only read and write elements, compute, compare and branch, with at least one element access. */
+function tight(stmts: readonly IrStmt[]): boolean {
+  let elements = 0;
+  return everyStmtList([...stmts], {
+    expr: (e) => {
+      switch (e.kind) {
+        case "numLit": case "boolLit": case "unitLit": case "strLit": case "varRef": case "bin": case "unary": case "toBool": case "logical": case "ternary":
+        case "dynFrom": case "dynTest": case "dynScalarEq": case "seqExpr": case "assignExpr": case "incDec":
+          return true;
+        case "dynCheck":
+          return e.type.kind === "f64";
+        case "libCall":
+          return e.fn === "dyn.add" || e.fn === "dyn.arithmetic" || e.fn === "dyn.compare" || e.fn === "dyn.bitwise" || e.fn.startsWith("math.");
+        case "call":
+          return UNTYPED_ELEMENT.test(e.callee) && ++elements > 0;
+        default:
+          return false;
+      }
+    },
+    stmt: (s) =>
+      s.kind === "varDecl" || s.kind === "assign" || s.kind === "exprStmt" || s.kind === "if" || s.kind === "block" || s.kind === "break" ||
+      s.kind === "continue" || s.kind === "return",
+  }) && elements > 0;
+}
+
+/** Limits up to this take the loop as it is: the test and the way into the copy cost more than so few steps gain (a list of
+ * 8 built by index took 9.1 ns an element in the copy, 7.7 in the loop). */
+const SHORT_LOOP = 8;
+
+/** `loop` over an untyped limit behind the test that the limit is a number and an int32 in (8, 2^30), or null. */
+function versionUntypedLoop(loop: ForStmt, facts: Facts): IrStmt | null {
+  // The header: the counter's literal and, evaluated before the loop just as well, the declarations beside it.
+  const decls = loop.init?.kind === "block" ? loop.init.body : loop.init ? [loop.init] : [];
+  const isCounter = (d: IrStmt): boolean => d.kind === "varDecl" && d.init?.kind === "numLit" && facts.locals.get(d.localId)?.type.kind === "f64";
+  const update = loop.update;
+  if (update?.kind !== "assign" || update.value.kind !== "bin" || update.value.op !== "+" || update.value.left.kind !== "varRef" || update.value.left.localId !== update.localId ||
+    update.value.right.kind !== "numLit" || update.value.right.value !== 1) return null;
+  const counter = update.localId, start = decls.find((d) => d.kind === "varDecl" && d.localId === counter);
+  if (!start || !isCounter(start) || !decls.every((d) => d.kind === "varDecl")) return null;
+  const from = ((start as IrStmt & { kind: "varDecl" }).init as IrExpr & { kind: "numLit" }).value;
+  if (!Number.isInteger(from) || from < 0 || Object.is(from, -0) || from >= 2 ** 30) return null;
+  // `i < l`, untyped or against the limit checked as a number, and `i !== l` counting from 0.
+  const isI = (e: IrExpr): boolean => (e.kind === "dynFrom" ? e.value : e).kind === "varRef" && ((e.kind === "dynFrom" ? e.value : e) as { localId?: string }).localId === counter;
+  const limitOf = (e: IrExpr): string | null => {
+    const v = e.kind === "dynCheck" && e.type.kind === "f64" ? e.value : e;
+    return v.kind === "varRef" && v.type.kind === "dyn" ? v.localId : null;
+  };
+  const c = loop.cond;
+  const limit = c?.kind === "libCall" && c.fn === "dyn.compare" && c.args[2]?.kind === "strLit" && c.args[2].value === "<" && isI(c.args[0]!) ? limitOf(c.args[1]!)
+    : c?.kind === "bin" && c.op === "<" && isI(c.left) ? limitOf(c.right)
+    : c?.kind === "dynScalarEq" && c.negated && from === 0 && isI(c.left) ? limitOf(c.right) : null;
+  const local = limit === null ? undefined : facts.locals.get(limit);
+  if (limit === null || !local || local.boxed || local.tdz || facts.locals.get(counter)?.boxed) return null;
+  const others = decls.filter((d) => d !== start);
+  const region: ForStmt = { ...loop, init: start };
+  if (others.some((d) => JSON.stringify(d).includes(`"localId":${JSON.stringify(counter)}`))) return null;
+  const written = writtenIn([region]);
+  if (written.has(limit) || writtenIn(region.body).has(counter) || !tight(region.body) || !copyable([region])) return null;
+  const cost = nodeCount([region]);
+  if (cost > MAX_UNTYPED_LOOP_COST || cost > facts.budget) return null;
+  facts.budget -= cost;
+
+  const loc = loop.loc;
+  const ref = (id: string, type: typeof DYN | typeof F64): IrExpr => ({ kind: "varRef", localId: id, type, loc });
+  const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
+  const number: IrExpr = { kind: "dynCheck", value: ref(limit, DYN), type: F64, loc };
+  const masked: IrExpr = { kind: "bin", op: "&", left: number, right: num(LIMIT_MASK), type: F64, loc };
+  const and = (left: IrExpr, right: IrExpr): IrExpr => ({ kind: "logical", op: "&&", left, right, type: BOOL, loc });
+  const cond = and({ kind: "dynTest", test: "number", value: ref(limit, DYN), type: BOOL, loc },
+    and({ kind: "bin", op: "===", left: masked, right: number, type: BOOL, loc }, { kind: "bin", op: ">", left: number, right: num(SHORT_LOOP), type: BOOL, loc }));
+  const { copy, added } = copyWithFreshLocals(facts.fn.body, [region], facts.locals, facts.used, "$il");
+  facts.added.push(...added);
+  let fresh = `${limit}$int`, n = 0;
+  while (facts.used.has(fresh)) fresh = `${limit}$int${++n}`;
+  facts.used.add(fresh);
+  facts.added.push({ id: fresh, name: local.name, type: F64, mutable: false });
+  const copied = copy[0] as ForStmt, held = ref(fresh, F64);
+  const typed: ForStmt = { ...copied, cond: { kind: "bin", op: "<", left: ref((copied.init as IrStmt & { kind: "varDecl" }).localId, F64), right: held, type: BOOL, loc } };
+  // The limit elsewhere in the loop: the number, as an untyped value where it is read as one.
+  const isHeld = (e: IrExpr): boolean => e.kind === "dynFrom" && e.value.kind === "varRef" && e.value.localId === fresh;
+  const fast = transformStmt(typed, { stmt: (x) => x, expr: (e) => e.kind === "varRef" && e.localId === limit ? { kind: "dynFrom", value: held, type: DYN, loc: e.loc }
+    : e.kind === "dynCheck" && e.type.kind === "f64" && isHeld(e.value) ? held : e });
+  const versioned: IrStmt = { kind: "if", cond, then: [{ kind: "varDecl", localId: fresh, init: masked, loc }, fast], else_: [region], loc };
+  return others.length ? { kind: "block", body: [...others, versioned], loc } : versioned;
+}
+
+function rewriteFunction(fn: IrFunction, untyped: boolean): IrFunction {
   if (fn.async || fn.generator || fn.paramModes?.includes("arguments")) return fn;
   const locals = new Map(fn.locals.map((l) => [l.id, l]));
   // Plain locals whose every write is an integer the backend proves: their loops are typed already.
@@ -145,7 +243,7 @@ function rewriteFunction(fn: IrFunction): IrFunction {
   const list = (stmts: IrStmt[]): IrStmt[] => {
     let out: IrStmt[] | null = null;
     stmts.forEach((s, k) => {
-      const next = s.kind === "for" ? versionLoop(s, facts) ?? descend(s) : descend(s);
+      const next = s.kind === "for" ? versionLoop(s, facts) ?? (untyped ? versionUntypedLoop(s, facts) : null) ?? descend(s) : descend(s);
       if (next !== s) { out ??= stmts.slice(0, k); changed = true; }
       out?.push(next);
     });

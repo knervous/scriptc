@@ -19,6 +19,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.resolve(here, "../../packages/compiler/dist");
 const { compile } = await import(path.join(dist, "index.js"));
 const { instantiateWasmGc } = await import(path.join(dist, "backend/wasmgc/host.js"));
+const { WASMGC_HOST_ABI } = await import(path.join(dist, "backend/wasmgc/emitter.js"));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-contract-"));
 const write = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
 const base = { outputKind: "wasmgc", browser: true, dynModel: "native", release: true };
@@ -33,15 +34,15 @@ await check("supported program: optimized artifact + manifest", async () => {
   assert.equal(r.ok, true, JSON.stringify(r.diagnostics?.map((d) => d.message)));
   const manifest = JSON.parse(fs.readFileSync(out + ".manifest.json", "utf8"));
   assert.equal(manifest.manifest, "scriptc-wasmgc-release/1");
-  assert.equal(manifest.hostAbi, "scriptc-wasmgc-host/6");
+  assert.equal(manifest.hostAbi, WASMGC_HOST_ABI);
   assert.equal(manifest.dynModel, "native");
   assert.ok(manifest.hostImports.length > 0 && manifest.browserCapabilities.includes("WebAssembly GC"));
   assert.match(manifest.trust, /trusted application integration/);
 });
 
 await check("reachable compiler fence: build fails at the source site", async () => {
-  // for-of over a statically-number value is a deferred compiler fence (SC2001).
-  write("fenceh.js", `export function walk() { let n = 5; let s = 0; for (const z of n) s += z; return s; }\n`);
+  // A function compiled from text at run time is a deferred compiler fence (SC2020).
+  write("fenceh.js", `export function walk() { return new Function("return 1")(); }\n`);
   const entry = write("fence.ts", `import { walk } from "./fenceh.js";\nconsole.log(String(walk()));\n`);
   const r = await compile(entry, { ...base, outDir: dir, outPath: path.join(dir, "fence.wasm") });
   assert.equal(r.ok, false, "expected the release build to fail");
@@ -61,7 +62,7 @@ await check("dev-optimized release is refused", async () => {
 await check("host ABI mismatch is refused at instantiation", async () => {
   const bytes = new Uint8Array(fs.readFileSync(path.join(dir, "ok.wasm")));
   // Rewrite the recorded ABI's last digit ("/1" -> "/0") in place.
-  const needle = new TextEncoder().encode("scriptc-wasmgc-host/6");
+  const needle = new TextEncoder().encode(WASMGC_HOST_ABI);
   const at = bytes.findIndex((_, i) => needle.every((b, j) => bytes[i + j] === b));
   assert.ok(at >= 0, "the artifact records its host ABI");
   const patched = bytes.slice(); patched[at + needle.length - 1] = "0".charCodeAt(0);
@@ -85,7 +86,7 @@ await check("JSPI: suspension only from promising exports", async () => {
     functions: [{ name: "wait", symbol: "wait", params: ["f64"], returns: "f64", suspending: true }] }));
   const build = async (name, body, link) => {
     const entry = write(`${name}.ts`, `declare function wait(x: number): number;\n${body}\n`);
-    return compile(entry, { ...base, outDir: dir, outPath: path.join(dir, `${name}.wasm`), ffiProfilePath: manifest, wasmLink: { namespace: "m", ...link } });
+    return compile(entry, { ...base, outDir: dir, outPath: path.join(dir, `${name}.wasm`), ffiProfilePath: manifest, targets: ["chrome>=137"], wasmLink: { namespace: "m", ...link } });
   };
   const ok = await build("jspi-ok", "function step(x: number): number { return wait(x) + 1; }\nexport function run(x: number): number { return step(x); }", { exports: ["run"], promising: ["run"] });
   assert.equal(ok.ok, true, JSON.stringify(ok.diagnostics?.map((d) => d.message)));

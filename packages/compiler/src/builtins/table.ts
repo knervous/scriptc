@@ -61,7 +61,7 @@ export const BUILTINS: readonly BuiltinSpec[] = [
   array("unshift", { argsInto: 0, returns: ["int"] }, W),
   array("pop", { returns: ["element", "undef"] }, W),
   array("shift", { returns: ["element", "undef"] }, W),
-  array("at", { returns: ["element", "undef"] }, S),
+  array("at", { returns: ["element", "undef"] }, W),
   array("slice", { returns: [{ fresh: ["element"] }] }, W),
   array("splice", { returns: [{ fresh: ["element", { args: 2 }] }] }, W),
   array("concat", { returns: [{ fresh: ["element", { args: 0 }] }] }, W),

@@ -16,7 +16,7 @@ import {
   type IrStmt,
   type SrcLoc,
 } from "../../../ir/ir.js";
-import { wasmGcEmitterTarget } from "../../browser-target.js";
+import { wasmGcLaneTarget } from "../../browser-target.js";
 import * as ts from "../../ts7/adapter.js";
 import { withoutParentheses } from "../../outer-expressions.js";
 import { isJsSourceFile, locOf } from "../../program.js";
@@ -42,8 +42,8 @@ const CLASS_NAMES: readonly string[] = WEB_STREAM_CLASSES;
  * global or to a node:stream/web import, or a member of the global
  * object), as its index in WEB_STREAM_CLASSES; null otherwise. */
 export function webStreamClassKindOf(lowerer: Lowerer, node: ts.Expression): number | null {
-  // On the WasmGC emitter the web stream classes are the page's own (the fork's rule).
-  if (wasmGcEmitterTarget()) return null;
+  // In WasmGC and page programs the web stream classes are the page's own (the fork's rule).
+  if (wasmGcLaneTarget()) return null;
   const expr = withoutParentheses(node);
   if (!ts.isIdentifier(expr) && !ts.isPropertyAccessExpression(expr)) return null;
   if (!isJsSourceFile(ts.getSourceFileOfNode(expr))) return null;
@@ -62,7 +62,7 @@ export function webStreamClassKindOf(lowerer: Lowerer, node: ts.Expression): num
  * (global-values.ts), so a program without web streams does not link
  * them for its other computed global reads. */
 export function programNamesWebStreamClass(lowerer: Lowerer): boolean {
-  if (wasmGcEmitterTarget()) return false;
+  if (wasmGcLaneTarget()) return false;
   if (lowerer.namesWebStreamClass !== undefined) return lowerer.namesWebStreamClass;
   const names: ReadonlySet<string> = new Set(WEB_STREAM_CLASSES);
   let found = false;
@@ -149,7 +149,7 @@ function sourceIsByteStream(lowerer: Lowerer, arg: ts.Expression | undefined): b
  * stream classes, as JavaScript does; a program that uses only getReader(),
  * cancel() and the identity transform keeps the native streams. */
 export function programUsesTypedWebStreams(lowerer: Lowerer): boolean {
-  if (wasmGcEmitterTarget()) return false;
+  if (wasmGcLaneTarget()) return false;
   if (lowerer.typedWebStreams !== undefined) return lowerer.typedWebStreams;
   let found = false;
   for (const file of lowerer.program.getSourceFiles()) {
@@ -201,7 +201,7 @@ export function programUsesTypedWebStreams(lowerer: Lowerer): boolean {
  * stream classes (programUsesTypedWebStreams), as its index in
  * WEB_STREAM_CLASSES; null otherwise. */
 function typedWebStreamClassKindOf(lowerer: Lowerer, node: ts.Expression): number | null {
-  if (wasmGcEmitterTarget()) return null;
+  if (wasmGcLaneTarget()) return null;
   const expr = withoutParentheses(node);
   if (!ts.isIdentifier(expr) || isJsSourceFile(ts.getSourceFileOfNode(expr))) return null;
   const name = streamWebImportOf(lowerer, expr) ?? stdlibGlobalNameOf(lowerer, expr);
@@ -219,7 +219,7 @@ function typedStreamInstanceClassKindOf(
   node: ts.Expression,
   dynValue = false,
 ): number | null {
-  if (wasmGcEmitterTarget()) return null;
+  if (wasmGcLaneTarget()) return null;
   const expr = withoutParentheses(node);
   if (!ts.isIdentifier(expr)) return null;
   const name = stdlibGlobalNameOf(lowerer, expr);

@@ -91,6 +91,15 @@ const stagedWasmOpt = path.join(stage, "vendor/binaryen-133/binaryen-version_133
 fs.mkdirSync(stagedWasmOpt, { recursive: true });
 for (const f of ["wasm-opt.js", "wasm-opt.wasm"]) fs.copyFileSync(path.join(wasmOpt, f), path.join(stagedWasmOpt, f));
 fs.copyFileSync(path.join(path.dirname(fromCompiler.resolve("binaryen/package.json")), "LICENSE"), path.join(stage, "vendor/binaryen-133/LICENSE"));
+// The split checker (`--prove-split`, `prove-split`): one WebAssembly file, built from vendor/wasmshake (MIT) and checked
+// against its record here, so a package never carries one of other sources.
+{
+  const from = path.join(repo, "vendor/wasmshake"), to = path.join(stage, "vendor/wasmshake");
+  execFileSync(process.execPath, [path.join(from, "checker/build.mjs"), "--check"], { stdio: ["ignore", "ignore", "inherit"] });
+  fs.mkdirSync(path.join(to, "checker"), { recursive: true });
+  fs.copyFileSync(path.join(from, "checker/split-checker.wasm"), path.join(to, "checker/split-checker.wasm"));
+  fs.copyFileSync(path.join(from, "LICENSE"), path.join(to, "LICENSE"));
+}
 // wasm-opt.js is CommonJS, and the package root is "type": "module".
 fs.writeFileSync(path.join(stage, "vendor/package.json"), JSON.stringify({ type: "commonjs" }) + "\n");
 
@@ -152,6 +161,7 @@ const manifest = {
     repository: { type: "git", url: `git+${repoUrl}.git`, directory: "npm/wasmgc" },
     bugs: { url: `${repoUrl}/issues` },
   }),
+  exports: { ...fields.exports, "./host.modules": { types: "./lib/host.d.ts", default: "./lib/host.modules.mjs" } },
   private: undefined,
   scripts: undefined,
   devDependencies: undefined,
@@ -171,6 +181,21 @@ const buildInfo = { version: template.version, compiler: compilerPkg.version, ty
 fs.writeFileSync(path.join(stage, "build-info.json"), JSON.stringify(buildInfo, null, 2) + "\n");
 copyTree(path.join(pkgRoot, "bin"), path.join(stage, "bin"));
 copyTree(path.join(pkgRoot, "lib"), path.join(stage, "lib"));
+// The loader (`scriptw/host`) ships as one file, so a page without a bundler makes one request for it, not one after
+// another down a chain of 18 modules. The modules themselves stay beside it as `scriptw/host.modules`, to read or to
+// debug. The worker startWasmGcThreads starts is bundled too: the loader finds it as `thread-worker.js` beside itself.
+// Only whitespace and comments go. An engine quotes the loader's own source in some errors ("o[k] is not a function"),
+// which a program can catch, so shortening names would change what programs see (the gate's fixture
+// known-builtin-name-not-function shows it). esbuild comes from the workspace (tsx's own dependency).
+{
+  const { build } = createRequire(createRequire(import.meta.url).resolve("tsx/package.json"))("esbuild");
+  const lib = (f) => path.join(stage, "lib", f);
+  fs.renameSync(lib("host.mjs"), lib("host.modules.mjs"));
+  const one = (entry, outfile, what) => build({ entryPoints: [entry], outfile, bundle: true, minifyWhitespace: true, format: "esm", target: "es2023", external: ["node:*"], logLevel: "warning",
+    banner: { js: `/* ${what} Bundled, whitespace removed; Apache-2.0. The modules: scriptw/host.modules. */` } });
+  await one(lib("host.modules.mjs"), lib("host.mjs"), "scriptw/host: the loader for modules scriptw builds.");
+  await one(path.join(stagedCompiler, "dist/backend/wasmgc/thread-worker.js"), lib("thread-worker.js"), "scriptw/host: a worker of startWasmGcThreads.");
+}
 // The README links the repository as {{repository}}, its URL from identity.json.
 for (const f of ["README.md", "CHANGELOG.md"]) {
   const text = fs.readFileSync(path.join(pkgRoot, f), "utf8");

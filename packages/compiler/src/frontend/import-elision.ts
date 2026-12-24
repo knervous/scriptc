@@ -1116,7 +1116,11 @@ export function elideProgramImports(
     for (const node of candidates.questions) questions.push(node);
   }
   if (files.length === 0) return out;
-  program.getTypeChecker().prefetchSymbolsAtExact(questions);
+  const checker = program.getTypeChecker();
+  checker.prefetchSymbolsAtExact(questions);
+  checker.prefetchAliasedSymbols(
+    files.flatMap(({ candidates }) => candidates.aliases.map((alias) => checker.getSymbolAtLocation(alias.name))),
+  );
   for (const { sf, options, candidates } of files) {
     const elision = elideCandidates(program, sf, options, candidates);
     if (elision === null) continue;

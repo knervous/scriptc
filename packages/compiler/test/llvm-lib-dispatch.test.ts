@@ -11,6 +11,7 @@ import {
   type IrType,
 } from "../src/ir/ir.js";
 import { validateModule } from "../src/ir/validate.js";
+import { IR_VERSION } from "../src/ir/serialize.js";
 
 const loc = { file: "llvm-lib-dispatch.ts", start: 0, end: 0 };
 
@@ -19,7 +20,7 @@ const dyn = (): IrExpr => ({ kind: "dynFrom", value: str("value"), type: DYN, lo
 
 function libCallModule(fn: IrLibFn, args: IrExpr[], type: IrType): IrModule {
   return {
-    irVersion: 15,
+    irVersion: IR_VERSION,
     sourceFile: loc.file,
     entry: "__main",
     functions: [{

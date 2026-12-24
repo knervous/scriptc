@@ -81,6 +81,10 @@ export async function compile(entry, options = {}) {
     ...(options.ffi === undefined ? {} : { ffiProfilePath: path.resolve(options.ffi) }),
     // Linking with another wasm module (docs/linking.md): where the FFI imports, the memory and the allocator come from.
     ...(linked === null ? {} : { wasmLink: linked.link }),
+    // Splitting the module by recorded runs: "record", or the recordings' files, first step first.
+    ...(options.split === undefined ? {} : { experimentalColdSplit: options.split === "record" ? "record" : [options.split].flat().map((file) => path.resolve(file)).join(",") }),
+    // Proving the split equal to the whole module before it is written (SC3030 when that is not shown).
+    ...(options.proveSplit === true ? { experimentalSplitProof: true } : {}),
     // The command line's project-gen check (projectGenCheck below), between lowering and code generation.
     ...(options.check ? { onLowered: options.check.lowered } : {}),
     capabilities: options.capabilities ?? "auto",
@@ -120,6 +124,14 @@ export async function compile(entry, options = {}) {
     ...(r.partial ? { partial: r.partial } : {}),
     ...(r.overlay ? { overlay: r.overlay } : {}),
   };
+}
+
+/** Proves that a split build is the program built whole: `whole` is the file of the same build without `split`, `first` the
+ * split build's first file, with the others beside it. Answers `{ proven: true }` with what was compared, or
+ * `{ proven: false, reason }`. `compile`'s `proveSplit` does this within the build. */
+export async function proveSplit(whole, first) {
+  const { proveSplitFiles } = await import(new URL("backend/wasmgc/split-proof.js", compilerDist));
+  return proveSplitFiles(path.resolve(whole), path.resolve(first));
 }
 
 /** The 1-based line of a source offset, when the source can be read. */

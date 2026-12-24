@@ -1,0 +1,11 @@
+(module
+  (type $s (shared (struct (field (mut i32)) (field (mut (ref null (shared any)))))))
+  (type $a (shared (array (mut i32))))
+  (func (export "f") (param $x (ref $s)) (param $y (ref $a)) (result i32)
+    (struct.atomic.set seqcst $s 0 (local.get $x) (i32.const 1))
+    (drop (struct.atomic.rmw.add seqcst seqcst $s 0 (local.get $x) (i32.const 1)))
+    (drop (struct.atomic.rmw.cmpxchg seqcst seqcst $s 0 (local.get $x) (i32.const 1) (i32.const 2)))
+    (drop (array.atomic.rmw.add seqcst seqcst $a (local.get $y) (i32.const 0) (i32.const 1)))
+    (drop (ref.i31_shared (i32.const 1)))
+    (struct.set $s 1 (local.get $x) (ref.null (shared none)))
+    (i32.add (struct.atomic.get acqrel $s 0 (local.get $x)) (array.atomic.get seqcst $a (local.get $y) (i32.const 0)))))

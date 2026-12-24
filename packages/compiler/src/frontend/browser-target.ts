@@ -191,7 +191,9 @@ let wasmgcLane = false;
 export const setWasmGcLane = (on: boolean): void => { wasmgcLane = on; };
 export const wasmGcLaneTarget = (): boolean => wasmgcLane || browser;
 /** The WasmGC emitter consumes this program's IR (a WasmGC lane, not a native page program on the LLVM lane): an
- * upstream lowering whose IR that emitter has no case for stays off here. */
+ * upstream lowering whose IR that emitter has no case for stays off here. Only for that: a rule about the page itself
+ * (which globals it has, how the fork reads a union or an assertion) asks wasmGcLaneTarget(), or a native page program
+ * loses it and is refused, or is answered as Node. */
 export const wasmGcEmitterTarget = (): boolean => wasmGcLaneTarget() && !llvmLane;
 /** The brand test of a checked-dynamic class instance (`#x in value`, a method's receiver): dyn.typedRefBrandIs, which
  * answers for an instance whatever prototype Object.setPrototypeOf gave it, or on the WasmGC emitter (which has no

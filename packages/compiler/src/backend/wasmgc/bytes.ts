@@ -17,7 +17,8 @@
 import binaryen from "binaryen";
 import type { IrBytesElem, IrExpr, IrType, SrcLoc } from "../../ir/ir.js";
 import { FORK_BYTES_ELEMENT_NAME, FORK_BYTES_ELEMENT_SIZE } from "../../ir/ir.js";
-import { BYTES_BASE, BYTES_BUFFER, BYTES_CAP, BYTES_LEN, BYTES_OWNER, BYTES_TOKEN, type GcTypes } from "./types.js";
+import { fastIntTests, int32Candidate } from "./int32-test.js";
+import { BYTES_BASE, BYTES_BUFFER, BYTES_CAP, BYTES_CHUNK, BYTES_LEN, BYTES_OWNER, BYTES_PAGE, BYTES_TOKEN, type GcTypes } from "./types.js";
 
 /** Linking: typed-array storage in another module's memory, through its allocator. */
 export interface BytesLink {
@@ -51,6 +52,10 @@ export interface BytesContext {
   rangeErrorText(message: string): number;
   /** Throw a compiled TypeError with a fixed message. */
   typeErrorText(message: string): number;
+  /** Small arrays share chunks of storage (a JavaScript host; a native host frees each array by its own token). */
+  /** Count the unregistered arrays not freed yet, and fill a freed one instead of reusing it (emitter.ts OWNED_CHECK). */
+  ownedCheck: boolean;
+  chunks: boolean;
   /** Native dyn: a compiled ArrayBuffer is a u8 $Bytes held in a dyn slot. */
   nativeDyn: boolean;
   /** experimentalPageBuffersStayPage: a dyn value that is a page ArrayBuffer as its compiled copy, any other as itself. */
@@ -62,8 +67,12 @@ export interface BytesContext {
   f32Value?(e: IrExpr): number;
   /** An integer-valued IR number expression (an int-shadowed induction local, an int32 term) as its exact i64, else null. */
   int64Value?(e: IrExpr): number | null;
+  /** An IR number expression proven to be an int32 (an i32 local, a bitwise result, a length) as that i32, else null. */
+  int32Value?(e: IrExpr): number | null;
   /** i32 element index of an IR index expression (-1 when not a valid index). */
-  indexOf(e: IrExpr): number;
+  /** The i32 index of an index expression, negative or past `longest` (the most elements the array can have, 2^31 unless given) when it is
+   * no index: tested unsigned against the length. */
+  indexOf(e: IrExpr, longest?: number): number;
   /** The base address of a receiver whose storage cannot move or change while the code being emitted runs (an int32
    * loop copy's stable arrays, held in a local), or null. Used only by in-bounds accesses. */
   hoistedBase?(recv: IrExpr): number | null;
@@ -85,13 +94,15 @@ export interface BytesContext {
 const { i32, f64 } = binaryen;
 /** log2 of the element size: the address shift. */
 const SHIFT: Record<IrBytesElem, number> = { u8: 0, u8c: 0, i8: 0, u16: 1, i16: 1, u32: 2, i32: 2, f32: 2, f64: 3, f16: 1 };
+/** The most elements an array of a kind can have: its bytes are in a 32-bit memory, and no length reaches 2^31. */
+const LONGEST = Object.fromEntries(Object.entries(SHIFT).map(([elem, shift]) => [elem, Math.min(2 ** 31, 2 ** (32 - shift))])) as Record<IrBytesElem, number>;
 /** SCRIPTC_WASMGC_BYTES_GET_CALL=1: typed-array element reads call $bytes.get.<kind> (A/B). */
 const BYTES_GET_CALL = typeof process !== "undefined" && !!process.env?.SCRIPTC_WASMGC_BYTES_GET_CALL;
 /** Free-list heads, one i32 per size class, live in the first 128 bytes. */
 const HEAP_START = 1024;
 
 export function bytesRuntime(ctx: BytesContext) {
-  const { m, types, defineHelper } = ctx;
+  const { m, types, defineHelper } = ctx, FAST_INT_TESTS = fastIntTests(), int32Of = int32Candidate(m);
   const canon = (t: "f32" | "f64", v: number): number => {
     if (!ctx.canonicalNaN) return v;
     const vt = t === "f64" ? f64 : binaryen.f32, name = `$canon.nan.${t}`;
@@ -107,6 +118,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const heapOf = (t: number) => binaryen.getHeapType(t);
   const base = (b: number) => m.struct.get(BYTES_BASE, b, i32, false);
   const len = (b: number) => m.struct.get(BYTES_LEN, b, i32, false);
+  const pageOf = (b: number) => m.struct.get(BYTES_PAGE, b, binaryen.externref, false);
 
   let memoryReady = false;
   const memory = () => {
@@ -122,6 +134,12 @@ export function bytesRuntime(ctx: BytesContext) {
     } else if (ctx.fixedPages !== undefined) m.setMemory(ctx.fixedPages, ctx.fixedPages, "memory");
     else m.setMemory(1, 65536, "memory");
     if (!sharedHeap) m.addGlobal("$heap.top", i32, true, m.i32.const(HEAP_START));
+  };
+  /** The module's own memory under another view mode (`mib` fixed, or null for a growable one). Binaryen's setMemory replaces
+   * the memory and keeps its export; the module has no data segments, which it would drop. */
+  const setViews = (mib: number | null): void => {
+    if (!memoryReady || ctx.link?.memory) return;
+    (m.setMemory as unknown as (...a: unknown[]) => void)(mib === null ? 1 : mib * 16, mib === null ? 65536 : mib * 16, null);
   };
   const foreignAlloc = ctx.link?.allocator;
   /** A shared link memory without a linked allocator: every instance on the memory (one per worker) runs this
@@ -203,16 +221,44 @@ export function bytesRuntime(ctx: BytesContext) {
       m.ref.cast(ctx.anyConvertExtern(m.local.get(0, E)), B()), ctx.anyConvertExtern(m.local.get(1, E))));
   });
 
-  /** $bytes.own.<elem>(len, elemShift) → a fresh zeroed owner of that element kind registered for freeing. */
+  /** Small arrays take their storage from a chunk they share: the host registers the chunk once, not every array (a
+   * page call and a finalization record each, several times the cost of the array itself). The chunk lives as long as
+   * any array in it (BYTES_CHUNK), so one long-lived array can hold back at most CHUNK_BYTES. */
+  const CHUNK_BYTES = 1024 - 16, CHUNK_ARRAY_MAX = 128;
+  /** $bytes.chunkTake(bytes) → the 16-byte-aligned address of that many zeroed bytes of the current chunk ($bytes.chunk). */
+  const chunkTake = () => defineHelper("$bytes.chunkTake", () => {
+    const E = binaryen.externref, need = () => m.local.get(0, i32), c = () => m.local.get(1, i32), top = () => m.global.get("$bytes.chunkTop", i32), end = () => m.global.get("$bytes.chunkEnd", i32);
+    m.addGlobal("$bytes.chunk", B(), true, m.ref.null(B()));
+    m.addGlobal("$bytes.chunkTop", i32, true, m.i32.const(0));
+    m.addGlobal("$bytes.chunkEnd", i32, true, m.i32.const(0));
+    m.addFunction("$bytes.chunkTake", binaryen.createType([i32]), i32, [i32], m.block(null, [
+      m.local.set(0, m.i32.and(m.i32.add(need(), m.i32.const(15)), m.i32.const(-16))),
+      m.if(m.i32.gt_u(need(), m.i32.sub(end(), top())), m.block(null, [
+        m.local.set(1, m.call(alloc(), [m.i32.const(CHUNK_BYTES)], i32)),
+        m.global.set("$bytes.chunk", m.struct.new([c(), m.i32.const(CHUNK_BYTES), m.ref.null(binaryen.anyref), m.i32.const(CHUNK_BYTES), m.ref.null(binaryen.anyref), m.ref.null(E), m.ref.null(binaryen.anyref), m.ref.null(E)], BE("u8"))),
+        m.drop(m.call(ctx.host("bytes.track", [E, i32], E), [ctx.externConvertAny(m.global.get("$bytes.chunk", B())), c()], E)),
+        m.global.set("$bytes.chunkTop", c()),
+        m.global.set("$bytes.chunkEnd", m.i32.add(c(), m.i32.const(CHUNK_BYTES))),
+      ])),
+      m.local.set(1, top()),
+      m.global.set("$bytes.chunkTop", m.i32.add(top(), need())),
+      c()], i32));
+  });
+  /** $bytes.own.<elem>(len, elemShift) → a fresh zeroed owner of that element kind, its storage freed once it is gone. */
   const own = (elem: IrBytesElem) => defineHelper(`$bytes.own.${elem}`, () => {
     roots();
+    const E = binaryen.externref, bytes = () => m.i32.shl(m.local.get(0, i32), m.local.get(1, i32)), b = () => m.local.get(3, B());
+    const owner = (at: number, chunk: number) => m.struct.new([at, m.local.get(0, i32), m.ref.null(binaryen.anyref), bytes(), m.ref.null(binaryen.anyref), m.ref.null(E), chunk, m.ref.null(E)], BE(elem));
     // bytes.track -> the owner's finalization token (§7): kept in the owner, so the host sees it dropped with the owner.
-    const track = ctx.host("bytes.track", [binaryen.externref, i32], binaryen.externref);
+    const track = ctx.host("bytes.track", [E, i32], E);
     m.addFunction(`$bytes.own.${elem}`, binaryen.createType([i32, i32]), B(), [i32, B()], m.block(null, [
-      m.local.set(2, m.call(alloc(), [m.i32.shl(m.local.get(0, i32), m.local.get(1, i32))], i32)),
-      m.local.set(3, m.struct.new([m.local.get(2, i32), m.local.get(0, i32), m.ref.null(binaryen.anyref), m.i32.shl(m.local.get(0, i32), m.local.get(1, i32)), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))),
-      m.struct.set(BYTES_TOKEN, m.local.get(3, B()), m.call(track, [ctx.externConvertAny(m.local.get(3, B())), m.local.get(2, i32)], binaryen.externref)),
-      m.local.get(3, B()),
+      ...(ctx.chunks ? [m.if(m.i32.le_u(bytes(), m.i32.const(CHUNK_ARRAY_MAX)), m.block(null, [
+        m.local.set(2, m.call(chunkTake(), [bytes()], i32)),
+        m.return(owner(m.local.get(2, i32), m.global.get("$bytes.chunk", B())))]))] : []),
+      m.local.set(2, m.call(alloc(), [bytes()], i32)),
+      m.local.set(3, owner(m.local.get(2, i32), m.ref.null(binaryen.anyref))),
+      m.struct.set(BYTES_TOKEN, b(), m.call(track, [ctx.externConvertAny(b()), m.local.get(2, i32)], E)),
+      b(),
     ], B()));
   });
   const roots = () => defineHelper("$bytes.roots", () => {
@@ -221,13 +267,51 @@ export function bytesRuntime(ctx: BytesContext) {
     // compiled code needs to read the token, and a program may never read an owner, so a closed-world optimizer
     // (wasm-opt --gto) would remove them as unread fields: the token would be dropped as soon as track answered it and
     // live storage freed on the next turn (native release builds, 10-25). This export reads both, so they stay.
-    // (`which` 0: the token; 1: the owner.) The host never needs to call it.
+    // (`which` 0: the token; 1: the owner; 2: a small array's chunk.) The host never needs to call it.
     m.addFunction("$bytes.roots", binaryen.createType([binaryen.anyref, i32]), binaryen.externref, [], m.if(m.local.get(1, i32),
-      ctx.externConvertAny(m.struct.get(BYTES_OWNER, m.ref.cast(m.local.get(0, binaryen.anyref), B()), binaryen.anyref, false)),
+      ctx.externConvertAny(m.if(m.i32.eq(m.local.get(1, i32), m.i32.const(2)), m.struct.get(BYTES_CHUNK, m.ref.cast(m.local.get(0, binaryen.anyref), B()), binaryen.anyref, false),
+        m.struct.get(BYTES_OWNER, m.ref.cast(m.local.get(0, binaryen.anyref), B()), binaryen.anyref, false))),
       m.struct.get(BYTES_TOKEN, m.ref.cast(m.local.get(0, binaryen.anyref), B()), binaryen.externref, false)));
     m.addFunctionExport("$bytes.roots", "bytesRoots");
   });
-  const newOwned = (count: number, elem: IrBytesElem) => m.call(own(elem), [count, m.i32.const(SHIFT[elem])], B());
+  /** Owned typed arrays (owned-bytes.ts): an owner the program frees itself, so not registered with the finalizer (no bytes.track).
+   * Its buffer field, which only a kept array's `.buffer` fills, says so until it is freed: freeOwned frees nothing else, and
+   * nothing twice, whatever the emitter believed about the array. */
+  const ownedLive = (by: number): number => {
+    if (!m.getGlobal("$bytes.ownedLive")) { m.addGlobal("$bytes.ownedLive", i32, true, m.i32.const(0)); m.addGlobalExport("$bytes.ownedLive", "ownedLive"); }
+    return m.global.set("$bytes.ownedLive", m.i32.add(m.global.get("$bytes.ownedLive", i32), m.i32.const(by)));
+  };
+  /** ownedCheck: the last 128 freed blocks wait here before they are used again. */
+  const quarantine = () => defineHelper("$bytes.quarantine", () => {
+    const ring = () => m.global.get("$bytes.ring", i32), at = () => m.global.get("$bytes.ringAt", i32), slot = () => m.i32.add(ring(), at());
+    m.addGlobal("$bytes.ring", i32, true, m.i32.const(0));
+    m.addGlobal("$bytes.ringAt", i32, true, m.i32.const(0));
+    m.addFunction("$bytes.quarantine", i32, binaryen.none, [i32], m.block(null, [
+      m.if(m.i32.eqz(ring()), m.global.set("$bytes.ring", m.call(alloc(), [m.i32.const(512)], i32))),
+      m.local.set(1, m.i32.load(0, 4, slot())), m.i32.store(0, 4, slot(), m.local.get(0, i32)),
+      m.global.set("$bytes.ringAt", m.i32.and(m.i32.add(at(), m.i32.const(4)), m.i32.const(511))),
+      m.if(m.local.get(1, i32), m.call(free(), [m.local.get(1, i32)], binaryen.none))]));
+  });
+  const ownUntracked = (elem: IrBytesElem) => defineHelper(`$bytes.ownu.${elem}`, () => {
+    roots();
+    m.addFunction(`$bytes.ownu.${elem}`, binaryen.createType([i32, i32]), B(), [i32], m.block(null, [
+      ...(ctx.ownedCheck ? [ownedLive(1)] : []),
+      m.local.set(2, m.call(alloc(), [m.i32.shl(m.local.get(0, i32), m.local.get(1, i32))], i32)),
+      m.struct.new([m.local.get(2, i32), m.local.get(0, i32), m.ref.null(binaryen.anyref), m.i32.shl(m.local.get(0, i32), m.local.get(1, i32)), m.ref.i31(m.i32.const(0)), m.ref.null(binaryen.externref), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem)),
+    ], B()));
+  });
+  const newOwned = (count: number, elem: IrBytesElem, untracked = false) => m.call(untracked ? ownUntracked(elem) : own(elem), [count, m.i32.const(SHIFT[elem])], B());
+  /** Owned typed arrays: free an untracked owner (`$bytes.ownu`) now; null, a registered owner and one already freed are left alone
+   * (the test is for an i31 that is there: the nullable type would take the null those two hold for one). */
+  const freeOwnedFn = () => defineHelper("$bytes.freeOwned", () => {
+    free();
+    const b = () => m.local.get(0, B());
+    m.addFunction("$bytes.freeOwned", binaryen.createType([B()]), binaryen.none, [], m.if(m.i32.eqz(m.ref.is_null(b())),
+      m.if(m.ref.test(m.struct.get(BYTES_BUFFER, b(), binaryen.anyref, false), binaryen.getTypeFromHeapType(heapOf(binaryen.i31ref), false)), m.block(null, [
+        m.struct.set(BYTES_BUFFER, b(), m.ref.null(binaryen.anyref)),
+        ...(ctx.ownedCheck ? [ownedLive(-1), m.memory.fill(base(b()), m.i32.const(0xa5), cap(b())), m.call(quarantine(), [base(b())], binaryen.none)] : [m.call(free(), [base(b())], binaryen.none)])]))));
+  });
+  const freeOwned = (b: number) => m.call(freeOwnedFn(), [b], binaryen.none);
 
   /** Element address with the bounds check: out-of-range access traps (the IR contract). */
   const addr = (elem: IrBytesElem, b: number, i: number) => m.i32.add(base(b), m.i32.shl(i, m.i32.const(SHIFT[elem])));
@@ -256,7 +340,7 @@ export function bytesRuntime(ctx: BytesContext) {
       case "u16": case "i16": return m.i32.store16(0, a(2), at, ctx.toInt32(v()));
       case "u32": case "i32": return m.i32.store(0, a(4), at, ctx.toInt32(v()));
       case "u8c": return m.i32.store8(0, 1, at, m.if(m.i32.eqz(m.f64.gt(v(), m.f64.const(0))), m.i32.const(0),
-        m.if(m.f64.ge(v(), m.f64.const(255)), m.i32.const(255), m.i32.trunc_u.f64(m.f64.nearest(v())))));
+        m.if(m.f64.ge(v(), m.f64.const(255)), m.i32.const(255), FAST_INT_TESTS ? int32Of(v()) : m.i32.trunc_u.f64(m.f64.nearest(v())))));
       case "f32": return m.f32.store(0, a(4), at, canon("f32", m.f32.demote(v())));
       case "f64": return m.f64.store(0, a(8), at, canon("f64", v()));
       case "f16": return ctx.unsupported("Float16Array");
@@ -432,10 +516,15 @@ export function bytesRuntime(ctx: BytesContext) {
   const dvHelper = (getter: boolean, kind: string, size: number) => defineHelper(`$dv.${getter ? "get" : "set"}.${kind}`, () => {
     // (view, offset f64, [value f64,] littleEndian i32)
     const b = () => m.local.get(0, B()), off = () => m.local.get(1, f64), le = () => m.local.get(getter ? 2 : 3, i32), v = () => m.local.get(2, f64);
-    const at = () => m.i32.add(base(b()), m.i32.trunc_u.f64(off()));
-    const check = m.if(m.i32.or(m.f64.lt(off(), m.f64.const(0)), m.f64.gt(m.f64.add(off(), m.f64.const(size)), m.f64.convert_u.i32(len(b())))),
-      ctx.rangeErrorText("Offset is outside the bounds of the DataView"));
-    const t32 = getter ? 3 : 4, t64 = getter ? 4 : 5;
+    const t32 = getter ? 3 : 4, t64 = getter ? 4 : 5, o32 = getter ? 5 : 6, at = () => m.i32.add(base(b()), m.local.get(o32, i32));
+    // The offset is used as given when it is an in-bounds int32, else after ToIndex (truncated, NaN 0) and the bounds test.
+    const check = m.block(null, [m.local.set(o32, int32Of(off())),
+      m.if(m.i32.eqz(m.i32.and(m.i32.and(m.f64.eq(m.f64.convert_s.i32(m.local.get(o32, i32)), off()), m.i32.ge_s(m.local.get(o32, i32), m.i32.const(0))),
+        m.i32.le_u(m.i32.add(m.local.get(o32, i32), m.i32.const(size)), len(b())))), m.block(null, [
+        m.local.set(1, m.f64.trunc(off())), m.if(m.f64.ne(off(), off()), m.local.set(1, m.f64.const(0))),
+        m.if(m.i32.or(m.f64.lt(off(), m.f64.const(0)), m.f64.gt(m.f64.add(off(), m.f64.const(size)), m.f64.convert_u.i32(len(b())))),
+          ctx.rangeErrorText("Offset is outside the bounds of the DataView")),
+        m.local.set(o32, m.i32.trunc_u.f64(off()))]))]);
     const w32 = () => m.local.get(t32, i32), w64 = () => m.local.get(t64, binaryen.i64);
     const swap64 = () => m.i64.or(m.i64.shl(m.i64.extend_u(bswap32(() => m.i32.wrap(w64()))), c64(32)),
       m.i64.extend_u(bswap32(() => m.i32.wrap(m.i64.shr_u(w64(), c64(32))))));
@@ -452,7 +541,7 @@ export function bytesRuntime(ctx: BytesContext) {
         default: body = m.block(null, [m.local.set(t64, m.i64.load(0, 1, at())), m.if(m.i32.eqz(le()), m.local.set(t64, swap64())),
           kind === "f64" ? ctx.canonF64(m.f64.reinterpret(w64())) : kind === "u64" ? m.f64.convert_u.i64(w64()) : m.f64.convert_s.i64(w64())], f64);
       }
-      m.addFunction(`$dv.get.${kind}`, binaryen.createType([B(), f64, i32]), f64, [i32, binaryen.i64], m.block(null, [check, body], f64));
+      m.addFunction(`$dv.get.${kind}`, binaryen.createType([B(), f64, i32]), f64, [i32, binaryen.i64, i32], m.block(null, [check, body], f64));
     } else {
       switch (kind) {
         case "u8": case "i8": body = m.i32.store8(0, 1, at(), ctx.toInt32(v())); break;
@@ -461,25 +550,49 @@ export function bytesRuntime(ctx: BytesContext) {
           m.if(m.i32.eqz(le()), m.local.set(t32, bswap32(w32))), m.i32.store(0, 1, at(), w32())]); break;
         default: body = m.block(null, [m.local.set(t64, m.i64.reinterpret(v())), m.if(m.i32.eqz(le()), m.local.set(t64, swap64())), m.i64.store(0, 1, at(), w64())]);
       }
-      m.addFunction(`$dv.set.${kind}`, binaryen.createType([B(), f64, f64, i32]), binaryen.none, [i32, binaryen.i64], m.block(null, [check, body]));
+      m.addFunction(`$dv.set.${kind}`, binaryen.createType([B(), f64, f64, i32]), binaryen.none, [i32, binaryen.i64, i32], m.block(null, [check, body]));
     }
   });
   const c64 = (v: number) => (m.i64.const as unknown as (x: bigint) => number)(BigInt(v));
+  const loadLE = load, storeLE = store;
   const dataView = (name: string, recv: IrExpr, args: IrExpr[], loc: SrcLoc): number => {
     const getter = name.startsWith("dvGet"), spec = DV[name.slice(5)];
     if (!spec) return ctx.unsupported(`DataView method ${name}`, loc);
     memory();
     const b = ctx.temp(B()), off = ctx.temp(f64);
-    // ToIndex on the offset: truncate, NaN → 0.
-    const pre = [m.local.set(b, ctx.expr(recv)), m.local.set(off, m.f64.trunc(ctx.expr(args[0]!))),
-      m.if(m.f64.ne(m.local.get(off, f64), m.local.get(off, f64)), m.local.set(off, m.f64.const(0)))];
     const leArg = args[getter ? 1 : 2];
-    // A byte, or a literal `true` order (every generated record view's), reads and writes inline: no helper call and
-    // no byte-order branch. Release builds optimise at -O1, which inlines nothing, so the helper would stay a call at
-    // every field read.
-    if ((spec.size === 1 || (leArg?.kind === "boolLit" && leArg.value)) && spec.kind !== "u64" && spec.kind !== "i64") {
+    // A byte, or an order known here (a literal, or none: big-endian), reads and writes inline: no helper call and no
+    // byte-order branch. Eight big-endian bytes stay a call, for their size. Release builds optimise at -O1, which
+    // inlines nothing, so the helper would stay a call at every field read.
+    const little = spec.size === 1 || (leArg?.kind === "boolLit" && leArg.value);
+    const swapped = !little && FAST_INT_TESTS && spec.size <= 4 && (leArg === undefined || leArg.kind === "boolLit");
+    if ((little || swapped) && spec.kind !== "u64" && spec.kind !== "i64") {
+      // The two or four bytes of a big-endian number: read or written as an integer, swapped.
+      const kind = spec.kind, raw32 = swapped ? ctx.temp(i32) : 0, bits = () => m.local.get(raw32, i32);
+      const load = (k: typeof kind, at: number, align: number): number => {
+        if (!swapped) return loadLE(k, at, align);
+        const swap = m.local.set(raw32, spec.size === 2 ? m.i32.load16_u(0, 1, at) : m.i32.load(0, 1, at));
+        return m.block(null, [swap, k === "u16" ? m.f64.convert_u.i32(bswap16(bits())) : k === "i16" ? m.f64.convert_s.i32(m.i32.extend16_s(bswap16(bits())))
+          : k === "u32" ? m.f64.convert_u.i32(bswap32(bits)) : k === "i32" ? m.f64.convert_s.i32(bswap32(bits)) : m.f64.promote(m.f32.reinterpret(bswap32(bits)))], f64);
+      };
+      const store = (k: typeof kind, at: () => number, value: () => number, align: number): number => {
+        if (!swapped) return storeLE(k, at(), value, align);
+        return m.block(null, [m.local.set(raw32, k === "f32" ? m.i32.reinterpret(m.f32.demote(value())) : ctx.toInt32(value())),
+          spec.size === 2 ? m.i32.store16(0, 1, at(), bswap16(bits())) : m.i32.store(0, 1, at(), bswap32(bits))]);
+      };
       // An integer offset (`o` of `for (let o = 0; o < n; o += 4)`, held exactly in its i64 shadow) is its own
       // ToIndex: the bounds test and the address are integer arithmetic, with no truncation, NaN test or f64 compare.
+      const narrow = FAST_INT_TESTS ? ctx.int32Value?.(args[0]!) ?? null : null;
+      if (narrow !== null) {
+        const o32 = ctx.temp(i32), o = () => m.local.get(o32, i32), at = () => m.i32.add(base(m.local.get(b, B())), o());
+        const head = [m.local.set(b, ctx.expr(recv)), m.local.set(o32, narrow)];
+        // (o + size stays below 2^32 for a non-negative int32, so the unsigned compare is exact.)
+        const check = m.if(m.i32.or(m.i32.lt_s(o(), m.i32.const(0)), m.i32.gt_u(m.i32.add(o(), m.i32.const(spec.size)), len(m.local.get(b, B())))),
+          ctx.rangeErrorText("Offset is outside the bounds of the DataView"));
+        if (getter) return m.block(null, [...head, check, load(kind, at(), 1)], f64);
+        const v = ctx.temp(f64);
+        return m.block(null, [...head, m.local.set(v, ctx.expr(args[1]!)), check, store(kind, at, () => m.local.get(v, f64), 1)]);
+      }
       const exact = ctx.int64Value?.(args[0]!) ?? null;
       if (exact !== null) {
         const o64 = ctx.temp(binaryen.i64), o = () => m.local.get(o64, binaryen.i64);
@@ -489,7 +602,7 @@ export function bytesRuntime(ctx: BytesContext) {
         const at = () => m.i32.add(base(m.local.get(b, B())), m.i32.wrap(o()));
         if (getter) return m.block(null, [...preInt, check, load(spec.kind, at(), 1)], f64);
         const v = ctx.temp(f64);
-        return m.block(null, [...preInt, m.local.set(v, ctx.expr(args[1]!)), check, store(spec.kind, at(), () => m.local.get(v, f64), 1)]);
+        return m.block(null, [...preInt, m.local.set(v, ctx.expr(args[1]!)), check, store(spec.kind, at, () => m.local.get(v, f64), 1)]);
       }
       const o = () => m.local.get(off, f64);
       const at = () => m.i32.add(base(m.local.get(b, B())), m.i32.trunc_u.f64(o()));
@@ -500,7 +613,7 @@ export function bytesRuntime(ctx: BytesContext) {
       // truncation, NaN test or double compare. Any other double takes the exact path below.
       const raw = ctx.temp(f64), oi = ctx.temp(i32), rawV = () => m.local.get(raw, f64), oiV = () => m.local.get(oi, i32);
       const inBounds = m.i32.and(m.i32.and(
-        m.f64.eq(m.f64.convert_s.i32(m.local.tee(oi, m.i32.trunc_s_sat.f64(rawV()), i32)), rawV()),
+        m.f64.eq(m.f64.convert_s.i32(m.local.tee(oi, int32Of(rawV()), i32)), rawV()),
         m.i32.ge_s(oiV(), m.i32.const(0))),
         m.i32.le_u(m.i32.add(oiV(), m.i32.const(spec.size)), len(m.local.get(b, B()))));
       const fastAt = () => m.i32.add(base(m.local.get(b, B())), oiV());
@@ -509,8 +622,9 @@ export function bytesRuntime(ctx: BytesContext) {
       if (getter) return m.block(null, [...head, m.if(inBounds, load(spec.kind, fastAt(), 1), m.block(null, [...exactPath, load(spec.kind, at(), 1)], f64))], f64);
       const v = ctx.temp(f64), value = () => m.local.get(v, f64);
       return m.block(null, [...head, m.local.set(v, ctx.expr(args[1]!)),
-        m.if(inBounds, store(spec.kind, fastAt(), value, 1), m.block(null, [...exactPath, store(spec.kind, at(), value, 1)]))]);
+        m.if(inBounds, store(spec.kind, fastAt, value, 1), m.block(null, [...exactPath, store(spec.kind, at, value, 1)]))]);
     }
+    const pre = [m.local.set(b, ctx.expr(recv)), m.local.set(off, ctx.expr(args[0]!))];
     if (getter) {
       const le = leArg ? ctx.expr(leArg) : m.i32.const(0);
       return m.block(null, [...pre, m.call(dvHelper(true, spec.kind, spec.size), [m.local.get(b, B()), m.local.get(off, f64), le], f64)], f64);
@@ -522,7 +636,7 @@ export function bytesRuntime(ctx: BytesContext) {
 
   /** new TypedArray(source) — the forms of the bytesNew contract. */
   /** new TypedArray(n) over an f64 value: ToIndex (NaN is 0, truncate; negative or too large throws Node's RangeError). */
-  const fromLength = (value: number, elem: IrBytesElem): number => {
+  const fromLength = (value: number, elem: IrBytesElem, untracked = false): number => {
     const n = ctx.temp(f64), t = ctx.temp(f64);
     return m.block(null, [
       m.local.set(n, value),
@@ -530,18 +644,18 @@ export function bytesRuntime(ctx: BytesContext) {
       m.if(m.f64.ne(m.local.get(t, f64), m.local.get(t, f64)), m.local.set(t, m.f64.const(0))),
       m.if(m.i32.or(m.f64.lt(m.local.get(t, f64), m.f64.const(0)), m.f64.gt(m.f64.mul(m.local.get(t, f64), m.f64.const(FORK_BYTES_ELEMENT_SIZE[elem])), m.f64.const(2 ** 31 - 16))),
         ctx.rangeError(ctx.concat(ctx.stringConst("Invalid typed array length: "), ctx.numToString(m.local.get(n, f64))))),
-      newOwned(m.i32.trunc_u.f64(m.local.get(t, f64)), elem),
+      newOwned(m.i32.trunc_u.f64(m.local.get(t, f64)), elem, untracked),
     ], B());
   };
-  const construct = (source: IrExpr | null, type: IrType, loc: SrcLoc, arrayRt: (elem: IrType) => { arr: number; len(a: number): number; buf(a: number): number; el: number }): number => {
+  const construct = (source: IrExpr | null, type: IrType, loc: SrcLoc, arrayRt: (elem: IrType) => { arr: number; len(a: number): number; buf(a: number): number; el: number }, untracked = false): number => {
     const elem = elemOf(type);
-    if (!source) return newOwned(m.i32.const(0), elem);
-    if (source.type.kind === "f64") return fromLength(ctx.expr(source), elem);
+    if (!source) return newOwned(m.i32.const(0), elem, untracked);
+    if (source.type.kind === "f64") return fromLength(ctx.expr(source), elem, untracked);
     if (source.type.kind === "bytes") {
       const src = ctx.temp(B()), dst = ctx.temp(B()), zero = ctx.temp(i32), count = ctx.temp(i32);
       return m.block(null, [
         m.local.set(src, ctx.expr(source)), m.local.set(count, len(m.local.get(src, B()))), m.local.set(zero, m.i32.const(0)),
-        m.local.set(dst, newOwned(m.local.get(count, i32), elem)),
+        m.local.set(dst, newOwned(m.local.get(count, i32), elem, untracked)),
         copyInto(elem, dst, zero, source.type.elem, src, zero, count),
         m.local.get(dst, B()),
       ], B());
@@ -550,7 +664,7 @@ export function bytesRuntime(ctx: BytesContext) {
       const rt = arrayRt(source.type.elem), a = ctx.temp(rt.arr), dst = ctx.temp(B()), k = ctx.temp(i32), v = ctx.temp(f64);
       const done = `bnew${seq++}`, next = `bnewn${seq++}`;
       return m.block(null, [
-        m.local.set(a, ctx.expr(source)), m.local.set(dst, newOwned(rt.len(m.local.get(a, rt.arr)), elem)), m.local.set(k, m.i32.const(0)),
+        m.local.set(a, ctx.expr(source)), m.local.set(dst, newOwned(rt.len(m.local.get(a, rt.arr)), elem, untracked)), m.local.set(k, m.i32.const(0)),
         m.block(done, [m.loop(next, m.block(null, [
           m.br(done, m.i32.ge_u(m.local.get(k, i32), len(m.local.get(dst, B())))),
           m.local.set(v, m.array.get(rt.buf(m.local.get(a, rt.arr)), m.local.get(k, i32), f64, false)),
@@ -580,7 +694,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const rawGet = (recv: IrExpr, index: IrExpr): number | null => {
     const elem = elemOf(recv.type);
     if (elem === "f64") return null;
-    return m.call(rawGetter(elem), [ctx.expr(recv), ctx.indexOf(index)], elem === "f32" ? binaryen.f32 : i32);
+    return m.call(rawGetter(elem), [ctx.expr(recv), ctx.indexOf(index, LONGEST[elem])], elem === "f32" ? binaryen.f32 : i32);
   };
   /* In-bounds accesses (ir/typed-array-bounds.ts proved the index in range): `at` is the exact i32 index, and the
    * access is the plain load or store, with no compare and no undefined arm. */
@@ -627,27 +741,35 @@ export function bytesRuntime(ctx: BytesContext) {
     m.addFunction(`$bytes.int32.${elem}`, binaryen.createType([B(), i32]), i32, [], m.block(null, [
       m.if(m.i32.ge_u(i(), len(b())), m.return(m.i32.const(0))), value], i32));
   });
-  const int32Get = (recv: IrExpr, index: () => number): number | null => {
+  /** (`miss`: what an index out of range answers instead of 0; then always inline.) */
+  const int32Get = (recv: IrExpr, index: () => number, miss?: () => number): number | null => {
     const elem = elemOf(recv.type);
     if (elem === "f32" || elem === "f64") return null;
     // Inline at the site, as `get`: the helper call was a tenth of an integer kernel's time (a sieve's word reads).
-    if (BYTES_GET_CALL) return m.call(int32Getter(elem), [ctx.expr(recv), index()], i32);
+    if (BYTES_GET_CALL && !miss) return m.call(int32Getter(elem), [ctx.expr(recv), index()], i32);
     const b = ctx.temp(B()), i = ctx.temp(i32);
     const at = addr(elem, m.local.get(b, B()), m.local.get(i, i32));
     const value = elem === "u8" || elem === "u8c" ? m.i32.load8_u(0, 1, at) : elem === "i8" ? m.i32.load8_s(0, 1, at)
       : elem === "u16" ? m.i32.load16_u(0, 2, at) : elem === "i16" ? m.i32.load16_s(0, 2, at) : m.i32.load(0, 4, at);
     return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, index()),
-      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), m.i32.const(0), value)], i32);
+      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), miss ? miss() : m.i32.const(0), value)], i32);
   };
   // Inline at the site: the helper's bounds check, load and canonicalization
   // exceed wasm-opt's flexible inline size, and the call dominated numeric
   // kernels (the BVH walkers). SCRIPTC_WASMGC_BYTES_GET_CALL=1 keeps the call (A/B).
-  const get = (recv: IrExpr, index: IrExpr) => {
+  // `miss`: what an index out of range answers instead of undefined.
+  const get = (recv: IrExpr, index: IrExpr, miss?: () => number) => {
     const elem = elemOf(recv.type);
-    if (BYTES_GET_CALL) return m.call(getter(elem), [ctx.expr(recv), ctx.indexOf(index)], f64);
+    if (BYTES_GET_CALL && !miss) return m.call(getter(elem), [ctx.expr(recv), ctx.indexOf(index, LONGEST[elem])], f64);
     const b = ctx.temp(B()), i = ctx.temp(i32);
-    return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index)),
-      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), ctx.undefNaN(), load(elem, addr(elem, m.local.get(b, B()), m.local.get(i, i32))))], f64);
+    return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index, LONGEST[elem])),
+      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), miss ? miss() : ctx.undefNaN(), load(elem, addr(elem, m.local.get(b, B()), m.local.get(i, i32))))], f64);
+  };
+  /** A Float32Array element as an f32, or `miss` out of range. */
+  const f32Get = (recv: IrExpr, index: IrExpr, miss: () => number): number => {
+    const b = ctx.temp(B()), i = ctx.temp(i32);
+    return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index, LONGEST.f32)),
+      m.if(m.i32.ge_u(m.local.get(i, i32), len(m.local.get(b, B()))), miss(), m.f32.load(0, 4, addr("f32", m.local.get(b, B()), m.local.get(i, i32))))], binaryen.f32);
   };
   // Inline at the site, as `get`: through the helper, a release at -O1 (no wasm-opt inlining) paid two calls per store
   // ($bytes.set.<kind>, then $toInt32 on an f64 the site had just widened from an i32). An integer kind stores the value's
@@ -660,7 +782,7 @@ export function bytesRuntime(ctx: BytesContext) {
     const helper = BYTES_GET_CALL || elem === "u8c" || !ctx.i32Value || !ctx.f32Value;
     // The helper takes the whole index: the offset goes back onto it there.
     const proven = (): number => helper && provenOffset ? m.i32.add(provenAt!(), m.i32.const(provenOffset)) : provenAt!();
-    const head = [m.local.set(b, ctx.expr(recv)), m.local.set(i, provenAt ? proven() : ctx.indexOf(index))];
+    const head = [m.local.set(b, ctx.expr(recv)), m.local.set(i, provenAt ? proven() : ctx.indexOf(index, LONGEST[elem]))];
     if (helper || !ctx.i32Value || !ctx.f32Value) {
       return m.block(null, [...head, m.call(setter(elem), [m.local.get(b, B()), m.local.get(i, i32), ctx.expr(value)], binaryen.none)]);
     }
@@ -689,10 +811,10 @@ export function bytesRuntime(ctx: BytesContext) {
       ...(args[1] ? toIndex(l, args[1]) : [m.local.set(l, m.f64.sub(c(), m.local.get(o, f64)))]),
       m.if(m.i32.or(m.f64.lt(m.local.get(l, f64), m.f64.const(0)), m.f64.gt(m.f64.add(m.local.get(o, f64), m.local.get(l, f64)), c())),
         ctx.rangeError(ctx.concat(ctx.stringConst("Invalid DataView length "), ctx.numToString(m.local.get(l, f64))))),
-      m.struct.new([m.i32.add(bufBase(m.local.get(b, B())), m.i32.trunc_u.f64(m.local.get(o, f64))), m.i32.trunc_u.f64(m.local.get(l, f64)), ownerOf(m.local.get(b, B())), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE("u8")),
+      m.struct.new([m.i32.add(bufBase(m.local.get(b, B())), m.i32.trunc_u.f64(m.local.get(o, f64))), m.i32.trunc_u.f64(m.local.get(l, f64)), ownerOf(m.local.get(b, B())), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), pageOf(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE("u8")),
     ], B());
   };
-  const method = (name: string, recv: IrExpr, args: IrExpr[], loc: SrcLoc): number => {
+  const method = (name: string, recv: IrExpr, args: IrExpr[], loc: SrcLoc, untracked = false): number => {
     const elem = elemOf(recv.type);
     switch (name) {
       case "length": return m.f64.convert_u.i32(ctx.hoistedLength?.(recv) ?? len(ctx.expr(recv)));
@@ -710,10 +832,10 @@ export function bytesRuntime(ctx: BytesContext) {
           m.local.set(count, m.select(m.i32.gt_u(m.local.get(end, i32), m.local.get(start, i32)), m.i32.sub(m.local.get(end, i32), m.local.get(start, i32)), m.i32.const(0)))];
         if (name === "subarray") {
           const owner = m.if(m.ref.is_null(m.struct.get(BYTES_OWNER, m.local.get(b, B()), binaryen.anyref, false)), m.local.get(b, B()), m.struct.get(BYTES_OWNER, m.local.get(b, B()), binaryen.anyref, false));
-          return m.block(null, [...parts, m.struct.new([addr(elem, m.local.get(b, B()), m.local.get(start, i32)), m.local.get(count, i32), owner, m.struct.get(BYTES_CAP, m.local.get(b, B()), i32, false), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))], B());
+          return m.block(null, [...parts, m.struct.new([addr(elem, m.local.get(b, B()), m.local.get(start, i32)), m.local.get(count, i32), owner, m.struct.get(BYTES_CAP, m.local.get(b, B()), i32, false), m.ref.null(binaryen.anyref), pageOf(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))], B());
         }
         const dst = ctx.temp(B()), zero = ctx.temp(i32);
-        return m.block(null, [...parts, m.local.set(dst, newOwned(m.local.get(count, i32), elem)), m.local.set(zero, m.i32.const(0)),
+        return m.block(null, [...parts, m.local.set(dst, newOwned(m.local.get(count, i32), elem, untracked)), m.local.set(zero, m.i32.const(0)),
           copyInto(elem, dst, zero, elem, b, start, count), m.local.get(dst, B())], B());
       }
       case "setFrom": {
@@ -739,7 +861,7 @@ export function bytesRuntime(ctx: BytesContext) {
         return m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(o, ownerOf(m.local.get(b, B()))),
           m.local.set(c, m.call(cached, [ctx.externConvertAny(m.local.get(o, binaryen.anyref))], E)),
           m.if(m.ref.is_null(m.local.get(c, E)), m.block(null, [
-            m.local.set(nb, m.struct.new([bufBase(m.local.get(b, B())), cap(m.local.get(b, B())), m.local.get(o, binaryen.anyref), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE("u8"))),
+            m.local.set(nb, m.struct.new([bufBase(m.local.get(b, B())), cap(m.local.get(b, B())), m.local.get(o, binaryen.anyref), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), pageOf(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE("u8"))),
             m.call(keep, [ctx.externConvertAny(m.local.get(o, binaryen.anyref)), ctx.externConvertAny(m.local.get(nb, B()))], binaryen.none),
             m.local.get(nb, B())], B()),
             m.ref.cast(ctx.anyConvertExtern(m.local.get(c, E)), B()))], B());
@@ -758,7 +880,7 @@ export function bytesRuntime(ctx: BytesContext) {
       }
       case "toReversed": case "with": {
         const b = ctx.temp(B()), dst = ctx.temp(B()), zero = ctx.temp(i32), n = ctx.temp(i32);
-        const parts = [m.local.set(b, ctx.expr(recv)), m.local.set(n, len(m.local.get(b, B()))), m.local.set(dst, newOwned(m.local.get(n, i32), elem)), m.local.set(zero, m.i32.const(0))];
+        const parts = [m.local.set(b, ctx.expr(recv)), m.local.set(n, len(m.local.get(b, B()))), m.local.set(dst, newOwned(m.local.get(n, i32), elem, untracked)), m.local.set(zero, m.i32.const(0))];
         if (name === "with") {
           // Relative index; out of range is Node's RangeError, then copy and replace.
           const t = ctx.temp(f64), v = ctx.temp(f64);
@@ -784,7 +906,7 @@ export function bytesRuntime(ctx: BytesContext) {
             m.br(done, m.i32.ge_u(m.local.get(k, i32), len(m.local.get(b, B())))),
             m.array.set(m.local.get(data, na.data), m.local.get(k, i32), load(elem, addr(elem, m.local.get(b, B()), m.local.get(k, i32)))),
             m.local.set(k, m.i32.add(m.local.get(k, i32), m.i32.const(1))), m.br(next)]))]),
-          m.struct.new([len(m.local.get(b, B())), m.local.get(data, na.data), m.ref.null(na.states)], heapOf(na.arr))], na.arr);
+          m.struct.new([len(m.local.get(b, B())), m.ref.null(na.states), m.local.get(data, na.data)], heapOf(na.arr))], na.arr);
       }
       case "fillElem": case "fillNum": {
         // Value coerced once per element kind; indices clamp like slice. The
@@ -861,7 +983,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const vectorAddress = (recv: IrExpr, index: IrExpr, count: number): number => {
     const elem = elemOf(recv.type), b = ctx.temp(B()), i = ctx.temp(i32);
     return m.block(null, [
-      m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index)),
+      m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index, LONGEST[elem])),
       m.if(m.i32.or(m.i32.lt_u(len(m.local.get(b, B())), m.i32.const(count)), m.i32.gt_u(m.local.get(i, i32), m.i32.sub(len(m.local.get(b, B())), m.i32.const(count)))), m.unreachable()),
       addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
     ], i32);
@@ -873,7 +995,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const vectorRange = (recv: IrExpr, index: IrExpr, count: number): { set: number; ok: () => number; addr: () => number } => {
     const elem = elemOf(recv.type), b = ctx.temp(B()), i = ctx.temp(i32);
     return {
-      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index))], binaryen.none),
+      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index, LONGEST[elem]))], binaryen.none),
       ok: () => m.i32.eqz(m.i32.or(m.i32.lt_u(len(m.local.get(b, B())), m.i32.const(count)), m.i32.gt_u(m.local.get(i, i32), m.i32.sub(len(m.local.get(b, B())), m.i32.const(count))))),
       addr: () => addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
     };
@@ -887,7 +1009,7 @@ export function bytesRuntime(ctx: BytesContext) {
     const elem = elemOf(recv.type), b = ctx.temp(B()), i = ctx.temp(i32);
     const u64 = (x: number) => m.i64.extend_u(x);
     return {
-      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index))], binaryen.none),
+      set: m.block(null, [m.local.set(b, ctx.expr(recv)), m.local.set(i, ctx.indexOf(index, LONGEST[elem]))], binaryen.none),
       ok: (count, per) => m.i64.le_u(m.i64.add(u64(m.local.get(i, i32)), m.i64.mul(u64(count()), c64(per))), u64(len(m.local.get(b, B())))),
       addr: () => addr(elem, m.local.get(b, B()), m.local.get(i, i32)),
     };
@@ -962,7 +1084,7 @@ export function bytesRuntime(ctx: BytesContext) {
     else if (!length) parts.push(...omitted());
     else parts.push(...explicit(ctx.expr(length)));
     return m.block(null, [...parts,
-      m.struct.new([m.i32.add(bufBase(m.local.get(b, B())), m.i32.trunc_u.f64(m.local.get(o, f64))), m.i32.trunc_u.f64(m.local.get(n, f64)), ownerOf(m.local.get(b, B())), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(kind))], B());
+      m.struct.new([m.i32.add(bufBase(m.local.get(b, B())), m.i32.trunc_u.f64(m.local.get(o, f64))), m.i32.trunc_u.f64(m.local.get(n, f64)), ownerOf(m.local.get(b, B())), cap(m.local.get(b, B())), m.ref.null(binaryen.anyref), pageOf(m.local.get(b, B())), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(kind))], B());
   };
 
   /** `new ArrayBuffer(n)` under native dyn: fresh zeroed u8 storage whose
@@ -981,19 +1103,22 @@ export function bytesRuntime(ctx: BytesContext) {
    * module's (resizable) memory, and back. `kind` is the host's element index. */
   const kindIndex = (elem: IrBytesElem) => Object.keys(FORK_BYTES_ELEMENT_NAME).indexOf(elem);
   // (Helpers with their own locals: a conversion may be needed inside another helper's body.)
-  const toJs = (v: number, elem: IrBytesElem): number => {
+  const toJs = (v: number, elem: IrBytesElem): number => m.call(toJsName(elem), [v], binaryen.externref);
+  const toJsName = (elem: IrBytesElem): string => {
     memory();
     const name = `$bytes.toJs.${elem}`, E = binaryen.externref;
     defineHelper(name, () => {
       const b = () => m.local.get(0, B()), view = () => m.local.get(1, E), owner = () => m.struct.get(BYTES_OWNER, b(), binaryen.anyref, false);
       // A subarray's view reports its offset within the shared buffer (the host defaults to 0).
       m.addFunction(name, B(), E, [E], m.block(null, [
+        // The copy of a page's array: that array.
+        m.if(ofPage(b()), m.block(null, [m.local.set(1, m.call(pageView(elem), [b()], E)), m.if(m.i32.eqz(m.ref.is_null(view())), m.return(view()))])),
         m.local.set(1, m.call(ctx.host("bytes.toJs", [E, i32, i32, i32], E), [ctx.externConvertAny(b()), m.i32.const(kindIndex(elem)), base(b()), len(b())], E)),
         m.if(m.i32.eqz(m.ref.is_null(owner())), m.call(ctx.host("bytes.viewOffset", [E, i32], binaryen.none),
           [view(), m.i32.sub(base(b()), base(m.ref.cast(owner(), B())))], binaryen.none)),
         view()], E));
     });
-    return m.call(name, [v], E);
+    return name;
   };
   /** A compiled ArrayBuffer (its storage's whole-buffer value) as the page's byte view of that storage
    * (bytes.bufferToJs): a typed-array or DataView constructor given it views the storage itself. */
@@ -1002,7 +1127,10 @@ export function bytesRuntime(ctx: BytesContext) {
     const name = "$bytes.storageToJs", E = binaryen.externref;
     defineHelper(name, () => {
       const b = () => m.local.get(0, B());
-      m.addFunction(name, B(), E, [], m.call(ctx.host("bytes.bufferToJs", [E, i32, i32], E), [ctx.externConvertAny(b()), base(b()), len(b())], E));
+      const E1 = () => m.local.get(1, E);
+      m.addFunction(name, B(), E, [E], m.block(null, [
+        m.if(ofPage(b()), m.block(null, [m.local.set(1, m.call(pageView("u8", true), [b()], E)), m.if(m.i32.eqz(m.ref.is_null(E1())), m.return(E1()))])),
+        m.call(ctx.host("bytes.bufferToJs", [E, i32, i32], E), [ctx.externConvertAny(b()), base(b()), len(b())], E)], E));
     });
     return m.call(name, [v], E);
   };
@@ -1025,21 +1153,192 @@ export function bytesRuntime(ctx: BytesContext) {
           m.if(m.ref.test(a(), nn), m.block(null, [
             m.local.set(2, m.ref.cast(a(), nn)),
             m.struct.new([m.i32.add(bufBase(out()), m.call(ctx.host("bytes.storageOffset", [E], i32), [x()], i32)), n(), ownerOf(out()), cap(out()),
-              m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))], B()),
+              m.ref.null(binaryen.anyref), pageOf(out()), m.ref.null(binaryen.anyref), m.ref.null(binaryen.externref)], BE(elem))], B()),
           m.block(null, [
             m.local.set(2, newOwned(n(), elem)),
             m.call(ctx.host("bytes.copyIn", [E, i32, i32], binaryen.none), [x(), base(out()), m.i32.const(SHIFT[elem])], binaryen.none),
+            m.struct.set(BYTES_PAGE, out(), x()),
             out()], B()))], B())),
       ], B()));
+      copiesPageArrays = true;
     });
     return m.call(name, [v], B());
+  };
+  /** Whether some code of this module copies a page's typed array (the copy keeps it, BYTES_PAGE). */
+  let copiesPageArrays = false;
+  const PAGED = "$bytes.paged", pageHelpers = new Map<string, () => void>();
+  /** Whether typed array `b` (not null) is the copy of a page's array: never where no code of the module copies one, which
+   * is known only at its end (finishPageArrays). */
+  const ofPage = (b: number): number => { paged(); return m.if(m.global.get(PAGED, i32), m.i32.eqz(m.ref.is_null(pageOf(b))), m.i32.const(0)); };
+  let pagedUsed = false;
+  const paged = (): void => { pagedUsed = true; };
+  /** A helper for the copies of page arrays, defined at the end of the module if it copies any. */
+  const pageHelper = (name: string, define: (name: string) => void): string => { memory(); if (!pageHelpers.has(name)) pageHelpers.set(name, () => define(name)); return name; };
+  /** The page's view of the copy of a page's array: that array itself, or a view over the same buffer. Null where it has
+   * been transferred away. `buffer`: the page's ArrayBuffer for the copy's (null where the array is only part of one). */
+  const pageView = (elem: IrBytesElem, buffer = false): string => pageHelper(`$bytes.page.${buffer ? "buffer" : `view.${elem}`}`, (name) => {
+    const E = binaryen.externref, b = () => m.local.get(0, B()), v = () => m.local.get(1, E);
+    m.addFunction(name, B(), E, [E], m.block(null, [
+      m.local.set(1, m.call(ctx.host("bytes.pageView", [E, E, i32, i32, i32, i32], E), [pageOf(b()), ctx.externConvertAny(b()), m.i32.sub(base(b()), bufBase(b())), buffer ? m.i32.const(-1) : m.i32.const(kindIndex(elem)), base(b()), len(b())], E)),
+      // Inside a call that lends arrays to the page (pageLend): this one is to be read back.
+      m.if(m.i32.and(lending(), m.i32.eqz(m.ref.is_null(v()))), m.global.set("$bytes.page.lent", m.i32.add(m.global.get("$bytes.page.lent", i32),
+        m.call(ctx.host("bytes.pageLent", [E, i32, i32, i32], i32), [v(), base(b()), m.i32.shl(len(b()), m.i32.const(buffer ? 0 : SHIFT[elem])), m.global.get("$bytes.page.from", i32)], i32)))),
+      v()], E));
+  });
+  /** A typed array of kind `elem` (or null) as untyped code holds it: itself, or for the copy of a page's array the page's
+   * own, which untyped code reads and writes as it does any other of the page's. */
+  const ofPageToDyn = (elem: IrBytesElem): string => defineHelper(`$bytes.page.dyn.${elem}`, () => {
+    memory();
+    const E = binaryen.externref, b = () => m.local.get(0, B()), v = () => m.local.get(1, E);
+    // The ArrayBuffer of the copy's storage is the one its owner keeps (`x.buffer`).
+    const buffer = m.ref.eq(m.ref.cast(m.struct.get(BYTES_BUFFER, m.ref.cast(ownerOf(b()), B()), binaryen.anyref, false), B()), b());
+    const view = m.call(toJsName(elem), [b()], E);
+    m.addFunction(`$bytes.page.dyn.${elem}`, B(), binaryen.anyref, [E], m.block(null, [
+      m.if(m.ref.is_null(b()), m.return(m.ref.null(binaryen.anyref))),
+      m.if(m.i32.eqz(ofPage(b())), m.return(b())),
+      m.local.set(1, elem === "u8" ? m.if(buffer, m.call(pageView("u8", true), [b()], E), view) : view),
+      m.if(m.ref.is_null(v()), b(), ctx.anyConvertExtern(v()))], binaryen.anyref));
+  });
+  let lendingUsed = false;
+  const lending = (): number => (lendingUsed = true, m.i32.gt_s(m.global.get("$bytes.page.lending", i32), m.i32.const(0)));
+  /** Before a call that hands arrays to the page: a mark for the `pageReturn` after it, of how many are lent then and from
+   * which on the call around it lent them. */
+  const pageLend = (): number => {
+    paged(); lending();
+    return m.if(m.global.get(PAGED, i32), m.call(pageHelper("$bytes.page.lend", (name) => {
+      const lent = () => m.global.get("$bytes.page.lent", i32);
+      m.addFunction(name, binaryen.none, f64, [f64], m.block(null, [
+        m.local.set(0, m.f64.add(m.f64.convert_s.i32(lent()), m.f64.mul(m.f64.convert_s.i32(m.global.get("$bytes.page.from", i32)), m.f64.const(2 ** 24)))),
+        m.global.set("$bytes.page.from", lent()), m.global.set("$bytes.page.lending", m.i32.add(m.global.get("$bytes.page.lending", i32), m.i32.const(1))),
+        m.local.get(0, f64)], f64));
+    }), [], f64), m.f64.const(0));
+  };
+  /** After it: the copies of those lent since are read again. */
+  const pageReturn = (mark: number): number => {
+    paged(); lending();
+    const lent = () => m.global.get("$bytes.page.lent", i32), from = () => m.local.get(1, i32);
+    return m.if(m.global.get(PAGED, i32), m.call(pageHelper("$bytes.page.return", (name) => m.addFunction(name, f64, binaryen.none, [i32], m.block(null, [
+      m.local.set(1, m.global.get("$bytes.page.from", i32)),
+      m.global.set("$bytes.page.from", m.i32.trunc_s.f64(m.f64.div(m.local.get(0, f64), m.f64.const(2 ** 24)))),
+      m.global.set("$bytes.page.lending", m.i32.sub(m.global.get("$bytes.page.lending", i32), m.i32.const(1))),
+      m.if(m.i32.gt_s(lent(), from()), m.block(null, [m.call(ctx.host("bytes.pageReturned", [i32], binaryen.none), [from()], binaryen.none), m.global.set("$bytes.page.lent", from())]))])))
+    , [mark], binaryen.none));
+  };
+
+  /** What goes from the copy of a page's array to that array (ir/page-array-writes-wasmgc.ts), each a no-op for any other
+   * typed array and for indexes out of range: `element` the one at an index; `range` a count of them from an index on;
+   * `span` those in [from, to), as a loop that counts to `to` writes them (nothing where `from` is no integer); `fill`
+   * and `move` what `fill(…, start, end)` and `copyWithin(target, start, end)` write. `noteAt` and `noteSpan` keep an
+   * element and a span for the next `flushNotes`. `load`, the other way, reads all of the page's array into the copy. */
+  type PageArrayOp = "load" | "element" | "range" | "span" | "fill" | "move" | "noteAt" | "noteSpan";
+  const isPageCopy = (array: number): number => { memory(); const b = ctx.temp(B()), get = () => m.local.get(b, B()); return m.block(null, [m.local.set(b, array), m.if(m.ref.is_null(get()), m.i32.const(0), ofPage(get()))], i32); };
+  /** (`array` as a function: a local that holds it.) */
+  const pageArrayOp = (op: PageArrayOp, elem: IrBytesElem, array: number | (() => number), ...args: number[]): number => {
+    const b = typeof array === "number" ? ctx.temp(B()) : 0, get = typeof array === "number" ? () => m.local.get(b, B()) : array, name = `$bytes.page.${op}.${elem}`;
+    const types = { load: [], element: [i32], range: [i32, i32], span: [f64, f64], fill: [f64, f64], move: [f64, f64, f64], noteAt: [i32], noteSpan: [f64, f64] }[op];
+    memory(); paged();
+    pageHelper(name, () => pageArrayBody(name, op, elem, types));
+    // The arguments are read only where the array is a copy. (A loop that ran no time may leave the array missing.)
+    const go = m.if(m.if(m.ref.is_null(get()), m.i32.const(0), ofPage(get())), m.call(name, [get(), ...args], binaryen.none));
+    return typeof array === "number" ? m.block(null, [m.local.set(b, array), go]) : go;
+  };
+  const pageArrayBody = (name: string, op: PageArrayOp, elem: IrBytesElem, types: number[]): void => {
+    const E = binaryen.externref, b = () => m.local.get(0, B()), I = (k: number) => m.local.get(k, i32), F = (k: number) => m.local.get(k, f64), kind = () => m.i32.const(kindIndex(elem));
+    const out = (vars: number[], ...body: number[]) => { m.addFunction(name, binaryen.createType([B(), ...types]), binaryen.none, vars, m.block(null, body)); };
+    const byteCount = (n: number) => m.i32.shl(n, m.i32.const(SHIFT[elem])), n = () => m.f64.convert_u.i32(len(b())), rel = (x: number) => m.f64.convert_u.i32(m.call(relative(), [x, len(b())], i32));
+    const span = (from: number, to: number) => m.call(pageHelper(`$bytes.page.span.${elem}`, (at) => pageArrayBody(at, "span", elem, [f64, f64])), [b(), from, to], binaryen.none);
+    switch (op) {
+      case "load": return out([], m.call(ctx.host("bytes.pageRead", [E, i32, i32, i32], binaryen.none), [pageOf(b()), m.i32.sub(base(b()), bufBase(b())), base(b()), byteCount(len(b()))], binaryen.none));
+      case "element": return out([], m.if(m.i32.lt_u(I(1), len(b())), m.call(ctx.host("bytes.pageSet", [E, i32, i32, f64], binaryen.none),
+        [pageOf(b()), m.i32.sub(addr(elem, b(), I(1)), bufBase(b())), kind(), elem === "f64" ? m.f64.load(0, 8, addr(elem, b(), I(1))) : load(elem, addr(elem, b(), I(1)))], binaryen.none)));
+      case "noteAt": return out([], m.if(m.i32.lt_u(I(1), len(b())), m.call(note(), [b(), addr(elem, b(), I(1)), m.i32.const(1 << SHIFT[elem]), kind()], binaryen.none)));
+      case "range": return out([], m.if(m.i32.lt_u(I(1), len(b())), m.block(null, [
+        m.if(m.i32.gt_u(I(2), m.i32.sub(len(b()), I(1))), m.local.set(2, m.i32.sub(len(b()), I(1)))),
+        m.call(writeRun(), [b(), addr(elem, b(), I(1)), byteCount(I(2)), kind()], binaryen.none)])));
+      case "span": case "noteSpan": return out([i32], m.if(m.f64.eq(m.f64.trunc(F(1)), F(1)), m.block(null, [
+        m.local.set(1, m.f64.max(F(1), m.f64.const(0))), m.local.set(2, m.f64.min(m.f64.ceil(F(2)), n())),
+        m.if(m.f64.lt(F(1), F(2)), m.block(null, [m.local.set(3, m.i32.trunc_u.f64(F(1))),
+          m.call(op === "span" ? writeRun() : note(), [b(), addr(elem, b(), I(3)), byteCount(m.i32.sub(m.i32.trunc_u.f64(F(2)), I(3))), kind()], binaryen.none)]))])));
+      case "fill": return out([], span(rel(F(1)), rel(F(2))));
+      // copyWithin(target, start, end) writes end - start elements from target on, as far as the array goes.
+      case "move": return out([], m.local.set(1, rel(F(1))), span(F(1), m.f64.add(F(1), m.f64.sub(rel(F(3)), rel(F(2))))));
+    }
+  };
+  /** $bytes.page.write(copy, address, bytes, kind): those bytes of the copy, elements of that kind, into the page's array. */
+  const writeRun = (): string => pageHelper("$bytes.page.write", (name) => {
+    const E = binaryen.externref, b = () => m.local.get(0, B()), at = () => m.local.get(1, i32);
+    m.addFunction(name, binaryen.createType([B(), i32, i32, i32]), binaryen.none, [], m.if(m.local.get(2, i32), m.call(ctx.host("bytes.pageWrite", [E, i32, i32, i32, i32], binaryen.none), [pageOf(b()), m.i32.sub(at(), bufBase(b())), at(), m.local.get(2, i32), m.local.get(3, i32)], binaryen.none)));
+  });
+
+  /* The notes of a loop: for each of up to NOTED copies, the stretch it is writing now and the ones before it, as pairs of
+   * address and byte count. Neighbouring writes grow one stretch, so a loop over rows or whole pixels leaves few. They live
+   * in module memory, where the host reads them all at once: 8 bytes each, after the slot's current start and end, its count
+   * and its kind. */
+  const NOTED = 4, NOTE_SLOT = 1024, NOTE_MAX = (NOTE_SLOT - 16) >> 3, NOTES = "$bytes.page.notes", noted = (k: number) => `$bytes.page.noted.${k}`;
+  let notesUsed = false;
+  const field = (slot: () => number, at: number) => m.i32.load(at, 4, slot());
+  /** $bytes.page.note(copy, address, bytes, kind) */
+  const note = (): string => (notesUsed = true, pageHelper("$bytes.page.note", (name) => {
+    const b = () => m.local.get(0, B()), at = () => m.local.get(1, i32), bytes = () => m.local.get(2, i32), slot = () => m.local.get(4, i32), count = () => m.local.get(5, i32), end = () => m.i32.add(at(), bytes());
+    const set = (offset: number, value: number) => m.i32.store(offset, 4, slot(), value), start = [set(0, at()), set(4, end())];
+    const slotAt = (k: number) => m.i32.add(m.global.get(NOTES, i32), m.i32.const(k * NOTE_SLOT)), kept = (k: number) => m.global.get(noted(k), B());
+    const open = (k: number) => m.block(null, [m.global.set(noted(k), b()), m.local.set(4, slotAt(k)), ...start.map((e) => m.copyExpression(e)), set(8, m.i32.const(0)), set(12, m.local.get(3, i32)), m.return()]);
+    let find = m.block(null, [m.call(flushNotesNow(), [], binaryen.none), open(0)]);
+    for (let k = NOTED - 1; k >= 0; k--) find = m.if(m.ref.eq(kept(k), b()), m.local.set(4, slotAt(k)), m.if(m.ref.is_null(kept(k)), open(k), find));
+    m.addFunction(name, binaryen.createType([B(), i32, i32, i32]), binaryen.none, [i32, i32], m.block(null, [
+      m.if(m.i32.eqz(m.global.get(NOTES, i32)), m.global.set(NOTES, m.call(alloc(), [m.i32.const(NOTED * NOTE_SLOT)], i32))),
+      find,
+      m.if(m.i32.eq(field(slot, 4), at()), m.block(null, [set(4, end()), m.return()])),
+      m.if(m.i32.and(m.i32.ge_u(at(), field(slot, 0)), m.i32.le_u(end(), field(slot, 4))), m.return()),
+      m.if(m.i32.eq(end(), field(slot, 0)), m.block(null, [set(0, at()), m.return()])),
+      m.local.set(5, m.i32.add(field(slot, 8), m.i32.const(1))),
+      close(slot, count),
+      set(8, count()), ...start,
+      // Room for the stretch just begun is kept.
+      m.if(m.i32.ge_u(count(), m.i32.const(NOTE_MAX - 1)), m.call(flushNotesNow(), [], binaryen.none)),
+    ]));
+  }));
+  /** The slot's current stretch as its `count`-th pair (from 1). */
+  const close = (slot: () => number, count: () => number): number => {
+    const pair = () => m.i32.add(slot(), m.i32.shl(count(), m.i32.const(3)));
+    return m.block(null, [m.i32.store(8, 4, pair(), field(slot, 0)), m.i32.store(12, 4, pair(), m.i32.sub(field(slot, 4), field(slot, 0)))]);
+  };
+  const flushNotesNow = (): string => pageHelper("$bytes.page.flush", (name) => {
+    const E = binaryen.externref, slot = () => m.local.get(0, i32), count = () => m.local.get(1, i32);
+    m.addFunction(name, binaryen.none, binaryen.none, [i32, i32], m.block(null, Array.from({ length: NOTED }, (_, k) => {
+      const b = () => m.global.get(noted(k), B());
+      return m.if(m.i32.eqz(m.ref.is_null(b())), m.block(null, [
+        m.local.set(0, m.i32.add(m.global.get(NOTES, i32), m.i32.const(k * NOTE_SLOT))),
+        m.local.set(1, m.i32.add(field(slot, 8), m.i32.const(1))),
+        m.if(m.i32.eq(count(), m.i32.const(1)), m.call(writeRun(), [b(), field(slot, 0), m.i32.sub(field(slot, 4), field(slot, 0)), field(slot, 12)], binaryen.none), m.block(null, [
+          close(slot, count),
+          m.call(ctx.host("bytes.pageWriteAll", [E, i32, i32, i32], binaryen.none), [pageOf(b()), bufBase(b()), m.i32.add(slot(), m.i32.const(16)), count()], binaryen.none)])),
+        m.global.set(noted(k), m.ref.null(B()))]));
+    })));
+  });
+  /** Writes what loops have noted into the page's arrays: after a loop, and before an error leaves it. */
+  const flushNotes = (): number => { paged(); notesUsed = true; return m.if(m.global.get(PAGED, i32), m.if(m.i32.eqz(m.ref.is_null(m.global.get(noted(0), B()))), m.call(flushNotesNow(), [], binaryen.none))); };
+
+  /** The helpers above, once it is known whether the module copies page arrays (`always`: another module may hand it one). */
+  const finishPageArrays = (always: boolean): void => {
+    if (!pagedUsed) return;
+    const real = copiesPageArrays || always;
+    m.addGlobal(PAGED, i32, false, m.i32.const(real ? 1 : 0));
+    // A helper may ask for more of them.
+    for (let done = 0; done < pageHelpers.size;) for (const define of [...pageHelpers.values()].slice(done)) { done++; define(); }
+    if (lendingUsed) for (const name of ["$bytes.page.lending", "$bytes.page.lent", "$bytes.page.from"]) m.addGlobal(name, i32, true, m.i32.const(0));
+    if (notesUsed) { m.addGlobal(NOTES, i32, true, m.i32.const(0)); for (let k = 0; k < NOTED; k++) m.addGlobal(noted(k), B(), true, m.ref.null(B())); }
   };
 
   /** Pin a typed array's storage (a retained FFI span): its owner is
    * dropped from the finalization registry, so the block is never freed. */
   const pin = (b: number): number => {
     memory();
-    return m.call(ctx.host("bytes.pin", [binaryen.externref], binaryen.none), [ctx.externConvertAny(ownerOf(b))], binaryen.none);
+    // What the host frees: a small array's chunk, else the owner.
+    const name = "$bytes.pin", owner = () => m.ref.cast(m.local.get(1, binaryen.anyref), B()), chunk = () => m.struct.get(BYTES_CHUNK, owner(), binaryen.anyref, false);
+    defineHelper(name, () => m.addFunction(name, B(), binaryen.none, [binaryen.anyref], m.block(null, [m.local.set(1, ownerOf(m.local.get(0, B()))),
+      m.call(ctx.host("bytes.pin", [binaryen.externref], binaryen.none), [ctx.externConvertAny(m.if(m.ref.is_null(chunk()), m.local.get(1, binaryen.anyref), chunk()))], binaryen.none)])));
+    return m.call(name, [b], binaryen.none);
   };
 
   /** Atomics.<op>(intArray, index, ...values) as wasm atomic memory
@@ -1149,7 +1448,7 @@ export function bytesRuntime(ctx: BytesContext) {
   const newOwnedOf = (count: number, elem: IrBytesElem): number => { memory(); return newOwned(count, elem); };
   const storeNumber = (elem: IrBytesElem, b: number, i: number, v: () => number): number => store(elem, addr(elem, b, i), v);
   const loadNumber = (elem: IrBytesElem, b: number, i: number): number => load(elem, addr(elem, b, i));
-  return { bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, provenAddress, int32Get, set, method, print, vectorAddress, vectorRange, vectorRun, baseOf: base, lenOf: len, memory, view, freshBuffer, B, toJs, bufferToJs, fromJs, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
+  return { f32Get, freeOwned, bufferOf, keepBuffer, construct, fromLength, get, rawGet, getAt, rawAt, provenAddress, int32Get, set, method, print, vectorAddress, vectorRange, vectorRun, baseOf: base, lenOf: len, memory, setViews, view, freshBuffer, B, toJs, bufferToJs, fromJs, pageArrayOp, isPageCopy, pageLend, pageReturn, flushNotes, ofPageToDyn, finishPageArrays, pin, atomics, newOwnedOf, storeNumber, loadNumber, dataViewGetI64, dataViewSetI64 };
 }
 
 /** The host's view of element kinds, by the index print.bytes passes. */

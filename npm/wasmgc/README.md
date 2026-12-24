@@ -34,6 +34,7 @@ $ npx scriptw run app.wasm
 - `--release` compiles a release build.
 - `--capabilities <list>`, `--targets <list>` and `--explain-capabilities` choose and explain the capability modes (see [Capabilities](#capabilities)).
 - `--browser` compiles a page program: the DOM, timers and typed `host:` modules are in scope. Load it in a page with `scriptw/host` (below). Its dynamic values use the native WasmGC object model, which UI libraries and frameworks need.
+- `--split record` and `--split <recording.json>` make a page's first download smaller (see [A smaller first download](#a-smaller-first-download)). `--prove-split` proves the files equal to the whole module before it writes them.
 - `--conditions <list>` adds package export conditions, such as `dom-stream`. The `wasmgc` condition is always on: a package that maps it to TypeScript source (`"wasmgc": "./src/index.ts"`, as `@scriptw/lui` does) is compiled into the module from that source.
 - An entry, or a file it imports, may be `.tsx` or `.jsx` with JSX when the file names its runtime: a `/** @jsxImportSource <package> */` pragma, or a tsconfig with `"jsx": "react-jsx"` and `jsxImportSource`. Each element becomes a call of `<package>/jsx-runtime` (TypeScript's automatic-runtime form) before checking. Classic JSX (`"jsx": "react"`, `@jsx`) is not compiled.
 - `--compile-packages <list>` compiles the named npm packages into the module instead of leaving them as npm JavaScript (see [npm packages](#npm-packages-in-a-page-program)).
@@ -41,7 +42,7 @@ $ npx scriptw run app.wasm
 
 ## Running a module in a web page
 
-`scriptw/host` exports `instantiateWasmGc`, the loader. It has no Node-only dependencies, so a bundler can take it as is, or a page can map it with an import map:
+`scriptw/host` exports `instantiateWasmGc`, the loader, as one file with no Node-only dependencies. A bundler can take it as is, or a page can map it with an import map:
 
 ```console
 $ npx scriptw build page.ts --browser -o public/page.wasm
@@ -70,8 +71,7 @@ document.body.appendChild(list);
     <script type="module">
       import { instantiateWasmGc } from "scriptw/host";
 
-      const bytes = new Uint8Array(await (await fetch("/page.wasm")).arrayBuffer());
-      const program = await instantiateWasmGc(bytes);
+      const program = await instantiateWasmGc(fetch("/page.wasm"));
       await program.main();
     </script>
   </body>
@@ -79,6 +79,30 @@ document.body.appendChild(list);
 ```
 
 Serve the directory over HTTP (a module script does not load from `file://`), with `node_modules/scriptw` reachable at the path the import map names. A page program writes to the page's own `console`.
+
+Given a `fetch`, the loader compiles the module while it downloads, and Chromium keeps the compiled code for the next visit. For that the server has to send the module as `application/wasm`, as most do; served as any other type it still loads, from its bytes. `instantiateWasmGc` also takes the bytes (a `Uint8Array`) or a compiled `WebAssembly.Module`.
+
+The loader is one file without comments or line breaks. `scriptw/host.modules` is the same loader as separate, readable modules, for debugging.
+
+### A smaller first download
+
+A page rarely runs most of its module when it starts, above all with npm packages compiled in. Record what it does run, and build again with the recording:
+
+1. `scriptw build page.ts --browser --release --split record -o public/page.wasm` builds a module that records.
+2. Open the page with `globalThis.program = await instantiateWasmGc(fetch("/page.wasm"))` in place of `const program = ...`, wait until it has started, and save what `program.recording()` returns. In the browser's console: `copy(JSON.stringify(program.recording()))`, then paste it into `start.json`.
+3. `scriptw build page.ts --browser --release --split start.json -o public/page.wasm` writes what the start ran to `page.wasm` and the rest to `page.cold.<hash>.wasm` beside it. Deploy both, and load the module with `loadWasmGc("/page.wasm")`, which finds the second file.
+
+`loadWasmGc` loads the rest once the page has started and is idle. A call into it before then loads it on the spot: the page waits for the download, and the program goes on as if nothing had happened. If the page is offline by then, that call throws an error that names the file, and a later call tries again. So a recording that is old or misses something costs time, never correctness, but it has to cover the start of the page well. Record again when the program has changed much; the build says how many recorded functions it no longer has.
+
+With `--split start.json,next.json` the second recording says what a visit runs next, for example after the first click. What it adds is a file of its own, loaded first. Files are kept under 8 MB, the most Chrome loads on the spot. `page.wasm.split.json` lists what went where.
+
+`--prove-split` checks the split before anything is written: a separate program, which shares no code with the one that splits, compares the files with the module built whole, and the build fails with SC3030 and the reason if it cannot show that they are the same program. It takes about a second for a 16 MB module and changes nothing in the files. `scriptw prove-split whole.wasm page.wasm` does it for files you have, where `whole.wasm` is the same build without `--split`; from JavaScript it is `compile`'s `proveSplit` option and `proveSplit(whole, first)`.
+
+- **"Proven" means** that every function, global and table the program can reach is in the files exactly once, with the same types and the same instructions, that its data is unchanged, and that each stub leads to the function it stands for. Functions nothing leads to are counted and left aside. It does not say that the program is right, that the recording was a good one, or anything about the engine and the loader, which it takes for granted.
+- **"Not proven" means** that the checker could not show it, and says at which function or file it stopped. The files are then not written. Either they are not this program's (another build, a missing or changed file, a step that renamed something after the build) or the module uses something the checker does not know. If a fresh build with `--prove-split` alone says it, please report it: the split itself may be wrong. Without the option the build goes on as before.
+- Run it before any step of your own that changes the files, such as renaming imports.
+
+The checker is [wasmshake](https://github.com/sudo-kw/wasmshake)'s, with WasmGC support added. It ships inside the package as one WebAssembly file and is loaded only when you ask for a proof.
 
 ### Typed host modules
 
@@ -101,7 +125,7 @@ console.log("now", now(), await wait(5));
 The page passes the implementation to the loader, by specifier:
 
 ```js
-const program = await instantiateWasmGc(bytes, {
+const program = await instantiateWasmGc(fetch("/page.wasm"), {
   modules: {
     "host:clock": {
       now: () => Date.now(),
@@ -125,7 +149,7 @@ import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
 
-const program = await instantiateWasmGc(bytes, {
+const program = await instantiateWasmGc(fetch("/page.wasm"), {
   modules: { react: React, "react-dom": ReactDOM, "react-dom/client": ReactDOMClient },
 });
 await program.main();
@@ -272,7 +296,7 @@ Every module needs WasmGC and exception handling. What else it needs depends on 
 - `baseline`: the baseline only. `compat`: the compat mode only.
 - `eh=exnref|legacy`: the exception-handling encoding. `legacy` reaches engines with WasmGC but not exnref (Chrome 119 to 136, Firefox 120 to 130, Safari 18.2 and 18.3); `auto` uses it only for such a target.
 - `views=resizable|fixed[:<MiB>]`: how typed arrays handed to JavaScript survive memory growth. `fixed` declares the memory at its maximum (default 256 MiB) so it never grows and views never detach; an allocation past it traps. Only touched pages cost memory.
-- `relaxed-simd` (off by default): the SIMD library's relaxed multiply-adds. Results may differ in the low bits; Safari rejects the module, and `auto` builds a variant without it for such a target.
+- `relaxed-simd` (off by default): the SIMD library's relaxed multiply-adds. Results may differ in the low bits; Safari before 27.3 rejects the module, and `auto` builds a variant without it for such a target.
 - `threads=off|shared`: `shared` builds a module for worker threads (below). It needs a shared memory, which a page has only when cross-origin isolated. `threads=auto`, which would add a single-threaded variant, is refused for now.
 - `-jspi`: refuse a program that suspends on host promises. Such a program needs JSPI, and a target without it is a build error.
 - `math=fast|strict` (`fast` by default): `strict` refuses relaxed SIMD. A program that imports `scriptw/math` is always built `strict`. The key carries `;math=strict` only when strict.
@@ -295,7 +319,7 @@ The loader adapts at load time where it can, and reports it: an instance's `capa
 import { loadWasmGc, detectCapabilities } from "scriptw/host";
 
 console.log(detectCapabilities());
-// Picks the first variant this engine runs, and downloads only that one.
+// Picks the first variant this engine runs, downloads only that one, and compiles it as it arrives.
 const program = await loadWasmGc("/app.wasm.variants.json");
 console.log(program.variant, program.capabilities.fallbacks);
 await program.main();
@@ -396,7 +420,7 @@ The capability record lists each substitution (`substitutions`: package, version
 
 ## Choosing a UI framework
 
-The same table program (js-framework-benchmark's operations) was measured on four UI frameworks, each as JavaScript and compiled with scriptw. The table shows each compiled lane's median script time as a ratio to its own framework's JavaScript build; 1.00 is parity, lower is better. "stream" is the framework's DOM on the batched DOM bridge (`packages/dom-stream` in the repository); "per-call" makes one host call per DOM operation; React's row is published React built with `scriptw build --browser --release` and nothing else, React itself running as the page's npm JavaScript. Measured in headless Chromium 158.0.8127.36 on a 4-core 2.30 GHz Xeon, with React 19.2.8 (published, from npm), SolidJS 1.9.20, Svelte 5.59.2 and LUI 0.1.0.
+The same table program (js-framework-benchmark's operations) was measured on four UI frameworks, each as JavaScript and compiled with scriptw. The table shows each compiled lane's median script time as a ratio to its own framework's JavaScript build; 1.00 is parity, lower is better. "stream" is the framework's DOM on the batched DOM bridge (`packages/dom-stream` in the repository); "per-call" makes one host call per DOM operation; React's row is published React built with `scriptw build --browser --release` and nothing else, React itself running as the page's npm JavaScript. Measured in November 2026 with scriptw 0.1.0, in headless Chromium 158.0.8127.36 on a 4-core 2.30 GHz Xeon, with React 19.2.8 (published, from npm), SolidJS 1.9.20, Svelte 5.59.2 and LUI 0.1.0.
 
 | Framework | Lane | create 1k | replace 1k | update 10th | select | swap | remove | append 1k | clear |
 |---|---|---|---|---|---|---|---|---|---|

@@ -50,12 +50,13 @@
 // prelude and the Node version (gate-cache.mjs). Compiles are never cached.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compilerProvenance, staleDist } from "../provenance.mjs";
-import { compileOptions, createChecker, firstErrorLine, here, laneSettings, line, namedMachineFolder, normalizeError, outcomeOf, preludeImport, prelude, runner, sha, skipReason, usesHostHandlesSrc } from "./gate-check.mjs";
+import { compileOptions, compileThroughTool, createChecker, firstErrorLine, here, laneSettings, line, namedMachineFolder, normalizeError, outcomeOf, preludeImport, prelude, runner, sha, skipReason, usesHostHandlesSrc } from "./gate-check.mjs";
 import { cache, cacheable, cacheRoot, closureHash, closureOwns, importClosure, oracleKeyParts, outsideHash, runKeyParts, runtimeHash } from "./gate-cache.mjs";
 import { DOMAIN_NAMES, applySplits, cleanDomainEntries, domainInput, domainOf, optionsKeyOf, pinFor, pinnedAlone, planDomains, soloReason, splitFrames, syncCase, writeDomainEntry } from "./domain-plan.mjs";
 import { fixtureDirs, fixtureIndex, reportsDir } from "./fixture-dirs.mjs";
@@ -558,7 +559,9 @@ function startPool(n, { noCache, job, counted }) {
 async function workerMain() {
   const noCache = flag("--no-cache");
   process.env.SCRIPTC_SHARE_TS7_HOST = "1";
-  const { compile } = await import("../../packages/compiler/dist/index.js");
+  // Node's on-disk code cache: loading the compiler takes 0.8 s instead of 1.4 s, for every worker after the first.
+  module.enableCompileCache?.();
+  const compile = compileThroughTool((await import("../../packages/compiler/dist/index.js")).compile);
   // --no-cache: only what this run wrote (the coordinator's start time, GATE_RUN_STARTED).
   const read = !noCache ? true : process.env.GATE_RUN_STARTED ? { since: Number(process.env.GATE_RUN_STARTED) } : false;
   const caches = { oracle: cache("oracle", { read }), run: cache("run", { read }), hits: cache("hits", { read }) };

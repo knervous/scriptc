@@ -22,6 +22,7 @@ import { classPropertiesHelper } from "./class-dynamic-dispatch.js";
 import { observedPrototypeMethod } from "./class-prototypes.js";
 import { checkedIterableSpread } from "./checked-iterable-spread.js";
 import { tryLowerExpression } from "./expressions/try-lower-expression.js";
+import { heldMethodTest } from "./held-members.js";
 
 /** Unmodified typed methods retain direct or virtual native dispatch.
  * JavaScript notification methods keep their checked property fallback,
@@ -457,6 +458,45 @@ export function classCallbackCall(
     };
   }
   const readBag = callbackBag(lowerer, receiver, loc, name, true);
+  // WasmGC: while no prototype object of the class's family has changed and the instance has no property of the name,
+  // the method is the declared one, and the call neither reads the property nor runs a function value.
+  const receiverInfo = receiver.type.kind === "object" ? lowerer.classes.get(receiver.type.className) : undefined;
+  const heldTest = !observed && !unreplaced && receiver.kind === "varRef" && receiverInfo
+    ? heldMethodTest(lowerer, receiverInfo, name, propertyTable(receiver, receiverInfo, loc), key, loc)
+    : null;
+  if (heldTest) {
+    const held = lowerer.declareHiddenLocal("%callbackHeld", BOOL);
+    const isHeld = varRef(held.id, BOOL, loc);
+    return {
+      kind: "seqExpr",
+      stmts: [
+        { kind: "varDecl", localId: held.id, init: heldTest, loc },
+        {
+          kind: "varDecl",
+          localId: bag.id,
+          init: { kind: "ternary", cond: isHeld, then: dynUndefinedExpr(loc), else_: readBag, type: DYN, loc },
+          loc,
+        },
+        { kind: "varDecl", localId: present.id, init: callbackPresent(value, key, loc), loc },
+        {
+          kind: "varDecl",
+          localId: callback.id,
+          init: {
+            kind: "ternary",
+            cond: varRef(present.id, BOOL, loc),
+            then: { kind: "dynKeyGet", value, key, type: DYN, loc },
+            else_: dynUndefinedExpr(loc),
+            type: DYN,
+            loc,
+          },
+          loc,
+        },
+      ],
+      result: answer,
+      type: answer.type,
+      loc,
+    };
+  }
   // The locals stay in scope for the dynamic arm, so an unreplaced method
   // fills them with what it has at hand: its own undefined table, and that
   // again as the callback. Neither is read on that path.

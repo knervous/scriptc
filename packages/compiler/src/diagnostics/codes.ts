@@ -84,6 +84,7 @@ export const DIAGNOSTIC_CODES = {
   SC3004: "native helper code-generation failure",
   SC3010: "intrinsics manifest entry refused",
   SC3020: "WGSL kernel or kernel discovery refusal",
+  SC3030: "split build not proven equal to the whole module",
   SC4001: "library profile malformed",
   SC4002: "library export unresolved",
   SC4003: "library export signature not mappable",

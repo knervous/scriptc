@@ -15,20 +15,22 @@
  *   unionIsTag(undefined | number, wrap(x))      ->  num.isUndefined(x) (or its negation)
  *   unionEq(wrap(x), wrap(y)) (not SameValue)    ->  x === y as f64 (two undefineds are equal; NaN is not)
  *   nullish(wrap(L), d) of number type           ->  isUndefined(L) ? d : L
+ *   nullish / unionEq / a checked narrowing of a conditional read (`"z" in v ? v.z : undefined`, `pair[i]`) or of an
+ *   element read                                 ->  the same over the read's f64 form, each branch opened in place
  *   unionNarrow(number, ternary(c, a, b))         ->  ternary(c, narrow a, narrow b)
  *
  * Only plain locals qualify: not parameters (their ABI), not boxed or captured (a closure's view of the slot), not a
  * scope-group member, and named nowhere but by varRef / assign / varDecl. A write whose value is not of the local's
  * own union keeps the local as it was. Before: every write that held a number allocated a box, and every use read
  * it back through a null test and a struct field. */
-import type { IrExpr, IrFunction, IrType } from "../../ir/ir.js";
+import type { IrExpr, IrFunction, IrModule, IrType } from "../../ir/ir.js";
 
 const F64: IrType = { kind: "f64" };
 const BOOL: IrType = { kind: "bool" };
 
 /** A read that can answer its f64 form itself (see `produce` below): a Map get, or a typed array's or number[]'s probed read. */
-const producible = (e: { kind?: string; callee?: string }): boolean =>
-  e.kind === "mapIntrinsic" || e.kind === "optChain" || (e.kind === "arrIntrinsic" && (e as { method?: string }).method === "pop") || (e.kind === "call" && /^%(arr|bytes)\.idxOr\./.test(e.callee ?? ""));
+const producible = (e: { kind?: string; callee?: unknown; method?: unknown }): boolean =>
+  e.kind === "mapIntrinsic" || e.kind === "optChain" || (e.kind === "arrIntrinsic" && (e as { method?: string }).method === "pop") || (e.kind === "call" && typeof e.callee === "string" && /^%(arr|bytes)\.idxOr\./.test(e.callee));
 
 /** Whether `f` has anything for unboxOptionalNumbers: a `number | undefined` local, or a narrowing or a `??` of a
  * producer that can answer an f64 itself. A cheap scan, so a function with none is never cloned. */
@@ -39,6 +41,12 @@ export function hasOptionalNumbers(f: IrFunction, optional: (t: IrType) => boole
     if (found || !n || typeof n !== "object") return;
     if (Array.isArray(n)) { for (const x of n) scan(x); return; }
     const o = n as Record<string, unknown> & { kind?: string; value?: { kind?: string; callee?: string } };
+    // A wrap that is asked a question where it stands (a call's answer: ir/optional-number-calls-wasmgc.ts).
+    const asked = o.kind === "nullish" || o.kind === "unionEq" ? (o as { left?: { kind?: string } }).left : o.kind === "unionNarrow" || o.kind === "unionIsTag" ? o.value : undefined;
+    if (asked?.kind === "unionWrap" && optional((asked as { type: IrType }).type)) { found = true; return; }
+    const sides = o.kind === "nullish" || o.kind === "unionEq" ? [asked, (o as { right?: { kind?: string } }).right] : o.kind === "call" && typeof o.callee === "string" && o.callee.startsWith("%union.narrow.") ? (o.args as { kind?: string }[]) : [];
+    if (sides.some((x) => (x?.kind === "ternary" || x?.kind === "seqExpr" || (x !== undefined && o.kind === "unionEq" && producible(x))) && optional((x as { type: IrType }).type))) { found = true; return; }
+    if (o.kind === "unionNarrow" && (asked?.kind === "ternary" || asked?.kind === "seqExpr") && optional((asked as { type: IrType }).type)) { found = true; return; }
     if (o.kind === "unionNarrow" && o.value && producible(o.value)) { found = true; return; }
     if (o.kind === "call" && typeof o.callee === "string" && o.callee.startsWith("%union.narrow.") && Array.isArray(o.args) && o.args.length === 1 && producible(o.args[0] as { kind?: string })) { found = true; return; }
     if (o.kind === "nullish" && (o as { left?: { kind?: string; callee?: string } }).left && producible((o as { left: { kind?: string; callee?: string } }).left)) { found = true; return; }
@@ -89,10 +97,21 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
   };
   if (cands.size) visit(f.body, null, null);
 
+  // The tags of a union that is exactly number and undefined: a wrap of any such union opens in place, a local's own or a
+  // call's answer (ir/optional-number-calls-wasmgc.ts).
+  const shapes = new Map<string, Candidate | null>();
+  const shapeOf = (unionId: string): Candidate | null => {
+    let c = shapes.get(unionId);
+    if (c === undefined) {
+      const arms = hooks.arms(unionId), numTag = arms?.findIndex(a => a.kind === "f64") ?? -1, undefTag = arms?.findIndex(a => a.kind === "undefinedT") ?? -1;
+      shapes.set(unionId, c = arms?.length === 2 && numTag >= 0 && undefTag >= 0 ? { unionId, numTag, undefTag } : null);
+    }
+    return c;
+  };
   const wrapOf = (e: IrExpr): { x: IrExpr; c: Candidate } | null => {
-    if (e.kind !== "unionWrap") return null;
-    for (const c of cands.values()) if (c.unionId === e.unionId && c.numTag === e.tag && e.value.type.kind === "f64") return { x: e.value, c };
-    return null;
+    if (e.kind !== "unionWrap" || e.value.type.kind !== "f64") return null;
+    const c = shapeOf(e.unionId);
+    return c !== null && c.numTag === e.tag ? { x: e.value, c } : null;
   };
   const isPure = (e: IrExpr) => e.kind === "varRef" || e.kind === "numLit";
   const narrow = (e: IrExpr, c: Candidate, loc: IrExpr["loc"]): IrExpr => {
@@ -104,6 +123,10 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
     if (e.kind === "seqExpr" && !e.generatorDelegate) return { ...e, result: narrow(e.result, c, loc), type: F64 };
     return produce(e, c, loc) ?? { kind: "unionNarrow", unionId: c.unionId, tag: c.numTag, value: e, type: F64, loc };
   };
+  /** Whether `e`, a union of this shape, is a conditional or an element read whose f64 form `narrow` can make without a box. */
+  const conditional = (e: IrExpr): boolean => e.kind === "ternary" ? opens(e.then) || opens(e.else_) : e.kind === "seqExpr" && !e.generatorDelegate && opens(e.result);
+  const opens = (e: IrExpr): boolean => wrapOf(e) !== null || producible(e) || e.kind === "fieldGet" || e.kind === "recordGet" || e.kind === "unionDisc" || conditional(e)
+    || (e.kind === "unionWrap" && shapeOf(e.unionId) !== null);
   /** JS's undefined as the f64 form (UNDEF_NAN): the narrowing of the union's undefined, which the emitter folds. */
   const undefNumber = (c: Candidate, loc: IrExpr["loc"]): IrExpr => ({
     kind: "unionNarrow", unionId: c.unionId, tag: c.numTag, type: F64, loc,
@@ -180,8 +203,8 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
           }
         }
         if ((e.value.kind === "ternary" || e.value.kind === "seqExpr") && e.type.kind === "f64") {
-          const c = [...cands.values()].find(c => c.unionId === e.unionId && c.numTag === e.tag);
-          if (c) return narrow(e.value, c, e.loc);
+          const c = shapeOf(e.unionId);
+          if (c && c.numTag === e.tag) return narrow(e.value, c, e.loc);
         }
         return e;
       }
@@ -200,7 +223,7 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
         // An unboxed local read back through the helper (`let i = map.get(k); ... return i`, the checker having
         // narrowed i past undefined): the local's f64 itself, so no box is made only to be opened.
         const w = wrapOf(arg);
-        const read = w && w.c.unionId === c.unionId ? w.x : produce(arg, c, e.loc);
+        const read = w && w.c.unionId === c.unionId ? w.x : conditional(arg) ? narrow(arg, c, e.loc) : produce(arg, c, e.loc);
         if (!read) return e;
         const id = `%optn.${temps++}`;
         f.locals.push({ id, name: id, type: F64, mutable: false });
@@ -221,7 +244,10 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
       }
       case "unionEq": {
         if (e.sameValue) return e;
-        const a = wrapOf(e.left), b = wrapOf(e.right);
+        const a = wrapOf(e.left), b = wrapOf(e.right), c = shapeOf(e.unionId), reads = (x: IrExpr): boolean => producible(x) || conditional(x);
+        // (a field against a number or another field compares the stored bits: the emitter's inlineEq)
+        if (c !== null && (reads(e.left) || reads(e.right)))
+          return { kind: "bin", op: e.negated ? "!==" : "===", left: narrow(e.left, c, e.loc), right: narrow(e.right, c, e.loc), type: BOOL, loc: e.loc } as IrExpr;
         if (!a || !b || a.c.unionId !== e.unionId || b.c.unionId !== e.unionId) return e;
         return { kind: "bin", op: e.negated ? "!==" : "===", left: a.x, right: b.x, type: BOOL, loc: e.loc } as IrExpr;
       }
@@ -239,7 +265,8 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
         if (arms?.length !== 2) return e;
         const numTag = arms.findIndex(a => a.kind === "f64"), undefTag = arms.findIndex(a => a.kind === "undefinedT");
         if (numTag < 0 || undefTag < 0) return e;
-        const read = produce(e.left, { unionId: e.left.type.unionId, numTag, undefTag }, e.loc);
+        const shape = { unionId: e.left.type.unionId, numTag, undefTag };
+        const read = conditional(e.left) ? narrow(e.left, shape, e.loc) : produce(e.left, shape, e.loc);
         if (!read) return e;
         const id = `%optn.${temps++}`;
         f.locals.push({ id, name: id, type: F64, mutable: false });
@@ -258,4 +285,35 @@ export function unboxOptionalNumbers(f: IrFunction, hooks: OptionalNumberHooks):
   f.body = [...[...cands].map(([id, c]) => ({ kind: "assign", localId: id, value: undefNumber(c, f.loc), loc: f.loc }) as unknown as (typeof f.body)[number]), ...f.body];
   for (const l of f.locals) if (cands.has(l.id)) l.type = F64;
   return new Set(cands.keys());
+}
+
+/** `unboxOptionalNumbers` over a module, before the passes that look for typed-array reads: `p[i] ?? 0` reads through a helper
+ * that answers a union, which the loop and bounds passes know nothing of; after it the read is the array's own, so
+ * those passes prove it in range and count it like any other. Async functions and generators are left to the emitter,
+ * which splits them first. */
+export function readOptionalNumbers(mod: IrModule): IrModule {
+  const arms = new Map((mod.unions ?? []).map((u) => [u.id, u.arms]));
+  const optional = (t: IrType): boolean => {
+    if (t.kind !== "union") return false;
+    const a = arms.get(t.unionId);
+    return a?.length === 2 && a.some((x) => x.kind === "f64") && a.some((x) => x.kind === "undefinedT");
+  };
+  let changed = false;
+  const functions = mod.functions.map((f) => {
+    if (f.async || f.generator || !hasOptionalNumbers(f, optional)) return f;
+    const own: IrFunction = { ...f, body: structuredClone(f.body), locals: structuredClone(f.locals) };
+    unboxOptionalNumbers(own, { arms: (id) => arms.get(id), excluded: () => false });
+    changed = true;
+    return own;
+  });
+  return changed ? { ...mod, functions } : mod;
+}
+
+/** The read of `p[i] ?? d` as the rewrite leaves it (the read into a temporary, then the default where it is undefined). */
+export function defaultedRead(e: IrExpr): (IrExpr & { kind: "bytesIntrinsic" }) | null {
+  if (e.kind !== "seqExpr" || e.stmts.length !== 1 || e.result.kind !== "ternary") return null;
+  const held = e.stmts[0]!, { cond, else_ } = e.result;
+  return held.kind === "varDecl" && held.localId.startsWith("%optn.") && held.init?.kind === "bytesIntrinsic" && held.init.method === "get" &&
+    cond.kind === "libCall" && cond.fn === "num.isUndefined" && cond.args[0]?.kind === "varRef" && cond.args[0].localId === held.localId &&
+    else_.kind === "varRef" && else_.localId === held.localId ? held.init : null;
 }

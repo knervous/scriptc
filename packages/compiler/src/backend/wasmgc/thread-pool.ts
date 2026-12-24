@@ -10,7 +10,7 @@
  *
  * No static Node imports: pages load it as is. */
 
-import { instantiateWasmGc, linkedCompileOptions, type WasmGcHostOptions, type WasmGcInstance } from "./host.js";
+import { instantiateWasmGc, linkedCompileOptions, moduleSource, type WasmGcHostOptions, type WasmGcInstance } from "./host.js";
 import { hostRealm } from "./capabilities.js";
 import { requireThreads, threadedModule, threadMemory } from "./threads.js";
 
@@ -51,10 +51,11 @@ const NODE_WORKER_THREADS = "node:worker_threads";
 
 /** Starts `workers` worker threads on a module built threads=shared, after the owner's instance. Refuses, naming what
  * is missing, on a module built without threads, and where this engine or page cannot share memory. */
-export async function startWasmGcThreads(binary: Uint8Array | object, options: WasmGcThreadsOptions): Promise<WasmGcThreads> {
+export async function startWasmGcThreads(source: Uint8Array | object, options: WasmGcThreadsOptions): Promise<WasmGcThreads> {
   const n = options.workers;
   if (!Number.isInteger(n) || n < 1) throw new RangeError("startWasmGcThreads: workers must be a positive integer");
   const W = (globalThis as unknown as { WebAssembly: { compile(b: Uint8Array, o: unknown): Promise<object> } }).WebAssembly;
+  const binary = await moduleSource(source, options);
   const module = binary instanceof Uint8Array ? await W.compile(binary, linkedCompileOptions(false)) : binary;
   const threaded = threadedModule(module);
   if (threaded === null) throw new Error("startWasmGcThreads runs a module built threads=shared; this one was built without threads: build it with --capabilities threads=shared");

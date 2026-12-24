@@ -1,13 +1,15 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { dynUndefinedExpr, varRef } from "../../ir/build.js";
 import { BOOL, DYN, STRING, type IrExpr, type IrLocal, type IrStmt, type SrcLoc } from "../../ir/ir.js";
-import { wasmGcEmitterTarget } from "../browser-target.js";
+import { nativeDyn, wasmGcEmitterTarget } from "../browser-target.js";
 import type { Lowerer } from "./lowerer.js";
 
 /** Whether the native iterator steps (dyn.iteratorCanStep, dyn.iteratorStep,
- * dyn.iteratorStepDone) exist: the WasmGC emitter has none, so there every
- * consumption calls the iterator's next method, as before the rebase. */
-export const nativeIteratorSteps = (): boolean => !wasmGcEmitterTarget();
+ * dyn.iteratorStepDone) exist: not where untyped values are the engine's own,
+ * where every consumption calls the iterator's next method
+ * (SCRIPTC_WASMGC_NO_ITERATOR_STEPS=1: in every WasmGC build). */
+export const nativeIteratorSteps = (): boolean => !wasmGcEmitterTarget() || nativeDyn() && !NO_ITERATOR_STEPS;
+const NO_ITERATOR_STEPS = typeof process !== "undefined" && process.env?.SCRIPTC_WASMGC_NO_ITERATOR_STEPS === "1";
 
 /** A consumption's `if (fast) <native steps> else <next() call>`: the
  * branch alone where the native steps do not exist. */

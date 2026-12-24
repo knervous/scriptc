@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../../ts7/adapter.js";
 import { CONTRACT_TYPES_MODULE } from "../../contract-types.js";
 import { keyedHelperName } from "../stable-names.js";
@@ -677,8 +678,12 @@ interface Plan {
 export function fuseArrayPipelines(lowerer: Lowerer, functions: IrFunction[]): void {
   if (lowerer.arrHofInfo.size === 0) return;
   const pass = new PipelineFusion(lowerer, functions);
+  // A fused loop converts an element its own way, which can ask for a helper
+  // (a union of a class and nothing, as the class) no other code did: the
+  // helper is new here, after the module's functions were collected.
+  const lifted = lowerer.liftedFns.length;
   for (const fn of functions.slice()) pass.run(fn);
-  functions.push(...pass.added);
+  functions.push(...pass.added, ...lowerer.liftedFns.slice(lifted));
 }
 
 class PipelineFusion {

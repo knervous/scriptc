@@ -82,6 +82,10 @@ export type WidthLift =
   | { how: "promiseWiden" };
 
 
+/** The functions a backend calls where a list handed over as a wider one reads an element its holder added
+ * (Lowerer.elementsReadBack): `%list.as.<n>(wide): narrow`. */
+export const LIST_READ_BACK = "%list.as";
+
 /** The names the lowering interns its conversion helpers under. The width
  * copy scan (width-copies.ts) finds a program's conversions by them, so a
  * helper that copies its argument takes its name from here. */

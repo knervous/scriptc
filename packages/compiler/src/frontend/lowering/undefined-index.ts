@@ -5,7 +5,7 @@ import { numLit, varRef } from "../../ir/build.js";
 import type { Lowerer } from "./lowerer.js";
 import { lowerOptionalNumber } from "./lower-exprs.js";
 import { keyedHelperName } from "./stable-names.js";
-import { undefinedSlots, wasmGcEmitterTarget } from "../browser-target.js";
+import { llvmLaneTarget, undefinedSlots, wasmGcEmitterTarget, wasmGcLaneTarget } from "../browser-target.js";
 
 /** An element index the checker types as a number can be undefined at run
  * time (an element read from a holey array). JavaScript then names the
@@ -24,8 +24,8 @@ export function lowerOptionalIndex(
 ): IrExpr {
   // The WasmGC emitter has no "undefined" key (array.undefinedKey is the LLVM runtime's NaN its property tables spell
   // "undefined"): an undefined index is the number ToNumber makes of it, NaN, which names no element, as the fork
-  // lowered every optional index (lowerOptionalNumber).
-  if (wasmGcEmitterTarget()) return lowerOptionalNumber(lowerer, operand, loc, node);
+  // lowered every optional index (lowerOptionalNumber). So it is in a native page program (splitUndefinedIndex).
+  if (wasmGcLaneTarget()) return lowerOptionalNumber(lowerer, operand, loc, node);
   const split = splitUndefinedIndex(lowerer, operand, node, loc);
   if (split === null) return lowerOptionalNumber(lowerer, operand, loc, node);
   return {
@@ -54,14 +54,17 @@ export interface SplitIndex {
 }
 
 /** Splits `raw`, the lowered index of `node`, when it is a number that can
- * be undefined; null otherwise. */
+ * be undefined; null otherwise. Null too in a native page program, which keeps
+ * the fork's typed-array index: an undefined one is NaN and names no element,
+ * so `ta[undefined]` reads undefined and a store there stores nothing, where
+ * the LLVM lane's refusal would throw in the middle of a frame. */
 export function splitUndefinedIndex(
   lowerer: Lowerer,
   raw: IrExpr,
   node: ts.Expression,
   loc: SrcLoc,
 ): SplitIndex | null {
-  if (raw.type.kind !== "union") return null;
+  if (raw.type.kind !== "union" || (wasmGcLaneTarget() && llvmLaneTarget())) return null;
   const undefinedTag = lowerer.armTag(raw.type.unionId, UNDEFINED_T);
   if (undefinedTag < 0) return null;
   const local = lowerer.declareHiddenLocal("%elementIndex", raw.type);

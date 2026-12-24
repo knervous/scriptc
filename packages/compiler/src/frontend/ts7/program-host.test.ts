@@ -130,6 +130,30 @@ test("pre-emit diagnostics for kept files check only those, unless a global diag
   }
 });
 
+test("a caller that drops other files' diagnostics gets the kept ones as the full check orders them", () => {
+  const { directory, entry } = fixture();
+  // The program loads z, a and m before the entry; the checker orders files by name.
+  writeFileSync(entry, 'import "./z.js";\nimport "./a.js";\nimport "./m.js";\nexport const n: number = "x", s: string = 2;\n');
+  for (const name of ["z", "a", "m"])
+    writeFileSync(join(directory, `${name}.ts`), `export const ${name}1: string = 1;\nexport const ${name}2: number = "2";\n`);
+  const { host } = makeHost(directory);
+  const program = host.createProgram([entry], options);
+  try {
+    const full = getPreEmitDiagnostics(program);
+    const keep = (name: string): boolean => name !== tsgoPath(join(directory, "m.ts"));
+    const wanted = full.filter((d) => d.fileName === undefined || keep(d.fileName));
+    expect(full).toHaveLength(8);
+    expect(getPreEmitDiagnostics(program, keep, true)).toEqual(wanted);
+    // Also where the server cannot check only some files, as tsgo.
+    vi.spyOn(program.project.program, "checkedFileDiagnosticData").mockReturnValue(null);
+    expect(getPreEmitDiagnostics(program, keep, true)).toEqual(wanted);
+    expect(getPreEmitDiagnostics(program, keep)).toEqual(full);
+    expect(getPreEmitDiagnostics(program, () => true, true)).toEqual(full);
+  } finally {
+    program.dispose();
+  }
+});
+
 function largeFixture(): { directory: string; entry: string } {
   const { directory, entry } = fixture();
   const imports: string[] = [];

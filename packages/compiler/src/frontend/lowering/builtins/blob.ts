@@ -1,6 +1,6 @@
 // This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import * as ts from "../../ts7/adapter.js";
-import { wasmGcEmitterTarget } from "../../browser-target.js";
+import { wasmGcLaneTarget } from "../../browser-target.js";
 import { type Lowerer } from "../lowerer.js";
 import { locOf } from "../../program.js";
 import { BOOL, BYTES_U8, DYN, F64, STRING, type IrExpr, type IrStmt } from "../../../ir/ir.js";
@@ -70,8 +70,8 @@ function memberNameOf(access: ts.PropertyAccessExpression | ts.ElementAccessExpr
  * the argument vector goes to the runtime, which validates it in Node's
  * order. */
 export function lowerBlobNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr | null {
-  // The WasmGC emitter has no native Blob: the page's own there.
-  if (wasmGcEmitterTarget()) return null;
+  // WasmGC and page programs have no native Blob: the page's own there.
+  if (wasmGcLaneTarget()) return null;
   const cls = blobClassOf(lowerer, expr.expression);
   if (cls === null) return null;
   const args = expr.arguments?.nodes ?? [];
@@ -93,8 +93,8 @@ export function lowerBlobNew(lowerer: Lowerer, expr: ts.NewExpression): IrExpr |
 
 /** slice(), text(), bytes() and arrayBuffer() on a Blob or File. */
 export function lowerStaticBlobCall(lowerer: Lowerer, call: ts.CallExpression): IrExpr | null {
-  // The WasmGC emitter has no native Blob: the page's own there.
-  if (wasmGcEmitterTarget()) return null;
+  // WasmGC and page programs have no native Blob: the page's own there.
+  if (wasmGcLaneTarget()) return null;
   if (call.questionDotToken || !ts.isPropertyAccessExpression(call.expression)) return null;
   const access = call.expression;
   const member = access.name.text;
@@ -137,8 +137,8 @@ export function lowerStaticBlobCall(lowerer: Lowerer, call: ts.CallExpression): 
 
 /** `v instanceof Blob` / `v instanceof File`. */
 export function lowerBlobInstanceof(lowerer: Lowerer, expr: ts.BinaryExpression): IrExpr | null {
-  // The WasmGC emitter has no native Blob: the page's own there.
-  if (wasmGcEmitterTarget()) return null;
+  // WasmGC and page programs have no native Blob: the page's own there.
+  if (wasmGcLaneTarget()) return null;
   const cls = blobClassOf(lowerer, expr.right);
   if (cls === null) return null;
   const loc = locOf(expr);
@@ -160,8 +160,8 @@ export function fenceStaticBlobMember(
   access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
   use: "read" | "call",
 ): IrExpr | null {
-  // The WasmGC emitter has no native Blob: the page's own there.
-  if (wasmGcEmitterTarget()) return null;
+  // WasmGC and page programs have no native Blob: the page's own there.
+  if (wasmGcLaneTarget()) return null;
   const cls = blobReceiverClass(lowerer, access.expression);
   if (cls === null) return null;
   const member = memberNameOf(access);

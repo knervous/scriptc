@@ -27,10 +27,29 @@ interface Edit { start: number; end: number; text: string }
 const blank = (text: string): string => text.replace(/[^\n\r]/g, " ");
 const decoratorsOf = (n: AnyNode): AnyNode[] => Array.from((n.modifiers?.nodes ?? []) as Iterable<AnyNode>).filter((m) => m.kind === SyntaxKind.Decorator);
 
+/** Whether some constructor parameter of the text may have a decorator: false where no `@` can be one, so that a file is not
+ * parsed for its JSDoc tags and scoped package names. A parameter's decorator follows its constructor's name, and what
+ * stands before it is `(`, `,`, another decorator, a modifier or a comment. */
+export function mayDecorateParameter(text: string): boolean {
+  // (An escape can spell the name, `\u0063onstructor`.)
+  const from = text.includes("\\u") ? 0 : text.indexOf("constructor");
+  if (from < 0) return false;
+  for (const match of text.slice(from).matchAll(/@[\w$(]/g)) {
+    const at = from + match.index, before = text[at - 1];
+    // A string that starts with it: `"@scope/package"`.
+    if (before === '"' || before === "'" || before === "`") continue;
+    const line = text.slice(text.lastIndexOf("\n", at) + 1, at);
+    // A comment's tag: the first thing on a line but for the comment's own `*`, or after `/**` or `//` (`// @ts-ignore`).
+    if (/^\s*\*+\s*$/.test(line) || /\/(?:\*+|\/+)\s*$/.test(line)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** The file's text with its legacy decorators rewritten, or null when it has none (or is not TypeScript). */
 export function rewriteLegacyDecorators(fileName: string, text: string, parse: Parse): string | null {
   const ext = /\.(tsx|[cm]?ts)$/.exec(fileName)?.[1];
-  if (ext === undefined || /\.d\.[cm]?ts$/.test(fileName) || !/@[\w$(]/.test(text)) return null;
+  if (ext === undefined || /\.d\.[cm]?ts$/.test(fileName) || !mayDecorateParameter(text)) return null;
   const file = parse(fileName, text, ext === "tsx" ? "tsx" : "ts");
   const edits: Edit[] = [];
   walkPreorder(file, (node) => {

@@ -147,9 +147,9 @@ export const SUPPORT: Readonly<Partial<Record<Requirement, Readonly<Record<Engin
   "exnref": { chrome: "137", firefox: "131", safari: "18.4", node: "24.15" },
   "legacy-eh": { chrome: "95", firefox: "100", safari: "15.2", node: "17" },
   "simd": { chrome: "91", firefox: "89", safari: "16.4", node: "16.4" },
-  "relaxed-simd": { chrome: "114", firefox: "145", safari: null, node: "21" },
+  "relaxed-simd": { chrome: "114", firefox: "146", safari: "27.3", node: "21" },
   "resizable-memory-buffer": { chrome: "144", firefox: "145", safari: "26.2", node: "26" },
-  "jspi": { chrome: "137", firefox: "153", safari: "27", node: "25" },
+  "jspi": { chrome: "137", firefox: "153", safari: "27", node: "24.20" },
   "shared-memory": { chrome: "74", firefox: "79", safari: "15.2", node: "16.4" },
 };
 
@@ -465,6 +465,20 @@ const STRINGS_PROBE = (() => {
   const imports = [0x02, ...((b: number[]) => [...leb(b.length), ...b])([0x02, ...enc("wasm:js-string"), ...enc("length"), 0x00, 0x01, ...enc("'"), ...enc("hi"), 0x03, 0x6f, 0x00])];
   return B(HDR, [0x01, 0x0a, 0x02, 0x5f, 0x01, 0x7f, 0x01, 0x60, 0x01, 0x6f, 0x01, 0x7f], imports);
 })();
+
+let streamedStrings: Promise<boolean> | undefined;
+/** Whether compileStreaming honours the string options as well as compile does (`options`: the ones a module is compiled
+ * with), probed once per realm. Safari 26.2 to 26.5 have both string features but take no options when streaming, so a
+ * streamed module would run on the plain-JavaScript fallback. */
+export function streamingKeepsStrings(options: unknown): Promise<boolean> {
+  return streamedStrings ??= (async () => {
+    const g = globalThis as unknown as { WebAssembly: WasmApi & { compileStreaming(r: unknown, options: unknown): Promise<object> }; Response: new (body: Uint8Array, init: unknown) => unknown };
+    const has = detectCapabilities();
+    const module = await g.WebAssembly.compileStreaming(new g.Response(STRINGS_PROBE, { headers: { "content-type": "application/wasm" } }), options);
+    const listed = new Set(g.WebAssembly.Module.imports(module).map(i => i.module));
+    return !(has["js-string-builtins"] && listed.has("wasm:js-string")) && !(has["imported-string-constants"] && listed.has("'"));
+  })().catch(() => false);
+}
 
 interface WasmApi {
   validate(bytes: Uint8Array, options?: unknown): boolean;

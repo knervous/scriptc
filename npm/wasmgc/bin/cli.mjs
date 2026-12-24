@@ -27,7 +27,8 @@ const USAGE = `usage:
                 [--capabilities <list>] [--targets <list>]
                 [--explain-capabilities] [--profile <project-gen out>] [--partial]
                 [--skip-project-gen | --check-project-gen]
-                [--ffi <manifest.json>] [--link <link.json>]
+                [--ffi <manifest.json>] [--link <link.json>] [--split record | <recording.json>,...]
+                [--prove-split]
                 [--host auto|<set>|quickjs] [--host-features <list>] [--explain-host] [--host-lib <archive>]
                 [--wasm-jit] [--small]
   scriptw run <entry.ts | module.wasm> [--target wasmgc | native] [--release] [--browser] ...
@@ -46,6 +47,7 @@ const USAGE = `usage:
                             [--bundle [--no-strip] [--icon <file>] [--sign-identity <identity> [--entitlements <plist>]]]
                             [--package-workers <list>] [--small] [--record] [--profile <dir>]
                             [--migrate exact | assume | --no-migrate]]
+  scriptw prove-split <whole.wasm> <first.wasm>
   scriptw install-browser [--shell] [--version <v>] [--dry-run]
 
 project-gen: run the program and write what it saw: a record build of it, explored in the installed Chrome (or
@@ -167,6 +169,18 @@ migrate: run the migration rules over the program's own sources (not node_module
   memory: where FFI imports come from (ffiModule, imports), the memory to import (memory) and the allocator that
   owns it (allocator), plus namespace, exports and promising. Load the result with instantiateLinked
   (scriptw/host); run does not load linked modules. See docs/linking.md for the contract and who owns what.
+--split record (wasmgc): build a module that records which functions run. Use the page, then save what
+  program.recording() returns (in the browser's console: copy(JSON.stringify(program.recording()))) as a JSON file.
+--split <recording.json>,... (wasmgc): split the module by such recordings. <out.wasm> holds what the first one ran, so
+  a page starts after a smaller download; the rest goes into <out>.cold.<hash>.wasm files beside it, first what each
+  further recording adds, then everything else. loadWasmGc (scriptw/host) loads them after the page has started, or on
+  the spot when the program calls into one earlier. An old or incomplete recording costs time, never correctness.
+  <out.wasm>.split.json says what went where.
+--prove-split (wasmgc, with --split <recording.json>): prove that the files together are the module built whole, before
+  they are written, or fail the build (SC3030) with the reason. The checker is a program of its own (wasmshake's
+  verify-parts) and shares no code with the split.
+prove-split: the same proof for files that exist. <whole.wasm> is the same build without --split, <first.wasm> the
+  split build's first file, with the others beside it. Exits 0 when proven, 1 with the reason when not.
 --conditions <list> (wasmgc): package export conditions to add to wasmgc, types, import and default,
   comma-separated (for example dom-stream).
 --compile-packages <list> (wasmgc): npm packages to compile into the module, comma-separated: their JavaScript
@@ -225,6 +239,11 @@ function electronUsage() {
   while (last < lines.length && lines[last].startsWith("    ")) last++;
   const paragraph = USAGE.slice(USAGE.indexOf("\nproject-gen --electron:") + 1).split("\n\n")[0];
   return ["usage:", ...lines.slice(first, last), "", paragraph].join("\n");
+}
+
+/** What a split's proof compared. */
+function provenText(proof) {
+  return `${proof.functions} functions the same${proof.unreached ? `, ${proof.unreached} that nothing leads to left aside` : ""}`;
 }
 
 const argv = process.argv.slice(2);
@@ -435,6 +454,15 @@ if (command === "install-browser") {
   } catch (e) { console.error(`scriptw: ${e.message}`); process.exit(1); }
   process.exit(0);
 }
+if (command === "prove-split") {
+  if (argv.length !== 2 || argv.some((a) => a.startsWith("-"))) { console.error("scriptw: prove-split takes <whole.wasm> and <first.wasm>"); process.exit(2); }
+  const { proveSplit } = await import("../lib/compile.mjs");
+  const missing = argv.find((file) => !fs.existsSync(file));
+  if (missing !== undefined) { console.error(`scriptw: ${missing} does not exist`); process.exit(2); }
+  const proof = await proveSplit(argv[0], argv[1]);
+  console.log(proof.proven ? `proven: ${argv[1]} with its parts is ${argv[0]} (${provenText(proof)})` : `not proven: ${proof.reason}`);
+  process.exit(proof.proven ? 0 : 1);
+}
 if (command !== "build" && command !== "run") {
   console.error(USAGE);
   process.exit(command === undefined || command === "--help" || command === "-h" ? 0 : 2);
@@ -449,7 +477,7 @@ if (unsupported !== null) {
 
 let entry, out, release = false, browser = false, host, hostLib, hostFeatures, explainHost = false, wasmJit = false, small = false;
 let capabilities, targets, conditions, compilePackages, nativeAny, hostMath, fastMath, intrinsics, migrateLevel, profileDir, partial = false, explainCapabilities = false;
-let ffi, link, skipProjectGen = false, checkProjectGen = false;
+let ffi, link, split, proveSplit = false, skipProjectGen = false, checkProjectGen = false;
 let target = "wasmgc";
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -510,6 +538,17 @@ for (let i = 0; i < argv.length; i++) {
     if (!fs.existsSync(file)) { console.error(`scriptw: ${a}: ${file} does not exist`); process.exit(2); }
     if (a === "--ffi") ffi = path.resolve(file); else link = path.resolve(file);
   }
+  else if (a === "--split") {
+    const list = argv[++i];
+    if (list === undefined || list.startsWith("--")) { console.error("scriptw: --split takes record, or a comma-separated list of recordings"); process.exit(2); }
+    if (list === "record") split = list;
+    else {
+      split = list.split(",").map((file) => path.resolve(file));
+      const missing = split.find((file) => !fs.existsSync(file));
+      if (missing !== undefined) { console.error(`scriptw: --split: ${missing} does not exist (make it with --split record)`); process.exit(2); }
+    }
+  }
+  else if (a === "--prove-split") proveSplit = true;
   else if (a === "--wasm-jit") wasmJit = true;
   else if (a.startsWith("-")) { console.error(`scriptw: unknown option ${a}\n${USAGE}`); process.exit(2); }
   else if (entry === undefined) entry = a;
@@ -528,7 +567,7 @@ const startCheck = (source) => profileDir !== undefined ? null : projectGenCheck
 
 async function build(source, outPath) {
   const check = await startCheck(source);
-  const r = await compile(source, { ...(check ? { check } : {}), outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(ffi === undefined ? {} : { ffi }), ...(link === undefined ? {} : { link }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
+  const r = await compile(source, { ...(check ? { check } : {}), ...(split === undefined ? {} : { split }), ...(proveSplit ? { proveSplit } : {}), outPath, release, browser, ...(conditions === undefined ? {} : { conditions }), ...(compilePackages === undefined ? {} : { compilePackages }), ...(nativeAny === undefined ? {} : { nativeAny }), ...(hostMath === undefined ? {} : { hostMath }), ...(fastMath === undefined ? {} : { fastMath }), ...(migrateLevel === undefined ? {} : { migrate: migrateLevel }), ...(partial ? { partial: true } : {}), ...(profileDir === undefined ? {} : { profile: profileDir }), ...(intrinsics === undefined ? {} : { intrinsics }), ...(ffi === undefined ? {} : { ffi }), ...(link === undefined ? {} : { link }), ...(capabilities === undefined ? {} : { capabilities }), ...(targets === undefined ? {} : { targets }) });
   if (!r.ok) {
     for (const d of r.diagnostics) console.error(formatDiagnostic(d));
     r.checkRefused?.();
@@ -695,6 +734,14 @@ if (nativeTarget !== null && link !== undefined) {
   console.error("scriptw: --link applies to --target wasmgc (a native build links the archives its --ffi manifest lists)");
   process.exit(2);
 }
+if (split !== undefined && (nativeTarget !== null || command !== "build")) {
+  console.error("scriptw: --split applies to build with --target wasmgc");
+  process.exit(2);
+}
+if (proveSplit && !Array.isArray(split)) {
+  console.error("scriptw: --prove-split applies to a build with --split <recording.json>");
+  process.exit(2);
+}
 if (nativeTarget === null && command !== "build" && (link !== undefined || ffi !== undefined)) {
   console.error("scriptw: run does not load a linked module: build it, then instantiate it beside the modules it links with (instantiateLinked in scriptw/host; see docs/linking.md)");
   process.exit(2);
@@ -725,7 +772,14 @@ if (nativeTarget !== null) {
 } else if (command === "build") {
   const target = path.resolve(out ?? entry.replace(/\.(m|c)?[jt]sx?$/, "") + ".wasm");
   const built = await build(entry, target);
-  for (const v of built.variants) console.error(`scriptw: wrote ${shownPath(v.wasmPath)}`);
+  for (const v of built.variants) {
+    console.error(`scriptw: wrote ${shownPath(v.wasmPath)}`);
+    const report = split === undefined || split === "record" ? null : JSON.parse(fs.readFileSync(`${v.wasmPath}.split.json`, "utf8"));
+    for (const part of report?.parts ?? []) console.error(`scriptw: wrote ${shownPath(path.join(path.dirname(v.wasmPath), part.file))}`);
+    if (report?.proof) console.error(`scriptw: proven equal to the module built whole: ${provenText(report.proof)}`);
+    if (report?.split === false) console.error(`scriptw: ${shownPath(v.wasmPath)} is whole: ${report.reason}`);
+    if (report?.stale) console.error(`scriptw: ${report.stale} recorded functions are not in this build: record again when the program has changed much`);
+  }
   if (built.kernels) for (const f of [built.kernels.wgsl, built.kernels.manifest]) console.error(`scriptw: wrote ${shownPath(f)}`);
 } else if (entry.endsWith(".wasm")) {
   await run(entry);

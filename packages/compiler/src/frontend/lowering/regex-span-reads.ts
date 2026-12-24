@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { numLit } from "../../ir/build.js";
 import {
   BOOL,
@@ -27,12 +28,12 @@ interface Candidate {
   rejected: boolean;
 }
 
-/** Captures that need no string. An execGroups or matchGroups result
+/** Captures that need no string. An execGroups or matchSpans result
  * (execResultCaptureMask's const binding) whose capture k is read only by
  * strict comparisons with a string literal, Number() and parseInt() lets
  * the runtime keep capture k as a span of the subject: those reads become
  * regex.groupEquals/groupNumber/groupParseInt and the match becomes
- * execSpans (or matchGroups) with the lazy mask. The pass reads the
+ * execSpans (or matchSpans) with the lazy mask. The pass reads the
  * lowered IR, so it sees every read: any other read of capture k keeps k a
  * string, and any use of the binding it cannot attribute to a capture
  * leaves the whole result unchanged. */
@@ -46,7 +47,7 @@ export function foldRegexSpanReads(lowerer: Lowerer, fn: IrFunction): void {
     if (
       stmt.kind === "varDecl" &&
       init?.kind === "regexIntrinsic" &&
-      (init.method === "execGroups" || init.method === "matchGroups")
+      (init.method === "execGroups" || init.method === "matchSpans")
     ) {
       candidates.set(stmt.localId, {
         match: init,
@@ -165,7 +166,7 @@ export function foldRegexSpanReads(lowerer: Lowerer, fn: IrFunction): void {
     const mask = match.args[1]!;
     rewrites.set(match, {
       ...match,
-      method: match.method === "matchGroups" ? "matchGroups" : "execSpans",
+      method: match.method === "matchSpans" ? "matchSpans" : "execSpans",
       args: [match.args[0]!, mask, numLit(lazy, match.loc)],
     });
   }

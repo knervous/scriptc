@@ -1,3 +1,4 @@
+// This file was modified from scriptc (Apache-2.0); see MODIFICATIONS.md.
 import { llvmCommentText } from "./common.js";
 /* Runtime guards for checker-proven narrowings.
  *
@@ -52,19 +53,111 @@ export function emitNarrowGuard(
 /** Verifies that the union value `unionName` holds arm `tag`. A two-arm
  * union holds it exactly when it does not hold the other arm; testing the
  * other arm lets LLVM fold the guard under a dominating `!== other` test as
- * well as under `=== tag` (a tag outside the arms is not a union value). */
+ * well as under `=== tag` (a tag outside the arms is not a union value).
+ *
+ * A class arm beside arms of the same hierarchy is the exception: a value
+ * carries the tag of the type it was stored at, so a `Mesh` a node list held
+ * as a `SceneNode` has the SceneNode tag in `Mesh | SceneNode`, and a guard
+ * (`"material" in node`, an instanceof) proves its class, not its tag. Such
+ * a value is verified by its own class, as the WasmGC backend's cast does. */
 export function emitUnionNarrowGuard(
   host: LlvmEmitterContext,
   unionName: string,
   unionId: string,
   tag: number,
 ): void {
-  const ok = host.B.tmp();
   const actual = host.unionTag(unionName, unionId);
+  const related = relatedClassArms(host, unionId, tag);
+  if (related !== null) {
+    emitClassArmGuard(host, unionName, unionId, tag, actual, related);
+    return;
+  }
+  const ok = host.B.tmp();
   if (host.unionsById.get(unionId)?.arms.length === 2)
     host.B.line(`${ok} = icmp ne i32 ${actual}, ${1 - tag}`);
   else host.B.line(`${ok} = icmp eq i32 ${actual}, ${tag}`);
   emitNarrowGuard(host, ok, "union");
+}
+
+interface RelatedClassArms {
+  className: string;
+  /** Arms below the class: each holds an instance of it. */
+  below: number[];
+  /** Arms above it: each can hold one. */
+  above: { tag: number; className: string }[];
+}
+
+/** The other class arms of the union that can hold an instance of arm
+ * `tag`'s class, or null when only that arm can. */
+function relatedClassArms(
+  host: LlvmEmitterContext,
+  unionId: string,
+  tag: number,
+): RelatedClassArms | null {
+  const arms = host.unionsById.get(unionId)?.arms ?? [];
+  const arm = arms[tag];
+  if (arm?.kind !== "object" || arms.length < 2) return null;
+  const extendsClass = (from: string, ancestor: string): boolean => {
+    for (let at = host.classMeta.get(from)?.base; at; at = at.base)
+      if (at.def.name === ancestor) return true;
+    return false;
+  };
+  const below: number[] = [];
+  const above: { tag: number; className: string }[] = [];
+  arms.forEach((other, at) => {
+    if (at === tag || other.kind !== "object") return;
+    if (extendsClass(other.className, arm.className)) below.push(at);
+    else if (extendsClass(arm.className, other.className))
+      above.push({ tag: at, className: other.className });
+  });
+  return below.length + above.length > 0 ? { className: arm.className, below, above } : null;
+}
+
+/** The guard of a class arm with relatives in its union: the arm's own tag
+ * or a subclass arm's passes, and a value stored at a base class passes when
+ * it is an instance of the arm's class. */
+function emitClassArmGuard(
+  host: LlvmEmitterContext,
+  unionName: string,
+  unionId: string,
+  tag: number,
+  actual: string,
+  related: RelatedClassArms,
+): void {
+  const B = host.B;
+  host.declare(`declare void @scr_trap(ptr)`);
+  const pass = B.newLabel("narrow.ok");
+  const fail = B.newLabel("narrow.bad");
+  for (const held of [tag, ...related.below]) {
+    const own = B.tmp();
+    const next = B.newLabel("narrow.arm");
+    B.line(`${own} = icmp eq i32 ${actual}, ${held}`);
+    B.condBr(own, pass, next);
+    B.startBlock(next);
+  }
+  for (const base of related.above) {
+    const stored = B.tmp();
+    const test = B.newLabel("narrow.class");
+    const next = B.newLabel("narrow.arm");
+    B.line(`${stored} = icmp eq i32 ${actual}, ${base.tag}`);
+    B.condBr(stored, test, next);
+    B.startBlock(test);
+    const object = host.unionPeek(unionName, unionId);
+    const member = emitClassMembership(
+      host,
+      object,
+      base.className,
+      related.className,
+      `narrow ${related.className}`,
+    );
+    B.condBr(member, pass, fail);
+    B.startBlock(next);
+  }
+  B.br(fail);
+  B.startBlock(fail);
+  B.line(`call void @scr_trap(ptr ${host.cstr(NARROW_GUARD_MESSAGES.union)})`);
+  B.terminate("unreachable");
+  B.startBlock(pass);
 }
 
 /** The i1 `instanceof` test of the borrowed object `objName`, statically a

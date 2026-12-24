@@ -197,7 +197,7 @@ function literalLayouts(mod: IrModule, reachable: ReadonlySet<string>, typedFiel
         if (g) g.sites.push(e); else groups.set(id, { keys, sites: [e] });
       }
     }
-    for (const v of Object.values(node)) if (v && typeof v === "object") visit(v);
+    for (const key in node) if (key !== "loc" && key !== "type") { const v = (node as Record<string, unknown>)[key]; if (v && typeof v === "object") visit(v); }
   };
   for (const f of mod.functions) if (reachable.has(f.name)) visit(f.body);
   const out: CtorStruct[] = [];
@@ -242,7 +242,7 @@ function nonInt32Keys(mod: IrModule, reachable: ReadonlySet<string>, functions: 
       const key = keySetDispatcherKey(functions.get(e.callee), readsThis);
       if (key !== null) out.add(key);
     }
-    for (const v of Object.values(node)) if (v && typeof v === "object") visit(v);
+    for (const key in node) if (key !== "loc" && key !== "type") { const v = (node as Record<string, unknown>)[key]; if (v && typeof v === "object") visit(v); }
   };
   for (const f of mod.functions) if (reachable.has(f.name)) visit(f.body);
   return out;

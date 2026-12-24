@@ -22,6 +22,7 @@ import { resolveFrom } from "../../node-islands/host.js";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import * as ts from "../ts7/adapter.js";
 import { fileWritesBinding } from "../binding-writes.js";
+import { llvmLaneTarget, wasmGcLaneTarget } from "../browser-target.js";
 import { withoutParenthesesTypeWrappers } from "../outer-expressions.js";
 import { isJsSourceFile, isNodeEsmFile, locOf } from "../program.js";
 import { extendsElementOf } from "../heritage-elements.js";
@@ -2011,6 +2012,8 @@ function workerOnlyValueFence(lowerer: Lowerer, node: ts.Expression, inner: ts.E
  * cannot hold. (This runs before the island analysis a full crossing needs, so it uses the class
  * tables directly rather than toIsland.) */
 export function islandArgument(lowerer: Lowerer, node: ts.Expression): IrExpr {
+  // A WasmGC module has no Node island: an instance in an untyped slot is itself, its class and methods with it.
+  if (wasmGcLaneTarget() && !llvmLaneTarget()) return lowerer.lowerExprExpecting(node, DYN);
   // A fresh literal crosses as the plain object (or array) the island may
   // reshape: deleting a property, adding one, reading the keys back. Build
   // it for the untyped destination, as every other untyped argument does,

@@ -11,9 +11,10 @@ import zlib from "node:zlib";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const script = path.join(root, "scripts/release-candidate.mjs");
+// The script also takes its Electron and React from ELECTRON and REACT_NODE_MODULES: the caller's are left out.
 const candidate = (...args) => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "scriptw-rc-test-"));
-  const r = spawnSync(process.execPath, [script, `--out=${out}`, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, SCRIPTW_ANY_NODE: "1" } });
+  const r = spawnSync(process.execPath, [script, `--out=${out}`, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, SCRIPTW_ANY_NODE: "1", ELECTRON: undefined, REACT_NODE_MODULES: undefined } });
   const summary = fs.existsSync(path.join(out, "summary.json")) ? JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf8")) : null;
   return { ...r, out, summary, cleanup: () => fs.rmSync(out, { recursive: true, force: true }) };
 };

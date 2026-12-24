@@ -1339,7 +1339,8 @@ export interface IrModule {
    * field list. Backends emit one struct per shape, exactly like classes. */
   records?: IrRecordShape[];
   /** "<shapeId>.<field>" for record string fields every TypeScript type behind the shape declared as a union of string
-   * literals (a closed set of values): the WasmGC backend may hold them as atoms even when untyped code fills them. */
+   * literals (a closed set of values), and "c:<class>.<field>" for class fields declared so: the WasmGC backend may hold
+   * them as atoms even when a string it does not know, or untyped code, fills them. */
   closedStringFields?: string[];
   /** Tagged unions, in first-seen (`u0`, `u1`, ...) order. `arms` are in
    * CANONICAL order (sorted by typeKey) — the union's identity; the arm's
@@ -3405,8 +3406,10 @@ export type IrRegexIntrinsicMethod =
   | "execSpans"
   /** `s.match(re)` read like an execGroups result: a global regex answers
    * match's whole-match array; otherwise execSpans with args[1], args[2]
-   * (args[2] is 0 until regex span folding marks lazy captures). */
-  | "matchGroups"
+   * (args[2] is 0 until regex span folding marks lazy captures). Upstream
+   * calls it matchGroups, the name of this fork's read of a result's
+   * `groups` (below). */
+  | "matchSpans"
   | "lastIndex"
   /** `s.matchAll(re)` — every match as its honest string[] slice (match's
    * rule), drained EAGERLY into a fresh string[][]: the lazy iterator is
